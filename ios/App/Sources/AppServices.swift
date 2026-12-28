@@ -1,0 +1,458 @@
+import AVFoundation
+import Foundation
+import Observation
+import SoulbeetCore
+
+/// Everything that lives as long as the app. Screens find it in the environment.
+@MainActor
+@Observable
+final class AppServices {
+    let session: SessionService
+    let sync: SyncService
+    let signIn: SignInModel
+    let connection: Connection
+    let choices: ListChoices
+    let library: LibraryStore
+    let artwork: ArtworkStore
+    let downloads: DownloadService
+    let player: PlayerService
+    let endlessSettings: EndlessSettings
+    let endless: Endless
+    private var radio: Radio?
+    let moods: MoodStore
+    /// Whose details the page in front shows.
+    var openedSong: OpenedSong?
+    private let soundDetails: SoundDetailsFinder
+    let edits: EditService
+    let deleting: Deleting
+    let playlists: PlaylistEditor
+    let importer: PlaylistImporter
+    let care: CareStore
+    let discoveryPlays: DiscoveryPlays
+    let mixSettings: MixSettings
+    let recorder: ListenRecorder
+    let transfers: TransferStore
+    let inbox: Inbox
+    let activity: ServerActivity
+    let lyrics: LyricsStore
+    let devices: DeviceService
+    let mover: MusicMover
+    let catalog: CatalogStore
+    let requests: MusicRequests
+    /// Where the source of a download is chosen.
+    let picks: SourcePicks
+    let direct: DirectSearch
+    let remote: RemotePlayer
+    let route = AudioRoute()
+    let cast: CastService
+    private let arriving: ArrivingMusic
+    private let keeper: QueueKeeper
+    private let controls: SystemControls
+    private let silent: SilentTrack
+    private let outside: OutsidePress
+    private let buttons: VolumeButtons
+    private let volumeNote = VolumeNote()
+
+    private var hasSongs = false
+
+    init(
+        session: SessionService = SessionService(), settings: AppSettings = AppSettings(defaults: .standard),
+        choices defaults: UserDefaults? = .standard, engine: any AudioEngine = QueueEngine(),
+        finder: CastFinder = CastFinder(), speaker: @escaping (CastSpeaker) -> any CastChannel = { $0.open() },
+        picked: PickedLyrics = PickedLyrics(file: CoreStore().lyrics), phone: any PhoneVolume = SystemVolume(),
+        silence: any Silence = SystemSilence(), network: URLSessionConfiguration = .ephemeral,
+        storage: DownloadStorage = CoreStore().storage
+    ) {
+        self.session = session
+        let connection = Connection(settings: settings)
+        self.connection = connection
+        let sync = SyncService(session: session, connection: connection)
+        self.sync = sync
+        signIn = SignInModel(session: session)
+        let choices = ListChoices(defaults: defaults) {
+            switch session.state {
+            case .signedIn(let account), .ended(let account): account
+            case .opening, .signedOut, .failed: nil
+            }
+        }
+        self.choices = choices
+        library = LibraryStore(choices: choices) { session.core }
+        artwork = ArtworkStore { session.core }
+        discoveryPlays = DiscoveryPlays { session.core }
+        mixSettings = MixSettings(connection: connection) { session.core }
+        let transfers = TransferStore { session.core }
+        self.transfers = transfers
+        let inbox = Inbox(connection: connection) { session.core }
+        self.inbox = inbox
+        let catalog = CatalogStore(library: library, connection: connection) { session.core }
+        self.catalog = catalog
+        let reader = ServerReader(session: session, connection: connection)
+        let activity = ServerActivity(reader: reader)
+        self.activity = activity
+        let lyrics = LyricsStore(reader: reader, picked: picked)
+        self.lyrics = lyrics
+        sync.onInboxChanged = { Task { await inbox.refresh() } }
+        let downloads = DownloadService(session: session, connection: connection, library: library)
+        self.downloads = downloads
+        player = PlayerService(session: session, sync: sync, library: library, connection: connection, engine: engine)
+        let endlessSettings = EndlessSettings { session.core }
+        self.endlessSettings = endlessSettings
+        endless = Endless(player: player, library: library, choices: { endlessSettings.now }) { session.core }
+        player.isEndlessOn = { endlessSettings.now.enabled }
+        player.switchEndless = { on in endlessSettings.change { $0.enabled = on } }
+        let soundDetails = SoundDetailsFinder(configuration: network, file: { storage.fileURL(for: $0) })
+        self.soundDetails = soundDetails
+        // Only once it plays, so that the song never waits for this.
+        follow({ [player] in player.state == .playing ? player.heard?.id : nil }) { [player] _ in
+            Task { if let heard = await player.heardSource() { await soundDetails.find(heard.song, heard.source) } }
+        }
+        edits = EditService(library: library, tell: { [player] in player.tell($0) }) { session.core }
+        let writer = ServerWriter(session: session, connection: connection)
+        deleting = Deleting(
+            server: DeleteServer(reader: reader, writer: writer), library: library, edits: edits, connection: connection,
+            tell: { [player] in player.tell($0) }, sync: { await sync.syncNow() })
+        care = CareStore(server: CareServer(reader: reader, writer: writer))
+        let playlistServer = PlaylistServer(writer: writer)
+        importer = PlaylistImporter(
+            server: playlistServer, userID: { if case .signedIn(let account) = session.state { account.userID } else { nil } },
+            sync: { await sync.syncNow() })
+        playlists = PlaylistEditor(
+            server: playlistServer,
+            username: { if case .signedIn(let account) = session.state { account.username } else { nil } }, sync: { await sync.syncNow() })
+        playlists.order = { [library] in await library.order(ofPlaylist: $0) }
+        catalog.tell = { [player] in player.tell($0) }
+        downloads.onSaved = { [artwork, library] song in Task { await artwork.keepCovers(of: song, from: library) } }
+        recorder = ListenRecorder(player: player, library: library) { session.core }
+        sync.onSent = { [weak edits, weak recorder] in
+            await edits?.tellRefused()
+            await recorder?.send()
+        }
+        let reporter = PlayReporter(player: player) { session.core }
+        keeper = QueueKeeper(player: player, reporter: reporter, library: library) { session.core }
+        let silent = SilentTrack(silence: silence) { [player] in !player.isElsewhere && player.isActive }
+        self.silent = silent
+        phone.isSessionTaken = { silent.ownsSession }
+        let cast = CastService(player: player, connection: connection, memory: CastMemory(defaults: defaults), finder: finder, open: speaker)
+        self.cast = cast
+        let buttons = VolumeButtons(phone: phone)
+        self.buttons = buttons
+        buttons.onPress = { cast.pressed($0) }
+        follow({ cast.takesButtons }) { buttons.set(isOn: $0) }
+        follow({ cast.presses }) { [volumeNote] _ in
+            if let speaker = cast.speaker, let volume = cast.volume { volumeNote.show(shortName(speaker.name), volume) }
+        }
+        let devices = DeviceService(
+            session: session, sync: sync, player: player, reporter: reporter, connection: connection)
+        self.devices = devices
+        let arriving = ArrivingMusic(devices: devices, player: player, reporter: reporter) { session.core }
+        self.arriving = arriving
+        let mover = MusicMover(devices: devices, arriving: arriving, player: player, reporter: reporter)
+        self.mover = mover
+        let remote = RemotePlayer(devices: devices, arriving: arriving, mover: mover, player: player, library: library)
+        self.remote = remote
+        follow({ remote.device != nil }) { isThere in if isThere { cast.release() } }
+        let outside = OutsidePress(player: player, cast: cast, devices: devices, remote: remote, silent: silent)
+        self.outside = outside
+        controls = SystemControls(
+            player: player, artwork: artwork,
+            shown: { [player] () -> any ShownPlayer in if remote.device == nil { player } else { remote } },
+            silent: silent, run: { outside.run($0) })
+        follow({ [player] () -> SilentTrack.Need in
+            if remote.device != nil { return remote.isActive && !remote.isLost ? .playing : .paused }
+            guard player.isElsewhere else { return .none }
+            return player.isActive && !cast.isGivenUp ? .playing : .paused
+        }) { silent.set($0) }
+        follow({ silent.isPlaying }) { cast.staysAwake = $0 }
+        follow({ remote.device != nil && remote.isActive && !remote.isLost }) { devices.isControlling = $0 }
+        let requests = MusicRequests(
+            server: CatalogServer(session: session, connection: connection), connection: connection, owned: { catalog.owned },
+            choices: { arriving.turn + remote.starts }
+        ) { session.core }
+        self.requests = requests
+        moods = MoodStore(
+            server: MoodServer(reader: reader, writer: writer), library: library, connection: connection,
+            choices: { arriving.turn + remote.starts }, tell: { [player] in player.tell($0) })
+        let picks = SourcePicks { session.core }
+        self.picks = picks
+        let direct = DirectSearch { session.core }
+        self.direct = direct
+        sync.onTransfers = {
+            transfers.received($0)
+            requests.received($0)
+        }
+        sync.onSongNews = { requests.received($0) }
+        sync.onAlbumNews = { requests.received($0) }
+        requests.tell = { [player] in player.tell($0) }
+        playlists.onDeleted = { [weak self] in self?.playlistDeleted($0) }
+        moods.onPlay = { [weak self] in self?.play($0) }
+        radio = Radio(
+            library: library, choices: { arriving.turn + remote.starts }, tell: { [player] in player.tell($0) },
+            play: { [weak self] in self?.play(radio: $1, from: $0) }
+        ) { session.core }
+        requests.play = { [weak self] song in
+            self?.library.changed()
+            self?.play([song])
+        }
+        for page in [picks, direct.picks] {
+            page.tell = { [player] in player.tell($0) }
+            page.whyHeld = { requests.whyHeld }
+            page.openTransfers = { requests.openTransfers() }
+        }
+        picks.onQueued = { requests.queued($0, $1) }
+        requests.offerSources = { picks.open($0, found: $1) }
+        requests.sync = {
+            await sync.syncNow()
+            await catalog.refreshOwned()
+        }
+        deleting.onDeleted = { [weak self] in self?.deleted($0, $1) }
+        edits.onDropped = { [player] id in
+            player.forget(id)
+            remote.forget(id)
+            Task { await downloads.refresh() }
+        }
+        player.isDownloaded = { downloads.songIDs.contains($0) }
+        follow({ connection.isOnline }) { isOnline in if isOnline { sync.syncSoon() } }
+        session.beforeClosing = { [weak self, radio, keeper, edits, deleting, recorder, playlists, importer, care, library, endless, moods, mixSettings] in
+            cast.close()
+            remote.close()
+            await devices.close()
+            arriving.close()
+            mover.close()
+            transfers.close()
+            inbox.close()
+            activity.close()
+            lyrics.close()
+            playlists.close()
+            importer.close()
+            care.close()
+            library.deletedPlaylists = []
+            soundDetails.close()
+            catalog.close()
+            requests.close()
+            picks.close()
+            direct.close()
+            radio?.close()
+            moods.close()
+            mixSettings.close()
+            self?.openedSong = nil
+            // The last changes can still go out, and the next account must be able to sign in.
+            if connection.settings.isOfflineOnly { sync.setOfflineOnly(false) }
+            await edits.close()
+            await deleting.close()
+            downloads.stop()
+            await keeper.close()
+            // Only now, so that the saved queue keeps its songs.
+            endless.close()
+            endlessSettings.close()
+            // Closing stopped the music, which records and sends the last place.
+            await recorder.finishWriting()
+        }
+    }
+
+    /// Whether the library was here before, so that an empty list means there is nothing to show.
+    var hasSynced: Bool { hasSongs || sync.lastSync != nil }
+    var isOffline: Bool { player.isOffline }
+    /// What the screen shows: the device that is controlled, or this iPhone.
+    var shown: any ShownPlayer { remote.device == nil ? player : remote }
+    /// What the player on the screen plays.
+    var quality: SoundQuality? {
+        guard remote.device == nil else { return remote.currentSong.flatMap { SoundQuality(typeOf: $0) } }
+        guard let song = player.currentSong, var quality = player.quality else { return nil }
+        quality.details = soundDetails.details(of: song)
+        return quality
+    }
+    /// The server wants a new sign-in.
+    var hasEnded: Bool { if case .ended = session.state { true } else { false } }
+
+    /// Lists load again when this changes.
+    struct Moment: Equatable {
+        let sync: Date?
+        let version: Int
+    }
+    var moment: Moment { Moment(sync: sync.lastSync, version: library.version) }
+
+    func isOutOfReach(_ song: FfiTrack) -> Bool { isOffline && !downloads.songIDs.contains(song.id) }
+
+    /// Without an index, it begins with the first song that can play. Name the playlist if these are its songs.
+    func play(
+        _ songs: [FfiTrack], at index: Int? = nil, shuffled: Bool = false, playlist: String? = nil, from seconds: Double = 0
+    ) {
+        guard !songs.isEmpty else { return }
+        let source = playlist.map { PlaylistSource(id: $0, songIDs: songs.map(\.id)) }
+        // The other device does not need the songs that are on this iPhone.
+        if remote.device != nil {
+            return remote.play(songs, at: index ?? 0, shuffled: shuffled, source: source, from: seconds)
+        }
+        if let index, isOutOfReach(songs[index]) { return player.tell("This song is not on your iPhone.") }
+        guard let index = index ?? songs.firstIndex(where: { !isOutOfReach($0) }) else {
+            return player.tell("These songs are not on your iPhone.")
+        }
+        arriving.musicChosen()
+        mover.forget()
+        Task { await player.play(songs, at: index, shuffled: shuffled, source: source, from: seconds) }
+    }
+
+    /// The server only knows the files of its own library, and a new song is still outside of it.
+    func offersDetails(of song: FfiTrack) -> Bool { edits.pick(for: song) == nil && !remote.isUnknown(song.id) }
+    func offersDelete(of song: FfiTrack) -> Bool { deleting.isPossible && deleting.isOffered(for: song) && !remote.isUnknown(song.id) }
+    func openDetails(of song: FfiTrack) { openedSong = OpenedSong(id: song.id) }
+
+    private func deleted(_ target: Deleting.Target, _ songIDs: [String]) {
+        for id in songIDs {
+            player.forget(id)
+            remote.forget(id)
+        }
+        var pins = songIDs.map { FfiPinTarget.track(id: $0) }
+        if case .album(let album) = target, library.hiddenAlbums.contains(album.id) { pins.append(.album(id: album.id)) }
+        for pin in pins where downloads.collections[pin] != nil { removeDownload(pin) }
+    }
+
+    /// Without songs, there is nothing to choose from.
+    var offersMoods: Bool { hasSongs && moods.isOffered }
+
+    func startRadio(from song: FfiTrack) { radio?.start(from: .song(song)) }
+    func startRadio(from artist: FfiArtist) { radio?.start(from: .artist(artist.name)) }
+
+    private func play(radio songs: [FfiTrack], from seed: Radio.Seed) {
+        guard remote.device == nil, case .song(let song) = seed, player.currentSong?.id == song.id else { return play(songs) }
+        // The song goes on, and only what follows is new.
+        let following = songs.dropFirst().filter { !isOutOfReach($0) }
+        guard !following.isEmpty else { return player.tell("These songs are not on your iPhone.") }
+        player.replaceUpcoming(following)
+        player.resume()
+    }
+
+    func add(_ songs: [FfiTrack], asNext: Bool) {
+        if asNext { shown.playNext(songs) } else { shown.addToQueue(songs) }
+        // Then it said already that nothing was changed.
+        if remote.isAway { return }
+        player.tell(asNext ? "Plays next." : "Added to the queue.")
+    }
+
+    /// The one button of an album in the catalog.
+    func press(_ album: FfiOnlineAlbumMatch) {
+        guard requests.slot(of: album) == .ready, let mine = catalog.owned.album(album) else { return requests.get(album) }
+        Task { play((try? await library.album(id: mine.id)?.songs) ?? []) }
+    }
+
+    func isPlaying(_ mix: FfiPlaylist) -> Bool { shown.isActive && shown.source?.id == mix.id }
+
+    /// Starts a mix, or stops and goes on when it is in the player already.
+    func play(mix: FfiPlaylist) {
+        if shown.source?.id == mix.id, shown.queue.current != nil { return shown.togglePlay() }
+        Task {
+            let songs = (try? await library.songs(ofPlaylist: mix.id)) ?? []
+            guard !songs.isEmpty else { return player.tell("This playlist is empty.") }
+            play(songs, playlist: mix.id)
+        }
+    }
+
+    /// Goes on where an album or playlist was left.
+    func resume(_ tile: FfiResumeTile) {
+        if isPlaying(tile) { return shown.isActive ? () : shown.togglePlay() }
+        Task {
+            let songs = (try? await library.songs(of: tile)) ?? []
+            guard !songs.isEmpty else {
+                return player.tell(tile.playlist ? "This playlist is empty." : "This album is empty.")
+            }
+            let place = start(of: tile, in: songs.map(\.id))
+            play(songs, at: place.index, playlist: tile.playlist ? tile.collectionId : nil, from: place.seconds)
+        }
+    }
+
+    /// The tile can be some seconds behind the player.
+    private func isPlaying(_ tile: FfiResumeTile) -> Bool {
+        guard !tile.finishing, let song = shown.currentSong, song.id == tile.songId else { return false }
+        if tile.playlist { return shown.source?.id == tile.collectionId }
+        return shown.source == nil && song.albumId == tile.collectionId
+    }
+
+    func download(_ target: FfiPinTarget) {
+        Task {
+            do {
+                try await downloads.download(target)
+                if !connection.isOnline {
+                    player.tell("Downloads when there is a connection.")
+                } else if connection.isLimited, !downloads.usesMobileData {
+                    player.tell("Downloads wait for Wi-Fi. Library > Downloaded can change that.")
+                }
+            } catch {
+                player.tell(plainText(error))
+            }
+        }
+    }
+
+    func delete(_ playlist: FfiPlaylist) {
+        Task { if await !playlists.delete(playlist), let failure = playlists.failure { player.tell(failure) } }
+    }
+
+    func remove(_ song: FfiTrack, occurrence: Int, from playlist: String) {
+        Task {
+            if await playlists.remove(song.id, occurrence: occurrence, from: playlist) { return player.tell("Removed from the playlist.") }
+            if let failure = playlists.failure { player.tell(failure) }
+        }
+    }
+
+    private func playlistDeleted(_ id: String) {
+        library.deletedPlaylists.insert(id)
+        choices.setPinned(false, playlist: id)
+        if downloads.collections[.playlist(id: id)] != nil { removeDownload(.playlist(id: id)) }
+    }
+
+    func setKeepsFavorites(_ on: Bool) {
+        Task { do { try await downloads.setKeepsFavorites(on) } catch { player.tell(plainText(error)) } }
+    }
+
+    func removeDownload(_ target: FfiPinTarget) {
+        Task { do { try await downloads.remove(target) } catch { player.tell(plainText(error)) } }
+    }
+
+    /// Changes made here that the server does not have yet.
+    func waitingChanges() async -> [WaitingChange] {
+        guard let core = session.core, let pending = try? await core.pendingOutbox(),
+            let failed = try? await core.deadLetterOutbox()
+        else { return [] }
+        return Soulbeet.waitingChanges(pending: pending, failed: failed)
+    }
+
+    func retryChanges() async {
+        do { _ = try await session.core?.retryDeadLetters() } catch { player.tell(plainText(error)) }
+        await sync.syncNow()
+    }
+
+    func screenChanged(isOnScreen: Bool) {
+        sync.screenChanged(isOnScreen: isOnScreen)
+        downloads.screenChanged(isOnScreen: isOnScreen)
+        cast.screenChanged(isOnScreen: isOnScreen)
+        devices.screenChanged(isOnScreen: isOnScreen)
+        edits.isOnScreen = isOnScreen
+        outside.isOnScreen = isOnScreen
+        if isOnScreen, !AVAudioSession.sharedInstance().isOtherAudioPlaying { silent.cameToFront() }
+        guard !isOnScreen else { return }
+        keeper.save()
+        Task { await recorder.flush() }
+        Task { await edits.sendDrop() }
+        Task { await deleting.send() }
+    }
+
+    /// Call when a library was opened.
+    func libraryOpened() async {
+        await keeper.restore()
+        cast.resume()
+        await transfers.refresh()
+        await inbox.refresh()
+    }
+
+    /// Call at the start and after every sync.
+    func libraryChanged() async {
+        artwork.librarySynced()
+        await edits.refresh()
+        await downloads.refresh(afterSync: sync.lastSync != nil)
+        hasSongs = await library.hasSongs()
+        await catalog.refreshOwned()
+        await player.libraryChanged()
+        remote.libraryChanged()
+        // Another device may have changed it, and changes from here may still wait.
+        Task { await endlessSettings.load(replay: true) }
+    }
+}

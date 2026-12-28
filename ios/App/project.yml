@@ -1,0 +1,77 @@
+# The Xcode project of the app. Run `xcodegen` in this folder to write it.
+name: Soulbeet
+options:
+  deploymentTarget:
+    iOS: "18.0"
+configFiles:
+  Debug: App.xcconfig
+  Release: App.xcconfig
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: 0.6.11
+    CURRENT_PROJECT_VERSION: 19 # Raise it with every build for the phone.
+    TARGETED_DEVICE_FAMILY: "1"
+packages:
+  SoulbeetCore:
+    path: ../SoulbeetCore
+targets:
+  Soulbeet:
+    type: application
+    platform: iOS
+    sources:
+      - Sources
+      # Shown in Settings.
+      - path: ../LICENSE
+        buildPhase: resources
+      - path: ../NOTICE
+        buildPhase: resources
+      # Design/Typeface.swift reads these by file: inside, all weights have the same name.
+      - path: ../vendor/soulbeet/android/app/src/main/res/font
+        buildPhase: resources
+        type: group
+      - path: ../vendor/soulbeet/web/assets/fonts
+        buildPhase: resources
+        type: group
+        includes: ["*.txt"]
+    dependencies:
+      - package: SoulbeetCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.rizwanahsan99.soulbeet
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Soulbeet
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIBackgroundModes: [audio]
+        AVInitialRouteSharingPolicy: LongFormAudio
+        UILaunchScreen: {UIColorName: Canvas}
+        UIUserInterfaceStyle: Dark
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        # Plain HTTP is a fallback for servers at home. The app warns before a public address without encryption.
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        NSLocalNetworkUsageDescription: Soulbeet connects to your music server at home and finds speakers on your Wi-Fi.
+        NSBonjourServices: [_googlecast._tcp]
+        NSCameraUsageDescription: Scan the code shown on the Soulbeet website to sign in.
+  SoulbeetTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: Tests
+    dependencies:
+      - target: Soulbeet
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  Soulbeet:
+    build:
+      targets:
+        Soulbeet: all
+        SoulbeetTests: [test]
+    test:
+      targets: [SoulbeetTests]

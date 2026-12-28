@@ -1,0 +1,16 @@
+.DS_Store
+.build/
+/build/
+
+# Written by scripts/build-core.sh
+/SoulbeetCore/Sources/SoulbeetCore/Generated/
+/SoulbeetCore/*.xcframework
+
+# Written by XcodeGen and Xcode
+*.xcodeproj
+/App/Info.plist
+xcuserdata/
+*.ipa
+
+# Your Apple team ID
+/App/Local.xcconfig

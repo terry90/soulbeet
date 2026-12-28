@@ -1,0 +1,2 @@
+// Local.xcconfig is not in the repository. It holds DEVELOPMENT_TEAM = <your Apple team ID>.
+#include? "Local.xcconfig"
