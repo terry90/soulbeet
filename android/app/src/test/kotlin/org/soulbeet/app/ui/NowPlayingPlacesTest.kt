@@ -7,7 +7,9 @@ import android.os.SystemClock
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LongState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
@@ -56,6 +58,7 @@ import org.soulbeet.app.data.UndoMessage
 import org.soulbeet.app.data.UndoNotice
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.NowPlayingSheet
+import org.soulbeet.app.ui.screens.PlayerLyrics
 import org.soulbeet.app.ui.screens.QueueActions
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SleepTimerMode
@@ -155,6 +158,41 @@ class NowPlayingPlacesTest {
         assertTrue("the line that is sung stands inside: $line in $words", line.top >= words.top && line.bottom <= words.bottom - 12.dp)
         lyrics(false)
         assertEquals("the cover comes back", cover, tagged("NowPlayingCover").box())
+    }
+
+    @Test
+    fun lyricsOnlyAdvanceBetweenTicksWhileThereAreWordsToFill() {
+        val position = MutableStateFlow(10_000L)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            SoulbeetTheme {
+                PlayerLyrics(state.value, position, onSeekTo = {}, onFetchLyrics = {})
+            }
+        }
+        fun positionChanges(): Int {
+            var changes = 0
+            val observer = Snapshot.registerApplyObserver { values, _ ->
+                if (values.any { it is LongState }) changes++
+            }
+            try {
+                compose.mainClock.advanceTimeBy(160)
+            } finally {
+                observer.dispose()
+            }
+            return changes
+        }
+        compose.mainClock.advanceTimeBy(1_000)
+        assertEquals("line timing only", 0, positionChanges())
+        change { now ->
+            val lyrics = now.lyricsData!!
+            now.copy(lyricsData = lyrics.copy(lines = lyrics.lines.mapIndexed { i, line ->
+                if (i == 1) line.copy(words = listOf(LyricWord(9_000L, 10_400L, line.text))) else line
+            }))
+        }
+        compose.mainClock.advanceTimeBy(64)
+        assertTrue("filling the line", positionChanges() > 0)
+        compose.mainClock.advanceTimeBy(400)
+        assertEquals("finished the line", 0, positionChanges())
     }
 
     /** At 10 seconds the words before "of" are sung. Without word times the whole line is lit. */

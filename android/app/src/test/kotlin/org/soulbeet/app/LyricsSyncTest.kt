@@ -113,6 +113,21 @@ class LyricsSyncTest {
     }
 
     @Test
+    fun wordRangesStayInsideTheTrimmedLine() {
+        val lines = SoulbeetApiClient.parseLyricsResponse(
+            """[{"synced":true,"lines":[{"start_ms":1000,"text":" Test case  ","words":[
+                {"start_ms":1000,"text":" "},{"start_ms":1100,"text":"Test "},{"start_ms":1450,"text":"case "},
+                {"start_ms":1500,"text":" "},{"start_ms":1600,"text":""}
+            ]},{"start_ms":2000,"text":" ","words":[{"start_ms":2000,"text":" "}]}]}]""",
+        )!!.lines
+        assertEquals(
+            listOf(LyricFill.Word(0, 5, 1_100L, 350L), LyricFill.Word(5, 9, 1_450L, 60L)),
+            LyricFill.of(lines.first(), 2_000L)?.words,
+        )
+        assertNull(LyricFill.of(lines.last(), null))
+    }
+
+    @Test
     fun linesWithoutWordTimesDoNotFill() {
         assertNull(LyricFill.of(LyricLine(1_000L, "Hold on"), 3_000L))
         assertNull(LyricFill.of(LyricLine(null, "Plain"), null))

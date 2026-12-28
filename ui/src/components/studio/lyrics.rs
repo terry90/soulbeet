@@ -239,7 +239,7 @@ pub fn find_active_lyric_line(lines: &[NormalizedLyricLine], position_ms: i64) -
     }
 }
 
-/// Animation-only lead: a line lights up this early so its transition lands on the vocal.
+/// Start the transition early unless the previous line is still filling word by word.
 pub const LYRIC_LEAD_MS: i64 = 140;
 
 /// A position tick this far or less before the line a timer just lit keeps that line lit:
@@ -283,22 +283,27 @@ fn lyric_schedule(
     position_ms: i64,
     shown: Option<usize>,
 ) -> (Option<usize>, Option<(usize, i64)>) {
-    let lit_ms = position_ms.saturating_add(LYRIC_LEAD_MS);
-    let held = shown.and_then(|idx| {
-        let start = lines.get(idx)?.start_ms?;
-        (start > lit_ms && start - lit_ms <= LYRIC_TICK_SLACK_MS).then_some((idx, start))
-    });
-    let (active, from_ms) = match held {
-        Some((idx, start)) => (Some(idx), start),
-        None => (find_active_lyric_line(lines, lit_ms), lit_ms),
-    };
-    // Timed lines are sorted with untimed ones last, so this is the first line after `from_ms`.
-    let after = lines.partition_point(|l| l.start_ms.is_some_and(|ts| ts <= from_ms));
-    let next = lines
-        .get(after)
-        .and_then(|l| l.start_ms)
-        .and_then(|start| find_active_lyric_line(lines, start).map(|idx| (idx, start - lit_ms)));
-    (active, next)
+    let mut active = find_active_lyric_line(lines, position_ms);
+    loop {
+        let after = active.map_or(0, |idx| idx + 1);
+        let Some(start) = lines.get(after).and_then(|line| line.start_ms) else {
+            return (active, None);
+        };
+        // The last line at a shared timestamp wins, just as on a seek.
+        let idx = lines.partition_point(|l| l.start_ms.is_some_and(|ts| ts <= start)) - 1;
+        // Switching early would unmount the outgoing line's final word while it is sung.
+        let lead = if active.is_some_and(|i| !lines[i].words.is_empty()) {
+            0
+        } else {
+            LYRIC_LEAD_MS
+        };
+        let wait_ms = start - position_ms - lead;
+        let held = shown == Some(idx) && wait_ms <= LYRIC_TICK_SLACK_MS;
+        if wait_ms > 0 && !held {
+            return (active, Some((idx, wait_ms)));
+        }
+        active = Some(idx);
+    }
 }
 
 /// Script that centers the active lyric line in its scroll container.
@@ -382,12 +387,16 @@ pub fn LyricsPanel(
             now == Some(line.index)
                 && lines[line.index]
                     .start_ms
-                    .is_some_and(|start| start > pos_ms.saturating_add(LYRIC_LEAD_MS))
+                    .is_some_and(|start| start > pos_ms)
         }) {
             line.position_ms = pos_ms;
             timed_line.set(Some(line));
         }
         let start_ms = now.and_then(|i| lines[i].start_ms).unwrap_or(pos_ms);
+        let next = next.and_then(|(idx, wait_ms)| {
+            let elapsed_ms = pos_ms + wait_ms - lines[idx].start_ms?;
+            Some((idx, wait_ms, elapsed_ms))
+        });
         drop(norm);
 
         let source = Some((current.track_id.clone(), current.seek_revision));
@@ -399,7 +408,7 @@ pub fn LyricsPanel(
         if shown != next_lit {
             lit.set(next_lit);
         }
-        if let Some((idx, wait_ms)) = next.filter(|_| current.playing) {
+        if let Some((idx, wait_ms, elapsed_ms)) = next.filter(|_| current.playing) {
             line_timer.set(Some(spawn(async move {
                 sleep_ms(u32::try_from(wait_ms).unwrap_or(u32::MAX)).await;
                 if LyricPlayback::from_state(&player.state_signal().peek()) != current {
@@ -410,9 +419,8 @@ pub fn LyricsPanel(
                     playback: current,
                     position_ms: pos_ms,
                 }));
-                // The timer fires `LYRIC_LEAD_MS` before the line is sung.
                 let shown = *lit.peek();
-                lit.set(LitLine::light(shown, Some(idx), -LYRIC_LEAD_MS, false));
+                lit.set(LitLine::light(shown, Some(idx), elapsed_ms, false));
             })));
         }
     });
@@ -456,10 +464,6 @@ pub fn LyricsPanel(
     let lit = lit().filter(|line| line.idx < lines.len());
     let active_idx = lit.map(|line| line.idx);
     let playing = playback.read().playing;
-    let fill = active_idx.and_then(|idx| {
-        let next_start = lines[idx + 1..].iter().find_map(|l| l.start_ms);
-        line_fill(&lines[idx], next_start)
-    });
     // As high as its words at least, so that a low box scrolls to all of them.
     let middle = if in_player {
         "h-full overflow-y-auto studio-scrollbar flex flex-col items-center *:first:mt-auto *:last:mb-auto text-center px-[20px]"
@@ -601,6 +605,12 @@ pub fn LyricsPanel(
                         };
                         if let Some(start_ms) = line.start_ms {
                             let seek_secs = (start_ms as f64) / 1000.0;
+                            let fill = if is_active {
+                                let next_start = lines.get(idx + 1).and_then(|l| l.start_ms);
+                                line_fill(line, next_start)
+                            } else {
+                                None
+                            };
                             // Keep line metrics stable so text never wraps differently as playback advances.
                             let line_class = if is_active {
                                 "scale-[1.04] motion-reduce:scale-100 text-beet-leaf-text bg-beet-leaf-surface/70 border-beet-leaf-solid"
@@ -618,7 +628,7 @@ pub fn LyricsPanel(
                                     class: if in_player { "[@container(max-height:150px)]:py-0" },
 
                                     onclick: move |_| player.seek(seek_secs),
-                                    if let Some((lit, words)) = lit.filter(|_| is_active).zip(fill.clone()) {
+                                    if let Some((lit, words)) = lit.zip(fill) {
                                         SungLine {
                                             key: "{lit.generation}",
                                             words,
@@ -825,6 +835,34 @@ mod tests {
         assert_eq!(
             find_active_lyric_line(&immediate, 0i64.saturating_add(LYRIC_LEAD_MS)),
             Some(0)
+        );
+    }
+
+    #[test]
+    fn last_word_keeps_its_time_until_the_next_line_starts() {
+        let mut lines = [1_000, 2_000, 3_000].map(|start| NormalizedLyricLine {
+            start_ms: Some(start),
+            text: "First phrase".into(),
+            words: Vec::new(),
+        });
+        lines[0].words = [(1_000, "First "), (1_900, "phrase")]
+            .map(|(start_ms, text)| TrackLyricWord {
+                start_ms,
+                end_ms: None,
+                text: text.into(),
+            })
+            .into();
+
+        assert_eq!(
+            lyric_schedule(&lines, 1_900, None),
+            (Some(0), Some((1, 100)))
+        );
+        assert_eq!(lyric_schedule(&lines, 1_999, None).0, Some(0));
+        assert_eq!(lyric_schedule(&lines, 2_000, None).0, Some(1));
+        assert_eq!(lyric_schedule(&lines, 1_960, Some(1)).0, Some(1));
+        assert_eq!(
+            lyric_schedule(&lines, 3_000 - LYRIC_LEAD_MS, None).0,
+            Some(2)
         );
     }
 

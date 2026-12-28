@@ -101,10 +101,6 @@ internal fun PlayerLyrics(
     }
 
     val still = rememberIsReducedMotionEnabled()
-    val sungMs = rememberSungPosition(
-        positionMs = positionMs,
-        running = state.effectivePlayback.isPlaying && activeIndex >= 0 && !still,
-    )
 
     Box(modifier.testTag("NowPlayingLyrics")) {
         when {
@@ -196,6 +192,14 @@ internal fun PlayerLyrics(
                             null
                         }
                         val layout = remember(line) { mutableStateOf<TextLayoutResult?>(null) }
+                        val highlight = if (fill == null) Modifier else {
+                            val sungMs = rememberSungPosition(
+                                positionMs + lyrics.offsetMs,
+                                state.effectivePlayback.isPlaying,
+                                fill.endMs,
+                            )
+                            Modifier.fills(fill, colors.leafText, sungMs) { layout.value }
+                        }
                         Text(
                             text = line.text,
                             style = if (isActive) type.titleMd else type.body,
@@ -208,9 +212,7 @@ internal fun PlayerLyrics(
                                     line.startMs?.let { onSeekTo(it) }
                                 }
                                 .padding(vertical = LineEdge)
-                                .fills(fill, colors.leafText, { layout.value }) {
-                                    sungMs.longValue + lyrics.offsetMs
-                                },
+                                .then(highlight),
                         )
                     }
                 }
@@ -221,18 +223,19 @@ internal fun PlayerLyrics(
 
 /** The position runs on between its ticks, so that the colour flows. Only drawing reads it. */
 @Composable
-private fun rememberSungPosition(positionMs: Long, running: Boolean): LongState {
+private fun rememberSungPosition(positionMs: Long, running: Boolean, endMs: Long): LongState {
     val shown = remember { mutableLongStateOf(positionMs) }
-    LaunchedEffect(positionMs, running) {
+    LaunchedEffect(positionMs, running, endMs) {
         // A tick that comes a little late does not take colour back.
         val late = shown.longValue - positionMs
         val from = if (running && late in 0L..TickSlackMs) shown.longValue else positionMs
         shown.longValue = from
-        if (!running) return@LaunchedEffect
+        val until = minOf(endMs, positionMs + LongestTickMs)
+        if (!running || from >= until) return@LaunchedEffect
         val begin = withInfiniteAnimationFrameMillis { it }
-        while (true) {
+        while (shown.longValue < until) {
             val passed = withInfiniteAnimationFrameMillis { it } - begin
-            shown.longValue = maxOf(from, positionMs + passed.coerceAtMost(LongestTickMs))
+            shown.longValue = (positionMs + passed).coerceIn(from, until)
         }
     }
     return shown
@@ -240,14 +243,14 @@ private fun rememberSungPosition(positionMs: Long, running: Boolean): LongState 
 
 /** Lays [sung] over the letters that are sung by [positionMs]. */
 private fun Modifier.fills(
-    fill: LyricFill?,
+    fill: LyricFill,
     sung: Color,
+    positionMs: LongState,
     layout: () -> TextLayoutResult?,
-    positionMs: () -> Long,
-): Modifier = if (fill == null) this else drawWithContent {
+): Modifier = drawWithContent {
     drawContent()
     val text = layout() ?: return@drawWithContent
-    val now = positionMs()
+    val now = positionMs.longValue
     for (word in fill.words) {
         // The text can be a moment behind the line when the lyrics change.
         if (now <= word.fromMs || word.end > text.layoutInput.text.length) break
