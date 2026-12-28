@@ -66,6 +66,7 @@ import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiImportControl
 import org.soulbeet.core.FfiImportRefusal
+import org.soulbeet.core.FfiLibraryPreferences
 import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiNavidromeCredentials
@@ -1868,6 +1869,9 @@ class ConnectRemoteControlTest {
             }
         }
         override suspend fun fetchImportChoices(item: String): FfiMatchChoices = throw UnsupportedOperationException()
+        override suspend fun getLibraryPreferences() = FfiLibraryPreferences(getAcceptShares(), null)
+        override suspend fun setLrclibWordTiming(enabled: Boolean) = enabled
+
         override suspend fun getAcceptShares(): Boolean = true
         override suspend fun getAlbum(albumId: String): FfiAlbum? = null
         override suspend fun getArtist(artistId: String): FfiArtist? = null

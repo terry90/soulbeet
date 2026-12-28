@@ -8,7 +8,7 @@ use uuid::Uuid;
 
 use crate::discovery_play::purge_discovery_plays;
 use crate::error::{CoreError, CoreResult};
-use crate::{DiscoveryHistory, SoulbeetAuth, SoulbeetCore};
+use crate::{DiscoveryHistory, LibraryPreferences, SoulbeetAuth, SoulbeetCore};
 
 const CURSOR: &str = "discovery_history";
 
@@ -25,7 +25,14 @@ struct SettingsReply {
     #[serde(flatten)]
     history: HistoryReply,
     accept_shares: Option<bool>,
+    lrclib_word_timing: Option<bool>,
     auto_delete_enabled: Option<bool>,
+}
+
+enum SettingsRequest<'a> {
+    Refresh,
+    Library,
+    SetHistory(&'a DiscoveryHistory, bool),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -88,6 +95,7 @@ pub(crate) async fn read_history(
 struct Snapshot {
     epoch: u64,
     current: Option<DiscoveryHistory>,
+    word_timing_user: Option<String>,
 }
 
 // Auth's write lock serializes changes. Players only sample the confirmed snapshot.
@@ -132,6 +140,7 @@ impl HistoryState {
             let mut snapshot = self.snapshot.write().unwrap();
             snapshot.epoch += 1;
             snapshot.current = None;
+            snapshot.word_timing_user = None;
         }
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         remove_history(&mut tx).await?;
@@ -207,6 +216,7 @@ impl HistoryState {
         let mut snapshot = self.snapshot.write().unwrap();
         if current.is_some() && same_account.is_none() {
             snapshot.epoch += 1;
+            snapshot.word_timing_user = None;
         }
         snapshot.current = Some(policy.clone());
         Ok(Some(policy))
@@ -263,12 +273,89 @@ impl SoulbeetCore {
     }
 
     pub async fn refresh_discovery_history(&self) -> CoreResult<Option<DiscoveryHistory>> {
-        Ok(self.request_history(None).await?.0)
+        Ok(self.request_settings(SettingsRequest::Refresh).await?.0)
     }
 
-    /// Refresh preview history and return the sharing preference from the same account response.
-    pub async fn refresh_listener_settings(&self) -> CoreResult<Option<bool>> {
-        Ok(self.request_history(None).await?.1)
+    /// A single account read also refreshes preview history and one-star deletion.
+    pub async fn get_library_preferences(&self) -> CoreResult<LibraryPreferences> {
+        self.sync.one_star.may_have_changed();
+        self.request_settings(SettingsRequest::Library)
+            .await?
+            .1
+            .ok_or(CoreError::NotConfigured("library preferences"))
+    }
+
+    pub async fn set_lrclib_word_timing(&self, enabled: bool) -> CoreResult<bool> {
+        #[derive(Deserialize)]
+        struct Saved {
+            user_id: String,
+            lrclib_word_timing: bool,
+        }
+
+        let changed = || CoreError::InvalidInput("Library preferences changed".into());
+        let server = self
+            .config
+            .soulbeet_base_url
+            .as_deref()
+            .ok_or_else(changed)?;
+        let (auth, epoch, user_id) = {
+            let current = self.soulbeet_auth.read().await;
+            let auth = current.clone().ok_or_else(changed)?;
+            let session = self.sync.history.snapshot.read().unwrap();
+            let user_id = session.word_timing_user.clone().ok_or_else(changed)?;
+            (auth, session.epoch, user_id)
+        };
+        if self.is_offline_only() {
+            return Err(CoreError::Offline(
+                "Library preferences require a connection".into(),
+            ));
+        }
+        let send = async |request: reqwest::RequestBuilder| -> CoreResult<()> {
+            let (name, value) = auth.header_name_and_value();
+            let response = request
+                .header(name, value)
+                .timeout(Duration::from_secs(10))
+                .send()
+                .await?;
+            if !response.status().is_success() {
+                return Err(CoreError::ServerHttp {
+                    status: response.status().as_u16(),
+                    body: String::new(),
+                });
+            }
+            let saved = response.json::<Saved>().await?;
+            if saved.user_id != user_id || saved.lrclib_word_timing != enabled {
+                return Err(changed());
+            }
+            Ok(())
+        };
+        let current = async || {
+            let current = self.soulbeet_auth.read().await;
+            let session = self.sync.history.snapshot.read().unwrap();
+            current.as_ref() == Some(&auth)
+                && session.epoch == epoch
+                && session.word_timing_user.as_ref() == Some(&user_id)
+        };
+        let url = format!("{server}/api/settings");
+        let post = self
+            .sync
+            .http
+            .post(&url)
+            .json(&serde_json::json!({"update": {
+                "expected_user_id": user_id,
+                "lrclib_word_timing": enabled,
+            }}));
+        if let Err(error) = send(post).await {
+            // A proxy can lose the answer after a save. Ask once without repeating the write.
+            if !error.leaves_open_what_happened() || self.is_offline_only() || !current().await {
+                return Err(error);
+            }
+            send(self.sync.http.get(url)).await.map_err(|_| error)?;
+        }
+        if !current().await {
+            return Err(changed());
+        }
+        Ok(enabled)
     }
 
     pub async fn set_discovery_history(
@@ -277,19 +364,19 @@ impl SoulbeetCore {
         enabled: bool,
     ) -> CoreResult<DiscoveryHistory> {
         let _save = self.sync.history.save.lock().await;
-        self.request_history(Some((&expected, enabled)))
+        self.request_settings(SettingsRequest::SetHistory(&expected, enabled))
             .await?
             .0
             .ok_or_else(stale)
     }
 
     /// One read answers for every setting of the listener that an app keeps in mind.
-    pub(crate) async fn request_history(
+    async fn request_settings(
         &self,
-        change: Option<(&DiscoveryHistory, bool)>,
-    ) -> CoreResult<(Option<DiscoveryHistory>, Option<bool>)> {
+        request: SettingsRequest<'_>,
+    ) -> CoreResult<(Option<DiscoveryHistory>, Option<LibraryPreferences>)> {
         let question = self.sync.one_star.ask();
-        let result = self.ask_for_settings(question, change).await;
+        let result = self.ask_for_settings(question, request).await;
         if result.is_err() {
             self.sync.one_star.unanswered(question);
         }
@@ -299,8 +386,8 @@ impl SoulbeetCore {
     async fn ask_for_settings(
         &self,
         question: u64,
-        change: Option<(&DiscoveryHistory, bool)>,
-    ) -> CoreResult<(Option<DiscoveryHistory>, Option<bool>)> {
+        request: SettingsRequest<'_>,
+    ) -> CoreResult<(Option<DiscoveryHistory>, Option<LibraryPreferences>)> {
         let Some(server) = self
             .config
             .soulbeet_base_url
@@ -317,7 +404,7 @@ impl SoulbeetCore {
             (auth, self.sync.history.epoch())
         };
         let url = format!("{server}/api/settings");
-        let req = if let Some((expected, enabled)) = change {
+        let req = if let SettingsRequest::SetHistory(expected, enabled) = request {
             if self.discovery_history().await?.as_ref() != Some(expected) {
                 return Err(stale());
             }
@@ -358,9 +445,8 @@ impl SoulbeetCore {
         let Some(reply) = reply else {
             if matches!(status.as_u16(), 401 | 403 | 404)
                 || (matches!(status.as_u16(), 409 | 412)
-                    && change.is_some_and(|(expected, _)| {
-                        self.discovery_history_sync().as_ref() == Some(expected)
-                    }))
+                    && matches!(request, SettingsRequest::SetHistory(expected, _)
+                        if self.discovery_history_sync().as_ref() == Some(expected)))
             {
                 self.sync.history.invalidate(&self.pool).await?;
             }
@@ -372,6 +458,7 @@ impl SoulbeetCore {
         let Ok(SettingsReply {
             history: reply,
             accept_shares,
+            lrclib_word_timing,
             auto_delete_enabled,
         }) = reply
         else {
@@ -381,7 +468,7 @@ impl SoulbeetCore {
         self.sync
             .one_star
             .answered(question, &reply.user_id, auto_delete_enabled);
-        if let Some((expected, enabled)) = change {
+        if let SettingsRequest::SetHistory(expected, enabled) = request {
             if reply.user_id != expected.user_id
                 || reply.scrobble_discovery_previews != Some(enabled)
                 || reply.scrobble_discovery_generation != expected.generation.checked_add(1)
@@ -392,12 +479,16 @@ impl SoulbeetCore {
                 return Err(stale());
             }
         }
+        let lrclib_word_timing = lrclib_word_timing.filter(|_| !reply.user_id.is_empty());
+        let word_timing_user = accept_shares
+            .zip(lrclib_word_timing)
+            .map(|_| reply.user_id.clone());
         let policy = self
             .sync
             .history
             .confirm(&self.pool, &auth, server, reply)
             .await?;
-        if let Some((expected, enabled)) = change {
+        if let SettingsRequest::SetHistory(expected, enabled) = request {
             if !policy.as_ref().is_some_and(|p| {
                 p.session_id == expected.session_id
                     && p.enabled == enabled
@@ -406,7 +497,15 @@ impl SoulbeetCore {
                 return Err(stale());
             }
         }
-        Ok((policy, accept_shares))
+        // A background refresh must never bind an old toggle to a different listener.
+        if matches!(request, SettingsRequest::Library) {
+            self.sync.history.snapshot.write().unwrap().word_timing_user = word_timing_user;
+        }
+        let library = accept_shares.map(|accept_shares| LibraryPreferences {
+            accept_shares,
+            lrclib_word_timing,
+        });
+        Ok((policy, library))
     }
 }
 
@@ -469,6 +568,7 @@ mod tests {
                 match count.fetch_add(1, Ordering::SeqCst) {
                     0 => Json(json!({
                         "user_id": "u1", "accept_shares": false,
+                        "lrclib_word_timing": true, "auto_delete_enabled": false,
                         "scrobble_discovery_previews": true,
                         "scrobble_discovery_generation": 1
                     })),
@@ -480,12 +580,121 @@ mod tests {
         .await;
         let dir = TempDir::new().unwrap();
         let core = SoulbeetCore::init(config(&dir, &server)).await.unwrap();
-        assert_eq!(core.refresh_listener_settings().await.unwrap(), Some(false));
+        let current = core.get_library_preferences().await.unwrap();
+        assert!(!current.accept_shares);
+        assert_eq!(current.lrclib_word_timing, Some(true));
+        assert_eq!(core.one_star_deletion_read(), Some(false));
         assert!(core.discovery_history_sync().unwrap().enabled);
         assert_eq!(reads.load(Ordering::SeqCst), 1);
-        assert_eq!(core.refresh_listener_settings().await.unwrap(), Some(true));
+        let older = core.get_library_preferences().await.unwrap();
+        assert!(older.accept_shares);
+        assert_eq!(older.lrclib_word_timing, None);
+        assert!(core.set_lrclib_word_timing(true).await.is_err());
         assert_eq!(core.discovery_history_sync(), None);
-        assert_eq!(core.refresh_listener_settings().await.unwrap(), None);
+        assert!(core.get_library_preferences().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn word_timing_requires_the_current_listener_and_a_confirmed_save() {
+        let posts = Arc::new(AtomicUsize::new(0));
+        let sends = posts.clone();
+        let server = serve(
+            Router::new().route(
+                "/music/api/settings",
+                get(|headers: HeaderMap| async move {
+                    let user = if headers["cookie"] == "auth_token=other" {
+                        "u2"
+                    } else {
+                        "u1"
+                    };
+                    Json(json!({
+                        "user_id": user, "accept_shares": true, "lrclib_word_timing": false,
+                        "scrobble_discovery_previews": false, "scrobble_discovery_generation": 0
+                    }))
+                })
+                .post(
+                    move |headers: HeaderMap, Json(body): Json<Value>| async move {
+                        if headers["cookie"] == "auth_token=other" {
+                            sends.fetch_add(1, Ordering::SeqCst);
+                            return Json(json!({"user_id":"u2", "lrclib_word_timing":true}));
+                        }
+                        assert_eq!(headers["cookie"], "auth_token=local-cookie");
+                        assert_eq!(
+                            body,
+                            json!({"update": {
+                                "expected_user_id": "u1", "lrclib_word_timing": true,
+                            }})
+                        );
+                        Json(match sends.fetch_add(1, Ordering::SeqCst) {
+                            0 => json!({"user_id":"u1", "lrclib_word_timing":true}),
+                            1 => json!({"user_id":"u1", "lrclib_word_timing":false}),
+                            2 => json!({"user_id":"u1"}),
+                            _ => json!({"user_id":"u2", "lrclib_word_timing":true}),
+                        })
+                    },
+                ),
+            ),
+        )
+        .await;
+        let dir = TempDir::new().unwrap();
+        let core = SoulbeetCore::init(config(&dir, &server)).await.unwrap();
+        assert!(core.set_lrclib_word_timing(true).await.is_err());
+        let current = core.get_library_preferences().await.unwrap();
+        assert_eq!(current.lrclib_word_timing, Some(false));
+        core.set_offline_only(true);
+        assert!(core.set_lrclib_word_timing(true).await.is_err());
+        assert_eq!(posts.load(Ordering::SeqCst), 0);
+        core.set_offline_only(false);
+        assert!(core.set_lrclib_word_timing(true).await.unwrap());
+        for _ in 0..3 {
+            assert!(core.set_lrclib_word_timing(true).await.is_err());
+        }
+        core.set_soulbeet_auth(Some(SoulbeetAuth::SessionCookie("other".into())))
+            .await;
+        assert!(core.set_lrclib_word_timing(true).await.is_err());
+        core.refresh_discovery_history().await.unwrap();
+        assert!(core.set_lrclib_word_timing(true).await.is_err());
+        assert_eq!(posts.load(Ordering::SeqCst), 4);
+        core.get_library_preferences().await.unwrap();
+        assert!(core.set_lrclib_word_timing(true).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn word_timing_rechecks_an_ambiguous_save_without_sending_it_twice() {
+        let reads = Arc::new(AtomicUsize::new(0));
+        let posts = Arc::new(AtomicUsize::new(0));
+        let gets = reads.clone();
+        let sends = posts.clone();
+        let server = serve(
+            Router::new().route(
+                "/music/api/settings",
+                get(move |headers: HeaderMap| async move {
+                    assert_eq!(headers["cookie"], "auth_token=local-cookie");
+                    let count = gets.fetch_add(1, Ordering::SeqCst);
+                    let user = if count < 2 { "u1" } else { "u2" };
+                    Json(json!({
+                        "user_id": user, "accept_shares": true, "lrclib_word_timing": count == 1
+                    }))
+                })
+                .post(move || async move {
+                    match sends.fetch_add(1, Ordering::SeqCst) {
+                        0 | 1 => StatusCode::BAD_GATEWAY,
+                        _ => StatusCode::CONFLICT,
+                    }
+                }),
+            ),
+        )
+        .await;
+        let dir = TempDir::new().unwrap();
+        let core = SoulbeetCore::init(config(&dir, &server)).await.unwrap();
+        core.get_library_preferences().await.unwrap();
+        assert!(core.set_lrclib_word_timing(true).await.unwrap());
+        assert_eq!(posts.load(Ordering::SeqCst), 1);
+        assert!(core.set_lrclib_word_timing(false).await.is_err());
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
+        assert!(core.set_lrclib_word_timing(false).await.is_err());
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
+        assert_eq!(posts.load(Ordering::SeqCst), 3);
     }
 
     #[tokio::test]

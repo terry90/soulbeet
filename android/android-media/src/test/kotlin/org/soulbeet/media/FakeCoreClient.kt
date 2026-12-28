@@ -34,6 +34,7 @@ import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiImportControl
 import org.soulbeet.core.FfiImportRefusal
 import org.soulbeet.core.FfiImportTags
+import org.soulbeet.core.FfiLibraryPreferences
 import org.soulbeet.core.FfiLibraryStats
 import org.soulbeet.core.FfiMatchChoices
 import org.soulbeet.core.FfiMatchKind
@@ -673,6 +674,9 @@ open class FakeCoreClient : CoreClient {
             nextCursor = nextCursor,
         )
     }
+
+    override suspend fun getLibraryPreferences() = FfiLibraryPreferences(getAcceptShares(), null)
+    override suspend fun setLrclibWordTiming(enabled: Boolean) = enabled
 
     override suspend fun getAcceptShares(): Boolean =
         getAcceptSharesHandler?.invoke() ?: acceptSharesFlag

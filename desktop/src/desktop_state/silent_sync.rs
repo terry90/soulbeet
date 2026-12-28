@@ -232,6 +232,7 @@ pub(super) fn missed_the_start(status: &SyncUiStatus) -> Option<bool> {
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Missed {
     pub messages: bool,
+    pub settings: bool,
     pub library: bool,
 }
 
@@ -248,6 +249,7 @@ pub(super) fn missed(
         *applied = revisions;
         return Missed {
             messages: true,
+            settings: library || revisions.settings > 0,
             library,
         };
     }
@@ -255,6 +257,7 @@ pub(super) fn missed(
     applied.merge_max(revisions);
     Missed {
         messages: newer.contains(&StateDomain::Notifications),
+        settings: newer.contains(&StateDomain::Settings),
         library: newer.iter().any(|domain| *domain != StateDomain::Notifications),
     }
 }
@@ -326,13 +329,15 @@ mod tests {
                 revisions.set(*domain, revisions.get(*domain) + 1);
             }
             let missed = missed(&mut epoch, &mut applied, server.into(), revisions);
-            (missed.messages, missed.library)
+            (missed.messages, missed.library, missed.settings)
         };
-        assert_eq!(heard("a", &[StateDomain::Playlists]), (true, false));
-        assert_eq!(heard("a", &[]), (false, false));
-        assert_eq!(heard("a", &[StateDomain::Notifications]), (true, false));
-        assert_eq!(heard("a", &[StateDomain::Playlists]), (false, true));
-        assert_eq!(heard("b", &[]), (true, true), "the server was started again");
+        assert_eq!(heard("a", &[StateDomain::Playlists]), (true, false, false));
+        assert_eq!(heard("a", &[]), (false, false, false));
+        assert_eq!(heard("a", &[StateDomain::Notifications]), (true, false, false));
+        assert_eq!(heard("a", &[StateDomain::Playlists]), (false, true, false));
+        assert_eq!(heard("a", &[StateDomain::Settings]), (false, true, true));
+        assert_eq!(heard("a", &[]), (false, false, false));
+        assert_eq!(heard("b", &[]), (true, true, true), "the server was started again");
     }
 
     async fn core_in(dir: &tempfile::TempDir) -> SoulbeetCore {

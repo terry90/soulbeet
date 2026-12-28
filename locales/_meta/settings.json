@@ -1179,6 +1179,21 @@
   "settings.status.connected": {
     "android": "app"
   },
+  "settings.lyrics.word_timing": {
+    "slot": "setting_label",
+    "max_chars": 60,
+    "context": "Account switch for looking up the timing of individual words in lyrics",
+    "android": "app"
+  },
+  "settings.lyrics.word_timing_desc": {
+    "slot": "setting_description",
+    "max_chars": 180,
+    "context": "What is shared to add word timing to lyrics the listener already has",
+    "protected_terms": [
+      "LRCLIB"
+    ],
+    "android": "app"
+  },
   "settings.sharing.auto_delete_title": {
     "slot": "setting_label",
     "context": "Name of the red switch",

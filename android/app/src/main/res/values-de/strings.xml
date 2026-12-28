@@ -1927,6 +1927,8 @@
     <string name="settings_link_device_too_many">Zu viele Codes in kurzer Zeit. Du kannst es jetzt erneut versuchen.</string>
     <string name="settings_link_device_too_many_wait">Zu viele Codes in kurzer Zeit. In %1$s kannst du es erneut versuchen.</string>
     <string name="settings_link_device_waiting">Warte auf dein Gerät</string>
+    <string name="settings_lyrics_word_timing">Wortzeiten nachschlagen</string>
+    <string name="settings_lyrics_word_timing_desc">Bei zeilenweise synchronisierten Songtexten werden Künstler, Titel und Spieldauer an LRCLIB gesendet, um jedes Wort einzeln hervorzuheben.</string>
     <string name="settings_navidrome_creds_connecting">Verbinde...</string>
     <string name="settings_queue_summary">%2$s Titel übrig → %1$s hinzufügen</string>
     <string name="settings_save">Speichern</string>

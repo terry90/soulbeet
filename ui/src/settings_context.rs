@@ -477,6 +477,13 @@ impl Settings {
             return Err(rejected());
         }
         self.install(session, saved.clone(), seen)?;
+        // An older server may accept the update and ignore the new field.
+        if asked
+            .lrclib_word_timing
+            .is_some_and(|on| on != saved.lrclib_word_timing)
+        {
+            return Err(rejected());
+        }
         Ok(saved)
     }
 
@@ -996,6 +1003,36 @@ mod tests {
                 ));
                 assert_eq!(result.is_ok(), saved);
                 assert_eq!(settings.one_star_deletion(), OneStarDeletion::known(has));
+            }
+        });
+    }
+
+    #[test]
+    fn word_timing_requires_confirmation_from_the_current_server() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let (mut settings, _, session) = signed_in();
+            let mut change = UpdateUserSettings {
+                lrclib_word_timing: Some(true),
+                ..Default::default()
+            };
+            bind_update(&mut change, &settings.get().unwrap()).unwrap();
+            for confirmed in [false, true] {
+                let result = futures::executor::block_on(settings.save(
+                    &session,
+                    change.clone(),
+                    |sent| async move {
+                        assert_eq!(sent.expected_user_id.as_deref(), Some("u1"));
+                        assert_eq!(sent.lrclib_word_timing, Some(true));
+                        Ok(UserSettings {
+                            lrclib_word_timing: confirmed,
+                            ..UserSettings::defaults("u1")
+                        })
+                    },
+                    not_asked,
+                ));
+                assert_eq!(result.is_ok(), confirmed);
+                assert_eq!(settings.get().unwrap().lrclib_word_timing, confirmed);
             }
         });
     }

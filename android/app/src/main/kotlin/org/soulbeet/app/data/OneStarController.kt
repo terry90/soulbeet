@@ -76,19 +76,28 @@ internal class OneStarController(
             update { it.copy(enabled = core?.oneStarDeletionRead(), surelyOff = false, loading = false) }
             return
         }
+        val finish = beginRead(core) ?: return
+        scope.launch {
+            attempt { core.refreshOneStarDeletion() }
+            finish()
+        }
+    }
+
+    /** Complete a standalone or shared settings read only if it still belongs to this account. */
+    fun beginRead(core: CoreClient): (() -> Unit)? {
         if (read().saving) {
             missed = true
-            return
+            return null
         }
         val asked = account
         question += 1
         val number = question
         update { it.copy(surelyOff = false, loading = true) }
-        scope.launch {
-            attempt { core.refreshOneStarDeletion() }
-            if (asked != account || coreProvider() !== core || number != question) return@launch
-            update { it.copy(loading = false) }
-            adopt()
+        return {
+            if (asked == account && coreProvider() === core && number == question) {
+                update { it.copy(loading = false) }
+                adopt()
+            }
         }
     }
 

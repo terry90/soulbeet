@@ -404,6 +404,13 @@ impl From<ClientBootstrapDto> for FfiClientBootstrap {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct FfiLibraryPreferences {
+    pub accept_shares: bool,
+    /// Absent on servers without word timing preferences.
+    pub lrclib_word_timing: Option<bool>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct FfiDiscoveryHistory {
     pub server: String,
@@ -6087,6 +6094,22 @@ impl SoulbeetCoreHandle {
                 .await
                 .map_err(FfiError::from)?;
             Ok(page.into())
+        })
+        .await
+    }
+
+    pub async fn get_library_preferences(&self) -> Result<FfiLibraryPreferences, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move { core.get_library_preferences().await.map_err(FfiError::from) })
+            .await
+    }
+
+    pub async fn set_lrclib_word_timing(&self, enabled: bool) -> Result<bool, FfiError> {
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.set_lrclib_word_timing(enabled)
+                .await
+                .map_err(FfiError::from)
         })
         .await
     }

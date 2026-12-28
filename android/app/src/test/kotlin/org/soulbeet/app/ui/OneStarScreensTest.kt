@@ -96,7 +96,8 @@ internal fun SettingsOf(
             onSelectDownloadFolder = {},
             onClearUnpinnedCache = {},
             onToggleAcceptShares = { asked += "accept $it" },
-            onRetryAcceptShares = {},
+            onToggleWordTiming = { asked += "timing $it" },
+            onRetryLibraryPreferences = { asked += "preferences" },
             onOpenShareHistory = {},
             onChangeOneStar = { asked += "delete $it" },
             onRetryOneStar = { asked += "read" },
@@ -358,6 +359,48 @@ class OneStarScreensTest {
         assertTrue("Under the warning", notSaved.getUnclippedBoundsInRoot().top >= warning.getUnclippedBoundsInRoot().bottom)
         // 12 in the card and 12 below it.
         assertTrue("In the card", button.bottom <= top(R.string.android_settings_share_history) - 24.dp)
+    }
+
+    @Test
+    fun wordTimingShowsWhatIsSentAndWaitsForTheAccount() {
+        state = state.copy(settingsAtOneStar = false, oneStar = OneStarUi(enabled = false), lrclibWordTiming = false)
+        openLibrary()
+        compose.saveScreen("settings-library-lyrics")
+        compose.onNodeWithText(text(R.string.settings_scope_account)).assertIsDisplayed()
+        compose.onNodeWithText(text(R.string.settings_lyrics_word_timing_desc)).assertIsDisplayed()
+        val title = text(R.string.settings_lyrics_word_timing)
+        val toggle = compose.onNode(isToggleable() and hasText(title))
+        toggle.assertTouchHeightIsEqualTo(48.dp).assertIsOff().performClick()
+        compose.runOnIdle { state = state.copy(wordTimingSaving = true) }
+        toggle.assertIsOff().assertIsNotEnabled()
+        compose.runOnIdle { state = state.copy(wordTimingSaving = false, lrclibWordTiming = true) }
+        toggle.assertIsOn()
+        compose.runOnIdle { state = state.copy(config = state.config.copy(offlineOnly = true)) }
+        toggle.assertIsOn().assertIsNotEnabled()
+        compose.runOnIdle {
+            state = state.copy(
+                config = state.config.copy(offlineOnly = false),
+                lrclibWordTiming = null,
+                wordTimingProblem = SettingNotSaved.NoAnswer,
+            )
+        }
+        toggle.assertDoesNotExist()
+        retry.performScrollTo().performClick()
+        assertEquals(listOf("timing true", "preferences"), asked)
+        compose.runOnIdle { state = state.copy(wordTimingProblem = null) }
+        compose.onNodeWithText(title).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun wordTimingExplainsWhatIsSentOnANarrowPhone() {
+        RuntimeEnvironment.setFontScale(1.3f)
+        state = state.copy(settingsAtOneStar = false, oneStar = OneStarUi(enabled = false), lrclibWordTiming = false)
+        openLibrary()
+        val detail = compose.onNodeWithText(text(R.string.settings_lyrics_word_timing_desc))
+        detail.performScrollTo().assertWhole()
+        compose.onNodeWithText(text(R.string.settings_lyrics_word_timing), useUnmergedTree = true).assertWhole()
+        compose.saveScreen("settings-library-lyrics-de-320")
     }
 
     @Test

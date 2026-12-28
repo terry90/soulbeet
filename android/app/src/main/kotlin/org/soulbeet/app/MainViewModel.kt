@@ -107,6 +107,7 @@ import org.soulbeet.app.data.ResolvedShareUrlUi
 import org.soulbeet.app.data.RisingArtistPortraitUi
 import org.soulbeet.app.data.SaveVibeMixRequestUi
 import org.soulbeet.app.data.ServerAnswerException
+import org.soulbeet.app.data.SettingNotSaved
 import org.soulbeet.app.data.ShareCaptureController
 import org.soulbeet.app.data.ShareCaptureUiState
 import org.soulbeet.app.data.ShareController
@@ -920,9 +921,12 @@ data class AppUiState(
     val shareSheet: ShareSheetUiState? = null,
     val shareHistory: ShareHistoryUiState = ShareHistoryUiState(),
     val acceptShares: Boolean? = null,
-    val acceptSharesLoading: Boolean = false,
+    val libraryPreferencesLoading: Boolean = false,
     val acceptSharesSaving: Boolean = false,
-    val acceptSharesError: String? = null,
+    val libraryPreferencesError: String? = null,
+    val lrclibWordTiming: Boolean? = null,
+    val wordTimingSaving: Boolean = false,
+    val wordTimingProblem: SettingNotSaved? = null,
     val sharedBatch: SharedBatchUiState = SharedBatchUiState(),
     val shareNotificationsEnabled: Boolean = true,
     val shareNotificationPreferenceLoaded: Boolean = false,
@@ -1555,8 +1559,10 @@ class MainViewModel @JvmOverloads constructor(
         scope = viewModelScope,
         readState = { _uiState.value },
         updateState = { transform -> _uiState.update(transform) },
-        coreProvider = { SoulbeetCoreProvider.getOrNull() },
+        coreProvider = { coreClientProvider() },
         onNotice = { msg, isError -> showNotice(msg, isError = isError) },
+        ioDispatcher = { ioDispatcher },
+        beginSettingsRead = ::beginSettingsRead,
     )
 
     private val transferCleanupController = TransferCleanupController(
@@ -2372,6 +2378,7 @@ class MainViewModel @JvmOverloads constructor(
             val resolvedUser = resolvedUserFromBoot.ifBlank { username }
             val resolvedRole = resolvedRoleFromBoot.ifBlank { "user" }
             sessionGen.incrementAndGet()
+            shareController.reset()
             followedBefore.value = null
             folderAnswer.forget()
             resetDiscoveryHistory()
@@ -2775,7 +2782,9 @@ class MainViewModel @JvmOverloads constructor(
         }
         val core = coreClientProvider()
         core?.setOfflineOnly(next)
-        oneStarController.load()
+        // When returning to an open sheet, onReturnOnline reads these settings together.
+        val readOnReturn = !next && core != null && _uiState.value.showSettingsSheet
+        if (!readOnReturn) oneStarController.load()
         SoulbeetMediaRepository.shared.setOfflineOnly(next)
 
         if (next) {
@@ -2808,7 +2817,7 @@ class MainViewModel @JvmOverloads constructor(
             checkFolder()
         }
         if (next) discoveryMixEditor.invalidate()
-        if (_uiState.value.showSettingsSheet) refreshDiscoveryHistory()
+        if (!readOnReturn && _uiState.value.showSettingsSheet) refreshDiscoveryHistory()
         val shouldReloadTracks = _uiState.value.libraryCategory == LibraryCategory.TRACKS ||
             _uiState.value.libraryTracks.isNotEmpty()
         refreshLibrarySnapshot(refreshTracks = !shouldReloadTracks)
@@ -3291,19 +3300,42 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** The library GET also updates the core's history policy and one-star deletion switch. */
+    private fun beginSettingsRead(core: CoreClient): (Boolean) -> Unit {
+        val finishOneStar = oneStarController.beginRead(core)
+        val current = _discoveryHistory.value
+        if (current.saving) {
+            historyRefreshPending = true
+            return { finishOneStar?.invoke() }
+        }
+        historyJob?.cancel()
+        historyJob = null
+        _discoveryHistory.value = current.copy(loading = true, failed = false)
+        return { success ->
+            finishOneStar?.invoke()
+            // A standalone history read or write that started later owns the policy.
+            if (historyJob == null) {
+                val policy = core.discoveryHistorySync()
+                _discoveryHistory.value = DiscoveryHistoryState(policy, loading = false, failed = !success)
+                mediaRepository.onDiscoveryHistoryChanged(policy)
+            }
+        }
+    }
+
+    private fun refreshAccountSettings() {
+        if (_uiState.value.showSettingsSheet) loadLibraryPreferences() else oneStarController.load()
+    }
+
     fun setShowSettingsSheet(show: Boolean) {
         if (!show) {
             discoveryMixEditor.invalidate()
             checkFolder()
         }
-        val core = SoulbeetCoreProvider.getOrNull()
+        val core = coreClientProvider()
+        val online = show && core != null && !core.isOfflineOnly() &&
+            _uiState.value.config.run { isConfigured && !offlineOnly }
         _uiState.update { state ->
-            val willLoadAcceptShares = show &&
-                state.config.isConfigured &&
-                !state.config.offlineOnly &&
-                !state.acceptSharesSaving &&
-                core != null &&
-                !core.isOfflineOnly()
+            val willLoadPreferences = online && !state.acceptSharesSaving && !state.wordTimingSaving
             state.copy(
                 showSettingsSheet = show,
                 settingsAtOneStar = false,
@@ -3311,18 +3343,21 @@ class MainViewModel @JvmOverloads constructor(
                 downloadSettingsError = null,
                 showChangePasswordDialog = if (show) state.showChangePasswordDialog else false,
                 passwordChangeError = if (show) state.passwordChangeError else null,
-                acceptSharesLoading = if (willLoadAcceptShares) true else state.acceptSharesLoading,
-                acceptSharesError = if (willLoadAcceptShares) null else state.acceptSharesError,
+                libraryPreferencesLoading = if (willLoadPreferences) true else state.libraryPreferencesLoading,
+                libraryPreferencesError = if (willLoadPreferences) null else state.libraryPreferencesError,
             )
         }
         if (show) {
-            refreshDiscoveryHistory()
+            if (online) {
+                loadLibraryPreferences()
+            } else {
+                refreshDiscoveryHistory()
+                oneStarController.load()
+            }
             viewModelScope.launch { refreshOutboxAndCacheStats() }
             if (core != null) {
                 refreshEndlessSettingsFromCore(core)
             }
-            loadAcceptShares()
-            oneStarController.load()
         }
     }
 
@@ -3582,9 +3617,11 @@ class MainViewModel @JvmOverloads constructor(
 
     fun refreshShareHistory() = shareController.refreshShareHistory()
 
-    fun loadAcceptShares() = shareController.loadAcceptShares()
+    fun loadLibraryPreferences() = shareController.loadLibraryPreferences()
 
     fun setAcceptShares(enabled: Boolean) = shareController.setAcceptShares(enabled)
+
+    fun setLrclibWordTiming(enabled: Boolean) = shareController.setLrclibWordTiming(enabled)
 
     fun setShareNotificationsEnabled(enabled: Boolean): Job {
         _uiState.update { it.copy(shareNotificationsEnabled = enabled) }
@@ -10597,7 +10634,7 @@ class MainViewModel @JvmOverloads constructor(
     internal fun onRevisionsSync(serverEpoch: String, revisions: FfiDomainRevisions) {
         val cfg = _uiState.value.config
         if (!cfg.isConfigured || cfg.offlineOnly) return
-        oneStarController.load()
+        refreshAccountSettings()
         val prevEpoch = lastServerEpoch
         val prevRevs = appliedRevisions
         if (prevEpoch == null || prevRevs == null) {
@@ -10631,7 +10668,6 @@ class MainViewModel @JvmOverloads constructor(
         if (needsCoreSync) {
             scheduleCoreDomainSync()
         }
-        if (settingsAdvanced && _uiState.value.showSettingsSheet) refreshDiscoveryHistory()
         if (mixesAdvanced || settingsAdvanced) {
             scheduleMixesDomainRefresh(alsoSyncCore = !needsCoreSync)
         }
@@ -10680,7 +10716,7 @@ class MainViewModel @JvmOverloads constructor(
     ) {
         val cfg = _uiState.value.config
         if (!cfg.isConfigured || cfg.offlineOnly) return
-        if (domain == "settings") oneStarController.load()
+        if (domain == "settings") refreshAccountSettings()
         val currentRev = appliedRevisions?.let { cur ->
             when (domain) {
                 "library" -> cur.library
@@ -10721,12 +10757,14 @@ class MainViewModel @JvmOverloads constructor(
         when (domain) {
             "library", "playlists", "curation" -> scheduleCoreDomainSync()
             "settings" -> {
-                if (resourceId == "scrobble_discovery_previews" && currentRev != null && rev == currentRev + 1uL) {
-                    refreshDiscoveryHistory()
-                    return
+                if (currentRev != null && rev == currentRev + 1uL) {
+                    if (resourceId == "lrclib_word_timing") return
+                    if (resourceId == "scrobble_discovery_previews") {
+                        if (!_uiState.value.showSettingsSheet) refreshDiscoveryHistory()
+                        return
+                    }
                 }
                 coreClientProvider()?.let { refreshEndlessSettingsFromCore(it) }
-                if (_uiState.value.showSettingsSheet) refreshDiscoveryHistory()
                 scheduleCoreDomainSync()
                 refreshRemoteDiscoveryData(cfg)
             }

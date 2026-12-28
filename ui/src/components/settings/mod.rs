@@ -30,7 +30,7 @@ pub use deletion_checks::DeletionChecksPanel;
 pub use folder_admin::{FolderAdminPanel, NavidromeAdminServicePanel};
 pub use folder_manager::{
     ratings_summary, use_mix_drafts, DiscoverySettingsPanel, LibrarySettingsPanel,
-    RatingsEditor,
+    LyricTimingSetting, RatingsEditor,
 };
 pub use household_users::UserManager;
 pub use library_import_modal::{ImportWindow, ImportWindowRequests, LibraryImportModal};

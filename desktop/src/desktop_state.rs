@@ -3253,6 +3253,7 @@ pub struct DesktopStudio {
     live_source_gen: Signal<Option<u64>>,
     automatic_attempts: Signal<ui::AutomaticAttempts>,
     pub discovery_history: Signal<Option<client_core::DiscoveryHistory>>,
+    pub library_preferences_revision: Signal<u64>,
     pub history_saving: Signal<bool>,
     pub history_loaded: Signal<bool>,
     pub history_fetch_failed: Signal<bool>,
@@ -4113,9 +4114,35 @@ impl DesktopStudio {
             .map_err(|e| refusal_reason(self.settings_translator(), &e))
     }
 
-    pub async fn refresh_listener_settings(&mut self) -> Result<bool, String> {
+    fn invalidate_library_preferences(&mut self) {
+        let next = self.library_preferences_revision.peek().wrapping_add(1);
+        self.library_preferences_revision.set(next);
+    }
+
+    /// True if this event needs no library sync. A gap may hide another change.
+    fn refresh_single_setting(
+        &mut self,
+        domain: StateDomain,
+        previous: u64,
+        rev: u64,
+        resource_id: Option<&str>,
+    ) -> bool {
+        if domain != StateDomain::Settings {
+            return false;
+        }
+        if history::history_only(domain, previous, rev, resource_id) {
+            self.refresh_discovery_history();
+            return true;
+        }
+        self.invalidate_library_preferences();
+        previous.checked_add(1) == Some(rev) && resource_id == Some("lrclib_word_timing")
+    }
+
+    pub async fn refresh_library_preferences(
+        &mut self,
+    ) -> Result<client_core::LibraryPreferences, String> {
         let core = self.require_online_share_core()?;
-        let result = core.refresh_listener_settings().await;
+        let result = core.get_library_preferences().await;
         if !self.is_current_core(&core) {
             return Err(self.settings_translator().settings_load_failed().into());
         }
@@ -4123,9 +4150,14 @@ impl DesktopStudio {
             self.history_fetch_failed.set(result.is_err());
             self.adopt_history(&core);
         }
-        result
-            .map_err(|e| format_core_share_error(&e))?
-            .ok_or_else(|| self.settings_translator().settings_load_failed().into())
+        result.map_err(|e| format_core_share_error(&e))
+    }
+
+    pub async fn set_lrclib_word_timing(&self, enabled: bool) -> Result<bool, String> {
+        let core = self.require_online_share_core()?;
+        core.set_lrclib_word_timing(enabled)
+            .await
+            .map_err(|e| format_core_share_error(&e))
     }
 
     pub async fn set_accept_shares(&self, accept_shares: bool) -> Result<bool, String> {
@@ -6372,6 +6404,9 @@ impl DesktopStudio {
                                 if missed.messages {
                                     studio.inbox.reload();
                                 }
+                                if missed.settings {
+                                    studio.invalidate_library_preferences();
+                                }
                                 if missed.library {
                                     trigger_silent_domain_sync(
                                         &domain_sync_gen,
@@ -6393,9 +6428,8 @@ impl DesktopStudio {
                                 if rev <= previous {
                                     continue;
                                 }
-                                if history::history_only(domain, previous, rev, resource_id.as_deref()) {
+                                if studio.refresh_single_setting(domain, previous, rev, resource_id.as_deref()) {
                                     applied_revisions.set(domain, rev);
-                                    studio.refresh_discovery_history();
                                     continue;
                                 }
                                 if let Some(mut patch) = curation_patch {
@@ -6508,6 +6542,7 @@ impl DesktopStudio {
                                     "Transfers WS lagged; triggering silent domain resync"
                                 );
                                 studio.inbox.reload();
+                                studio.invalidate_library_preferences();
                                 trigger_silent_domain_sync(
                                     &domain_sync_gen,
                                     &core,
@@ -10727,6 +10762,7 @@ fn use_studio(
     let live_source_gen = use_signal(|| None);
     let automatic_attempts = use_signal(ui::AutomaticAttempts::default);
     let discovery_history = use_signal(|| None);
+    let library_preferences_revision = use_signal(|| 0u64);
     let history_saving = use_signal(|| false);
     let history_loaded = use_signal(|| false);
     let history_fetch_failed = use_signal(|| false);
@@ -10852,6 +10888,7 @@ fn use_studio(
         live_source_gen,
         automatic_attempts,
         discovery_history,
+        library_preferences_revision,
         history_saving,
         history_loaded,
         history_fetch_failed,

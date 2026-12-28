@@ -189,7 +189,8 @@ fun SettingsSheet(
     onToggleAutoPinActiveSeasonal: (Boolean) -> Unit = {},
     onToggleWifiOnlyAutoCache: (Boolean) -> Unit = {},
     onToggleAcceptShares: (Boolean) -> Unit,
-    onRetryAcceptShares: () -> Unit,
+    onToggleWordTiming: (Boolean) -> Unit = {},
+    onRetryLibraryPreferences: () -> Unit,
     onOpenShareHistory: () -> Unit,
     onChangeOneStar: (Boolean) -> Unit = {},
     onRetryOneStar: () -> Unit = {},
@@ -310,6 +311,7 @@ fun SettingsSheet(
     val volumeMode = ReplayGainMode.fromStorageKey(state.config.replayGainMode)
     val storageFull = state.pinningTargets.values.any { it.storageLimitReached } ||
         state.cacheStats?.let { it.totalAudioBytes > it.maxAudioBytes } == true
+    val timingAvailable = state.lrclibWordTiming != null || state.wordTimingProblem != null
     val historyAvailable = history.supported || history.loading || history.failed || state.config.offlineOnly
     val historySummary = stringResource(
         when {
@@ -387,7 +389,7 @@ fun SettingsSheet(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         when (page) {
-                            SettingsPage.Home -> SettingsHome(historyAvailable, storageFull, open)
+                            SettingsPage.Home -> SettingsHome(historyAvailable, storageFull, timingAvailable, open)
                             SettingsPage.General -> {
                                 PlaybackSettings(
                                     mode = volumeMode,
@@ -434,7 +436,7 @@ fun SettingsSheet(
                                 )
                                 if (storageFull) StorageWarning()
                                 HorizontalDivider(color = colors.borderSubtle)
-                                AccountSharing(state, onToggleAcceptShares, onRetryAcceptShares, onOpenShareHistory) {
+                                AccountSharing(state, onToggleAcceptShares, onRetryLibraryPreferences, onOpenShareHistory) {
                                     OneStarSetting(
                                         ui = state.oneStar,
                                         offline = state.config.offlineOnly,
@@ -444,6 +446,10 @@ fun SettingsSheet(
                                         highlight = state.settingsAtOneStar,
                                         modifier = Modifier.onGloballyPositioned { oneStarRow = it },
                                     )
+                                }
+                                if (timingAvailable) {
+                                    HorizontalDivider(color = colors.borderSubtle)
+                                    WordTiming(state, onToggleWordTiming, onRetryLibraryPreferences)
                                 }
                                 HorizontalDivider(color = colors.borderSubtle)
                                 SyncSettings(state, onTriggerSync, onDrainOutbox, onRetryFailedOutbox)
@@ -572,7 +578,12 @@ private enum class SettingsPage(val title: Int, val icon: ImageVector) {
 }
 
 @Composable
-private fun SettingsHome(historyAvailable: Boolean, storageFull: Boolean, open: (SettingsPage) -> Unit) {
+private fun SettingsHome(
+    historyAvailable: Boolean,
+    storageFull: Boolean,
+    timingAvailable: Boolean,
+    open: (SettingsPage) -> Unit,
+) {
     val colors = LocalSoulbeetColors.current
     var query by rememberSaveable { mutableStateOf("") }
     BackHandler(enabled = query.isNotEmpty()) { query = "" }
@@ -605,11 +616,18 @@ private fun SettingsHome(historyAvailable: Boolean, storageFull: Boolean, open: 
             R.string.android_settings_notif_sound, R.string.android_settings_auto_controls,
             R.string.android_settings_endless_title, R.string.android_settings_endless_feel,
         ),
-        SettingsPage.Library to listOf(
-            R.string.android_settings_library_summary, R.string.android_settings_accept_shares,
-            R.string.settings_sharing_auto_delete_title,
-            R.string.android_settings_share_history, R.string.android_settings_sync_title,
-        ),
+        SettingsPage.Library to buildList {
+            add(R.string.android_settings_library_summary)
+            add(R.string.android_settings_accept_shares)
+            add(R.string.settings_sharing_auto_delete_title)
+            add(R.string.android_settings_share_history)
+            if (timingAvailable) {
+                add(R.string.android_player_lyrics)
+                add(R.string.settings_lyrics_word_timing)
+                add(R.string.settings_lyrics_word_timing_desc)
+            }
+            add(R.string.android_settings_sync_title)
+        },
         SettingsPage.Discovery to listOf(
             R.string.android_settings_discovery_summary, R.string.android_discover_taste_weather,
             R.string.settings_advanced_mixes, R.string.settings_discovery_seasonal_title,
@@ -1306,14 +1324,14 @@ private fun AccountSharing(
 ) {
     val offline = state.config.offlineOnly
     val accepts = state.acceptShares
-    val error = state.acceptSharesError
+    val error = state.libraryPreferencesError
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         SettingsToggle(
             title = stringResource(R.string.android_settings_accept_shares),
             subtitle = null,
             checked = accepts,
             onCheckedChange = onToggle,
-            enabled = !offline && !state.acceptSharesLoading,
+            enabled = !offline && !state.libraryPreferencesLoading && !state.wordTimingSaving && error == null,
             wordsBelow = true,
         )
         InPlaceOf(
@@ -1332,6 +1350,47 @@ private fun AccountSharing(
         title = stringResource(R.string.android_settings_share_history),
         onClick = onHistory,
     )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun WordTiming(
+    state: AppUiState,
+    onToggle: (Boolean) -> Unit,
+    onRetry: () -> Unit,
+) {
+    val offline = state.config.offlineOnly
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        SettingsHeading(R.string.android_player_lyrics)
+        ScopeHeading(R.string.settings_scope_account)
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        SettingsToggle(
+            title = stringResource(R.string.settings_lyrics_word_timing),
+            subtitle = null,
+            checked = state.lrclibWordTiming,
+            onCheckedChange = onToggle,
+            enabled = !offline && !state.libraryPreferencesLoading && state.libraryPreferencesError == null &&
+                !state.wordTimingSaving && !state.acceptSharesSaving,
+            wordsBelow = true,
+        )
+        InPlaceOf(
+            sentence = stringResource(R.string.settings_lyrics_word_timing_desc),
+            status = when {
+                offline -> ({ SettingsDetail(stringResource(R.string.settings_desktop_offline)) })
+                state.wordTimingSaving -> ({ SettingStatus(saving = true) })
+                state.libraryPreferencesLoading -> ({ SettingsDetail(stringResource(R.string.android_settings_loading_pref)) })
+                state.wordTimingProblem != null -> ({
+                    SettingStatus(
+                        problem = stringResource(R.string.settings_common_not_saved),
+                        reason = state.wordTimingProblem.message(),
+                        onRetry = onRetry,
+                    )
+                })
+                else -> null
+            },
+        )
+    }
 }
 
 @Composable

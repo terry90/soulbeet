@@ -1153,7 +1153,9 @@ fn settings_palette_commands(
                 t.settings_sharing_accept_title(),
                 t.settings_sharing_ext_ratings_title(),
                 t.settings_sharing_auto_delete_title(),
-                "import flac upgrades one star deletion",
+                t.player_lyrics(),
+                t.settings_lyrics_word_timing(),
+                "import flac upgrades one star deletion lrclib",
             ],
             SettingsTab::Discovery => &[
                 t.settings_discovery_seasonal_title(),
@@ -1893,6 +1895,10 @@ mod tests {
             }
             let matches = ui::filter_palette_commands(&commands, t.settings_history_title());
             assert_eq!(matches[0].id, "settings.history");
+            for words in [t.settings_lyrics_word_timing(), "LRCLIB"] {
+                let matches = ui::filter_palette_commands(&commands, words);
+                assert_eq!(matches[0].id, "settings.library");
+            }
         }
         assert_eq!(
             settings_palette_route("status", false),
@@ -1917,6 +1923,7 @@ mod tests {
         );
         let old_server = settings_palette_commands(t, false, false);
         assert!(ui::filter_palette_commands(&old_server, "scrobble").is_empty());
+        assert!(ui::filter_palette_commands(&old_server, "LRCLIB").is_empty());
         assert!(ui::filter_palette_commands(&old_server, "refill").is_empty());
         assert_eq!(
             ui::filter_palette_commands(&old_server, "ReplayGain").len(),

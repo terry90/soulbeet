@@ -190,6 +190,7 @@ fn use_silent_studio(player: Signal<PlayerState>) -> DesktopStudio {
         live_source_gen: Signal::new(None),
         automatic_attempts: Signal::default(),
         discovery_history: Signal::new(None),
+        library_preferences_revision: Signal::new(0),
         history_saving: Signal::new(false),
         history_loaded: Signal::new(false),
         history_fetch_failed: Signal::new(false),

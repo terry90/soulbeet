@@ -100,7 +100,7 @@ class PlaybackSettingsTest {
                     onSelectDownloadFolder = {},
                     onClearUnpinnedCache = {},
                     onToggleAcceptShares = {},
-                    onRetryAcceptShares = {},
+                    onRetryLibraryPreferences = {},
                     onOpenShareHistory = {},
                     onOpenChangePassword = {},
                     onOpenLinkDevice = {},

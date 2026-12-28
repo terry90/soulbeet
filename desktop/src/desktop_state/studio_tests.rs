@@ -1797,3 +1797,101 @@ async fn in_offline_only_search_finds_what_is_here_and_nothing_goes_to_the_inter
     assert_eq!(app.dom.in_scope(ScopeId::APP, || player.current_track().unwrap().id), "lantern");
     assert_eq!(app.server.library().asked, before, "it plays from this device");
 }
+
+#[tokio::test]
+async fn library_settings_keep_word_timing_separate_from_sharing() {
+    use crate::views::settings::{SettingsTarget, SettingsView};
+    fn checked(app: &App, label: &str) -> Option<bool> {
+        let html = app.html();
+        let attr = format!("aria-label=\"{label}\"");
+        let tag = html.split("<button ")
+            .filter_map(|button| button.split_once('>').map(|(tag, _)| tag))
+            .find(|tag| tag.contains(&attr))?;
+        tag.contains("role=\"switch\"").then(|| tag.contains("aria-checked=\"true\""))
+    }
+
+    let mut app = App::with_page(two_playlists(), || {
+        let studio = use_desktop_studio();
+        let target = use_signal(|| Some(SettingsTarget::Library));
+        soulbeet_i18n::use_provide_i18n(ui::Locale::En);
+        rsx! {
+            if (studio.active_section)() == StudioNavSection::Settings {
+                SettingsView { target }
+            }
+        }
+    })
+    .await;
+    app.core.set_soulbeet_auth(Some(SoulbeetAuth::Bearer("test".into()))).await;
+    let settings = |timing| json!({
+        "user_id": "test", "accept_shares": true, "lrclib_word_timing": timing,
+        "scrobble_discovery_previews": false, "scrobble_discovery_generation": 0,
+        "auto_delete_enabled": false
+    });
+    let endpoint = "/api/settings";
+    app.server.library().replies.insert(endpoint, (200, settings(false)));
+    app.on_page(|mut studio| studio.active_section.set(StudioNavSection::Settings));
+    let t = ui::Translator(ui::Locale::En);
+    let label = t.settings_lyrics_word_timing();
+    let shares = t.settings_desktop_accept_shares_label();
+    app.until("word timing off", |app| checked(app, label) == Some(false)).await;
+    assert_eq!(checked(&app, shares), Some(true));
+    app.rest().await;
+    let reads = app.server.was_asked(endpoint);
+    // One library read plus the one-star deletion safety check.
+    assert!(reads <= 2, "{reads} requests for library settings");
+
+    // A failed save keeps the confirmed value. Retrying doesn't change sharing.
+    app.server.library().replies.insert(endpoint, (500, json!(null)));
+    app.click(label);
+    app.until("not saved", |app| app.html().contains(t.settings_common_not_saved())).await;
+    assert_eq!(checked(&app, label), Some(false));
+    app.server.library().replies.insert(endpoint, (200, settings(true)));
+    app.click(label);
+    app.until("word timing enabled", |app| checked(app, label) == Some(true)).await;
+    assert_eq!(checked(&app, shares), Some(true));
+    // The failed save checks once for a lost response before the manual retry.
+    assert_eq!(app.server.was_asked(endpoint), reads + 3);
+
+    // Another player changes just this preference. An uninterrupted event skips
+    // a library sync. Across a gap, also ask for what we may have missed.
+    for (previous, rev, on, only) in [(4, 5, false, true), (5, 7, true, false)] {
+        app.server.library().replies.insert(endpoint, (200, settings(on)));
+        let handled = app.on_page(|mut studio| {
+            studio.refresh_single_setting(StateDomain::Settings, previous, rev, Some("lrclib_word_timing"))
+        });
+        assert_eq!(handled, only);
+        app.until("another player's change", |app| checked(app, label) == Some(on)).await;
+    }
+    let reads = app.server.was_asked(endpoint);
+
+    // A delayed save cannot restore the old session's controls after disconnect.
+    app.server.held.send_replace(Some(endpoint));
+    app.click(label);
+    app.until("saving", |app| app.server.was_asked(endpoint) == reads + 1).await;
+    app.click(label);
+    app.on_page(|mut studio| studio.invalidate_library_preferences());
+    app.rest().await;
+    assert_eq!(app.server.was_asked(endpoint), reads + 1, "wait for the pending save");
+    let player = app.player;
+    app.on_page(|_| player.state_signal().write().offline_only = true);
+    app.until("offline", |app| app.html().contains(t.settings_desktop_shares_offline_hint())).await;
+    app.server.library().replies.insert(endpoint, (200, settings(false)));
+    app.server.held.send_replace(None);
+    app.rest().await;
+    assert_eq!(checked(&app, label), None);
+    assert_eq!(app.server.was_asked(endpoint), reads + 1);
+
+    // Reconnecting to an older server leaves only sharing editable.
+    let mut legacy = settings(false);
+    legacy.as_object_mut().unwrap().remove("lrclib_word_timing");
+    app.server.library().replies.insert(endpoint, (200, legacy.clone()));
+    app.on_page(|_| player.state_signal().write().offline_only = false);
+    app.until("old server", |app| app.html().contains(t.settings_history_unsupported())).await;
+    assert_eq!(checked(&app, label), None);
+    assert_eq!(checked(&app, shares), Some(true));
+    legacy["accept_shares"] = json!(false);
+    app.server.library().replies.insert(endpoint, (200, legacy));
+    app.click(shares);
+    app.until("sharing disabled", |app| checked(app, shares) == Some(false)).await;
+    assert_eq!(checked(&app, label), None);
+}

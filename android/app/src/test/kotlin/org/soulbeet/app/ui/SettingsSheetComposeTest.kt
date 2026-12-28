@@ -130,7 +130,8 @@ class SettingsSheetComposeTest {
                     onSelectDownloadFolder = { writes += "folder" },
                     onClearUnpinnedCache = { writes += "clear" },
                     onToggleAcceptShares = { writes += "sharing" },
-                    onRetryAcceptShares = {},
+                    onToggleWordTiming = { writes += "timing" },
+                    onRetryLibraryPreferences = {},
                     onOpenShareHistory = {},
                     onOpenChangePassword = {},
                     linkDeviceOpen = linkDeviceOpen(),
@@ -265,6 +266,17 @@ class SettingsSheetComposeTest {
         composeRule.onNodeWithText("Listening history").performScrollTo().performClick()
         composeRule.onNodeWithText("Include Discovery previews").assertIsOff()
         composeRule.runOnIdle { assertTrue(writes.isEmpty()) }
+    }
+
+    @Test
+    fun searchForLrclibOpensTheAccountChoiceWithoutOptingIn() {
+        val writes = mutableListOf<String>()
+        showSettings(writes, state = AppUiState(lrclibWordTiming = false))
+        composeRule.onNode(hasSetTextAction()).performTextInput("lrclib")
+        composeRule.onNodeWithText("My Library").performScrollTo().performClick()
+        composeRule.onNodeWithText("Look up word timing").performScrollTo().assertIsOff()
+        assertScope("Your account")
+        assertTrue(writes.isEmpty())
     }
 
     @Test

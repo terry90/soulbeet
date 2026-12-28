@@ -15,6 +15,7 @@ use super::panel::{
     SETTINGS_INPUT_CLASS,
 };
 use super::save_setting::{use_setting_saver, SettingSaver};
+use super::setting_scope::ScopeLabel;
 use super::setting_status::InPlaceOf;
 use crate::auth::use_auth;
 use crate::components::error_display::current_translator;
@@ -337,7 +338,9 @@ fn SwitchRow(
     title: String,
     detail: String,
     on: bool,
+    #[props(default)] unknown: bool,
     disabled: bool,
+    #[props(default)] held: bool,
     onclick: EventHandler<MouseEvent>,
     /// Lies in the place of `detail`.
     #[props(default)]
@@ -353,7 +356,7 @@ fn SwitchRow(
                     {children}
                 }
                 Toggle {
-                    on, disabled, onclick,
+                    on, unknown, disabled, held, onclick,
                     on_class: "bg-beet-leaf-solid",
                     aria_label: title,
                     aria_describedby: id,
@@ -388,6 +391,40 @@ fn SavedSwitch(
 }
 
 #[component]
+pub fn LyricTimingSetting(
+    on: Option<bool>,
+    disabled: bool,
+    #[props(default)] held: bool,
+    #[props(default)] status: Option<Element>,
+    on_change: EventHandler<bool>,
+) -> Element {
+    let t = use_i18n();
+    rsx! {
+        SettingsSection {
+            title: t.player_lyrics(),
+            header_right: rsx! { ScopeLabel { label: t.settings_scope_account() } },
+            SettingList {
+                SwitchRow {
+                    id: "word-timing-description",
+                    title: t.settings_lyrics_word_timing(),
+                    detail: t.settings_lyrics_word_timing_desc(),
+                    on: on == Some(true),
+                    unknown: on.is_none(),
+                    disabled: disabled || on.is_none(),
+                    held,
+                    status,
+                    onclick: move |_| {
+                        if let Some(on) = on {
+                            on_change.call(!on);
+                        }
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[component]
 fn LibraryBehaviorForm(
     confirmed: UserSettings,
     lossy_backend_names: Option<String>,
@@ -398,6 +435,7 @@ fn LibraryBehaviorForm(
     let t = use_i18n();
     let settings = use_settings();
     let quality = use_setting_saver();
+    let lyrics = use_setting_saver();
     use_effect(move || settings.check_one_star());
     let one_star = use_setting_saver();
     let (deletion, one_star_status) = one_star.one_star();
@@ -511,6 +549,17 @@ fn LibraryBehaviorForm(
                     }),
                 }
             }
+        }
+        {lyrics.said()}
+        LyricTimingSetting {
+            on: confirmed.lrclib_word_timing,
+            disabled: unavailable || settings.is_offline(),
+            held: (lyrics.busy)(),
+            status: lyrics.status(),
+            on_change: move |on| lyrics.save(UpdateUserSettings {
+                lrclib_word_timing: Some(on),
+                ..Default::default()
+            }),
         }
     }
 }
@@ -643,6 +692,35 @@ mod tests {
         }
         assert!(rating_rule(1).contains("Even one star keeps"));
         assert!(!rating_rule(5).contains("5★+"));
+    }
+
+    #[test]
+    fn word_timing_requires_opt_in_and_discloses_the_lookup() {
+        let settings = UserSettings::defaults("alice");
+        assert!(!settings.lrclib_word_timing);
+        for on in [false, true] {
+            let html = render(UserSettings {
+                lrclib_word_timing: on,
+                ..settings.clone()
+            });
+            assert_switch(&html, "Look up word timing", on);
+            let tag = crate::opening_tag(&html, r#"aria-label="Look up word timing""#);
+            assert!(tag.contains(r#"aria-describedby="word-timing-description""#));
+            let detail = html.split_once(r#"id="word-timing-description""#).unwrap().1;
+            let sentence = detail.split_once("</p>").unwrap().0;
+            assert!(sentence.contains("artist, title and song length to LRCLIB"));
+        }
+    }
+
+    #[test]
+    fn word_timing_can_keep_keyboard_focus_while_saving() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! { LyricTimingSetting { on: false, disabled: false, held: true, on_change: |_| {} } }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let tag = crate::opening_tag(&html, r#"aria-label="Look up word timing""#);
+        assert!(tag.contains(r#"aria-disabled="true""#) && !tag.contains(" disabled="), "{tag}");
     }
 
     #[test]

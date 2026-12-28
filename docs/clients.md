@@ -90,7 +90,7 @@ Open Home on another player signed in to the same Soulbeet account to pick up a 
 
 Some choices follow you when you change players. Others stay where you made them. No single switch changes how all your settings sync.
 
-- **Account settings** include [Discovery mixes](discovery.md#soulbeet-configuration), music variety, queue timing, preview history and whether you accept shared music. Edit a mix directly under **Settings > Discovery** on web, desktop or Android while connected to a compatible Soulbeet server.
+- **Account settings** include [Discovery mixes](discovery.md#soulbeet-configuration), music variety, queue timing, preview history, lyric timing lookups and whether you accept shared music. Edit a mix directly under **Settings > Discovery** on web, desktop or Android while connected to a compatible Soulbeet server.
 - **Each player** keeps its own theme, volume adjustments, notification permissions and offline downloads. Receiving a shared song and showing an alert for it are separate choices.
 - **Language** in **General** follows your account. Choose **Auto (System)** to use each device’s language. On Android and desktop, both selecting a language and returning to Auto work offline. If your server lacks language support, the change stays local until you reconnect to a compatible server. Disconnecting the account clears the local choice.
 
@@ -185,14 +185,11 @@ The search field at the top names the keys of your computer: `Ctrl K` on Windows
 
 Synced lyrics follow the song line by line on the web, desktop and Android. Click or tap a line to go there. The line being sung lights up. Where its words are timed, it fills with colour word by word, unless reduced motion is turned on.
 
-Word times come from the first place that has them:
+Navidrome can supply word times from enhanced LRC, TTML or Lyricsfile lyrics in your library. If your song has no lyrics, Soulbeet asks [LRCLIB](https://lrclib.net) for them and uses any word times in the response. A new `.lrc` file next to your music keeps line times for other Subsonic players. Existing files stay untouched.
 
-1. **Your own files.** Navidrome reads them from enhanced LRC (`[00:12.00]<00:12.00>Hold <00:12.40>on`), TTML or Lyricsfile lyrics and passes them on.
-2. **[LRCLIB](https://lrclib.net).** For lyrics that are timed by line only, the server asks LRCLIB for the same recording, by artist, title and length. It adds the times to lines with the same words at about the same moment and leaves every other line as it is, so lyrics you corrected or moved to fit your recording stay yours.
+**Look up word timing** starts off. Turn it on in **Settings > My Library > Lyrics** to find word times for lyrics you already have. This choice applies to your account on every player. When the lyrics panel shows a song timed only by line, the server can send LRCLIB the artist, title and song length. This includes songs that start while the panel stays open.
 
-The server remembers the answer for 12 hours. When LRCLIB is slow or cannot be reached, the lyrics appear without word times. Lyrics files next to your music are not changed, and new ones from LRCLIB stay timed by line so that other Subsonic players can read them.
-
-LRCLIB is open to everyone: word times published there reach every player that reads them.
+Soulbeet keeps your text and line order. It only adds word times where the words and timing match. If an optional lookup takes longer than four seconds, the lyrics appear without it. The server remembers timing results for 12 hours and waits five minutes before retrying a failed request.
 
 ### Album pages and the player bar
 

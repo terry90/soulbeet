@@ -4,9 +4,6 @@ mod discovery;
 mod link_device;
 mod one_star;
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
-
 use client_core::{EndlessSettings, EndlessSync};
 use dioxus::prelude::*;
 use shared::endless::EndlessFeel;
@@ -152,6 +149,9 @@ pub(crate) fn settings_commands(
         if server && page == SettingsTarget::Library {
             keywords.push(t.settings_desktop_accept_shares_label());
             keywords.push(t.settings_sharing_auto_delete_title());
+            keywords.push(t.player_lyrics());
+            keywords.push(t.settings_lyrics_word_timing());
+            keywords.push("lrclib");
         }
         if server && page == SettingsTarget::Account {
             keywords.push(t.settings_desktop_password_title());
@@ -842,6 +842,19 @@ fn AdvancedSettings(mut target: Signal<Option<SettingsTarget>>, changed_only: bo
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LibraryChoice {
+    Shares,
+    WordTiming,
+}
+
+#[derive(Clone, Copy, Default)]
+struct LibrarySwitch {
+    on: Option<bool>,
+    saving: bool,
+    refused: Option<bool>,
+}
+
 #[component]
 pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
     let t = ui::use_i18n();
@@ -850,112 +863,141 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
     let cfg = studio.config.read().clone();
     let offline_only = player.offline_only();
     let has_server = studio.has_soulbeet_server();
-    // Sharing and preview history load together once per server or reconnect.
-    let mut accept_shares = use_signal(|| None::<bool>);
-    let mut accept_loading = use_signal(|| false);
-    let mut accept_saving = use_signal(|| false);
-    let mut accept_failed = use_signal(|| false);
-    let mut accept_refused = use_signal(|| None::<bool>);
-    let mut accept_reload_nonce = use_signal(|| 0u64);
-    let accept_gen = use_hook(|| Arc::new(AtomicU64::new(0)));
-    let accept_gen_effect = accept_gen.clone();
-
+    // Sharing, lyrics and preview history load together, but save independently.
+    let mut shares = use_signal(LibrarySwitch::default);
+    let mut timing = use_signal(LibrarySwitch::default);
+    let mut loaded = use_signal(|| None);
+    let mut failed = use_signal(|| false);
+    let mut reload = use_signal(|| 0u64);
+    let account = use_memo(move || studio.current_user_id());
+    let session = use_memo(move || {
+        let _ = studio.server.read();
+        let _ = studio.core.read();
+        let _ = account.read();
+        let _ = player.offline_only();
+        let _ = reload();
+        uuid::Uuid::new_v4()
+    });
+    let request = use_memo(move || (session(), (studio.library_preferences_revision)()));
+    let saving = use_memo(move || shares().saving || timing().saving);
     use_effect(move || {
-        let core_opt = studio.core.read().clone();
-        let has_srv = studio.has_soulbeet_server();
-        let offline = player.offline_only();
-        let _nonce = accept_reload_nonce();
-
-        let gen = accept_gen_effect.fetch_add(1, Ordering::SeqCst) + 1;
-        let gen_ref = accept_gen_effect.clone();
-
-        if !has_srv || core_opt.is_none() {
-            accept_shares.set(None);
-            accept_saving.set(false);
-            accept_loading.set(false);
-            accept_failed.set(false);
+        let wanted = request();
+        let previous = *loaded.peek();
+        // An event can arrive before the save that caused it has returned.
+        // Wait for that save before checking the newest revision of this account.
+        if previous == Some(wanted)
+            || (previous.is_some_and(|(owner, _)| owner == wanted.0) && saving())
+        {
             return;
         }
-        if offline {
-            accept_saving.set(false);
-            accept_loading.set(false);
-            accept_failed.set(false);
+        failed.set(false);
+        if !studio.has_soulbeet_server() || studio.core.peek().is_none() || player.offline_only() {
             return;
         }
-
-        accept_saving.set(false);
-        accept_refused.set(None);
-        accept_loading.set(true);
-        accept_failed.set(false);
         spawn(async move {
-            let res = studio.refresh_listener_settings().await;
-            if gen_ref.load(Ordering::SeqCst) != gen {
+            if request() != wanted {
                 return;
             }
-            match res {
-                Ok(val) => {
-                    accept_shares.set(Some(val));
-                    accept_failed.set(false);
+            let result = studio.refresh_library_preferences().await;
+            if request() != wanted {
+                return;
+            }
+            match result {
+                Ok(prefs) => {
+                    shares.set(LibrarySwitch { on: Some(prefs.accept_shares), ..Default::default() });
+                    timing.set(LibrarySwitch { on: prefs.lrclib_word_timing, ..Default::default() });
+                    loaded.set(Some(wanted));
                 }
                 Err(_) => {
-                    accept_failed.set(true);
+                    loaded.set(None);
+                    failed.set(true);
                 }
             }
-            accept_loading.set(false);
         });
     });
 
-    let accept_gen_toggle = accept_gen.clone();
-    let save_accept = use_callback(move |wanted: bool| {
-        if *accept_saving.peek() || *accept_loading.peek() || player.offline_only() {
+    let save = use_callback(move |(which, wanted): (LibraryChoice, bool)| {
+        let mut row = match which {
+            LibraryChoice::Shares => shares,
+            LibraryChoice::WordTiming => timing,
+        };
+        let owner = session();
+        if *loaded.peek() != Some(request())
+            || row.peek().on.is_none()
+            || row.peek().saving
+            || player.offline_only()
+        {
             return;
         }
-        let my_gen = accept_gen_toggle.fetch_add(1, Ordering::SeqCst) + 1;
-        let gen_ref = accept_gen_toggle.clone();
-        accept_saving.set(true);
-        accept_refused.set(None);
+        row.write().saving = true;
+        row.write().refused = None;
         spawn(async move {
-            let result = studio.set_accept_shares(wanted).await;
-            if gen_ref.load(Ordering::SeqCst) != my_gen {
+            if session() != owner {
+                return;
+            }
+            let result = match which {
+                LibraryChoice::Shares => studio.set_accept_shares(wanted).await,
+                LibraryChoice::WordTiming => studio.set_lrclib_word_timing(wanted).await,
+            };
+            if session() != owner {
                 return;
             }
             match result {
                 Ok(persisted) => {
-                    accept_shares.set(Some(persisted));
-                    studio.show_notice(if persisted {
-                        t.settings_desktop_shares_enabled_notice()
-                    } else {
-                        t.settings_desktop_shares_disabled_notice()
-                    });
+                    row.write().on = Some(persisted);
+                    if which == LibraryChoice::Shares {
+                        studio.show_notice(if persisted {
+                            t.settings_desktop_shares_enabled_notice()
+                        } else {
+                            t.settings_desktop_shares_disabled_notice()
+                        });
+                    }
                 }
-                Err(_) => accept_refused.set(Some(wanted)),
+                Err(_) => row.write().refused = Some(wanted),
             }
-            accept_saving.set(false);
+            row.write().saving = false;
         });
     });
-    let accept_status = if offline_only {
-        Some(rsx! { p { class: DETAIL, "{t.settings_desktop_shares_offline_hint()}" } })
-    } else if accept_saving() {
-        Some(rsx! { SettingStatus { saving: true } })
-    } else if let Some(wanted) = accept_refused() {
-        Some(rsx! {
-            SettingStatus {
-                problem: t.settings_common_not_saved(),
-                on_retry: move |()| save_accept(wanted),
-            }
-        })
-    } else if accept_failed() {
-        Some(rsx! {
-            SettingStatus {
-                problem: t.settings_load_failed(),
-                on_retry: move |()| accept_reload_nonce += 1,
-            }
-        })
-    } else if accept_shares().is_none() {
-        Some(rsx! { p { role: "status", class: DETAIL, "{t.settings_desktop_shares_loading()}" } })
-    } else {
-        None
+    let ready = loaded().is_some_and(|(owner, _)| owner == session());
+    let refreshing = ready && loaded() != Some(request());
+    let status = |which: LibraryChoice, row: LibrarySwitch| {
+        if offline_only {
+            Some(rsx! { p { class: DETAIL, "{t.settings_desktop_shares_offline_hint()}" } })
+        } else if row.saving {
+            Some(rsx! { SettingStatus { saving: true } })
+        } else if let Some(wanted) = row.refused {
+            Some(rsx! {
+                SettingStatus {
+                    problem: t.settings_common_not_saved(),
+                    on_retry: move |()| save.call((which, wanted)),
+                }
+            })
+        } else if failed() {
+            Some(rsx! {
+                SettingStatus {
+                    problem: t.settings_load_failed(),
+                    on_retry: move |()| reload += 1,
+                }
+            })
+        } else if !ready {
+            let msg = match which {
+                LibraryChoice::Shares => t.settings_desktop_shares_loading(),
+                LibraryChoice::WordTiming => t.settings_loading(),
+            };
+            Some(rsx! { p { role: "status", class: DETAIL, "{msg}" } })
+        } else if row.on.is_none() {
+            Some(rsx! { p { class: DETAIL, "{t.settings_history_unsupported()}" } })
+        } else {
+            None
+        }
     };
+    let (shares, timing) = if ready {
+        (shares(), timing())
+    } else {
+        (LibrarySwitch::default(), LibrarySwitch::default())
+    };
+    let accept_status = status(LibraryChoice::Shares, shares);
+    let timing_status = status(LibraryChoice::WordTiming, timing);
 
     // Connect device display name form state
     let mut device_name_draft = use_signal(|| cfg.device_name.clone());
@@ -1129,14 +1171,15 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                                             }
                                         }
                                         ui::Toggle {
-                                            on: accept_shares() == Some(true),
-                                            unknown: accept_shares().is_none(),
+                                            on: shares.on == Some(true),
+                                            unknown: shares.on.is_none(),
                                             on_class: "bg-beet-leaf-solid",
                                             aria_label: t.settings_desktop_accept_shares_label(),
-                                            disabled: offline_only || accept_shares().is_none(),
+                                            disabled: !ready || offline_only || shares.on.is_none(),
+                                            held: shares.saving || refreshing,
                                             onclick: move |_| {
-                                                if let Some(on) = *accept_shares.peek() {
-                                                    save_accept(!on);
+                                                if let Some(on) = shares.on {
+                                                    save.call((LibraryChoice::Shares, !on));
                                                 }
                                             },
                                         }
@@ -1146,6 +1189,13 @@ pub fn SettingsView(mut target: Signal<Option<SettingsTarget>>) -> Element {
                                     offline: offline_only,
                                     highlight: selection == Some(SettingsTarget::OneStar),
                                 }
+                            }
+                            ui::settings::LyricTimingSetting {
+                                on: timing.on,
+                                disabled: !ready || offline_only,
+                                held: timing.saving || refreshing,
+                                status: timing_status,
+                                on_change: move |on| save.call((LibraryChoice::WordTiming, on)),
                             }
                         }
                         ui::SettingList {
@@ -1465,11 +1515,17 @@ mod tests {
                     server
                 );
             }
-            let finds_one_star = commands.iter().any(|c| {
-                let name = t.settings_sharing_auto_delete_title();
-                c.id == "settings.library" && c.keywords.iter().any(|k| k == name)
-            });
-            assert_eq!(finds_one_star, server);
+            for name in [
+                t.settings_sharing_auto_delete_title(),
+                t.player_lyrics(),
+                t.settings_lyrics_word_timing(),
+                "lrclib",
+            ] {
+                let finds_setting = commands
+                    .iter()
+                    .any(|c| c.id == "settings.library" && c.keywords.iter().any(|k| k == name));
+                assert_eq!(finds_setting, server);
+            }
             assert_eq!(
                 commands.iter().any(|c| c.id == "settings.discovery"),
                 server
