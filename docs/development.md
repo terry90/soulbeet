@@ -205,6 +205,18 @@ Prerequisites: `cargo-ndk` (`cargo install cargo-ndk`), Rust Android targets (`a
    ./gradlew testDebugUnitTest :app:assembleDebug
    ```
 
+### Checking Android session renewal
+
+Android uses the existing `POST /api/auth/refresh` endpoint on sign-in or upgrade and in the last week of a 30-day access token. The app supplies a Bearer token and sets `X-Soulbeet-Session` to `renewable`. On enrollment it saves a random secret in encrypted storage before sending it as `X-Soulbeet-Enrollment`. A server that supports renewal confirms registration in `X-Soulbeet-Renewal`. Retrying the same enrollment after an interrupted response is safe.
+
+Later refreshes and sign-out send the matching `X-Soulbeet-Renewal` with the signed access token. Keep these headers out of logs. Ordinary API calls still require an unexpired access token. Renewal keeps the same session ID, so a sign-out revokes all copies on that device. A password change invalidates all prior grants for that user.
+
+Run the Android tests for `SignInViewModelTest`, `SessionRenewalTest` and `AppPreferencesRenewalTest`. Run `cargo test -p api --features server,dioxus/server --test session_renewal_http --locked` to exercise the server routes.
+
+With a test account, upgrade a signed-in device with cached songs and pending changes. Check for one renewal on first connection. Reopen twice and check that a healthy session needs no more requests. On a test server with a short access lifetime, let the phone sleep past expiry. Resume, open Lyrics and check that the active song appears without a prompt. Repeat in Offline only, reconnect and check that pending work runs once. Record only paths, counts and statuses.
+
+Start again with an already expired session from the previous build. Open Lyrics, cancel sign-in and verify playback continues. Repeat, sign in with the same account and check the queue, downloads and lyrics. Try a key or code for a different account and confirm it cannot replace the library. Verify signing out and changing the password both prevent reuse of the old session.
+
 ### Checking Android TV
 
 Build the usual APK with the ABI of the test device. For the Android TV x86_64 emulator use `./scripts/build-android-core.sh --profile debug --abis x86_64` before assembling. The phone launcher and the Leanback launcher use the same activity. Check a landscape phone separately to confirm it still shows the phone UI.
