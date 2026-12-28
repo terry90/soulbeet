@@ -77,6 +77,7 @@ internal fun PlayerLyrics(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val lyrics = state.lyricsData
+    val signIn = state.needsSignIn && lyrics?.lines.isNullOrEmpty()
     val listState = rememberLazyListState()
     val positionMs by playbackPositionMs.collectAsStateWithLifecycle()
 
@@ -90,7 +91,7 @@ internal fun PlayerLyrics(
 
     Box(modifier.testTag("NowPlayingLyrics")) {
         when {
-            state.isFetchingLyrics -> CircularProgressIndicator(
+            state.isFetchingLyrics && !signIn -> CircularProgressIndicator(
                 color = colors.leafSolid,
                 modifier = Modifier.align(Alignment.Center),
             )
@@ -106,13 +107,13 @@ internal fun PlayerLyrics(
                     verticalArrangement = Arrangement.Center,
                 ) {
                     Text(
-                        text = state.lyricsError ?: stringResource(
-                            if (state.lyricsFetched) {
-                                R.string.android_lyrics_not_found
-                            } else {
-                                R.string.android_lyrics_none_saved
-                            },
-                        ),
+                        text = when {
+                            signIn && state.config.offlineOnly -> stringResource(R.string.discover_offline_only_active)
+                            signIn -> stringResource(R.string.errors_session_expired)
+                            state.lyricsError != null -> state.lyricsError
+                            state.lyricsFetched -> stringResource(R.string.android_lyrics_not_found)
+                            else -> stringResource(R.string.android_lyrics_none_saved)
+                        },
                         style = if (compact) type.bodySm.copy(fontSize = 12.sp, lineHeight = 15.sp) else type.body,
                         color = colors.textSecondary,
                         textAlign = TextAlign.Center,
@@ -120,16 +121,17 @@ internal fun PlayerLyrics(
                     Spacer(Modifier.height(if (compact) 4.dp else 12.dp))
                     OutlinedButton(
                         onClick = onFetchLyrics,
+                        enabled = !state.config.offlineOnly,
                         shape = SoulbeetShapes.full,
                         border = BorderStroke(1.dp, colors.borderDefault),
                         modifier = Modifier.heightIn(min = 48.dp).testTag("LyricsAction"),
                     ) {
                         Text(
                             text = stringResource(
-                                if (state.lyricsFetched) {
-                                    R.string.android_common_try_again
-                                } else {
-                                    R.string.android_lyrics_fetch
+                                when {
+                                    signIn -> R.string.android_onboarding_sign_in
+                                    state.lyricsFetched -> R.string.android_common_try_again
+                                    else -> R.string.android_lyrics_fetch
                                 },
                             ),
                             style = type.body,

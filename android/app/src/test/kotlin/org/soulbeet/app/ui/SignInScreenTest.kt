@@ -1,6 +1,9 @@
 package org.soulbeet.app.ui
 
 import android.content.Context
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalActivityResultRegistryOwner
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
@@ -20,6 +23,7 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -28,6 +32,7 @@ import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -82,9 +87,15 @@ class SignInScreenTest {
         .wrap(ApplicationProvider.getApplicationContext<Context>(), language)
         .getString(id, *args)
 
-    private fun show() = compose.setContent {
+    private lateinit var back: OnBackPressedDispatcher
+    private var cancellations = 0
+    private var scanner by mutableStateOf(DevicePairingUiState())
+
+    private fun show(accountName: String? = null) = compose.setContent {
+        back = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
         val localized = LocalizedContext.wrap(LocalContext.current, language)
         CompositionLocalProvider(
+            LocalActivityResultRegistryOwner provides checkNotNull(LocalActivityResultRegistryOwner.current),
             LocalContext provides localized,
             LocalConfiguration provides localized.resources.configuration,
             LocalDensity provides Density(LocalDensity.current.density, textSize),
@@ -94,6 +105,11 @@ class SignInScreenTest {
                     Box(Modifier.width(width.dp)) {
                         OnboardingScreen(
                             initialServerUrl = SERVER,
+                            accountName = accountName,
+                            onCancel = { cancellations++ },
+                            pairingState = scanner,
+                            onOpenQrScanner = { scanner = DevicePairingUiState(isSheetOpen = true) },
+                            onDismissQrScanner = { scanner = DevicePairingUiState() },
                             onAddressEdited = { failed = null },
                             connecting = connecting,
                             failed = failed,
@@ -126,6 +142,46 @@ class SignInScreenTest {
 
     private fun typed(field: SemanticsNodeInteraction): String =
         field.fetchSemanticsNode().config.getOrNull(SemanticsProperties.EditableText)?.text.orEmpty()
+
+    @Test
+    fun signingBackInKeepsTheSameAccountAndCanBeCancelledWhenIdle() {
+        show(accountName = "mara")
+        compose.onNodeWithText(words(R.string.errors_session_expired)).assertIsDisplayed()
+        compose.onNodeWithText(words(R.string.android_onboarding_welcome)).assertDoesNotExist()
+        compose.saveScreen("sign-in-again")
+        for ((id, value) in listOf(
+            R.string.android_onboarding_server_address to SERVER,
+            R.string.android_onboarding_username to "mara",
+        )) {
+            assertEquals(value, typed(field(id)))
+            assertFalse(field(id).fetchSemanticsNode().config[SemanticsProperties.IsEditable])
+        }
+        field(R.string.android_onboarding_password).performScrollTo().performTextInput("new password")
+        button(R.string.android_onboarding_sign_in).performScrollTo().performClick()
+        assertEquals(listOf(Triple(SERVER, "mara", "new password")), passwords)
+        val cancel = compose.onNodeWithContentDescription(words(R.string.android_common_cancel))
+        connecting = SignInPlace.PASSWORD
+        cancel.assertIsNotEnabled()
+        compose.runOnIdle { back.onBackPressed() }
+        assertEquals(0, cancellations)
+        connecting = null
+        cancel.performScrollTo().performClick()
+        assertEquals(1, cancellations)
+    }
+
+    @Test
+    fun theBackButtonLeavesThePairingCodeBeforeLeavingSignIn() {
+        show(accountName = "mara")
+        button(R.string.android_onboarding_enter_code).performScrollTo().performClick()
+        val address = field(R.string.android_qr_server_label)
+        assertEquals(SERVER, typed(address))
+        assertFalse(address.fetchSemanticsNode().config[SemanticsProperties.IsEditable])
+        compose.runOnIdle { back.onBackPressed() }
+        address.assertDoesNotExist()
+        assertEquals(0, cancellations)
+        compose.runOnIdle { back.onBackPressed() }
+        assertEquals(1, cancellations)
+    }
 
     @Test
     fun aRefusedPasswordIsEmptiedAndNothingElse() {

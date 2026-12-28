@@ -365,6 +365,34 @@ class NowPlayingSmallScreenComposeTest {
     }
 
     @Test
+    @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
+    fun expiredLyricsSessionOffersSignInInsteadOfTheServerError() {
+        val raw = "Invalid token: ExpiredSignature"
+        showPlayer(
+            1f,
+            playingState.copy(showLyricsPanel = true, lyricsFetched = true, lyricsError = raw, needsSignIn = true),
+        )
+        assertTransportOnScreen("lyrics-sign-in")
+        composeRule.onNodeWithText(raw).assertDoesNotExist()
+        val app = RuntimeEnvironment.getApplication()
+        composeRule.onNodeWithText(app.getString(R.string.android_common_try_again)).assertDoesNotExist()
+        composeRule.onNodeWithText(app.getString(R.string.errors_session_expired)).assertIsDisplayed()
+        composeRule.onNodeWithText(app.getString(R.string.android_onboarding_sign_in)).assertIsDisplayed().performClick()
+        composeRule.runOnIdle { assertEquals(1, lyricRequests) }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun expiredLyricsSessionIsReadableOnANarrowPhone() {
+        showPlayer(1.3f, playingState.copy(showLyricsPanel = true, needsSignIn = true))
+        val app = RuntimeEnvironment.getApplication()
+        assertFullyVisible(composeRule.onNodeWithText(app.getString(R.string.errors_session_expired)))
+        val action = composeRule.onNodeWithText(app.getString(R.string.android_onboarding_sign_in))
+        assertFullyVisible(action.performScrollTo())
+        System.getenv("SOULBEET_SCREENSHOT_DIR")?.let { saveTopWindow(File(it), "lyrics-sign-in-de-320") }
+    }
+
+    @Test
     @Config(sdk = [34], qualifiers = "w560dp-h260dp-xhdpi")
     fun landscapeLyricsRetryIsReachableAtLargeFontSize() {
         showPlayer(

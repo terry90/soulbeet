@@ -479,16 +479,55 @@ class SoulbeetApiClient(
         sendSignIn(request) { _, rawBody -> JSONObject(rawBody).getString("username") }
     }
 
-    suspend fun logout(config: PersistedAppConfig): Unit = withContext(Dispatchers.IO) {
+    // OkHttp can forward custom headers across redirects. Both secrets belong to this server only.
+    private val sessionClient = httpClient.newBuilder().followRedirects(false).build()
+
+    private fun sessionRequest(config: PersistedAppConfig, action: String, enrollment: String? = null): Request =
+        Request.Builder()
+            .url("${normalizeBaseUrl(config.serverUrl)}/api/auth/$action")
+            .post("{}".toRequestBody(jsonMediaType))
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer ${config.authToken}")
+            .header("X-Soulbeet-Session", "renewable")
+            .apply {
+                if (!config.renewalToken.isNullOrEmpty()) {
+                    header("X-Soulbeet-Renewal", config.renewalToken)
+                } else if (enrollment != null) {
+                    header("X-Soulbeet-Enrollment", enrollment)
+                }
+            }
+            .build()
+
+    suspend fun renewSession(
+        config: PersistedAppConfig,
+        enrollment: String? = null,
+    ): Result<PersistedAppConfig> = withContext(ioDispatcher) {
+        runCatching {
+            require(config.isConfigured && !config.offlineOnly)
+            val request = sessionRequest(config, "refresh", enrollment)
+            val call = sessionClient.newCall(request)
+            call.timeout().timeout(8, TimeUnit.SECONDS)
+            call.execute().use { response ->
+                if (!response.isSuccessful) throw HttpRefusal(response.code, null)
+                val token = extractAuthTokenFromCookies(response.headers("Set-Cookie"))
+                    ?: throw IOException("Missing session cookie")
+                val previous = sessionClaims(config.authToken)
+                val next = sessionClaims(token)
+                // A just-issued session may be registered in the same second as sign-in.
+                if (previous == null || next == null || next.subject != previous.subject ||
+                    next.expiresAt < previous.expiresAt ||
+                    (next.expiresAt == previous.expiresAt && config.renewalToken != null)
+                ) throw IOException("Invalid session renewal")
+                val renewal = response.header("X-Soulbeet-Renewal")?.takeIf { it.isNotBlank() }
+                config.copy(authToken = token, renewalToken = renewal ?: config.renewalToken.orEmpty())
+            }
+        }
+    }
+
+    suspend fun logout(config: PersistedAppConfig): Unit = withContext(ioDispatcher) {
         if (!config.isConfigured) return@withContext
         runCatching {
-            val base = normalizeBaseUrl(config.serverUrl)
-            val request = Request.Builder()
-                .url("$base/api/auth/logout")
-                .post("{}".toRequestBody(jsonMediaType))
-                .applyAuth(config)
-                .build()
-            httpClient.newCall(request).execute().close()
+            sessionClient.newCall(sessionRequest(config, "logout")).execute().close()
         }
     }
 
@@ -512,12 +551,9 @@ class SoulbeetApiClient(
                 .applyAuth(config)
                 .build()
 
-            httpClient.newCall(request).execute().use { response ->
-                val raw = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    throw IOException(extractErrorMessage(raw) ?: "Lyrics HTTP ${response.code}")
-                }
-                parseLyricsResponse(raw)
+            sessionClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw HttpRefusal(response.code, null)
+                parseLyricsResponse(response.body?.string().orEmpty())
             }
         }
     }

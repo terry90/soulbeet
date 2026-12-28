@@ -70,6 +70,9 @@ import org.soulbeet.app.data.DiscoverStudioMode
 import org.soulbeet.app.data.DiscoveryCacheStore
 import org.soulbeet.app.data.DiscoveryProgressUi
 import org.soulbeet.app.data.FailedSignIn
+import org.soulbeet.app.data.HttpRefusal
+import org.soulbeet.app.data.SignInException
+import org.soulbeet.app.data.sessionClaims
 import org.soulbeet.app.data.FavoriteEraPortraitUi
 import org.soulbeet.app.data.FolderAnswer
 import org.soulbeet.app.data.FolderCheck
@@ -857,6 +860,8 @@ data class AppUiState(
     val isFetchingLyrics: Boolean = false,
     val lyricsFetched: Boolean = false,
     val lyricsError: String? = null,
+    val needsSignIn: Boolean = false,
+    val signingBackIn: Boolean = false,
     val showQueueSheet: Boolean = false,
     val showConnectSheet: Boolean = false,
     val connectState: FfiConnectState? = null,
@@ -1316,6 +1321,9 @@ class MainViewModel @JvmOverloads constructor(
     private val localeChangeGen = java.util.concurrent.atomic.AtomicLong(0L)
     internal var localePreferenceJob: Job? = null
     private val signOut = soulbeetApp?.signOut ?: SignOut(appScope)
+    private val sessions by lazy {
+        soulbeetApp?.sessions ?: SessionRenewal(prefsStore, apiClient, { coreClientProvider() }, { signOut.isRunning })
+    }
     internal var disconnectSessionJob: Job? = null
 
     /** What the listener decided is written down here. Signing out waits for it. */
@@ -1640,6 +1648,7 @@ class MainViewModel @JvmOverloads constructor(
                 codeVerifier = flow.codeVerifier,
                 clientState = flow.clientState,
                 createdAtMs = flow.createdAtMs,
+                recoveryAccount = _uiState.value.run { config.account.takeIf { signingBackIn } },
             )
         },
         readPendingFlow = { prefsStore.readPendingOidcFlow() },
@@ -1710,11 +1719,14 @@ class MainViewModel @JvmOverloads constructor(
                 val prev = previousConfig
                 previousConfig = cfg
                 _uiState.update {
+                    val changed = !cfg.sameSession(it.config)
                     it.copy(
                         config = if (localePreferenceJob?.isActive == true) {
                             cfg.copy(localePreference = it.config.localePreference)
                         } else cfg,
                         liveWeatherLocationEnabled = cfg.liveWeatherLocationEnabled,
+                        needsSignIn = it.needsSignIn && !changed,
+                        signingBackIn = it.signingBackIn && !changed,
                     )
                 }
                 vibeStudioController.onConnectionChanged(cfg)
@@ -2129,6 +2141,8 @@ class MainViewModel @JvmOverloads constructor(
                     null
                 }
                 if (core != null) {
+                    // The initializer can renew the session before the first online request.
+                    snapshotCfg = prefsStore.getSnapshot()
                     syncActiveLocaleToCore(core, snapshotCfg.localePreference)
                     attachCoreListener(core)
                     refreshResume()
@@ -2322,10 +2336,43 @@ class MainViewModel @JvmOverloads constructor(
                 serverUrl = serverUrl,
                 authKind = authKind,
                 authToken = authToken,
+                renewalToken = null,
                 username = username,
                 role = role.ifBlank { baseSnapshot.role },
                 navidrome = preloadedNavidrome ?: baseSnapshot.navidrome,
             )
+
+            if (baseSnapshot.isConfigured) {
+                // A code or key may belong to a different listener. Never enter first-time
+                // setup (which may delete a library) while recovering an existing login.
+                if (!_uiState.value.signingBackIn || baseSnapshot.normalizedServerUrl() != candidateConfig.normalizedServerUrl()) {
+                    throw SignInException(SignInFailure.Refused)
+                }
+                val next = candidateConfig.copy(username = username.ifBlank { apiClient.accountName(candidateConfig) })
+                val oldId = sessionClaims(baseSnapshot.authToken)?.subject
+                val newId = sessionClaims(next.authToken)?.subject
+                if (next.username != baseSnapshot.username || (oldId != null && newId != oldId)) {
+                    throw SignInException(when (place) {
+                        SignInPlace.PAIRING -> SignInFailure.CodeRefused
+                        SignInPlace.BROWSER -> SignInFailure.SsoDenied
+                        else -> SignInFailure.Refused
+                    })
+                }
+                check(sessions.replace(baseSnapshot, next))
+                val core = coreClientProvider()
+                devicePairingController.closeSheet()
+                runCatching { nativeOidcController.giveUp() }
+                val current = prefsStore.getSnapshot()
+                _uiState.update {
+                    it.copy(config = current, connecting = null, failedSignIn = null, needsSignIn = false, signingBackIn = false)
+                }
+                if (_uiState.value.showLyricsPanel) fetchCurrentTrackLyrics()
+                if (core != null) {
+                    connectWsIfOnline(core, current, force = true)
+                    refreshBootstrapFromCore(core, backfillRole = true)
+                }
+                return
+            }
 
             val localeGenBefore = localeChangeGen.get()
             var fetchedBootstrap = false
@@ -2412,11 +2459,7 @@ class MainViewModel @JvmOverloads constructor(
                     android.util.Log.w("SoulbeetSync", "Failed to schedule periodic sync", err)
                 }
 
-                val savedConfig = candidateConfig.copy(
-                    username = resolvedUser,
-                    role = resolvedRole,
-                    navidrome = resolvedNavidrome ?: candidateConfig.navidrome,
-                )
+                val savedConfig = prefsStore.getSnapshot()
                 _uiState.update {
                     it.copy(
                         config = savedConfig,
@@ -3499,39 +3542,12 @@ class MainViewModel @JvmOverloads constructor(
         _uiState.update { it.copy(passwordChangeInFlight = true, passwordChangeError = null) }
         viewModelScope.launch {
             val res = withContext(Dispatchers.IO) {
-                runCatching { core.changePassword(currentPassword, newPassword) }
+                runCatching { sessions.changePassword(core, currentPassword, newPassword) }
             }
+            if (signOut.isRunning || coreClientProvider() !== core) return@launch
             res.fold(
-                onSuccess = { renewedToken ->
-                    if (!renewedToken.isNullOrBlank()) {
-                        val cfg = _uiState.value.config
-                        val saveRes = withContext(Dispatchers.IO) {
-                            runCatching {
-                                prefsStore.saveSession(
-                                    serverUrl = cfg.serverUrl,
-                                    authKind = StoredAuthKind.COOKIE,
-                                    authToken = renewedToken,
-                                    username = cfg.username,
-                                    navidrome = cfg.navidrome,
-                                )
-                            }
-                        }
-                        if (saveRes.isFailure) {
-                            val saveErr = saveRes.exceptionOrNull()
-                            _uiState.update {
-                                it.copy(
-                                    passwordChangeInFlight = false,
-                                    passwordChangeError = "Password updated on server, but saving the renewed session securely failed: ${saveErr?.localizedMessage ?: "Keystore error"}. Please sign in again.",
-                                )
-                            }
-                            return@fold
-                        }
-                        val updatedCfg = cfg.copy(
-                            authKind = StoredAuthKind.COOKIE,
-                            authToken = renewedToken,
-                        )
-                        connectWsIfOnline(core, updatedCfg, force = true)
-                    }
+                onSuccess = { updatedCfg ->
+                    if (updatedCfg != null) connectWsIfOnline(core, updatedCfg, force = true)
                     _uiState.update {
                         it.copy(
                             showChangePasswordDialog = false,
@@ -3541,11 +3557,11 @@ class MainViewModel @JvmOverloads constructor(
                     }
                     showNotice("Password updated")
                 },
-                onFailure = { err ->
+                onFailure = {
                     _uiState.update {
                         it.copy(
                             passwordChangeInFlight = false,
-                            passwordChangeError = err.localizedMessage ?: "Could not update password",
+                            passwordChangeError = localized(R.string.errors_try_again),
                         )
                     }
                 },
@@ -4315,7 +4331,7 @@ class MainViewModel @JvmOverloads constructor(
         }
         var shouldFetch = false
         _uiState.update { state ->
-            val needFetch = state.lyricsData == null &&
+            val needFetch = !state.needsSignIn && state.lyricsData == null &&
                 !state.isFetchingLyrics &&
                 state.effectivePlayback.currentTrackId != null
             val canFetchOnline = state.config.isConfigured && !state.config.offlineOnly
@@ -4802,7 +4818,7 @@ class MainViewModel @JvmOverloads constructor(
                     // A phone that is just being disconnected is signed out in a moment.
                     signOut.awaitEnd()
                     val cfg = if (_uiState.value.isBooting) prefsStore.getSnapshot() else _uiState.value.config
-                    if (cfg.isConfigured) {
+                    if (alreadySignedIn(cfg)) {
                         val name = cfg.username.ifBlank { savedLanguageString(R.string.android_settings_connected_account) }
                         // Until then only the logo is drawn.
                         _uiState.first { !it.isBooting }
@@ -4819,7 +4835,17 @@ class MainViewModel @JvmOverloads constructor(
             is IncomingRoute.OidcCallback -> {
                 viewModelScope.launch {
                     val saved = prefsStore.getSnapshot()
-                    if (saved.isConfigured || isSigningIn()) return@launch
+                    if (isSigningIn()) return@launch
+                    if (alreadySignedIn(saved)) {
+                        // Android may have reclaimed the app while the browser was open.
+                        val flow = prefsStore.readPendingOidcFlow() ?: return@launch
+                        if (flow.recoveryAccount != saved.account || flow.serverUrl != saved.normalizedServerUrl() ||
+                            !NativeOidcController.constantTimeEquals(flow.clientState, route.state.orEmpty())
+                        ) return@launch
+                        val state = _uiState.first { !it.isBooting }
+                        if (!state.config.sameSession(saved) || isSigningIn()) return@launch
+                        _uiState.update { it.copy(needsSignIn = true, signingBackIn = true) }
+                    }
                     val result = nativeOidcController.handleCallback(
                         code = route.code,
                         error = route.error,
@@ -4887,7 +4913,13 @@ class MainViewModel @JvmOverloads constructor(
         devicePairingController.closeSheet()
     }
 
-    fun onQrScanned(rawPayload: String) = pair { handleScannedQrPayload(rawPayload, deviceName = it) }
+    private fun alreadySignedIn(config: PersistedAppConfig = _uiState.value.config) =
+        config.isConfigured && !_uiState.value.signingBackIn
+
+    fun onQrScanned(rawPayload: String) = pair {
+        val state = _uiState.value
+        handleScannedQrPayload(rawPayload, deviceName = it, expectedServer = state.config.normalizedServerUrl().takeIf { state.signingBackIn })
+    }
 
     fun confirmCleartextQrRedemption() = pair { confirmCleartextRedemption(it) }
 
@@ -4901,7 +4933,7 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             val saved = prefsStore.getSnapshot()
             // The sheet already tells about a code on its way.
-            if (saved.isConfigured || pairingState.value.isRedeeming) return@launch
+            if (alreadySignedIn(saved) || pairingState.value.isRedeeming) return@launch
             if (isSigningIn()) {
                 devicePairingController.refuseWhileBusy()
                 return@launch
@@ -4918,7 +4950,7 @@ class MainViewModel @JvmOverloads constructor(
         val link = laterPairingLink ?: return
         if (pairingState.value.isRedeeming) return
         laterPairingLink = null
-        if (isSigningIn() || _uiState.value.config.isConfigured) return
+        if (isSigningIn() || alreadySignedIn()) return
         devicePairingController.openSheet()
         onQrScanned(link)
     }
@@ -4950,7 +4982,7 @@ class MainViewModel @JvmOverloads constructor(
 
     private fun browserSignInFailed(error: Throwable) {
         // What another sign-in says stands.
-        if (isSigningIn() || _uiState.value.config.isConfigured) return
+        if (isSigningIn() || alreadySignedIn()) return
         signInFailed(SignInPlace.BROWSER, SignInFailure.of(error))
     }
 
@@ -4960,7 +4992,7 @@ class MainViewModel @JvmOverloads constructor(
         exchange: NativeAuthExchangeResult,
     ) {
         // The listener is signing in or did so another way since.
-        if (_uiState.value.connecting != null || _uiState.value.config.isConfigured) {
+        if (_uiState.value.connecting != null || alreadySignedIn()) {
             if (place == SignInPlace.PAIRING && pairingState.value.isRedeeming) devicePairingController.refuseWhileBusy()
             return
         }
@@ -10011,7 +10043,23 @@ class MainViewModel @JvmOverloads constructor(
     // Synced Lyrics & Multi-Device Connect
     // =========================================================================
 
+    fun onLyricsAction() {
+        val state = _uiState.value
+        if (!state.needsSignIn) return fetchCurrentTrackLyrics()
+        if (!state.config.offlineOnly && state.config.isConfigured) {
+            _uiState.update { it.copy(signingBackIn = true, failedSignIn = null) }
+        }
+    }
+
+    fun cancelSignInAgain() {
+        if (!_uiState.value.signingBackIn || isSigningIn()) return
+        dismissQrScanner()
+        _uiState.update { it.copy(signingBackIn = false, failedSignIn = null) }
+        viewModelScope.launch { nativeOidcController.giveUp() }
+    }
+
     fun fetchCurrentTrackLyrics() {
+        if (_uiState.value.needsSignIn) return
         val pb = _uiState.value.effectivePlayback
         val songId = pb.currentTrackId ?: return
         val cfg = _uiState.value.config
@@ -10024,36 +10072,46 @@ class MainViewModel @JvmOverloads constructor(
             }
             return
         }
+        val generation = sessionGen.get()
         val fetchId = ++lyricsFetchSeq
         lyricsJob?.cancel()
         _uiState.update { it.copy(isFetchingLyrics = true, lyricsError = null) }
         lyricsJob = viewModelScope.launch {
+            fun stillHere(): Boolean {
+                val state = _uiState.value
+                return fetchId == lyricsFetchSeq && generation == sessionGen.get() &&
+                    state.effectivePlayback.currentTrackId == songId && !state.config.offlineOnly &&
+                    state.config.isConfigured && state.config.account == cfg.account
+            }
             try {
-                apiClient.fetchLyrics(cfg, songId, pb.artist, pb.title).fold(
-                    onSuccess = { data ->
-                        if (lyricsFetchSeq != fetchId || _uiState.value.effectivePlayback.currentTrackId != songId) return@fold
-                        _uiState.update {
-                            it.copy(
-                                lyricsData = data,
-                                lyricsFetched = true,
-                                lyricsError = if (data == null || data.lines.isEmpty()) {
-                                    "No lyrics found for this track"
-                                } else {
-                                    null
-                                },
-                            )
-                        }
-                    },
-                    onFailure = { err ->
-                        if (lyricsFetchSeq != fetchId || _uiState.value.effectivePlayback.currentTrackId != songId) return@fold
-                        _uiState.update {
-                            it.copy(
-                                lyricsFetched = true,
-                                lyricsError = err.localizedMessage ?: "Failed to load lyrics",
-                            )
-                        }
-                    },
-                )
+                var current = sessions.current(cfg) ?: return@launch
+                if (!stillHere()) return@launch
+                var answer = apiClient.fetchLyrics(current, songId, pb.artist, pb.title)
+                if ((answer.exceptionOrNull() as? HttpRefusal)?.status == 401 && stillHere()) {
+                    val renewed = sessions.current(current, rejected = true) ?: return@launch
+                    if (!renewed.sameSession(current) && stillHere()) {
+                        current = renewed
+                        answer = apiClient.fetchLyrics(current, songId, pb.artist, pb.title)
+                    }
+                }
+                if (!prefsStore.getSnapshot().sameSession(current) || !stillHere()) return@launch
+                val failure = answer.exceptionOrNull()
+                val expired = (failure as? HttpRefusal)?.status == 401
+                _uiState.update {
+                    it.copy(
+                        config = it.config.copy(authToken = current.authToken, renewalToken = current.renewalToken),
+                        lyricsData = answer.getOrNull(),
+                        lyricsFetched = true,
+                        needsSignIn = expired,
+                        lyricsError = if (failure != null && !expired) localized(R.string.errors_try_again) else null,
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (stillHere()) _uiState.update {
+                    it.copy(lyricsFetched = true, lyricsError = localized(R.string.errors_server_unreachable))
+                }
             } finally {
                 if (lyricsFetchSeq == fetchId) {
                     _uiState.update { it.copy(isFetchingLyrics = false) }
@@ -11784,7 +11842,7 @@ class MainViewModel @JvmOverloads constructor(
 
         var shouldFetchLyrics = false
         _uiState.update { state ->
-            val willFetchLyrics = trackChanged && state.showLyricsPanel && SoulbeetApplication.isAppInForeground.value
+            val willFetchLyrics = !state.needsSignIn && trackChanged && state.showLyricsPanel && SoulbeetApplication.isAppInForeground.value
             shouldFetchLyrics = willFetchLyrics
             val canFetchLyricsOnline = state.config.isConfigured && !state.config.offlineOnly
             // A song that moved, left or came back is known. Show the new order at once.

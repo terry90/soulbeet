@@ -76,12 +76,16 @@ class DevicePairingController(
         rawQr: String,
         deviceName: String,
         allowCleartext: Boolean = false,
+        expectedServer: String? = null,
     ): Result<Pair<String, NativeAuthExchangeResult>>? {
         if (_state.value.isRedeeming) return null
         val parsed = parsePairingUri(rawQr)
         if (parsed == null) {
             _state.update { it.copy(failure = SignInFailure.CodeUnreadable) }
             return null
+        }
+        if (expectedServer != null && parsed.serverUrl != expectedServer) {
+            return turnedDown(SignInFailure.CodeRefused)
         }
         if (!allowCleartext && isCleartextNonPrivateUrl(parsed.serverUrl)) {
             _state.update {

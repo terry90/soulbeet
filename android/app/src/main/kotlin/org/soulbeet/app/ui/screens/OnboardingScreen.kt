@@ -1,5 +1,6 @@
 package org.soulbeet.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -24,6 +25,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Key
@@ -155,17 +157,23 @@ fun OnboardingScreen(
     onConnectPassword: (serverUrl: String, username: String, password: String) -> Unit,
     onConnectToken: (serverUrl: String, token: String, isBearer: Boolean) -> Unit,
     modifier: Modifier = Modifier,
+    /** Set only when the current account needs a new session. */
+    accountName: String? = null,
+    onCancel: () -> Unit = {},
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
 
-    var serverUrl by rememberSaveable { mutableStateOf(initialServerUrl) }
-    var username by rememberSaveable { mutableStateOf("") }
+    val signingBackIn = accountName != null
+    var enteredServer by rememberSaveable { mutableStateOf(initialServerUrl) }
+    var enteredUsername by rememberSaveable { mutableStateOf("") }
+    val serverUrl = if (signingBackIn) initialServerUrl else enteredServer
+    val username = accountName ?: enteredUsername
     var password by remember { mutableStateOf("") }
     var showPassword by remember { mutableStateOf(false) }
     var token by remember { mutableStateOf("") }
     var tokenIsBearer by rememberSaveable { mutableStateOf(true) }
-    var passwordSectionExpanded by rememberSaveable { mutableStateOf(false) }
+    var passwordSectionExpanded by rememberSaveable { mutableStateOf(signingBackIn) }
     var advancedTokenExpanded by rememberSaveable { mutableStateOf(false) }
     var startScannerManual by rememberSaveable { mutableStateOf(false) }
     var answeredAttempt by remember { mutableIntStateOf(failed?.attempt ?: 0) }
@@ -185,7 +193,7 @@ fun OnboardingScreen(
     LaunchedEffect(failed) {
         if (failed == null || failed.attempt == answeredAttempt) return@LaunchedEffect
         answeredAttempt = failed.attempt
-        if (!failed.failure.answered) {
+        if (!failed.failure.answered && !signingBackIn) {
             addressFocus.requestFocusIfPresent()
         } else if (failed.place == SignInPlace.PASSWORD && failed.failure.turnedDown) {
             password = ""
@@ -211,6 +219,14 @@ fun OnboardingScreen(
         pairingState.isRedeeming -> SignInPlace.PAIRING
         else -> null
     }
+    BackHandler(enabled = signingBackIn) {
+        when {
+            working != null -> Unit
+            pairingState.pendingCleartextConfirm != null -> onDismissCleartextQr()
+            pairingState.isSheetOpen -> onDismissQrScanner()
+            else -> onCancel()
+        }
+    }
     fun free(place: SignInPlace) = working == null || working == place
     fun failureAt(place: SignInPlace) = failed?.takeIf { it.place == place }?.failure
     fun signIn() {
@@ -235,19 +251,33 @@ fun OnboardingScreen(
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 34.dp),
     ) {
-        SoulbeetPixelLogo(size = 64.dp)
-        Spacer(Modifier.height(12.dp))
-        Text(
-            text = stringResource(R.string.android_onboarding_welcome),
-            style = type.display,
-            color = colors.textPrimary,
-        )
-        Spacer(Modifier.height(8.dp))
-        Text(
-            text = stringResource(R.string.android_onboarding_subtitle),
-            style = type.bodySm,
-            color = colors.textSecondary,
-        )
+        if (accountName != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(accountName, style = type.titleMd, color = colors.textPrimary)
+                    Text(initialServerUrl, style = type.bodySm, color = colors.textSecondary)
+                }
+                IconButton(onClick = onCancel, enabled = working == null) {
+                    Icon(Icons.Filled.Close, stringResource(R.string.android_common_cancel), tint = colors.textPrimary)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(stringResource(R.string.errors_session_expired), style = type.body, color = colors.textPrimary)
+        } else {
+            SoulbeetPixelLogo(size = 64.dp)
+            Spacer(Modifier.height(12.dp))
+            Text(
+                text = stringResource(R.string.android_onboarding_welcome),
+                style = type.display,
+                color = colors.textPrimary,
+            )
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = stringResource(R.string.android_onboarding_subtitle),
+                style = type.bodySm,
+                color = colors.textSecondary,
+            )
+        }
         Spacer(Modifier.height(24.dp))
 
         if (hasPendingSharedLink) {
@@ -319,9 +349,9 @@ fun OnboardingScreen(
                     onValueChange = {
                         // What was said about another address does not hold for this one.
                         if (it != serverUrl) onAddressEdited()
-                        serverUrl = it
+                        enteredServer = it
                     },
-                    readOnly = working != null,
+                    readOnly = signingBackIn || working != null,
                     label = { Text(stringResource(R.string.android_onboarding_server_address)) },
                     placeholder = { Text("https://music.example.com", color = colors.textDisabled) },
                     singleLine = true,
@@ -411,8 +441,8 @@ fun OnboardingScreen(
                 Column {
                     OutlinedTextField(
                         value = username,
-                        onValueChange = { username = it },
-                        readOnly = working != null,
+                        onValueChange = { enteredUsername = it },
+                        readOnly = signingBackIn || working != null,
                         label = { Text(stringResource(R.string.android_onboarding_username)) },
                         singleLine = true,
                         colors = fieldColors,
@@ -575,6 +605,7 @@ fun OnboardingScreen(
             pairingState = pairingState,
             initialServerUrl = serverUrl,
             startInManualMode = startScannerManual,
+            serverLocked = signingBackIn,
             onDismiss = onDismissQrScanner,
             onQrScanned = onQrScanned,
             onSubmitManualCode = onRedeemManualCode,

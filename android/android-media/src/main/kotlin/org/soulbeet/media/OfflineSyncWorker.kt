@@ -24,6 +24,11 @@ import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.util.concurrent.TimeUnit
 
+/** The application owns the saved session shared by the player and the sync worker. */
+interface SessionMaintenance {
+    suspend fun refreshSessionIfNeeded()
+}
+
 /**
  * Background [CoroutineWorker] synchronizing `lib/client-core`'s local SQLite mirror, draining the
  * offline curation/scrobble outbox, and executing Wi-Fi auto-cache pinning rules.
@@ -54,6 +59,8 @@ class OfflineSyncWorker(
             if (runAutoCache && !canAutoDownload(core.cachePolicy(), isUnmeteredConnection(applicationContext))) {
                 return Result.success()
             }
+            (applicationContext as? SessionMaintenance)?.refreshSessionIfNeeded()
+            if (core.isOfflineOnly()) return Result.success()
             if (runSync) DiscoveryPlayWorker.recover(applicationContext, core)
             if (drainOutbox) {
                 SoulbeetWorkScheduler.drainOutbox(applicationContext, core)

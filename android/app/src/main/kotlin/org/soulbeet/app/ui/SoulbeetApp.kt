@@ -257,9 +257,11 @@ fun SoulbeetApp(
                 }
             }
 
-            !state.config.isConfigured -> {
+            !state.config.isConfigured || state.signingBackIn -> {
                 OnboardingScreen(
                     initialServerUrl = state.config.serverUrl,
+                    accountName = state.config.username.takeIf { state.signingBackIn },
+                    onCancel = viewModel::cancelSignInAgain,
                     connecting = state.connecting,
                     failed = state.failedSignIn,
                     pairingState = pairingState,
@@ -318,7 +320,7 @@ fun SoulbeetApp(
             }
         }
 
-        if (state.config.isConfigured && shareCaptureState.isOpen) {
+        if (state.config.isConfigured && !state.signingBackIn && shareCaptureState.isOpen) {
             ShareCaptureSheet(
                 state = shareCaptureState,
                 onDismiss = viewModel::dismissShareCapture,
@@ -841,7 +843,7 @@ private fun MainStudioShell(
             onClickTitleOrAlbum = viewModel::navigateFromNowPlayingAlbum,
             onClickArtist = viewModel::navigateFromNowPlayingArtist,
             onToggleLyrics = { viewModel.setShowLyricsPanel(!state.showLyricsPanel) },
-            onFetchLyrics = viewModel::fetchCurrentTrackLyrics,
+            onFetchLyrics = viewModel::onLyricsAction,
             onOpenQueue = { viewModel.setShowQueueSheet(true) },
             onDismissQueue = { viewModel.setShowQueueSheet(false) },
             queueActions = remember(viewModel) {

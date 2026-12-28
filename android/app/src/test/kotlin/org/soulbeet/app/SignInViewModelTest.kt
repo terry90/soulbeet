@@ -4,6 +4,8 @@ import kotlinx.coroutines.test.runCurrent
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -36,6 +38,7 @@ import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.core.FfiClientBootstrap
 import org.soulbeet.core.FfiException
 import org.soulbeet.corebindings.SoulbeetCoreProvider
+import org.soulbeet.media.MediaPlaybackUiState
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
@@ -44,6 +47,8 @@ import java.util.concurrent.TimeUnit
 
 private const val SERVER = "https://music.example.com"
 private const val LOGIN = "/api/auth/login"
+private const val REFRESH = "/api/auth/refresh"
+private const val LYRICS = "/api/client/lyrics"
 private const val ME = "/api/auth/me"
 private const val EXCHANGE = "/api/auth/handoff/exchange"
 private const val REDEEM = "/api/auth/pairing/redeem"
@@ -54,6 +59,14 @@ private val PAIRING_LINK = "soulbeet://pair?v=1&s=https%3A%2F%2Fmusic.example.co
 @Config(sdk = [34], application = Application::class)
 class SignInViewModelTest {
     private val dispatcher = StandardTestDispatcher()
+    private val lyricAuth = CopyOnWriteArrayList<String?>()
+    private fun session(days: Long): String {
+        val exp = System.currentTimeMillis() / 1000 + days * 86_400L
+        val claims = """{"sub":"u","jti":"device","exp":$exp,"iat":${exp - 30 * 86_400},"ver":1}"""
+        return "e30." + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(claims.toByteArray()) + ".test"
+    }
+    private val renewed = session(30)
+    private lateinit var api: SoulbeetApiClient
     private val asked = CopyOnWriteArrayList<String>()
     private val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
 
@@ -101,22 +114,28 @@ class SignInViewModelTest {
             Interceptor { chain ->
                 asked += chain.request().url.encodedPath
                 held[chain.request().url.encodedPath]?.await(10, TimeUnit.SECONDS)
+                val path = chain.request().url.encodedPath
+                if (path == LYRICS) lyricAuth += chain.request().header("Authorization") ?: chain.request().header("Cookie")
+                val cookie = if (path == REFRESH) renewed else "session"
+                val body = when {
+                    path != LYRICS -> """{"auth_token":"t","auth_kind":"bearer","user_id":"u","username":"$listener","role":"user"}"""
+                    refused[path] != null -> "Invalid token: ExpiredSignature"
+                    else -> """[{"synced":true,"lines":[{"start_ms":0,"text":"First line"}]}]"""
+                }
                 Response.Builder()
                     .request(chain.request())
                     .protocol(Protocol.HTTP_1_1)
                     .code(refused[chain.request().url.encodedPath] ?: 200)
                     .message("")
-                    .header("Set-Cookie", "auth_token=session; Path=/")
-                    .body(
-                        """{"auth_token":"t","auth_kind":"bearer","user_id":"u","username":"$listener","role":"user"}"""
-                            .toResponseBody("application/json".toMediaType()),
-                    )
+                    .header("Set-Cookie", "auth_token=$cookie; Path=/")
+                    .body(body.toResponseBody("application/json".toMediaType()))
                     .build()
             },
         ).build()
         core.fetchBootstrapHandler = { if (bootstrap != null) throw bootstrap else library }
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val model = models.own(MainViewModel(app, SoulbeetApiClient(server), store))
+        api = SoulbeetApiClient(server)
+        val model = models.own(MainViewModel(app, api, store))
         model.openCoreAction = { core }
         model.uiState.first { !it.isBooting }
         return model
@@ -148,6 +167,184 @@ class SignInViewModelTest {
     }
 
     private suspend fun MainViewModel.failure(): FailedSignIn = uiState.first { it.failedSignIn != null }.failedSignIn!!
+
+    @Test
+    fun nearExpiryThePlayerRenewsBeforeAskingForLyrics() = runTest(dispatcher) {
+        val model = model(bootstrap = null)
+        model.coreClientProvider = { core }
+        store.saveSession(SERVER, StoredAuthKind.BEARER, session(2), "mara")
+        model.uiState.first { it.config.isConfigured }
+        model.updateUiStateForTest { it.copy(playback = MediaPlaybackUiState(currentTrackId = "song")) }
+        model.setShowLyricsPanel(true)
+        val state = model.uiState.first { it.lyricsFetched && !it.isFetchingLyrics }
+        assertEquals(1, asked.count { it == REFRESH })
+        assertEquals(listOf("Bearer $renewed"), lyricAuth)
+        assertEquals(renewed, store.getSnapshot().authToken)
+        assertEquals("First line", state.lyricsData?.lines?.single()?.text)
+    }
+
+    private suspend fun expiredLyrics(): MainViewModel {
+        val model = model(bootstrap = null)
+        model.coreClientProvider = { core }
+        store.saveSession(SERVER, StoredAuthKind.BEARER, "old-session", "mara")
+        model.uiState.first { it.config.isConfigured }
+        model.updateUiStateForTest {
+            it.copy(playback = MediaPlaybackUiState(currentTrackId = "song"), showNowPlayingSheet = true)
+        }
+        refused[LYRICS] = 401
+        model.setShowLyricsPanel(true)
+        model.uiState.first { it.lyricsFetched && !it.isFetchingLyrics }
+        return model
+    }
+
+    @Test
+    fun expiredLyricsDoNotShowTheServerTokenErrorOrRetryTheSameSession() = runTest(dispatcher) {
+        val model = expiredLyrics()
+        assertNull(model.uiState.value.lyricsError)
+        model.setShowLyricsPanel(false)
+        model.setShowLyricsPanel(true)
+        advanceUntilIdle()
+        assertEquals(1, asked.count { it == LYRICS })
+    }
+
+    @Test
+    fun recoveryCanBeCancelledAndTheNextSignInResumesTheSongInPlace() = runTest(dispatcher) {
+        val model = expiredLyrics()
+        assertTrue(model.uiState.value.needsSignIn)
+        model.onLyricsAction()
+        assertTrue(model.uiState.value.signingBackIn)
+        model.cancelSignInAgain()
+        assertFalse(model.uiState.value.signingBackIn)
+        assertEquals("old-session", store.getSnapshot().authToken)
+        assertEquals("song", model.uiState.value.playback.currentTrackId)
+
+        model.openCoreAction = { error("The library must stay open") }
+        refused.remove(LYRICS)
+        model.onLyricsAction()
+        model.connectWithPassword(SERVER, "mara", "password")
+        val recovered = model.uiState.first { it.lyricsData != null || it.failedSignIn != null }
+        assertNull(recovered.failedSignIn)
+        assertFalse(recovered.signingBackIn || recovered.needsSignIn)
+        assertEquals("First line", recovered.lyricsData?.lines?.single()?.text)
+        assertEquals(listOf("Bearer old-session", "auth_token=session"), lyricAuth)
+        assertEquals("session", store.getSnapshot().authToken)
+    }
+
+    @Test
+    fun recoveryRefusesAnotherListenersKeyAndNeverSendsACodeToAnotherServer() = runTest(dispatcher) {
+        val model = expiredLyrics()
+        model.onLyricsAction()
+        model.openQrScanner()
+        model.onQrScanned(PAIRING_LINK.replace("music.example", "other.example"))
+        assertEquals(SignInFailure.CodeRefused, model.pairingState.first { it.failure != null }.failure)
+        model.dismissQrScanner()
+        listener = "another"
+        model.connectWithToken(SERVER, "a-key", true)
+        assertEquals(SignInFailure.Key, model.failure().failure)
+        assertEquals(listOf(ME), signInsAsked())
+        assertEquals("old-session", store.getSnapshot().authToken)
+        assertTrue(model.uiState.value.signingBackIn)
+    }
+
+    @Test
+    fun aBrowserRecoveryReturnsAfterRecreationOnlyWithItsPendingState() = runTest(dispatcher) {
+        val model = expiredLyrics()
+        model.onLyricsAction()
+        val callback = model.openBrowser()
+        refused.remove(LYRICS)
+        model.updateUiStateForTest { it.copy(signingBackIn = false, needsSignIn = false) }
+        model.handleIncomingRoute(callback)
+        repeat(150) {
+            if (!asked.contains(EXCHANGE)) {
+                runCurrent()
+                Thread.sleep(5)
+            }
+        }
+        assertEquals(1, asked.count { it == EXCHANGE })
+        model.uiState.first { it.connecting == null && !it.signingBackIn }
+        assertEquals("t", store.getSnapshot().authToken)
+    }
+
+    @Test
+    fun anOutageWhileRenewingDoesNotDiscardAUsableSessionOrLoop() = runTest(dispatcher) {
+        val model = model(bootstrap = null)
+        model.coreClientProvider = { core }
+        val access = session(1)
+        store.saveSession(SERVER, StoredAuthKind.COOKIE, access, "mara")
+        model.uiState.first { it.config.isConfigured }
+        model.updateUiStateForTest { it.copy(playback = MediaPlaybackUiState(currentTrackId = "song")) }
+        refused[REFRESH] = 503
+        repeat(2) {
+            model.fetchCurrentTrackLyrics()
+            val state = model.uiState.first { it.lyricsFetched && !it.isFetchingLyrics }
+            assertFalse(state.needsSignIn)
+            assertEquals("First line", state.lyricsData?.lines?.single()?.text)
+        }
+        assertEquals(1, asked.count { it == REFRESH })
+        assertEquals(access, store.getSnapshot().authToken)
+    }
+
+    @Test
+    fun wakeAndSyncAndLyricsShareOneRenewalAfterALongAbsence() = runTest(dispatcher) {
+        model(bootstrap = null)
+        store.saveSession(SERVER, StoredAuthKind.BEARER, session(-15), "mara")
+        val initial = store.getSnapshot()
+        val expired = initial.copy(renewalToken = "registered")
+        assertTrue(store.renewSession(initial, expired))
+        var leaving = false
+        val sessions = SessionRenewal(store, api, { core }, { leaving })
+        val results = List(3) { async { sessions.current(expired) } }.awaitAll()
+        assertTrue(results.all { it?.authToken == renewed && it.renewalToken == "registered" })
+        assertEquals(renewed, sessions.current(expired, rejected = true)?.authToken)
+        assertEquals(renewed, sessions.current(store.getSnapshot())?.authToken)
+        leaving = true
+        assertNull(sessions.current(expired))
+        assertEquals(listOf(REFRESH), signInsAsked())
+    }
+
+    @Test
+    fun aRefusedRenewalDoesNotTurnEverySongIntoAnotherLoginAttempt() = runTest(dispatcher) {
+        val model = model(bootstrap = null)
+        model.coreClientProvider = { core }
+        store.saveSession(SERVER, StoredAuthKind.COOKIE, session(-1), "mara")
+        val initial = store.getSnapshot()
+        assertTrue(store.renewSession(initial, initial.copy(renewalToken = "revoked")))
+        model.uiState.first { it.config.renewalToken != null }
+        model.updateUiStateForTest { it.copy(playback = MediaPlaybackUiState(currentTrackId = "song")) }
+        refused[REFRESH] = 401
+        refused[LYRICS] = 401
+        model.setShowLyricsPanel(true)
+        assertTrue(model.uiState.first { it.lyricsFetched && !it.isFetchingLyrics }.needsSignIn)
+        model.fetchCurrentTrackLyrics()
+        advanceUntilIdle()
+        assertEquals(listOf(REFRESH), signInsAsked())
+        assertEquals(1, lyricAuth.size)
+    }
+
+    @Test
+    fun aNewLoginCannotInheritAnInFlightRenewal() = runTest(dispatcher) {
+        model(bootstrap = null)
+        store.saveSession(SERVER, StoredAuthKind.BEARER, session(1), "mara")
+        val initial = store.getSnapshot()
+        val response = hold(REFRESH)
+        val sessions = SessionRenewal(store, api, { core }, { false })
+        val reply = async { sessions.current(initial) }
+        repeat(150) {
+            if (REFRESH !in asked) {
+                runCurrent()
+                Thread.sleep(5)
+            }
+        }
+        try {
+            assertTrue(REFRESH in asked)
+            store.saveSession(SERVER, StoredAuthKind.BEARER, "new-session", "alex")
+        } finally {
+            response.countDown()
+        }
+        assertNull(reply.await())
+        assertEquals("new-session", store.getSnapshot().authToken)
+        assertEquals("alex", store.getSnapshot().username)
+    }
 
     @Test
     fun twoPressesSendOneSignInAndALibraryThatRefusesBlamesNoPassword() = runTest(dispatcher) {
