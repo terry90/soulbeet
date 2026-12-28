@@ -423,7 +423,11 @@ test('only a press that was meant for the switch turns deletion on', async ({ co
     expect(saved, why).toEqual([]);
   };
   await expect(row).not.toBeChecked({ timeout: 30_000 });
-  await row.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+  // Keep the heading and switch in view together. Clicking a clipped heading can scroll
+  // the switch behind the player and send the immediate press to the wrong control.
+  const ratings = page.getByRole('region', { name: 'Sharing and ratings' });
+  const centerRatings = () => ratings.evaluate((el) => el.scrollIntoView({ block: 'center', behavior: 'instant' }));
+  await centerRatings();
   await pressAtOnce(page, row);
   await nothing('the page has only just moved');
   await page.getByRole('heading', { name: 'Sharing and ratings' }).click();
@@ -443,6 +447,7 @@ test('only a press that was meant for the switch turns deletion on', async ({ co
   await page.keyboard.up('Enter');
   await expect(row).toBeChecked();
   expect(saved).toHaveLength(1);
+  await centerRatings();
   await untilDeletionCanBeTurnedOn(row);
   await page.getByRole('heading', { name: 'Sharing and ratings' }).click();
   await pressAtOnce(page, row, 2);
