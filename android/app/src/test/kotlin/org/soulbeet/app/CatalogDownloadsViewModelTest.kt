@@ -77,13 +77,12 @@ class CatalogDownloadsViewModelTest {
         models.started(vm)
         vm.coreClientProvider = { core }
         vm.ioDispatcher = main
-        vm.updateUiStateForTest {
-            it.copy(
-                config = PersistedAppConfig(
-                    serverUrl = "https://music.example.com", authKind = StoredAuthKind.BEARER, authToken = "token",
-                ),
-            )
-        }
+        models.signIn(
+            vm,
+            PersistedAppConfig(
+                serverUrl = "https://music.example.com", authKind = StoredAuthKind.BEARER, authToken = "token",
+            ),
+        )
         return vm
     }
 

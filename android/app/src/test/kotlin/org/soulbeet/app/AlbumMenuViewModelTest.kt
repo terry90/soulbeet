@@ -111,13 +111,12 @@ class AlbumMenuViewModelTest {
             ),
         )
         models.started(vm)
-        vm.updateUiStateForTest {
-            it.copy(
-                config = PersistedAppConfig(
-                    serverUrl = "https://music.example.com", authKind = StoredAuthKind.BEARER, authToken = "token",
-                ),
-            )
-        }
+        models.signIn(
+            vm,
+            PersistedAppConfig(
+                serverUrl = "https://music.example.com", authKind = StoredAuthKind.BEARER, authToken = "token",
+            ),
+        )
         return vm
     }
 
@@ -473,11 +472,16 @@ class AlbumMenuViewModelTest {
     @Test
     fun aPartialPlaylistKeepsTheSongBeingImportedInPlace() = runTest(main) {
         val vm = viewModel()
+        vm.ioDispatcher = main
+        val saved = CompletableDeferred<Unit>()
         val core = ConnectRemoteControlTest.StubCoreClient(emptyMap())
         val existing = sampleTrack("already", "Existing", "Hollow Pines")
         var playlist = listOf(existing)
         vm.coreClientProvider = {
             object : CoreClient by core {
+                override suspend fun enqueueMutation(mutation: FfiOutboxMutation): Long =
+                    core.enqueueMutation(mutation).also { saved.await() }
+
                 override suspend fun listTracksByPlaylist(playlistId: String) = playlist
             }
         }
@@ -497,6 +501,8 @@ class AlbumMenuViewModelTest {
 
         // The post-Keep library refresh can finish after the mix opens again.
         assertFalse("the server still imports it", openAgain().let { it.isSeasonal || it.isDiscovery })
+        saved.complete(Unit)
+        testScheduler.advanceUntilIdle()
         vm.refreshLibrarySnapshot()
         val tracks = vm.uiState.value.selectedMixDetail!!.tracks
         assertEquals(listOf("already", "s1"), tracks.map { it.id })
@@ -805,7 +811,8 @@ class AlbumMenuViewModelTest {
         waitFor("never signed out") { vm.uiState.value.config.authKind == StoredAuthKind.NONE }
         assertNull("the next listener can refresh at once", vm.uiState.value.refreshingMixSlug)
 
-        vm.updateUiStateForTest { it.copy(config = signedIn) }
+        vm.disconnectSessionJob?.join()
+        models.signIn(vm, signedIn)
         held[refreshPath] = now
         vm.refreshMix("focus")
         waitFor("never asked again") { asked.count { it.first == refreshPath } == 2 }

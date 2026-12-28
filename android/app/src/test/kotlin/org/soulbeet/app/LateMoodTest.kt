@@ -174,6 +174,7 @@ class LateMoodTest {
                 FfiPersistedPlaybackSession(queued, 1u, 32_000uL, false, "Phone", 1L)
         }
         val store = ViewModelStore()
+        val preferences = testPreferences()
         SoulbeetMediaRepository.shared.reset()
         SoulbeetCoreProvider.install(core)
         val building = Robolectric.buildService(SoulbeetMediaLibraryService::class.java).create()
@@ -190,11 +191,11 @@ class LateMoodTest {
                 val hints = Bundle().apply { putBoolean("androidx.media3.session.MediaNotificationManager", true) }
                 notification = connect(app, name, hints)
                 widget = connect(app, name, Bundle.EMPTY)
+                preferences.saveSession(server.url, StoredAuthKind.BEARER, "test", "")
+                awaitMain { vm.uiState.value.config.authToken == "test" }
                 vm.updateUiStateForTest {
                     it.copy(
-                        config = it.config.copy(
-                            serverUrl = server.url, authKind = StoredAuthKind.BEARER, authToken = "test", deviceId = "phone",
-                        ),
+                        config = it.config.copy(deviceId = "phone"),
                         connectState = reported(device("kitchen"), device("study")),
                     )
                 }
@@ -222,6 +223,7 @@ class LateMoodTest {
                 notification?.release()
                 widget?.release()
                 store.clear()
+                preferences.clearSession()
                 building.destroy()
                 SoulbeetCoreProvider.clear()
                 SoulbeetMediaRepository.shared.reset()

@@ -2,10 +2,12 @@ package org.soulbeet.app.data
 
 import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 
 /** The address the other device signs in at, also while there is no code that names it. */
@@ -68,25 +70,37 @@ class LinkDeviceController(
         refresh()
     }
 
+    private val pending = mutableListOf<Job>()
+
+    private fun request(block: suspend () -> Unit) {
+        pending.removeAll { it.isCompleted }
+        pending += scope.launch { block() }
+    }
+
+    /** Once closed, wait for both known codes and any creation that finishes late. */
+    internal suspend fun awaitClosed() {
+        pending.toList().joinAll()
+    }
+
     /** Leaves the code there is, if any. */
     private fun stop() {
         run += 1
         val left = server
         val id = session?.open
         session = null
-        if (left != null && id != null) scope.launch { left.revoke(id) }
+        if (left != null && id != null) request { left.revoke(id) }
     }
 
     private fun start(server: PairingServer) {
         stop()
         val mine = run
         show(LinkDeviceSession.creating(clock()))
-        scope.launch {
+        request {
             val sent = clock()
             val answer = server.create()
             if (run != mine) {
                 if (answer is PairingAnswer.Told) server.revoke(answer.value.id)
-                return@launch
+                return@request
             }
             var now = clock()
             val next = when (answer) {
@@ -105,9 +119,9 @@ class LinkDeviceController(
             show(next)
             while (true) {
                 if (mustAsk) ask(now)
-                if (!next.runs) return@launch
+                if (!next.runs) return@request
                 delay(TICK_MS)
-                if (run != mine) return@launch
+                if (run != mine) return@request
                 now = clock()
                 mustAsk = next.tick(now)
                 refresh()
@@ -122,7 +136,7 @@ class LinkDeviceController(
         scope.launch {
             val answer = asked.status(id)
             if (run != mine) return@launch
-            if (session?.answered(sent, clock(), answer) == true) asked.revoke(id)
+            if (session?.answered(sent, clock(), answer) == true) request { asked.revoke(id) }
             if (run == mine) refresh()
         }
     }

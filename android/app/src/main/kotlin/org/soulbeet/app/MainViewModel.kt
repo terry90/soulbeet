@@ -2672,6 +2672,8 @@ class MainViewModel @JvmOverloads constructor(
             }
             runCatching { core?.close() }
         }
+        // A code may still be on its way. Revocation needs the session we are about to end.
+        withTimeoutOrNull(SignOut.STEP_LIMIT_MS) { linkDeviceController.awaitClosed() }
         sessions.forget()
         val leaving = runCatching { prefsStore.leavingAccount() }.getOrNull()
         signOut.tellServer(apiClient, leaving?.takeIf { it.isConfigured && it.account == account.account } ?: account)

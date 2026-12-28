@@ -1,5 +1,6 @@
 package org.soulbeet.app.data
 
+import org.soulbeet.app.SessionRenewalUnavailable
 import java.io.IOException
 import java.net.ConnectException
 import java.net.NoRouteToHostException
@@ -44,7 +45,7 @@ enum class ImportFailure {
 
         fun of(error: Throwable): ImportFailure = when {
             error is PlaylistImportException -> error.failure
-            error.sentNothing() -> UNREACHABLE
+            error is SessionRenewalUnavailable || error.sentNothing() -> UNREACHABLE
             error is IOException -> NO_ANSWER
             else -> OTHER
         }

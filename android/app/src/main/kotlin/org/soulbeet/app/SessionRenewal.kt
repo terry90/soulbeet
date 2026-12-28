@@ -3,6 +3,8 @@ package org.soulbeet.app
 import java.io.IOException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
@@ -19,6 +21,9 @@ import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.media.SessionSignInRequired
+
+/** Renewal failed before the requested operation could run. */
+internal class SessionRenewalUnavailable(cause: Throwable? = null) : IOException("Session renewal unavailable", cause)
 
 /**
  * One renewal at a time across startup, the foreground, workers and the player. The server
@@ -46,6 +51,13 @@ internal class SessionRenewal(
     }
 
     suspend fun forget() = mutex.withLock { reset() }
+
+    /** A pairing code may have been created with a token renewed after the sheet opened. */
+    suspend fun departing(request: PersistedAppConfig): PersistedAppConfig? {
+        if (!signingOut()) return null
+        val saved = store.sessionSnapshot().takeIf { it.isConfigured } ?: store.leavingAccount()
+        return saved?.takeIf { it.isConfigured && it.account == request.account }
+    }
 
     /** A late answer must never sign out the listener who replaced this session. */
     private suspend fun reject(saved: PersistedAppConfig): Nothing {
@@ -87,7 +99,7 @@ internal class SessionRenewal(
         val required = denied || expires <= time
         val previous = lastFailure
         if (previous != null && previous !== retry && previous.session.sameSession(saved) && time < previous.retryAt) {
-            if (required) throw IOException("Session renewal unavailable")
+            if (required) throw SessionRenewalUnavailable()
             return saved
         }
         val core = client() ?: return if (required) null else saved
@@ -103,7 +115,7 @@ internal class SessionRenewal(
                 reject(saved)
             }
             lastFailure = FailedAttempt(saved, time + 60)
-            if (required) throw IOException("Session renewal unavailable", failure)
+            if (required) throw SessionRenewalUnavailable(failure)
             return saved
         }
         return withContext(NonCancellable) {
@@ -133,6 +145,8 @@ internal class SessionRenewal(
         send: suspend (PersistedAppConfig) -> T,
     ): T {
         val active = current(config) ?: throw IOException("Session changed")
+        // Persisting a rotation must finish even when its caller left. The request must not start.
+        currentCoroutineContext().ensureActive()
         val renewed = try {
             return send(active)
         } catch (failure: Exception) {
@@ -145,6 +159,7 @@ internal class SessionRenewal(
             if (!retry || next == null || next.authToken == active.authToken) throw failure
             next
         }
+        currentCoroutineContext().ensureActive()
         try {
             return send(renewed)
         } catch (failure: Exception) {

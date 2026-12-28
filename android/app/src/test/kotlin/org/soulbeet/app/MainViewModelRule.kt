@@ -15,6 +15,7 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.rules.ExternalResource
 import org.soulbeet.app.data.AppPreferencesStore
+import org.soulbeet.app.data.PersistedAppConfig
 import java.util.UUID
 
 /**
@@ -25,6 +26,15 @@ import java.util.UUID
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResource() {
     private val models = mutableListOf<MainViewModel>()
+    private var signedInStore: AppPreferencesStore? = null
+
+    /** Authenticated requests consult DataStore even when the screen already has an account. */
+    suspend fun signIn(model: MainViewModel, config: PersistedAppConfig) {
+        val store = testPreferences()
+        signedInStore = store
+        store.saveSession(config.serverUrl, config.authKind, config.authToken, config.username)
+        model.uiState.first { it.config.sameSession(config) }
+    }
 
     fun own(model: MainViewModel) = model.also { models += it }
 
@@ -52,6 +62,7 @@ class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResour
                     it.viewModelScope.end()
                 }
                 (ApplicationProvider.getApplicationContext<Application>() as? SoulbeetApplication)?.appScope?.end()
+                signedInStore?.clearSession()
             }
         } finally {
             SoulbeetApplication.setForegroundForTesting(false)
@@ -61,3 +72,6 @@ class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResour
 
     private suspend fun CoroutineScope.end() = coroutineContext.job.cancelAndJoin()
 }
+
+/** Robolectric has no Android Keystore. Store only synthetic credentials in its app preferences. */
+internal fun testPreferences() = AppPreferencesStore(ApplicationProvider.getApplicationContext(), { it }, { it })

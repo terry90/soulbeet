@@ -3,6 +3,8 @@ package org.soulbeet.app.data
 import android.app.Application
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
@@ -71,14 +73,25 @@ class SessionRenewalTest {
 
     @get:Rule val folder = TemporaryFolder()
 
+    private var signingOut = false
     private val renewed = token(now + 30 * 86_400)
 
     private suspend fun TestScope.authenticated(
         expires: Long = now + 14 * 86_400,
         alwaysRefuse: Boolean = false,
+        renewalStatus: Int = 200,
+        onSave: () -> Unit = {},
     ): Pair<SoulbeetApiClient, PersistedAppConfig> {
         val data = PreferenceDataStoreFactory.create(scope = backgroundScope) { File(folder.root, "app.preferences_pb") }
-        val store = AppPreferencesStore(ApplicationProvider.getApplicationContext(), { it }, { it }, data)
+        val store = AppPreferencesStore(
+            ApplicationProvider.getApplicationContext(),
+            {
+                if (it == renewed) onSave()
+                it
+            },
+            { it },
+            data,
+        )
         store.saveSession(session.serverUrl, session.authKind, token(expires), session.username)
         val initial = store.getSnapshot()
         val enrolled = initial.copy(renewalToken = "grant")
@@ -90,17 +103,24 @@ class SessionRenewalTest {
                 sent.add(request)
                 val refresh = request.url.encodedPath.endsWith("/auth/refresh")
                 val allowed = refresh || (!alwaysRefuse && request.header("Cookie") == "auth_token=$renewed")
+                val body = when {
+                    !allowed -> "Invalid token: ExpiredSignature"
+                    request.url.encodedPath.endsWith("/pairing/create") ->
+                        """{"pairing_id":"id","server_url":"https://music.example.com","qr_uri":"soulbeet://pair?v=1",
+                            "manual_code":"0000-0000","ttl_secs":90,"is_cleartext_public_http":false}"""
+                    else -> "{}"
+                }
                 Response.Builder()
                     .request(request)
                     .protocol(Protocol.HTTP_1_1)
-                    .code(if (allowed) 200 else 401)
+                    .code(if (refresh) renewalStatus else if (allowed) 200 else 401)
                     .message("x")
                     .apply { if (refresh) header("Set-Cookie", "auth_token=$renewed; HttpOnly") }
-                    .body((if (allowed) "{}" else "Invalid token: ExpiredSignature").toResponseBody())
+                    .body(body.toResponseBody())
                     .build()
             }.build(),
         )
-        api.sessions = SessionRenewal(store, api, { core }, { false })
+        api.sessions = SessionRenewal(store, api, { core }, { signingOut })
         return api to enrolled
     }
 
@@ -149,6 +169,37 @@ class SessionRenewalTest {
         val failure = api.deletePlaylist(config, "playlist").exceptionOrNull()
         assertTrue(failure is HttpRefusal && failure.status == 401)
         assertEquals(before, sent.size)
+    }
+
+    @Test
+    fun signingOutRevokesAnOpenCodeWithTheCookieThatCreatedIt() = runTest {
+        val (api, config) = authenticated(expires = now - 60)
+        val pairing = AccountPairingServer(api, config)
+        val code = (pairing.create() as PairingAnswer.Told).value
+        signingOut = true
+        val answer = pairing.revoke(code.id)
+        assertEquals(listOf("refresh", "create", "revoke"), sent.map { it.url.pathSegments.last() })
+        assertEquals("auth_token=$renewed", sent.last().header("Cookie"))
+        assertTrue(answer is PairingAnswer.Told)
+    }
+
+    @Test
+    fun cancellingAnImportDuringRenewalPreventsTheWrite() = runTest {
+        lateinit var job: Job
+        val (api, config) = authenticated(expires = now - 60, onSave = { job.cancel() })
+        job = launch { api.commitPlaylistImport(config, PlaylistImportRequest("attempt", "Quiet", "", emptyList())) }
+        job.join()
+        assertTrue(job.isCancelled)
+        assertEquals(listOf("refresh"), sent.map { it.url.pathSegments.last() })
+    }
+
+    @Test
+    fun anOutageBeforeSendingAnImportLeavesTheReviewEditable() = runTest {
+        val (api, config) = authenticated(expires = now - 60, renewalStatus = 503)
+        val import = PlaylistImportRequest("attempt", "Quiet", "", emptyList())
+        val error = api.commitPlaylistImport(config, import).exceptionOrNull()!!
+        assertEquals(listOf("refresh"), sent.map { it.url.pathSegments.last() })
+        assertEquals(ImportFailure.UNREACHABLE, ImportFailure.of(error))
     }
 
     @Test

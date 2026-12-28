@@ -398,7 +398,7 @@ class SoulbeetApiClient(
 ) {
     internal var sessions: SessionRenewal? = null
 
-    /** A final authorized removal and its receipt must never start a renewal during logout. */
+    /** Final removals, receipts and pairing revocations must never start a renewal during logout. */
     internal fun forSignOut() = SoulbeetApiClient(sessionClient, ioDispatcher, signInLimit)
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -721,7 +721,7 @@ class SoulbeetApiClient(
                     .url("${normalizeBaseUrl(config.serverUrl)}/api/curation/$action")
                     .post(JSONObject().put("req", body).toString().toRequestBody(jsonMediaType))
                     .build()
-                sendAs(config, request) { it.isSuccessful }
+                sendAs(config, request, interruptible = true) { it.isSuccessful }
             }.getOrDefault(false)
         }
 
@@ -730,7 +730,7 @@ class SoulbeetApiClient(
         runCatching {
             val url = "${normalizeBaseUrl(config.serverUrl)}/api/curation/guard-preview".toHttpUrlOrNull()!!
                 .newBuilder().addPathSegment(songId).build()
-            sendAs(config, Request.Builder().url(url).get().build()) { response ->
+            sendAs(config, Request.Builder().url(url).get().build(), interruptible = true) { response ->
                 val answer = JSONObject(response.body?.string().orEmpty())
                 if (response.isSuccessful) {
                     val listeners = answer.optJSONArray("other_listeners")?.length() ?: 0
@@ -1286,13 +1286,13 @@ class SoulbeetApiClient(
         config: PersistedAppConfig,
         request: Request,
         client: OkHttpClient = sessionClient,
+        interruptible: Boolean = false,
         unauthorized: (HttpRefusal) -> T = { throw it },
         read: (Response) -> T,
     ): T {
-        // Interruptible so closing the app and signing out need not wait for an outbox request.
-        suspend fun send(active: PersistedAppConfig): T = runInterruptible {
+        fun send(active: PersistedAppConfig): T {
             val signed = request.newBuilder().applyAuth(active).build()
-            client.newCall(signed).execute().use { response ->
+            return client.newCall(signed).execute().use { response ->
                 if (response.code == 401) throw HttpRefusal(401, null)
                 read(response)
             }
@@ -1301,8 +1301,13 @@ class SoulbeetApiClient(
         val renewal = sessions
         val retry = request.method == "GET" || request.method == "HEAD"
         return try {
-            if (renewal != null && config.isConfigured) renewal.authenticated(config, retry, ::send)
-            else send(config)
+            // Only interrupt the final outbox calls. Dispatching all requests through
+            // runInterruptible can lose OkHttp's suppressed failures on a copied exception.
+            suspend fun attempt(active: PersistedAppConfig): T =
+                if (interruptible) runInterruptible { send(active) } else send(active)
+
+            if (renewal != null && config.isConfigured) renewal.authenticated(config, retry, ::attempt)
+            else attempt(config)
         } catch (_: SessionSignInRequired) {
             unauthorized(HttpRefusal(401, null))
         } catch (failure: HttpRefusal) {
