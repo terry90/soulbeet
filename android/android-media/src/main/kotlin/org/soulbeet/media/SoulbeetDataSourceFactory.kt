@@ -26,6 +26,11 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 
+/** Only the app can confirm whether a rejected proxy stream needs a new session. */
+interface PlaybackSessionRecovery {
+    suspend fun recoverPlaybackSession(core: CoreClient, url: String, rejected: List<FfiHttpHeader>): Boolean
+}
+
 /**
  * Thrown by [SoulbeetDataSource] when offline mode is active and the requested track is not
  * present in the local offline cache. Allows [SoulbeetMediaLibraryService] to distinguish offline
@@ -401,10 +406,10 @@ internal class SoulbeetDataSource(
         }
     }
 
-    private fun currentSessionHeaders(core: CoreClient, url: String, dataSpec: DataSpec): List<FfiHttpHeader> {
-        val headers = try {
+    private fun awaitSession(read: suspend () -> List<FfiHttpHeader>): List<FfiHttpHeader> =
+        try {
             runBlocking {
-                withTimeoutOrNull(RESOLVE_SOURCE_TIMEOUT_MS) { core.playbackSessionHeaders(url) }
+                withTimeoutOrNull(RESOLVE_SOURCE_TIMEOUT_MS) { read() }
             }
         } catch (e: InterruptedException) {
             Thread.currentThread().interrupt()
@@ -412,6 +417,9 @@ internal class SoulbeetDataSource(
         } catch (e: Exception) {
             throw IOException("Could not check playback session", e)
         } ?: throw IOException("Timed out checking playback session")
+
+    private fun currentSessionHeaders(core: CoreClient, url: String, dataSpec: DataSpec): List<FfiHttpHeader> {
+        val headers = awaitSession { core.playbackSessionHeaders(url) }
         if (core.isOfflineOnly()) throw OfflineTrackUnavailableException("Offline mode enabled during seek")
         if (headers.isEmpty()) {
             throw StreamPolicyException("Playback session unavailable", dataSpec, PlaybackFailure.NO_SERVER)
@@ -523,7 +531,20 @@ internal class SoulbeetDataSource(
                 } else {
                     httpDataSourceFactory
                 }
-                val httpSource = AnswerCheckDataSource(factory.createDataSource())
+                val upstream = factory.createDataSource()
+                if (headers.isNotEmpty() && upstream is SameOriginHttpDataSource && context is PlaybackSessionRecovery) {
+                    fun current() = coreProvider() === core && isCurrentPeriod(trackId, period) && !core.isOfflineOnly()
+                    upstream.recoverSession = { rejected ->
+                        val previous = rejected.map { FfiHttpHeader(it.key, it.value) }
+                        val restored = awaitSession {
+                            if (current() && context.recoverPlaybackSession(core, source.url, previous) && current()) {
+                                core.playbackSessionHeaders(source.url)
+                            } else emptyList()
+                        }
+                        if (current()) restored.associate { it.name to it.value } else emptyMap()
+                    }
+                }
+                val httpSource = AnswerCheckDataSource(upstream)
                 for (header in headers) {
                     httpSource.setRequestProperty(header.name, header.value)
                 }

@@ -24,6 +24,14 @@ import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.util.concurrent.TimeUnit
 
+/** No amount of worker retries can restore a revoked session. Leave queued changes in place. */
+class SessionSignInRequired : java.io.IOException("Sign in required")
+
+/** The application owns the saved session shared by the player and the sync worker. */
+interface SessionMaintenance {
+    suspend fun prepareSession(core: CoreClient)
+}
+
 /**
  * Background [CoroutineWorker] synchronizing `lib/client-core`'s local SQLite mirror, draining the
  * offline curation/scrobble outbox, and executing Wi-Fi auto-cache pinning rules.
@@ -54,6 +62,8 @@ class OfflineSyncWorker(
             if (runAutoCache && !canAutoDownload(core.cachePolicy(), isUnmeteredConnection(applicationContext))) {
                 return Result.success()
             }
+            (applicationContext as? SessionMaintenance)?.prepareSession(core)
+            if (core.isOfflineOnly()) return Result.success()
             if (runSync) DiscoveryPlayWorker.recover(applicationContext, core)
             if (drainOutbox) {
                 SoulbeetWorkScheduler.drainOutbox(applicationContext, core)
@@ -94,6 +104,8 @@ class OfflineSyncWorker(
             Result.success()
         } catch (e: CancellationException) {
             throw e
+        } catch (_: SessionSignInRequired) {
+            Result.success()
         } catch (e: FfiException) {
             if (isRetryableError(e) && runAttemptCount < MAX_RETRY_ATTEMPTS) {
                 Result.retry()

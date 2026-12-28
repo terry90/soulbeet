@@ -78,19 +78,16 @@ class AcquireAndSyncLifecycleTest {
     @get:Rule
     val models = MainViewModelRule(testDispatcher)
 
-    private fun MainViewModel.signIn() = updateUiStateForTest { st ->
-        st.copy(
-            config = PersistedAppConfig(
-                serverUrl = "https://soulbeet.example",
-                authKind = StoredAuthKind.COOKIE,
-                authToken = "tok",
-                username = "listener",
-                deviceId = "dev-1",
-                deviceName = "Pixel",
-                offlineOnly = false,
-            ),
-        )
-    }
+    private val listener = PersistedAppConfig(
+        serverUrl = "https://soulbeet.example",
+        authKind = StoredAuthKind.COOKIE,
+        authToken = "tok",
+        username = "listener",
+        deviceId = "dev-1",
+        deviceName = "Pixel",
+    )
+
+    private fun MainViewModel.signIn() = updateUiStateForTest { it.copy(config = listener) }
 
     private fun sampleTrack(
         id: String = "song-1",
@@ -1087,22 +1084,15 @@ class AcquireAndSyncLifecycleTest {
             }
         }
         var requests = 0
-        val server = Interceptor { chain ->
-            requests += 1
-            val started = """{"request_id":"req-$requests",
-                "status":{"kind":"started","job_id":"job-$requests","backend_ids":[]}}"""
-            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
-                .body(started.toResponseBody("application/json".toMediaType())).build()
-        }
-        val api = SoulbeetApiClient(OkHttpClient.Builder().addInterceptor(server).build())
+        val api = serverThatStarts { ++requests }
         val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>(), api))
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
         models.started(vm)
+        models.signIn(vm, listener)
         val song = sampleOnlineTrack()
         val key = acquireTrackKey(song)
         val revisions = FfiDomainRevisions(0uL, 0uL, 0uL, 0uL, 0uL, 0uL, 0uL)
-        vm.signIn()
         vm.onRevisionsSync("epoch", revisions)
         fun shown() = vm.uiState.value.trackAcquireStates[key]
         fun tell(request: String, stage: FfiAcquireAndPlayStage) {
@@ -1206,6 +1196,7 @@ class AcquireAndSyncLifecycleTest {
     /** Starts a job for every request. [number] is asked for before each answer. */
     private fun serverThatStarts(number: () -> Int): SoulbeetApiClient {
         val server = Interceptor { chain ->
+            if (chain.request().url.encodedPath != "/api/acquire-and-play") throw java.io.IOException()
             val n = number()
             val started = """{"request_id":"req-$n","status":{"kind":"started","job_id":"job-$n","backend_ids":[]}}"""
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("OK")
@@ -1245,6 +1236,8 @@ class AcquireAndSyncLifecycleTest {
         val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>(), api))
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
+        models.started(vm)
+        models.signIn(vm, listener)
         val song = sampleOnlineTrack()
         val key = acquireTrackKey(song)
         val list = FfiTransferSnapshot(
@@ -1268,7 +1261,6 @@ class AcquireAndSyncLifecycleTest {
             val listed = list.copy(items = listOfNotNull(earlier))
             vm.sourcePicks.clear()
             vm.dismissNotice()
-            vm.signIn()
             vm.updateUiStateForTest {
                 it.copy(
                     trackAcquireStates = before,
@@ -1345,6 +1337,8 @@ class AcquireAndSyncLifecycleTest {
         val vm = models.own(MainViewModel(ApplicationProvider.getApplicationContext<Application>(), api))
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
+        models.started(vm)
+        models.signIn(vm, listener)
         val song = sampleOnlineTrack()
         val key = acquireTrackKey(song)
         val live = FfiTransferSnapshot(
@@ -1353,7 +1347,6 @@ class AcquireAndSyncLifecycleTest {
         )
         fun press() {
             requests += 1
-            vm.signIn()
             vm.updateUiStateForTest { it.copy(transferSnapshot = live) }
             vm.getRemoteTrack(song, play = true)
             repeat(1_000) {

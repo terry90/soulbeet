@@ -565,6 +565,7 @@ open class FakeCoreClient : CoreClient {
     override fun setEventListener(listener: CoreEventListener) = Unit
     override suspend fun setNavidromeCredentials(creds: FfiNavidromeCredentials) = Unit
     override suspend fun setSoulbeetAuth(auth: FfiSoulbeetAuth) = Unit
+    override suspend fun renewSoulbeetAuth(expected: FfiSoulbeetAuth, renewed: FfiSoulbeetAuth) = true
     override fun setTransferListener(listener: TransferEventListener) = Unit
     override suspend fun getMixesValidUntilUnixMs(): Long? = null
     override fun setWeatherCoordinates(lat: Double?, lon: Double?) {

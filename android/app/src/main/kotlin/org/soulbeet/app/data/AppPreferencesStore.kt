@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
 import org.soulbeet.app.R
 import org.soulbeet.app.isTelevision
 import org.soulbeet.core.FfiAudioQualityProfile
@@ -45,6 +46,8 @@ import org.soulbeet.media.isSoulbeetProxyUrl
 import org.soulbeet.media.normalizeEndlessFeelKey
 import org.soulbeet.media.resolveEffectiveAudioQuality
 import java.io.File
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.UUID
 
 private val Context.soulbeetDataStore: DataStore<Preferences> by preferencesDataStore(
@@ -66,6 +69,19 @@ internal fun deleteCoreStore(context: Context): Boolean =
         .map { File(File(context.filesDir, "soulbeet_core"), CORE_STORE + it) }
         .onEach { runCatching { it.delete() } }
         .none { it.exists() }
+
+internal data class SessionClaims(val subject: String, val expiresAt: Long)
+
+/** Local hints for scheduling and matching a replacement. Only the server authenticates the JWT. */
+internal fun sessionClaims(token: String): SessionClaims? {
+    val parts = token.split('.', limit = 4)
+    if (parts.size != 3 || parts.any { it.isBlank() }) return null
+    return runCatching {
+        val payload = JSONObject(String(Base64.getUrlDecoder().decode(parts[1]), Charsets.UTF_8))
+        val subject = (payload.opt("sub") as? String)?.takeIf { it.isNotBlank() } ?: return null
+        SessionClaims(subject, payload.getLong("exp"))
+    }.getOrNull()
+}
 
 data class PersistedAppConfig(
     val serverUrl: String = "",
@@ -99,6 +115,8 @@ data class PersistedAppConfig(
     val autoPinActiveSeasonal: Boolean = false,
     val wifiOnlyAutoCache: Boolean = true,
     val recentSearches: List<String> = emptyList(),
+    /** Null before registration, empty if the server only supplied a fresh access token. */
+    val renewalToken: String? = null,
 ) {
     val isConfigured: Boolean
         get() = serverUrl.isNotBlank() && authKind != StoredAuthKind.NONE && authToken.isNotBlank()
@@ -110,10 +128,17 @@ data class PersistedAppConfig(
     val isAdmin: Boolean
         get() = role.equals("admin", ignoreCase = true)
 
+    fun sessionExpiresAtSeconds(): Long? = sessionClaims(authToken)?.expiresAt
+
+    fun sameSession(other: PersistedAppConfig): Boolean =
+        normalizedServerUrl() == other.normalizedServerUrl() && username == other.username &&
+            authKind == other.authKind && authToken == other.authToken && renewalToken == other.renewalToken
+
     /** What is left of it when nobody is signed in. */
     fun signedOut(): PersistedAppConfig = copy(
         authKind = StoredAuthKind.NONE,
         authToken = "",
+        renewalToken = null,
         username = "",
         role = "",
         navidrome = null,
@@ -209,6 +234,18 @@ class AppPreferencesStore internal constructor(
         stored(prefs).let { if (prefs[KEY_SIGNING_OUT] == true) it.signedOut() else it }
     }
 
+    // DataStore snapshots are immutable. Reuse the decoded session while the same snapshot
+    // is current, without touching the locale mirror or the keystore on every network call.
+    @Volatile
+    private var decoded: Pair<Preferences, PersistedAppConfig>? = null
+
+    internal suspend fun sessionSnapshot(): PersistedAppConfig {
+        val prefs = dataStore.data.first()
+        if (prefs[KEY_SIGNING_OUT] == true) return PersistedAppConfig()
+        decoded?.let { (previous, config) -> if (previous === prefs) return config }
+        return stored(prefs).also { decoded = prefs to it }
+    }
+
     private fun stored(prefs: Preferences): PersistedAppConfig {
         val serverUrl = prefs[KEY_SERVER_URL].orEmpty()
         val authKind = when (prefs[KEY_AUTH_KIND]) {
@@ -260,6 +297,7 @@ class AppPreferencesStore internal constructor(
             serverUrl = serverUrl,
             authKind = authKind,
             authToken = authToken,
+            renewalToken = prefs[KEY_RENEWAL_TOKEN]?.let(decryptSecret),
             username = prefs[KEY_USERNAME].orEmpty(),
             role = prefs[KEY_USER_ROLE].orEmpty(),
             navidrome = naviCreds,
@@ -323,42 +361,97 @@ class AppPreferencesStore internal constructor(
         dataStore.edit { prefs ->
             if (prefs[KEY_SIGNING_OUT] == true) forgetSession(prefs)
             prefs[KEY_SERVER_URL] = serverUrl.trim().trimEnd('/')
-            prefs[KEY_AUTH_KIND] = when (authKind) {
-                StoredAuthKind.BEARER -> "bearer"
-                StoredAuthKind.COOKIE -> "cookie"
-                StoredAuthKind.NONE -> "none"
-            }
-            prefs[KEY_AUTH_TOKEN] = encryptSecret(authToken.trim())
             prefs[KEY_USERNAME] = username.trim()
-            if (role.isNotBlank()) {
-                prefs[KEY_USER_ROLE] = role.trim().lowercase(java.util.Locale.ROOT)
-            }
+            writeLogin(prefs, authKind, authToken, navidrome, role)
             if (prefs[KEY_DEVICE_ID].isNullOrBlank()) {
                 prefs[KEY_DEVICE_ID] = existing.deviceId
             }
             if (!television && prefs[KEY_DEVICE_NAME].isNullOrBlank()) {
                 prefs[KEY_DEVICE_NAME] = existing.deviceName
             }
-            if (navidrome != null) {
-                prefs[KEY_NAVI_URL] = navidrome.baseUrl
-                prefs[KEY_NAVI_USER] = navidrome.username
-                prefs[KEY_NAVI_SALT] = encryptSecret(navidrome.subsonicSalt)
-                prefs[KEY_NAVI_TOKEN] = encryptSecret(navidrome.subsonicToken)
-                prefs[KEY_NAVI_API_VERSION] = navidrome.apiVersion
-                prefs[KEY_NAVI_CLIENT_NAME] = navidrome.clientName
-            }
+        }
+    }
+
+    private fun writeLogin(
+        prefs: MutablePreferences,
+        authKind: StoredAuthKind,
+        authToken: String,
+        navidrome: FfiNavidromeCredentials?,
+        role: String,
+    ) {
+        prefs[KEY_AUTH_KIND] = when (authKind) {
+            StoredAuthKind.BEARER -> "bearer"
+            StoredAuthKind.COOKIE -> "cookie"
+            StoredAuthKind.NONE -> "none"
+        }
+        prefs[KEY_AUTH_TOKEN] = encryptSecret(authToken.trim())
+        prefs.remove(KEY_RENEWAL_TOKEN)
+        prefs.remove(KEY_PENDING_ENROLLMENT)
+        forgetBrowserSignIn(prefs)
+        if (role.isNotBlank()) prefs[KEY_USER_ROLE] = role.trim().lowercase(java.util.Locale.ROOT)
+        if (navidrome != null) writeNavidrome(prefs, navidrome)
+    }
+
+    /** A late answer must never undo a sign-out, a different login, or a switch to offline mode. */
+    private suspend fun updateSession(
+        expected: PersistedAppConfig,
+        next: PersistedAppConfig,
+        write: (MutablePreferences) -> Unit,
+    ): Boolean {
+        if (!expected.isConfigured || !next.isConfigured || expected.offlineOnly || next.offlineOnly ||
+            expected.normalizedServerUrl() != next.normalizedServerUrl() || expected.username != next.username
+        ) return false
+        var saved = false
+        dataStore.edit { prefs ->
+            if (prefs[KEY_SIGNING_OUT] == true || prefs[KEY_OFFLINE_ONLY] == true ||
+                !stored(prefs).sameSession(expected)
+            ) return@edit
+            write(prefs)
+            saved = true
+        }
+        return saved
+    }
+
+    /** Explicit sign-in for the same account can change how it authenticates. */
+    suspend fun replaceSession(expected: PersistedAppConfig, next: PersistedAppConfig): Boolean =
+        updateSession(expected, next) { prefs ->
+            writeLogin(prefs, next.authKind, next.authToken, next.navidrome, next.role)
+        }
+
+    /** Persist the proposed secret before sending it so a lost response can be retried after restart. */
+    suspend fun pendingEnrollment(expected: PersistedAppConfig): String? {
+        if (!expected.renewalToken.isNullOrEmpty()) return null
+        var pending: String? = null
+        updateSession(expected, expected) { prefs ->
+            pending = prefs[KEY_PENDING_ENROLLMENT]?.let(decryptSecret)?.takeIf { it.isNotEmpty() }
+                ?: ByteArray(32).also { SecureRandom().nextBytes(it) }
+                    .joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+                    .also { prefs[KEY_PENDING_ENROLLMENT] = encryptSecret(it) }
+        }
+        return pending
+    }
+
+    suspend fun renewSession(expected: PersistedAppConfig, renewed: PersistedAppConfig): Boolean {
+        val renewal = renewed.renewalToken ?: return false
+        if (expected.authKind != renewed.authKind) return false
+        return updateSession(expected, renewed) { prefs ->
+            prefs[KEY_AUTH_TOKEN] = encryptSecret(renewed.authToken)
+            prefs[KEY_RENEWAL_TOKEN] = encryptSecret(renewal)
+            prefs.remove(KEY_PENDING_ENROLLMENT)
         }
     }
 
     suspend fun saveNavidromeCredentials(navidrome: FfiNavidromeCredentials) {
-        dataStore.edit { prefs ->
-            prefs[KEY_NAVI_URL] = navidrome.baseUrl
-            prefs[KEY_NAVI_USER] = navidrome.username
-            prefs[KEY_NAVI_SALT] = encryptSecret(navidrome.subsonicSalt)
-            prefs[KEY_NAVI_TOKEN] = encryptSecret(navidrome.subsonicToken)
-            prefs[KEY_NAVI_API_VERSION] = navidrome.apiVersion
-            prefs[KEY_NAVI_CLIENT_NAME] = navidrome.clientName
-        }
+        dataStore.edit { writeNavidrome(it, navidrome) }
+    }
+
+    private fun writeNavidrome(prefs: MutablePreferences, navidrome: FfiNavidromeCredentials) {
+        prefs[KEY_NAVI_URL] = navidrome.baseUrl
+        prefs[KEY_NAVI_USER] = navidrome.username
+        prefs[KEY_NAVI_SALT] = encryptSecret(navidrome.subsonicSalt)
+        prefs[KEY_NAVI_TOKEN] = encryptSecret(navidrome.subsonicToken)
+        prefs[KEY_NAVI_API_VERSION] = navidrome.apiVersion
+        prefs[KEY_NAVI_CLIENT_NAME] = navidrome.clientName
     }
 
     suspend fun setUserRole(role: String) {
@@ -374,9 +467,15 @@ class AppPreferencesStore internal constructor(
         dataStore.edit { it[KEY_SIGNING_OUT] = true }
     }
 
-    /** The account whose sign-out has begun and is not over. */
-    suspend fun leavingAccount(): PersistedAppConfig? =
-        dataStore.data.first().takeIf { it[KEY_SIGNING_OUT] == true }?.let(::stored)
+    /** Only logout can use the pending proof if the server enrolled before its reply was lost. */
+    suspend fun leavingAccount(): PersistedAppConfig? {
+        val prefs = dataStore.data.first()
+        if (prefs[KEY_SIGNING_OUT] != true) return null
+        val account = stored(prefs)
+        if (!account.renewalToken.isNullOrEmpty()) return account
+        val pending = prefs[KEY_PENDING_ENROLLMENT]?.let(decryptSecret)?.takeIf { it.isNotEmpty() } ?: return account
+        return account.copy(renewalToken = pending)
+    }
 
     suspend fun clearSession() {
         dataStore.edit(::forgetSession)
@@ -385,10 +484,14 @@ class AppPreferencesStore internal constructor(
     }
 
     private fun forgetSession(prefs: MutablePreferences) {
+        decoded = null
         prefs.remove(KEY_SIGNING_OUT)
+        forgetBrowserSignIn(prefs)
         prefs.remove(KEY_DOWNLOAD_TREE)
         prefs.remove(KEY_AUTH_KIND)
         prefs.remove(KEY_AUTH_TOKEN)
+        prefs.remove(KEY_RENEWAL_TOKEN)
+        prefs.remove(KEY_PENDING_ENROLLMENT)
         prefs.remove(KEY_USERNAME)
         prefs.remove(KEY_USER_ROLE)
         prefs.remove(KEY_NAVI_URL)
@@ -545,8 +648,11 @@ class AppPreferencesStore internal constructor(
         codeVerifier: String,
         clientState: String,
         createdAtMs: Long,
+        recoveryAccount: String? = null,
     ) {
         dataStore.edit { prefs ->
+            if (recoveryAccount == null) prefs.remove(KEY_OIDC_RECOVERY)
+            else prefs[KEY_OIDC_RECOVERY] = encryptSecret(recoveryAccount)
             prefs[KEY_PENDING_OIDC_SERVER_URL] = serverUrl.trim().trimEnd('/')
             prefs[KEY_PENDING_OIDC_VERIFIER] = encryptSecret(codeVerifier)
             prefs[KEY_PENDING_OIDC_STATE] = encryptSecret(clientState)
@@ -568,16 +674,20 @@ class AppPreferencesStore internal constructor(
             codeVerifier = verifier,
             clientState = state,
             createdAtMs = createdAt,
+            recoveryAccount = prefs[KEY_OIDC_RECOVERY]?.let(decryptSecret),
         )
     }
 
     suspend fun clearPendingOidcFlow() {
-        dataStore.edit { prefs ->
-            prefs.remove(KEY_PENDING_OIDC_SERVER_URL)
-            prefs.remove(KEY_PENDING_OIDC_VERIFIER)
-            prefs.remove(KEY_PENDING_OIDC_STATE)
-            prefs.remove(KEY_PENDING_OIDC_CREATED_AT)
-        }
+        dataStore.edit(::forgetBrowserSignIn)
+    }
+
+    private fun forgetBrowserSignIn(prefs: MutablePreferences) {
+        prefs.remove(KEY_OIDC_RECOVERY)
+        prefs.remove(KEY_PENDING_OIDC_SERVER_URL)
+        prefs.remove(KEY_PENDING_OIDC_VERIFIER)
+        prefs.remove(KEY_PENDING_OIDC_STATE)
+        prefs.remove(KEY_PENDING_OIDC_CREATED_AT)
     }
 
     suspend fun addRecentSearch(query: String) {
@@ -615,6 +725,8 @@ class AppPreferencesStore internal constructor(
         private val KEY_SIGNING_OUT = booleanPreferencesKey("signing_out")
         private val KEY_AUTH_KIND = stringPreferencesKey("auth_kind")
         private val KEY_AUTH_TOKEN = stringPreferencesKey("auth_token")
+        private val KEY_RENEWAL_TOKEN = stringPreferencesKey("renewal_token")
+        private val KEY_PENDING_ENROLLMENT = stringPreferencesKey("pending_enrollment")
         private val KEY_USERNAME = stringPreferencesKey("username")
         private val KEY_USER_ROLE = stringPreferencesKey("user_role")
         private val KEY_NAVI_URL = stringPreferencesKey("navidrome_url")
@@ -647,6 +759,7 @@ class AppPreferencesStore internal constructor(
         private val KEY_AUTO_PIN_WEEKLY_RADAR = booleanPreferencesKey("auto_pin_weekly_radar")
         private val KEY_AUTO_PIN_ACTIVE_SEASONAL = booleanPreferencesKey("auto_pin_active_seasonal")
         private val KEY_WIFI_ONLY_AUTO_CACHE = booleanPreferencesKey("wifi_only_auto_cache")
+        private val KEY_OIDC_RECOVERY = stringPreferencesKey("oidc_recovery_account")
         private val KEY_PENDING_OIDC_SERVER_URL = stringPreferencesKey("pending_oidc_server_url")
         private val KEY_PENDING_OIDC_VERIFIER = stringPreferencesKey("pending_oidc_verifier")
         private val KEY_PENDING_OIDC_STATE = stringPreferencesKey("pending_oidc_state")
@@ -686,6 +799,7 @@ data class PendingOidcFlow(
     val codeVerifier: String,
     val clientState: String,
     val createdAtMs: Long,
+    val recoveryAccount: String? = null,
 )
 
 fun parseAudioQualityProfile(

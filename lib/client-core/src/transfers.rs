@@ -21,11 +21,13 @@ use shared::transfers::{
     ListedSongs, LookEnd, LooksSeen, SongStatus, TransferCard, TransferRefusal,
 };
 use shared::waiting::{beside_downloads, WaitingRequest};
+use sqlx::SqlitePool;
 use tokio::sync::{broadcast, watch, RwLock};
 use url::Url;
 
 use crate::connect::http_to_ws_url;
 use crate::error::{CoreError, CoreResult};
+use crate::history::HistoryState;
 use crate::models::SoulbeetAuth;
 use crate::one_star::OneStarRule;
 use crate::sources::SourcesClient;
@@ -280,6 +282,7 @@ pub struct TransfersClient {
     http: Client,
     soulbeet_base_url: Option<String>,
     soulbeet_auth: Arc<RwLock<Option<SoulbeetAuth>>>,
+    history: Option<(SqlitePool, Arc<HistoryState>)>,
     feed: Feed,
     supervisor: Supervisor,
 }
@@ -294,6 +297,7 @@ impl TransfersClient {
             http,
             soulbeet_base_url,
             soulbeet_auth,
+            history: None,
             feed: Feed::new(),
             supervisor: Supervisor::new(),
         }
@@ -302,6 +306,11 @@ impl TransfersClient {
     /// Learns here whether a change of this setting would be heard of.
     pub(crate) fn with_one_star(mut self, one_star: Arc<OneStarRule>) -> Self {
         self.feed.one_star = one_star;
+        self
+    }
+
+    pub(crate) fn with_history(mut self, pool: SqlitePool, history: Arc<HistoryState>) -> Self {
+        self.history = Some((pool, history));
         self
     }
 
@@ -360,6 +369,31 @@ impl TransfersClient {
     /// See [`Supervisor::retry_now`].
     pub async fn retry_now(&self) -> bool {
         self.supervisor.retry_now(&self.feed).await
+    }
+
+    /// Password changes and automatic renewals both rotate the current credential.
+    /// Keep the stored consent and live list in sync under the same auth write lock.
+    pub(crate) async fn renew_auth(
+        &self,
+        expected: SoulbeetAuth,
+        renewed: SoulbeetAuth,
+    ) -> CoreResult<bool> {
+        let mut current = self.soulbeet_auth.write().await;
+        if current.as_ref() != Some(&expected) {
+            return Ok(false);
+        }
+        if expected == renewed {
+            return Ok(true);
+        }
+        if let Some((pool, history)) = &self.history {
+            history.rebind(pool, &expected, &renewed).await?;
+        }
+        let mut list = self.feed.inner.write().await;
+        if list.account == *current {
+            list.account = Some(renewed.clone());
+        }
+        *current = Some(renewed);
+        Ok(true)
     }
 
     /// The list of one account is never shown to the next one.
@@ -733,9 +767,13 @@ impl TransfersClient {
             ));
         }
         let url = self.endpoint_url("/api/users/password")?;
-        let resp = self
-            .authorized_post(&url)
+        let expected = self
+            .soulbeet_auth
+            .read()
             .await
+            .clone()
+            .ok_or(CoreError::NotConfigured("soulbeet_auth"))?;
+        let resp = Self::authorized_as(self.http.post(url), Some(&expected))
             .json(&json!({
                 "current_password": current_password,
                 "password": new_password,
@@ -752,17 +790,10 @@ impl TransfersClient {
             });
         }
         if let Some(ref token) = renewed_token {
-            // `POST /api/users/password` bumps `credentials_version`, revoking prior
-            // Bearer JWTs as well as old session cookies. Always adopt the renewed
-            // session token so subsequent HTTP and WebSocket calls stay authenticated.
-            let mut auth_guard = self.soulbeet_auth.write().await;
-            let renewed = Some(SoulbeetAuth::SessionCookie(token.clone()));
-            // It is still the list of the same account.
-            let mut list = self.feed.inner.write().await;
-            if list.account == *auth_guard {
-                list.account = renewed.clone();
+            let renewed = SoulbeetAuth::SessionCookie(token.clone());
+            if !self.renew_auth(expected, renewed).await? {
+                return Err(CoreError::InvalidInput("Session changed".into()));
             }
-            *auth_guard = renewed;
         }
         Ok(renewed_token)
     }
@@ -782,8 +813,15 @@ impl TransfersClient {
     }
 
     async fn authorized(&self, req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        Self::authorized_as(req, self.soulbeet_auth.read().await.as_ref())
+    }
+
+    fn authorized_as(
+        req: reqwest::RequestBuilder,
+        auth: Option<&SoulbeetAuth>,
+    ) -> reqwest::RequestBuilder {
         let req = req.header("Accept", "application/json");
-        match self.soulbeet_auth.read().await.as_ref() {
+        match auth {
             Some(auth) => {
                 let (name, val) = auth.header_name_and_value();
                 req.header(name, val)

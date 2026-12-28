@@ -1,5 +1,6 @@
 package org.soulbeet.media
 
+import android.app.Application
 import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -28,6 +29,7 @@ import org.robolectric.annotation.Config
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiPlaybackSource
+import org.soulbeet.corebindings.CoreClient
 import java.io.BufferedReader
 import java.io.EOFException
 import java.io.InputStreamReader
@@ -321,6 +323,83 @@ class SameOriginHttpDataSourceTest {
             assertArrayEquals(expected.toByteArray(), DataSourceUtil.readToEnd(this))
         } finally {
             close()
+        }
+    }
+
+    class RecoveringApp : Application(), PlaybackSessionRecovery {
+        lateinit var recover: (CoreClient, String, List<FfiHttpHeader>) -> Boolean
+
+        override suspend fun recoverPlaybackSession(core: CoreClient, url: String, rejected: List<FfiHttpHeader>) =
+            recover(core, url, rejected)
+    }
+
+    @Test
+    @Config(application = RecoveringApp::class)
+    fun aRefusedProxyStreamRestartsOnceAtTheSameByteWithTheRenewedSession() {
+        TinyHttpServer { request ->
+            if (request.headers["authorization"] == "Bearer fresh") {
+                ("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-5/6\r\n" +
+                    "Content-Length: 2\r\nConnection: close\r\n\r\nef").toByteArray()
+            } else {
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()
+            }
+        }.use { server ->
+            val app = ApplicationProvider.getApplicationContext<RecoveringApp>()
+            val core = server.streamCore()
+            app.recover = { actual, url, rejected ->
+                assertTrue(actual === core)
+                assertTrue(url.endsWith("/api/navidrome-proxy/rest/stream?id=song-1&format=opus"))
+                assertEquals(listOf(FfiHttpHeader("authorization", "Bearer test")), rejected)
+                core.playbackSessionHeadersHandler = { listOf(FfiHttpHeader("authorization", "Bearer fresh")) }
+                true
+            }
+            val factory = SoulbeetDataSourceFactory(app, { core })
+            val spec = DataSpec(SoulbeetDataSourceFactory.trackUri("song-1")).subrange(4)
+            factory.createDataSource().assertRead(spec, "ef")
+            assertEquals(listOf("Bearer test", "Bearer fresh"), server.requests.map { it.headers["authorization"] })
+            assertTrue(server.requests.all { it.headers["range"] == "bytes=4-" })
+        }
+    }
+
+    @Test
+    @Config(application = RecoveringApp::class)
+    fun noReplayAfterLogoutOfflineOrANavidromeRefusalAndNoLoopAfterASecond401() {
+        val unrelated = listOf("direct", "other service", "caller credentials")
+        for (case in unrelated + listOf("navidrome", "offline", "logout", "unchanged", "second refusal")) {
+            TinyHttpServer {
+                "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".toByteArray()
+            }.use { server ->
+                val app = ApplicationProvider.getApplicationContext<RecoveringApp>()
+                val core = server.streamCore()
+                var active: CoreClient? = core
+                var checks = 0
+                if (case == "direct" || case == "other service") {
+                    val headers = if (case == "direct") emptyList() else listOf(FfiHttpHeader("cookie", "other"))
+                    core.playbackSourceHandler = { _, _ ->
+                        FfiPlaybackSource.StreamUrl("http://127.0.0.1:${server.port}/rest/stream", "opus", 160u, headers)
+                    }
+                }
+                app.recover = { _, _, _ ->
+                    checks++
+                    if (case != "unchanged") {
+                        core.playbackSessionHeadersHandler = { listOf(FfiHttpHeader("authorization", "Bearer fresh")) }
+                    }
+                    if (case == "offline") core.offlineOnlyFlag = true
+                    if (case == "logout") active = null
+                    case != "navidrome"
+                }
+                val source = SoulbeetDataSourceFactory(app, { active }).createDataSource()
+                val spec = DataSpec.Builder().setUri(SoulbeetDataSourceFactory.trackUri("song-1")).apply {
+                    if (case == "caller credentials") setHttpRequestHeaders(mapOf("Authorization" to "Bearer other"))
+                }.build()
+                try {
+                    assertThrows(HttpDataSource.InvalidResponseCodeException::class.java) { source.open(spec) }
+                } finally {
+                    source.close()
+                }
+                assertEquals(case, if (case in unrelated) 0 else 1, checks)
+                assertEquals(case, if (case == "second refusal") 2 else 1, server.requests.size)
+            }
         }
     }
 

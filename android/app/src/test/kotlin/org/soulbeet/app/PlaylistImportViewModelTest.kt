@@ -119,16 +119,15 @@ class PlaylistImportViewModelTest {
         vm.ioDispatcher = dispatcher
         models.started(vm)
         vm.coreClientProvider = { core }
-        vm.updateUiStateForTest {
-            it.copy(
-                config = PersistedAppConfig(
-                    serverUrl = "http://127.0.0.1:${server.localPort}",
-                    authKind = StoredAuthKind.BEARER,
-                    authToken = "bearer-tok",
-                    username = "alice",
-                ),
-            )
-        }
+        models.signIn(
+            vm,
+            PersistedAppConfig(
+                serverUrl = "http://127.0.0.1:${server.localPort}",
+                authKind = StoredAuthKind.BEARER,
+                authToken = "bearer-tok",
+                username = "alice",
+            ),
+        )
         vm.openPlaylistImport()
         vm.playlistImport.changeLink(link)
         vm.playlistImport.readLink()

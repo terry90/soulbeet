@@ -198,15 +198,21 @@ object SoulbeetCoreProvider {
     /**
      * Asynchronously opens and installs the shared [CoreClient] if not already initialized.
      */
-    suspend fun open(config: FfiClientConfig, storage: SharedAudioStorage? = null): CoreClient {
+    suspend fun open(
+        config: FfiClientConfig,
+        storage: SharedAudioStorage? = null,
+        decorate: (CoreClient) -> CoreClient = { it },
+    ): CoreClient {
         instance?.let { return it }
-        val opened = UniFFiCoreClient(SoulbeetCoreHandle.open(config))
-        try {
-            storage?.let(opened::setSharedAudioStorage)
+        val native = UniFFiCoreClient(SoulbeetCoreHandle.open(config))
+        val opened = try {
+            storage?.let(native::setSharedAudioStorage)
             // Older versions allowed automatic downloads over budget. Shared folders are now available.
-            opened.enforceCacheBudget()
+            native.enforceCacheBudget()
+            // The UI, player and workers must all see the same decorated instance from first use.
+            decorate(native)
         } catch (error: Exception) {
-            opened.close()
+            native.close()
             throw error
         }
         var discardNew = false

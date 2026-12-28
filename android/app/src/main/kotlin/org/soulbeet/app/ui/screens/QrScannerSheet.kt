@@ -114,6 +114,7 @@ fun QrScannerSheet(
     onDismissCleartextQr: () -> Unit,
     /** What a failure was about has been changed, or the listener goes on past it. */
     onEdited: () -> Unit = {},
+    serverLocked: Boolean = false,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -134,7 +135,8 @@ fun QrScannerSheet(
         mutableIntStateOf(if (startInManualMode || !hasCameraFeature) 1 else 0)
     }
 
-    var serverUrl by rememberSaveable(initialServerUrl) { mutableStateOf(initialServerUrl) }
+    var enteredServer by rememberSaveable(initialServerUrl) { mutableStateOf(initialServerUrl) }
+    val serverUrl = if (serverLocked) initialServerUrl else enteredServer
     var manualCode by rememberSaveable { mutableStateOf("") }
     var answeredFailure by rememberSaveable { mutableStateOf<String?>(null) }
     val addressFocus = remember { FocusRequester() }
@@ -200,7 +202,7 @@ fun QrScannerSheet(
             if (codeUsedUp) manualCode = ""
             when {
                 codeUsedUp || failure == SignInFailure.CodeIncomplete -> codeFocus.requestFocusIfPresent()
-                !failure.answered -> addressFocus.requestFocusIfPresent()
+                !failure.answered && !serverLocked -> addressFocus.requestFocusIfPresent()
             }
         }
         Column(
@@ -328,9 +330,9 @@ fun QrScannerSheet(
                         value = serverUrl,
                         onValueChange = {
                             if (it != serverUrl) onEdited()
-                            serverUrl = it
+                            enteredServer = it
                         },
-                        readOnly = pairingState.isRedeeming,
+                        readOnly = serverLocked || pairingState.isRedeeming,
                         label = { Text(stringResource(R.string.android_qr_server_label)) },
                         placeholder = { Text("https://music.example.com", color = colors.textDisabled) },
                         singleLine = true,

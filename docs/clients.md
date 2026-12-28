@@ -18,6 +18,12 @@ The web page, the desktop app and Android say why right above the button you pre
 
 If the other ways to sign in could not load, choose **Retry options**. It only asks for them again. You can sign in with your password meanwhile.
 
+### Staying signed in on Android
+
+Android renews your sign-in when you use the app or it syncs in the background. Once your phone has renewed with an updated server, it can reconnect even after more than 30 days offline. Older servers can renew a sign-in while it is still valid.
+
+Pull down on Home or Tracks to refresh. In Discover, tap the refresh button. If your sign-in had already expired before the update or the server has revoked it, choose **Sign in** on your current screen and use the same account. The app resumes the interrupted refresh. Your downloads, queue and pending changes stay on the phone. You can go back and keep listening offline. Signing out in Settings removes local account data, so you do not need to sign out first.
+
 ## Library
 
 **Library** has the same sections on every client:

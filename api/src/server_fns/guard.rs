@@ -166,8 +166,22 @@ pub(crate) async fn load_any_session_claims(
     };
     let claims = crate::auth::verify_token(key, token).map_err(|e| {
         tracing::warn!("Auth failure: invalid token: {}", e);
-        (StatusCode::UNAUTHORIZED, format!("Invalid token: {e}"))
+        let message = match e.kind() {
+            jsonwebtoken::errors::ErrorKind::ExpiredSignature => SESSION_STALE.to_string(),
+            _ => format!("Invalid token: {e}"),
+        };
+        (StatusCode::UNAUTHORIZED, message)
     })?;
+    let ctx = current_session(&claims, db).await?;
+    Ok((ctx, claims))
+}
+
+/// Check the session after the request has proved its identity.
+#[cfg(feature = "server")]
+pub(super) async fn current_session(
+    claims: &Claims,
+    db: &SqlitePool,
+) -> Result<UserCtx, (StatusCode, String)> {
     let check_failed = |e: String| {
         tracing::error!("Could not check the session: {e}");
         (
@@ -184,8 +198,7 @@ pub(crate) async fn load_any_session_claims(
     let user = User::find_by_id_in(db, &claims.sub)
         .await
         .map_err(check_failed)?;
-    let ctx = session_from(&claims, user.as_ref())?;
-    Ok((ctx, claims))
+    session_from(claims, user.as_ref())
 }
 
 /// Extracts a bearer JWT from an `Authorization: Bearer <token>` header,

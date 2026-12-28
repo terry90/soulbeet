@@ -363,11 +363,14 @@ async fn supervise(
         // Whoever wants the list during this attempt gets another one.
         let mut wanted = feed.wanted.subscribe();
         feed.attempt_begins();
-        let account = auth.read().await.clone();
-        let begins = |inner: &mut TransfersInner, now| inner.start(account.clone(), now);
-        if feed.change_as(gen, begins).await.is_none() {
-            return;
-        }
+        let account = {
+            let current = auth.read().await;
+            let begins = |inner: &mut TransfersInner, now| inner.start(current.clone(), now);
+            if feed.change_as(gen, begins).await.is_none() {
+                return;
+            }
+            current.clone()
+        };
         let mut was_healthy = false;
         match dial(ws_url, account.as_ref()).await {
             Ok(stream) => {
@@ -385,6 +388,11 @@ async fn supervise(
                     status: 401 | 403, ..
                 },
             ) => {
+                // A renewal during the handshake already moved this list to its new token.
+                let current = auth.read().await;
+                if *current != account && feed.is_of(&current).await {
+                    continue;
+                }
                 tracing::warn!("Transfers WS rejected with HTTP 401/403; stopping reconnect loop");
                 tell(Err(refused));
                 feed.change_as(gen, |inner, _| inner.refused()).await;
@@ -602,6 +610,7 @@ mod tests {
 
     /// Answers nothing, and keeps the one that asks waiting.
     const HANGS: u16 = 100;
+    const DELAYED_401: u16 = 101;
 
     /// How the server answers when it is asked for a job.
     #[derive(Clone, Copy)]
@@ -621,6 +630,7 @@ mod tests {
         accepted: mpsc::UnboundedSender<WebSocket>,
         dials: Arc<AtomicUsize>,
         refuses: Arc<AtomicU16>,
+        refusal: Arc<tokio::sync::Barrier>,
         /// The jobs that were asked for, and what it says of them. The state of any other job is
         /// its name.
         asked: watch::Sender<Vec<String>>,
@@ -637,6 +647,7 @@ mod tests {
                 accepted,
                 dials: Arc::default(),
                 refuses: Arc::default(),
+                refusal: Arc::new(tokio::sync::Barrier::new(2)),
                 asked: watch::Sender::default(),
                 answers: Arc::default(),
                 running: tokio::spawn(async {}),
@@ -651,10 +662,16 @@ mod tests {
                 self.dials.clone(),
                 self.refuses.clone(),
             );
+            let refusal = self.refusal.clone();
             let updates = move |ws: WebSocketUpgrade| async move {
                 dials.fetch_add(1, Ordering::SeqCst);
                 match StatusCode::from_u16(refuses.load(Ordering::SeqCst)) {
                     Ok(code) if code == HANGS => std::future::pending().await,
+                    Ok(code) if code == DELAYED_401 => {
+                        refusal.wait().await;
+                        refusal.wait().await;
+                        StatusCode::UNAUTHORIZED.into_response()
+                    }
                     Ok(refused) => refused.into_response(),
                     Err(_) => ws.on_upgrade(|socket| async move {
                         let _ = accepted.send(socket);
@@ -1439,6 +1456,30 @@ mod tests {
         say(&mut socket, list(&[])).await;
         assert_eq!(told(&mut news).await, ("cancelled".into(), "failed"));
         assert_eq!(server.take_asked(), ["cancelled"]);
+    }
+
+    #[tokio::test]
+    async fn renewal_during_reconnect_keeps_the_list_and_retries_a_late_refusal() {
+        let mut server = Server::new().await;
+        let client = client_of(&server);
+        client.connect().await.unwrap();
+        let mut socket = server.socket().await;
+        say(&mut socket, list(&[("song.flac", 41.0)])).await;
+        let songs = becomes(&client, Freshness::Live).await;
+
+        server.refuses.store(DELAYED_401, Ordering::SeqCst);
+        drop(socket);
+        tokio::time::timeout(Duration::from_secs(8), server.refusal.wait())
+            .await
+            .unwrap();
+        assert!(client
+            .renew_auth(signed_in("first").unwrap(), signed_in("renewed").unwrap())
+            .await
+            .unwrap());
+        server.refuses.store(0, Ordering::SeqCst);
+        server.refusal.wait().await;
+        let _renewed = server.socket().await;
+        assert_eq!(rows_of(&client.snapshot().await), songs);
     }
 
     #[tokio::test]

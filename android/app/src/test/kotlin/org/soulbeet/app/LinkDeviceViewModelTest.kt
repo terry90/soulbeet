@@ -21,7 +21,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.IncomingRoute
 import org.soulbeet.app.data.LinkPhase
 import org.soulbeet.app.data.PersistedAppConfig
@@ -43,6 +42,8 @@ class LinkDeviceViewModelTest {
 
     /** Path and body of every request about codes, in order. */
     private val asked = ConcurrentLinkedQueue<String>()
+
+    @Volatile private var delayCreation = false
 
     @get:Rule
     val models = MainViewModelRule(testDispatcher)
@@ -73,6 +74,8 @@ class LinkDeviceViewModelTest {
             ?.substringAfter(':')?.trim()?.toInt() ?: 0
         val sent = String(CharArray(length) { input.read().toChar() })
         if ("/pairing/" in path) asked += "${path.substringAfter("/pairing/")} $sent"
+        if (path.endsWith("/auth/logout")) asked += "logout"
+        if (delayCreation && path.endsWith("/pairing/create")) Thread.sleep(1_000)
         val body = when (path.substringAfterLast('/').substringBefore('?')) {
             "create" -> """{"pairing_id":"pair-1","server_url":"$HOME","qr_uri":"","qr_svg":"",
                 "manual_code":"0000-0000","expires_at":0,"ttl_secs":90,"is_cleartext_public_http":false}"""
@@ -102,16 +105,15 @@ class LinkDeviceViewModelTest {
         vm.coreClientProvider = { core }
         vm.ioDispatcher = testDispatcher
         models.started(vm)
-        vm.updateUiStateForTest {
-            it.copy(
-                config = PersistedAppConfig(
-                    serverUrl = "http://127.0.0.1:${socket.localPort}",
-                    authKind = StoredAuthKind.BEARER,
-                    authToken = "session",
-                    username = "alice",
-                ),
-            )
-        }
+        models.signIn(
+            vm,
+            PersistedAppConfig(
+                serverUrl = "http://127.0.0.1:${socket.localPort}",
+                authKind = StoredAuthKind.BEARER,
+                authToken = "session",
+                username = "alice",
+            ),
+        )
         return vm
     }
 
@@ -133,6 +135,18 @@ class LinkDeviceViewModelTest {
         assertNull(vm.linkDeviceState.value)
         waitFor("its end") { """revoke {"pairing_id":"pair-1"}""" in asked }
         // What is still being stored when a test ends locks the settings for the next one.
+        vm.disconnectSessionJob?.join()
+    }
+
+    @Test
+    fun aCodeThatArrivesDuringSignOutIsRevokedBeforeLogout() = test { vm ->
+        delayCreation = true
+        vm.openLinkDevice()
+        waitFor("the pending request") { "create {}" in asked }
+        vm.closeLinkDevice()
+        vm.disconnectSession()
+        waitFor("both requests") { asked.size >= 3 }
+        assertEquals(listOf("create", "revoke", "logout"), asked.map { it.substringBefore(' ') })
         vm.disconnectSessionJob?.join()
     }
 
@@ -160,8 +174,7 @@ class LinkDeviceViewModelTest {
 
     @Test
     fun aPairingLinkThatOpensTheAppSaysSoOnceTheAppIsDrawn() = test { vm ->
-        // There is no key store here to encrypt with.
-        val store = AppPreferencesStore(ApplicationProvider.getApplicationContext<Application>(), { it }, { it })
+        val store = testPreferences()
         store.saveSession("http://127.0.0.1:${socket.localPort}", StoredAuthKind.BEARER, "session", "bob")
         try {
             vm.uiState.first { it.config.username == "bob" }

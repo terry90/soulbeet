@@ -374,7 +374,7 @@ pub struct Claims {
     pub sub: String, // user_id
     /// The user's credentials version when the token was issued.
     pub ver: i64,
-    /// This token's own id, so signing out can end it alone.
+    /// Stable across refreshes so signing out ends every copy of this session.
     pub jti: String,
     pub iat: usize,
     pub exp: usize,
@@ -385,6 +385,21 @@ pub fn create_token(
     key: &SecretKey,
     user_id: &str,
     credentials_version: i64,
+) -> Result<String, String> {
+    sign_session(
+        key,
+        user_id,
+        credentials_version,
+        uuid::Uuid::new_v4().to_string(),
+    )
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn sign_session(
+    key: &SecretKey,
+    user_id: &str,
+    credentials_version: i64,
+    jti: String,
 ) -> Result<String, String> {
     let encoding_key = EncodingKey::from_secret(key.as_bytes());
     let now = chrono::Utc::now();
@@ -398,7 +413,7 @@ pub fn create_token(
     let claims = Claims {
         sub: user_id.to_string(),
         ver: credentials_version,
-        jti: uuid::Uuid::new_v4().to_string(),
+        jti,
         iat,
         exp: exp as usize,
     };
@@ -409,15 +424,13 @@ pub fn create_token(
 }
 
 #[cfg(feature = "server")]
-pub fn verify_token(key: &SecretKey, token: &str) -> Result<Claims, String> {
-    let token_data = decode::<Claims>(
+pub fn verify_token(key: &SecretKey, token: &str) -> jsonwebtoken::errors::Result<Claims> {
+    decode::<Claims>(
         token,
         &DecodingKey::from_secret(key.as_bytes()),
         &Validation::default(),
     )
-    .map_err(|e| e.to_string())?;
-
-    Ok(token_data.claims)
+    .map(|data| data.claims)
 }
 
 #[cfg(all(test, feature = "server"))]

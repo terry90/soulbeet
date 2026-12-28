@@ -311,6 +311,16 @@ class OfflineModeTest {
     }
 
     @Test
+    fun aRefusedRenewalIsNoLostConnection() = runTest(dispatcher) {
+        val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
+        val vm = offlineApp(core)
+        core.fetchBootstrapHandler = { throw org.soulbeet.media.SessionSignInRequired() }
+        vm.setOfflineOnly(false).join()
+        assertNull(vm.uiState.value.notice)
+        assertNull(vm.uiState.value.offlineChange)
+    }
+
+    @Test
     fun aRefusedSignInIsNoLostConnection() = runTest(dispatcher) {
         val core = ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap())
         val vm = offlineApp(core)

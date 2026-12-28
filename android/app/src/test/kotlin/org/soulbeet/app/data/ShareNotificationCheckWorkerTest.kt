@@ -304,6 +304,23 @@ class ShareNotificationCheckWorkerTest {
         store.ensureAccountScope("https://music.example.com", "alice")
         store.markBaselineInitialized()
 
+        val refused = PollFakeCoreClient(listHandler = { throw org.soulbeet.media.SessionSignInRequired() })
+        val refusedResult = executeShareNotificationPoll(
+            runAttemptCount = 0,
+            configProvider = { configuredConfig() },
+            stateStore = store,
+            coreAwaitProvider = { refused },
+            coreGetProvider = { refused },
+            isExplicitlyUnconfiguredProvider = { false },
+            isAppInForegroundProvider = { false },
+            onNotifyInAppChanged = {},
+            reconcileActiveNotifications = {},
+            cancelAllNotifications = {},
+            postSingleShare = { _, _, _, _, _ -> true },
+            postSummaryNotification = { _, _, _ -> true },
+        )
+        assertEquals(ListenableWorker.Result.success(), refusedResult)
+
         val core401 = PollFakeCoreClient(listHandler = { throw FfiException.ServerHttp(401u, "unauthorized") })
         val res401 = executeShareNotificationPoll(
             runAttemptCount = 0,

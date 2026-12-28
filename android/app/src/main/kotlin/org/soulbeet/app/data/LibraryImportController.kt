@@ -1,6 +1,7 @@
 package org.soulbeet.app.data
 
 import androidx.annotation.StringRes
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -18,6 +19,7 @@ import org.soulbeet.core.FfiLibraryImports
 import org.soulbeet.core.FfiOpenKind
 import org.soulbeet.core.FfiSolvedSong
 import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.media.SessionSignInRequired
 
 /** Why the server refused what was asked of [importId] while the import or its song was [about] this. */
 data class LibraryImportRefusal(val importId: String, val about: Enum<*>, val reason: String)
@@ -117,7 +119,10 @@ class LibraryImportController(
     /** Told what became of the last song, when no card is left to say it. */
     private val onSolved: (FfiSolvedSong) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val prepare: suspend (CoreClient) -> Unit = {},
 ) : LibraryImportActions {
+    private var sheetGeneration = 0L
+
     /** What the core knows now. */
     fun update(imports: FfiLibraryImports?, nowMs: Long) {
         val before = readState().libraryImports
@@ -128,28 +133,47 @@ class LibraryImportController(
         if (isLast && state.showTransfersSheet) onSolved(solved)
     }
 
-    override fun show(isShown: Boolean) {
-        coreProvider()?.showLibraryImports(isShown)
+    // These synchronous calls schedule native requests. A pending read must not reopen a
+    // sheet that closed or outlive the account that requested it.
+    private fun read(send: (CoreClient) -> Unit) {
+        val core = coreProvider() ?: return
+        val opened = sheetGeneration
+        fun current() = opened == sheetGeneration && coreProvider() === core && !core.isOfflineOnly()
+        scope.launch {
+            if (!current()) return@launch
+            try {
+                prepare(core)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: SessionSignInRequired) {
+                return@launch
+            } catch (_: Exception) {
+                if (current()) onRefused(text(R.string.errors_server_unreachable))
+                return@launch
+            }
+            if (current()) send(core)
+        }
     }
 
-    override fun refresh() {
-        coreProvider()?.refreshLibraryImports()
+    override fun show(isShown: Boolean) {
+        if (isShown) {
+            read { it.showLibraryImports(true) }
+        } else {
+            sheetGeneration++
+            coreProvider()?.showLibraryImports(false)
+        }
     }
+
+    override fun refresh() = read { it.refreshLibraryImports() }
 
     override fun control(card: FfiImportCard, control: FfiImportControl) =
         ask(card, card.id, card.status) { core, heldMs -> core.controlLibraryImport(card.id, control, heldMs) }
 
-    override fun showKind(card: FfiImportCard, kind: FfiOpenKind) {
-        coreProvider()?.showImportKind(card.id, kind)
-    }
+    override fun showKind(card: FfiImportCard, kind: FfiOpenKind) = read { it.showImportKind(card.id, kind) }
 
-    override fun turn(card: FfiImportCard, forward: Boolean) {
-        coreProvider()?.turnImportSong(card.id, forward)
-    }
+    override fun turn(card: FfiImportCard, forward: Boolean) = read { it.turnImportSong(card.id, forward) }
 
-    override fun readAgain(card: FfiImportCard) {
-        coreProvider()?.readImportSongsAgain(card.id)
-    }
+    override fun readAgain(card: FfiImportCard) = read { it.readImportSongsAgain(card.id) }
 
     override fun findMatches(card: FfiImportCard, song: FfiImportSong) = updateState {
         it.withImports {

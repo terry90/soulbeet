@@ -45,11 +45,18 @@ internal class AccountPairingServer(
         }
 
     override suspend fun revoke(id: String) =
-        ask("api/auth/pairing/revoke", JSONObject().put("pairing_id", id)) {}
+        ask("api/auth/pairing/revoke", JSONObject().put("pairing_id", id), revoking = true) {}
 
-    private suspend fun <T> ask(path: String, body: JSONObject?, read: (String) -> T): PairingAnswer<T> =
+    private suspend fun <T> ask(
+        path: String,
+        body: JSONObject?,
+        revoking: Boolean = false,
+        read: (String) -> T,
+    ): PairingAnswer<T> =
         try {
-            apiClient.askAs(config, path, body) { status, answer ->
+            val leaving = if (revoking) apiClient.sessions?.departing(config) else null
+            val client = if (leaving != null) apiClient.forSignOut() else apiClient
+            client.askAs(leaving ?: config, path, body) { status, answer ->
                 if (status in 200..299) {
                     PairingAnswer.Told(read(answer))
                 } else {

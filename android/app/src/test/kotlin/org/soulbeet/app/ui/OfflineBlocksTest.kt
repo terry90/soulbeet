@@ -109,6 +109,12 @@ class OfflineBlocksTest {
         refresh.assertIsDisplayed()
         val before = places.map { it.getUnclippedBoundsInRoot() }
 
+        // The last good result may be less than a minute old when a different device revokes access.
+        change(online.copy(needsSignIn = true, lastDiscoveryUpdatedMs = System.currentTimeMillis()))
+        compose.saveScreen("discover-refused")
+        compose.onNodeWithText("Updated just now").assertDoesNotExist()
+        compose.onNodeWithText("Offline cache").assertIsDisplayed()
+
         change(offline)
         refresh.assertDoesNotExist()
         assertEquals(before, places.map { it.getUnclippedBoundsInRoot() })

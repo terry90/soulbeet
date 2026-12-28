@@ -32,6 +32,8 @@ import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnySibling
 import androidx.compose.ui.test.hasClickAction
@@ -69,6 +71,7 @@ import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.LibraryTracksStatus
+import org.soulbeet.app.R
 import org.soulbeet.app.TrackAcquireState
 import org.soulbeet.app.data.LibraryImportsUiState
 import org.soulbeet.app.data.PersistedAppConfig
@@ -164,9 +167,10 @@ class FirstSongsScreenTest {
         val now = if (player) told.copy(playback = playing) else told
         SoulbeetTheme {
             StudioScaffold(
+                sessionPrompt = { SessionPrompt(now) { asked += "sign in" } },
                 topBar = {
                     SoulbeetTopAppBar(
-                        title = if (tab == AppTab.HOME) "Home" else "Library", offline = now.offlineShown,
+                        title = words(tab.labelRes()), offline = now.offlineShown,
                         unreadNotifications = 0, activeTransfers = now.activeTransfersCount, needsAttentionTransfers = 0,
                         showConnectAction = false, isRemoteControlling = false, onOpenConnect = {},
                         onOpenNotifications = {}, onOpenTransfers = {}, onGoOnline = {}, onOpenSettings = {},
@@ -229,6 +233,37 @@ class FirstSongsScreenTest {
     private val barsTop get() = compose.onNodeWithTag("bars").getUnclippedBoundsInRoot().top
 
     private fun exists(text: String): Boolean = compose.onAllNodes(hasText(text, substring = true)).fetchSemanticsNodes().isNotEmpty()
+
+    @Test
+    fun anExpiredSessionOffersSignInWithoutLeavingHome() {
+        val expired = home(1_204uL).copy(needsSignIn = true)
+        open(expired)
+        compose.saveScreen("sign-in-needed")
+        val playerTop = barsTop
+        val signIn = compose.onNode(hasText(words(R.string.android_onboarding_sign_in)) and hasClickAction())
+        compose.onNodeWithText(words(R.string.errors_session_expired)).assertIsDisplayed()
+        signIn.assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals(listOf("sign in"), asked)
+        show(expired.copy(config = config.copy(offlineOnly = true)))
+        signIn.assertDoesNotExist()
+        show(expired)
+        signIn.assertIsDisplayed()
+        show(expired.copy(needsSignIn = false))
+        signIn.assertDoesNotExist()
+        assertEquals("The player stays in place", playerTop, barsTop)
+    }
+
+    @Test
+    @Config(qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun anExpiredSessionKeepsTheWholeActionAboveTheLibraryAtLargeText() {
+        open(home(1_204uL).copy(needsSignIn = true), fontScale = 1.5f, tab = AppTab.LIBRARY)
+        val message = compose.onNodeWithText(words(R.string.errors_session_expired), useUnmergedTree = true)
+        val signIn = compose.onNodeWithText(words(R.string.android_onboarding_sign_in), useUnmergedTree = true)
+        message.assertIsDisplayed()
+        signIn.assertIsDisplayed()
+        assertWholeAndAboveTheBars("The sign-in action", signIn.getUnclippedBoundsInRoot())
+        compose.saveScreen("sign-in-needed-de-320")
+    }
 
     @Test
     fun theGuideStandsOnlyWhereTheLibraryIsKnownToBeEmpty() {

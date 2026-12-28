@@ -9,6 +9,7 @@ import org.soulbeet.app.SoulbeetApplication
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiUserNotification
 import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.media.SessionSignInRequired
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import java.time.Instant
 import java.time.LocalDateTime
@@ -192,6 +193,8 @@ internal suspend fun executeShareNotificationPoll(
         )
     } catch (ce: CancellationException) {
         throw ce
+    } catch (_: SessionSignInRequired) {
+        return ListenableWorker.Result.success()
     } catch (e: FfiException) {
         return when {
             ShareNotificationCheckWorker.isPermanentSkipError(e) -> ListenableWorker.Result.success()

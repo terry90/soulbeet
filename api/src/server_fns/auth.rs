@@ -981,54 +981,73 @@ pub async fn connect_navidrome(password: String) -> Result<(), ServerFnError> {
     Ok(())
 }
 
-#[post("/api/auth/refresh", auth: AuthSession, cookies: Cookies, headers: HeaderMap, uri: Uri)]
-pub async fn refresh_token() -> Result<(), ServerFnError> {
-    let session = SessionCookie::for_request(&headers, &uri)?;
-    start_session(&cookies, &session, &auth.0.user_id)
-        .await
-        .map(|_| ())
-}
-
-/// Ends the session of `token` on the server, so a copy of the cookie stops
-/// working too. The user's other sessions stay. A token that no longer
-/// verifies has nothing to end.
 #[cfg(feature = "server")]
-pub(crate) async fn end_session_in(
-    db: &sqlx::SqlitePool,
-    key: &crate::secret_key::SecretKey,
-    token: &str,
-    now: i64,
-) -> Result<(), String> {
-    let Ok(claims) = auth::verify_token(key, token) else {
-        return Ok(());
-    };
-    models::revoked_session::RevokedSession::revoke_in(db, &claims.jti, claims.exp as i64, now)
-        .await
+mod renewal;
+
+#[post("/api/auth/refresh", cookies: Cookies, headers: HeaderMap, uri: Uri)]
+pub async fn refresh_token() -> Result<(), ServerFnError> {
+    use axum::http::{header, HeaderName, HeaderValue};
+    use dioxus::fullstack::FullstackContext;
+
+    let session = SessionCookie::for_request(&headers, &uri)?;
+    let token = super::guard::extract_session_token(Some(&cookies), &headers);
+    let response =
+        FullstackContext::current().ok_or_else(|| server_error("No response context"))?;
+    let (access, secret) = renewal::refresh_in(
+        &crate::db::DB,
+        crate::secret_key::current(),
+        token.as_deref(),
+        &headers,
+        &uri,
+    )
+    .await?;
+    response.add_response_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if let Some(secret) = secret {
+        let mut value = HeaderValue::from_str(&secret).map_err(server_error)?;
+        value.set_sensitive(true);
+        response.add_response_header(HeaderName::from_static(renewal::RENEWAL), value);
+    }
+    cookies.add(build_auth_cookie(access, session.secure));
+    Ok(())
 }
 
-/// Ends the session the request's cookie or Bearer Authorization header holds, then clears
-/// the cookie. The cookie stays when the token could not be revoked, so a failed sign-out
-/// leaves the client signed in rather than out while the token still works.
 #[cfg(all(test, feature = "server"))]
-pub(crate) async fn sign_out_in(
+async fn sign_out_in(
     cookies: &Cookies,
     db: &sqlx::SqlitePool,
     key: &crate::secret_key::SecretKey,
     now: i64,
-) -> Result<(), String> {
-    sign_out_with_headers_in(cookies, &HeaderMap::new(), db, key, now).await
+) -> Result<(), ServerFnError> {
+    sign_out_with_headers_in(cookies, &HeaderMap::new(), &Uri::default(), db, key, now).await
 }
 
+/// Clear the cookie only after revocation succeeds. A device away longer
+/// than its access token lasts can still end the session with its grant.
 #[cfg(feature = "server")]
-pub(crate) async fn sign_out_with_headers_in(
+async fn sign_out_with_headers_in(
     cookies: &Cookies,
     headers: &HeaderMap,
+    uri: &Uri,
     db: &sqlx::SqlitePool,
     key: &crate::secret_key::SecretKey,
     now: i64,
-) -> Result<(), String> {
+) -> Result<(), ServerFnError> {
     if let Some(token) = super::guard::extract_session_token(Some(cookies), headers) {
-        end_session_in(db, key, &token, now).await?;
+        let claims = match auth::verify_token(key, &token) {
+            Ok(claims) => Some(claims),
+            Err(_) => renewal::grant_in(db, key, &token, headers).await?,
+        };
+        if let Some(claims) = claims {
+            super::guard::check_named_account(&claims.sub, headers, uri)?;
+            // Another copy may have refreshed just before sign-out. Remember
+            // this session through that copy's lifetime and verification leeway.
+            let expires_at = now
+                + chrono::Duration::days(auth::EXPIRATION_DAYS).num_seconds()
+                + jsonwebtoken::Validation::default().leeway as i64;
+            models::revoked_session::RevokedSession::revoke_in(db, &claims.jti, expires_at, now)
+                .await
+                .map_err(server_error)?;
+        }
     }
     let mut cookie = Cookie::new(AUTH_COOKIE_NAME, "");
     cookie.set_path("/");
@@ -1038,21 +1057,15 @@ pub(crate) async fn sign_out_with_headers_in(
 
 #[post("/api/auth/logout", cookies: Cookies, headers: HeaderMap, uri: Uri)]
 pub async fn logout() -> Result<(), ServerFnError> {
-    let token = super::guard::extract_session_token(Some(&cookies), &headers);
-    let signed_in = token
-        .and_then(|token| crate::auth::verify_token(crate::secret_key::current(), &token).ok());
-    if let Some(claims) = signed_in {
-        super::guard::check_named_account(&claims.sub, &headers, &uri)?;
-    }
     sign_out_with_headers_in(
         &cookies,
         &headers,
+        &uri,
         &crate::db::DB,
         crate::secret_key::current(),
         chrono::Utc::now().timestamp(),
     )
     .await
-    .map_err(server_error)
 }
 
 /// Builds a `NavidromeClient` for a user: uses the stored decrypted password when present,
@@ -3044,7 +3057,9 @@ mod tests {
         let this_device = auth::create_token(&key, &ann.id, 0).unwrap();
         let other_device = auth::create_token(&key, &ann.id, 0).unwrap();
 
-        end_session_in(&db, &key, &this_device, chrono::Utc::now().timestamp())
+        let cookies = Cookies::default();
+        cookies.add(Cookie::new(AUTH_COOKIE_NAME, this_device.clone()));
+        sign_out_in(&cookies, &db, &key, chrono::Utc::now().timestamp())
             .await
             .unwrap();
 
@@ -3055,7 +3070,8 @@ mod tests {
         assert_eq!(load(this_device).await.unwrap_err().0.as_u16(), 401);
         assert_eq!(load(other_device).await.unwrap().user_id, ann.id);
         // A token that does not verify has nothing to end.
-        end_session_in(&db, &key, "not-a-token", 0).await.unwrap();
+        cookies.add(Cookie::new(AUTH_COOKIE_NAME, "not-a-token"));
+        sign_out_in(&cookies, &db, &key, 0).await.unwrap();
     }
 
     #[tokio::test]
@@ -3071,9 +3087,16 @@ mod tests {
             axum::http::HeaderValue::from_str(&format!("Bearer {token}")).unwrap(),
         );
         let cookies = Cookies::default();
-        sign_out_with_headers_in(&cookies, &headers, &db, &key, chrono::Utc::now().timestamp())
-            .await
-            .unwrap();
+        sign_out_with_headers_in(
+            &cookies,
+            &headers,
+            &Uri::default(),
+            &db,
+            &key,
+            chrono::Utc::now().timestamp(),
+        )
+        .await
+        .unwrap();
         let ended = crate::server_fns::guard::load_session(Some(&token), &db, &key).await;
         assert_eq!(ended.unwrap_err().0.as_u16(), 401);
     }

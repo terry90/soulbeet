@@ -144,7 +144,7 @@ impl SoulbeetCore {
             .send()
             .await?;
         if matches!(response.status().as_u16(), 401 | 403) {
-            self.reject_discovery_auth(&policy).await?;
+            self.reject_discovery_auth(&policy, Some(&auth)).await?;
         }
         if !response.status().is_success() {
             return Ok(None);
@@ -318,7 +318,7 @@ impl SoulbeetCore {
         play: DiscoveryPlay,
         policy: &DiscoveryHistory,
     ) -> CoreResult<Option<i64>> {
-        let request = {
+        let (request, auth) = {
             let auth = self.soulbeet_auth.read().await;
             let Some(auth) = auth.as_ref() else {
                 return Ok(None);
@@ -341,20 +341,22 @@ impl SoulbeetCore {
                 expected_user_id: play.expected_user_id,
             };
             let (name, value) = auth.header_name_and_value();
-            self.sync
+            let request = self
+                .sync
                 .http
                 .post(format!("{}/api/client/discovery-play", policy.server))
                 .header(name, value)
                 .timeout(Duration::from_secs(30))
-                .json(&json!({ "req": payload }))
+                .json(&json!({ "req": payload }));
+            (request, auth.clone())
         };
         let Ok(response) = request.send().await else {
             return Ok(Some(0));
         };
         match response.status().as_u16() {
             401 | 403 => {
-                self.reject_discovery_auth(policy).await?;
-                Ok(None)
+                let retry = self.reject_discovery_auth(policy, Some(&auth)).await?;
+                Ok(retry.then_some(0))
             }
             408 | 429 | 500..=599 => Ok(Some(
                 parse_retry_after_header(response.headers()).unwrap_or(0),
@@ -362,7 +364,7 @@ impl SoulbeetCore {
             200..=299 => match response.json::<DiscoveryPlayOutcome>().await {
                 Ok(DiscoveryPlayOutcome::Retry) => Ok(Some(0)),
                 Ok(DiscoveryPlayOutcome::Revoked) => {
-                    self.reject_discovery_auth(policy).await?;
+                    self.reject_discovery_auth(policy, None).await?;
                     Ok(None)
                 }
                 Err(err) if err.is_timeout() || err.is_body() => Ok(Some(0)),

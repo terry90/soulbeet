@@ -15,6 +15,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import org.soulbeet.app.data.AppPreferencesStore
@@ -25,9 +27,13 @@ import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.WaitingRemovalStore
 import org.soulbeet.app.widget.SoulbeetGlanceWidget
 import org.soulbeet.app.widget.SoulbeetWidgetUpdater
+import org.soulbeet.core.FfiHttpHeader
+import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.LocalizedContext
+import org.soulbeet.media.PlaybackSessionRecovery
 import org.soulbeet.media.ReplayGainMode
+import org.soulbeet.media.SessionMaintenance
 import org.soulbeet.media.SoulbeetHttp
 import org.soulbeet.media.SoulbeetMediaRepository
 import org.soulbeet.media.ManualPinDownloads
@@ -41,7 +47,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * repository preferences, application-scoped IO work, and periodic WorkManager sync across the
  * Compose phone UI, Android Auto, and background sync workers.
  */
-class SoulbeetApplication : Application(), ImageLoaderFactory {
+class SoulbeetApplication : Application(), ImageLoaderFactory, SessionMaintenance, PlaybackSessionRecovery {
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .okHttpClient { SoulbeetHttp.default.newBuilder().build() }
         .build()
@@ -53,6 +59,15 @@ class SoulbeetApplication : Application(), ImageLoaderFactory {
     val appScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     internal val signOut = SignOut(appScope)
+
+    internal val sessions by lazy {
+        SessionRenewal(preferencesStore, SoulbeetApiClient(), SoulbeetCoreProvider::getOrNull, { signOut.isRunning })
+    }
+
+    override suspend fun prepareSession(core: CoreClient) = sessions.prepareCore(core)
+
+    override suspend fun recoverPlaybackSession(core: CoreClient, url: String, rejected: List<FfiHttpHeader>) =
+        sessions.recoverPlaybackSession(core, url, rejected)
 
     internal val listeningHistory = ListeningHistory()
 
@@ -123,6 +138,17 @@ class SoulbeetApplication : Application(), ImageLoaderFactory {
 
         SoulbeetCoreProvider.registerInitializer {
             initializeCoreFromPreferences()
+        }
+
+        // Enroll once on sign-in or upgrade, then check on resume and when leaving offline mode.
+        appScope.launch {
+            combine(preferencesStore.configFlow, SoulbeetCoreProvider.clients, isAppInForeground) { cfg, core, foreground ->
+                if (cfg.isConfigured && !cfg.offlineOnly && core != null) {
+                    Triple(cfg.renewalToken == null, core, foreground)
+                } else null
+            }.distinctUntilChanged().collect { active ->
+                if (active != null) sessions.maintain()
+            }
         }
 
         listeningHistory.observe(appScope)
@@ -198,7 +224,9 @@ class SoulbeetApplication : Application(), ImageLoaderFactory {
         )
 
         val config = snapshot.toFfiClientConfig(this)
-        val client = SoulbeetCoreProvider.open(config, preferencesStore.audioStorage)
+        val client = SoulbeetCoreProvider.open(config, preferencesStore.audioStorage) {
+            SessionCoreClient(it, sessions)
+        }
         client.setOfflineOnly(snapshot.offlineOnly)
         client.setActiveLocale(LocalizedContext.effectiveBcp47(this, snapshot.localePreference))
 
@@ -214,6 +242,11 @@ class SoulbeetApplication : Application(), ImageLoaderFactory {
 
         connectController.attachCore(client)
         if (!snapshot.offlineOnly) {
+            // A sleeping phone can wake up with an expired access token. Renew before
+            // the first online operation, without delaying a normal offline-capable start.
+            if ((snapshot.sessionExpiresAtSeconds() ?: Long.MAX_VALUE) <= System.currentTimeMillis() / 1000) {
+                sessions.maintain()
+            }
             DiscoveryPlayWorker.recover(this, client)
             if (isAppInForeground.value || SoulbeetMediaRepository.shared.playbackState.value.isPlaying) {
                 connectController.connectWsIfOnline(client, snapshot)

@@ -27,6 +27,8 @@ class DiscoveryPlayWorker(context: Context, params: WorkerParameters) : Coroutin
             Result.success()
         } catch (e: CancellationException) {
             throw e
+        } catch (_: SessionSignInRequired) {
+            return Result.success()
         } catch (_: Exception) {
             Result.retry()
         }

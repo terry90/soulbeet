@@ -4830,6 +4830,24 @@ impl SoulbeetCoreHandle {
         .await
     }
 
+    /// Install a server-renewed credential only if the original session is still current.
+    pub async fn renew_soulbeet_auth(
+        &self,
+        expected: FfiSoulbeetAuth,
+        renewed: FfiSoulbeetAuth,
+    ) -> Result<bool, FfiError> {
+        let (Some(expected), Some(renewed)) = (expected.into(), renewed.into()) else {
+            return Ok(false);
+        };
+        let core = self.core.clone();
+        self.run_async_uninterruptible(async move {
+            core.renew_soulbeet_auth(expected, renewed)
+                .await
+                .map_err(FfiError::from)
+        })
+        .await
+    }
+
     pub async fn set_navidrome_credentials(
         &self,
         creds: FfiNavidromeCredentials,

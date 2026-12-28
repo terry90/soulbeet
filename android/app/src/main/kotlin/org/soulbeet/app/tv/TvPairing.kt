@@ -62,6 +62,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
@@ -88,6 +89,9 @@ internal fun TvPairing(viewModel: MainViewModel, state: AppUiState) {
         codeSpent = pairing.codeSpent,
         onEdited = viewModel::forgetPairingFailure,
         onLink = viewModel::redeemManualPairingCode,
+        recovery = if (state.signingBackIn) {
+            TvRecovery(state.config.serverUrl, state.config.username, viewModel::cancelSignInAgain)
+        } else null,
     )
 }
 
@@ -103,6 +107,9 @@ internal fun tvServerAddress(raw: String): String? {
     return parsed.toString().trimEnd('/')
 }
 
+/** A new code for this account, without changing servers or disconnecting. */
+internal class TvRecovery(val server: String, val username: String, val cancel: () -> Unit)
+
 @Composable
 internal fun TvPairingContent(
     busy: Boolean,
@@ -111,13 +118,18 @@ internal fun TvPairingContent(
     /** The code a failure was about is another one now. */
     onEdited: () -> Unit,
     onLink: (String, String) -> Unit,
+    recovery: TvRecovery? = null,
 ) {
     var address by rememberSaveable { mutableStateOf("") }
     var enteringCode by rememberSaveable { mutableStateOf(false) }
     var attempted by rememberSaveable { mutableStateOf(false) }
-    BackHandler(enabled = enteringCode && !busy) {
-        attempted = false
-        enteringCode = false
+    BackHandler(enabled = recovery != null || enteringCode && !busy) {
+        if (recovery != null) {
+            if (!busy) recovery.cancel()
+        } else {
+            attempted = false
+            enteringCode = false
+        }
     }
     BoxWithConstraints(
         Modifier.fillMaxSize().imePadding().padding(top = 58.dp, bottom = 12.dp),
@@ -130,7 +142,7 @@ internal fun TvPairingContent(
         val body = if (compact) type.body else type.body.copy(fontSize = 19.sp, lineHeight = 27.sp)
         val gap = if (compact) 10.dp else 22.dp
         when {
-            !enteringCode -> ServerAddress(
+            recovery == null && !enteringCode -> ServerAddress(
                 address = address,
                 compact = compact,
                 onEdit = { address = it },
@@ -147,6 +159,15 @@ internal fun TvPairingContent(
                 ) {
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(gap)) {
                         Text(stringResource(R.string.android_tv_link_title), color = colors.textPrimary, style = large)
+                        if (recovery != null) {
+                            Text(
+                                listOf(recovery.username, recovery.server).filter { it.isNotBlank() }.joinToString(" · "),
+                                color = colors.textPrimary,
+                                style = body,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                         if (compact) {
                             Text(stringResource(R.string.android_onboarding_link_instructions), color = colors.textSecondary, style = body)
                         } else {
@@ -167,7 +188,7 @@ internal fun TvPairingContent(
                         },
                         onSubmit = { code ->
                             attempted = true
-                            onLink(address, code)
+                            onLink(recovery?.server ?: address, code)
                         },
                     )
                 }

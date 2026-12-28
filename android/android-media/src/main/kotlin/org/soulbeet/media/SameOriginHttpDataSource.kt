@@ -33,6 +33,8 @@ internal class SameOriginHttpDataSource(
     private val defaultRequestProperties: HttpDataSource.RequestProperties = HttpDataSource.RequestProperties(),
 ) : BaseDataSource(/* isNetwork = */ true), HttpDataSource {
 
+    internal var recoverSession: ((Map<String, String>) -> Map<String, String>)? = null
+
     private val requestProperties = HttpDataSource.RequestProperties()
     private var dataSpec: DataSpec? = null
     private var response: Response? = null
@@ -75,7 +77,7 @@ internal class SameOriginHttpDataSource(
                 HttpDataSource.HttpDataSourceException.TYPE_OPEN,
             )
 
-        val resp = executeWithSameOriginRedirects(initialUrl, dataSpec)
+        val resp = openStream(initialUrl, dataSpec)
         response = resp
         val responseCode = resp.code
         val responseBody = resp.body
@@ -145,6 +147,27 @@ internal class SameOriginHttpDataSource(
         }
 
         return bytesToRead
+    }
+
+    /** Retry only a proxy GET, at the same byte range and with a different session. */
+    private fun openStream(initialUrl: HttpUrl, dataSpec: DataSpec): Response {
+        val first = executeWithSameOriginRedirects(initialUrl, dataSpec)
+        val recover = recoverSession ?: return first
+        if (first.code != 401 || first.request.method != "GET" || proxyServerBase(initialUrl) == null) return first
+        // Never replace credentials supplied by another caller on the spec or the factory.
+        val rejected = requestProperties.snapshot
+        val supplied = dataSpec.httpRequestHeaders.keys + defaultRequestProperties.snapshot.keys
+        if (rejected.isEmpty() || supplied.any { it.equals("Cookie", true) || it.equals("Authorization", true) }) return first
+        val restored = try {
+            recover(rejected)
+        } catch (e: Exception) {
+            first.close()
+            throw e
+        }
+        if (restored.isEmpty() || restored == rejected) return first
+        first.close()
+        requestProperties.clearAndSet(restored)
+        return executeWithSameOriginRedirects(initialUrl, dataSpec)
     }
 
     private fun executeWithSameOriginRedirects(initialUrl: HttpUrl, dataSpec: DataSpec): Response {

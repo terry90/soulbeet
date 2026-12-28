@@ -243,7 +243,7 @@ fun DiscoverScreen(
     val updatedLabel = localizedDiscoverUpdatedLabel(
         updatedAtMs = state.lastDiscoveryUpdatedMs,
         isRefreshing = state.isRefreshingDiscovery,
-        isOfflineOnly = state.config.offlineOnly,
+        isOfflineOnly = state.config.offlineOnly || state.needsSignIn,
     )
 
     val localShort = stringResource(R.string.android_discover_local_short)

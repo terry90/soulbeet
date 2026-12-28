@@ -135,6 +135,26 @@ impl HistoryState {
         Ok(())
     }
 
+    /// Keep the session ID used by pending plays and active playback, but bind
+    /// restored consent to the new credential before publishing it to callers.
+    pub(crate) async fn rebind(
+        &self,
+        pool: &SqlitePool,
+        expected: &SoulbeetAuth,
+        renewed: &SoulbeetAuth,
+    ) -> CoreResult<()> {
+        let Some(policy) = self.current() else {
+            return Ok(());
+        };
+        let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+        if read_history(&mut tx, expected).await?.as_ref() != Some(&policy) {
+            return Err(stale());
+        }
+        write_history(&mut tx, &policy, renewed).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
     pub(crate) async fn invalidate(&self, pool: &SqlitePool) -> CoreResult<()> {
         {
             let mut snapshot = self.snapshot.write().unwrap();
@@ -190,10 +210,6 @@ impl HistoryState {
             enabled,
             generation,
         };
-        let record = StoredHistory {
-            binding: binding(&policy, auth),
-            policy: policy.clone(),
-        };
         let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
         if read_history(&mut tx, auth).await? != current {
             return Err(stale());
@@ -203,15 +219,7 @@ impl HistoryState {
             (same_account.is_some() && enabled).then_some(generation),
         )
         .await?;
-        sqlx::query(
-            "INSERT INTO sync_cursor (key, value, updated_at) VALUES (?, ?, ?)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
-        )
-        .bind(CURSOR)
-        .bind(serde_json::to_string(&record)?)
-        .bind(crate::db::now_unix())
-        .execute(&mut *tx)
-        .await?;
+        write_history(&mut tx, &policy, auth).await?;
         tx.commit().await?;
         let mut snapshot = self.snapshot.write().unwrap();
         if current.is_some() && same_account.is_none() {
@@ -221,6 +229,27 @@ impl HistoryState {
         snapshot.current = Some(policy.clone());
         Ok(Some(policy))
     }
+}
+
+async fn write_history(
+    conn: &mut SqliteConnection,
+    policy: &DiscoveryHistory,
+    auth: &SoulbeetAuth,
+) -> CoreResult<()> {
+    let record = StoredHistory {
+        binding: binding(policy, auth),
+        policy: policy.clone(),
+    };
+    sqlx::query(
+        "INSERT INTO sync_cursor (key, value, updated_at) VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+    )
+    .bind(CURSOR)
+    .bind(serde_json::to_string(&record)?)
+    .bind(crate::db::now_unix())
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 async fn remove_history(conn: &mut SqliteConnection) -> CoreResult<()> {
@@ -245,15 +274,31 @@ impl SoulbeetCore {
         invalidated
     }
 
+    /// Rotate a credential issued by the server for this same session. A late reply
+    /// must never resurrect a signed-out account or replace a newer credential.
+    pub async fn renew_soulbeet_auth(
+        &self,
+        expected: SoulbeetAuth,
+        renewed: SoulbeetAuth,
+    ) -> CoreResult<bool> {
+        self.transfers.renew_auth(expected, renewed).await
+    }
+
+    /// Return true if a late HTTP refusal can be retried under a renewed credential.
+    /// Explicit withdrawal of consent applies to the whole policy, across renewals.
     pub(crate) async fn reject_discovery_auth(
         &self,
         expected: &DiscoveryHistory,
-    ) -> CoreResult<()> {
-        let _guard = self.soulbeet_auth.write().await;
+        rejected: Option<&SoulbeetAuth>,
+    ) -> CoreResult<bool> {
+        let current = self.soulbeet_auth.write().await;
         if self.discovery_history_sync().as_ref() == Some(expected) {
+            if rejected.is_some() && current.as_ref() != rejected {
+                return Ok(true);
+            }
             self.sync.history.invalidate(&self.pool).await?;
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Capture at the first audio frame, before any asynchronous work.
