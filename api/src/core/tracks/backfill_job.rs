@@ -1012,6 +1012,7 @@ mod tests {
             _: Option<u32>,
         ) -> Result<Option<FetchedLyrics>, String> {
             let lyrics = |content: &str| FetchedLyrics {
+                lyricsfile: None,
                 content: content.into(),
                 synced: content.starts_with('['),
                 source: "lrclib".into(),
@@ -1076,6 +1077,7 @@ mod tests {
             }
             self.lyrics_calls.fetch_add(1, Ordering::SeqCst);
             Ok(Some(FetchedLyrics {
+                lyricsfile: None,
                 content: "[00:01.00] Hello world".into(),
                 synced: true,
                 source: "lrclib".into(),

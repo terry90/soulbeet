@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
@@ -31,7 +31,11 @@ use crate::import_queue::ImportQueue;
 use crate::models::discovery_playlist::DiscoveryTrackRow;
 
 /// User-Agent sent to Cover Art Archive, MusicBrainz, and LRCLIB.
-const USER_AGENT: &str = "Soulbeet/0.10.0";
+const USER_AGENT: &str = concat!(
+    "Soulbeet/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/terry90/soulbeet)"
+);
 /// HTTP timeout per upstream metadata/art/lyrics request.
 const FETCH_TIMEOUT: Duration = Duration::from_secs(15);
 /// As [`FETCH_TIMEOUT`] for a cover in full size.
@@ -113,6 +117,7 @@ pub struct FetchedArt {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchedLyrics {
+    pub(crate) lyricsfile: Option<String>,
     pub content: String,
     pub synced: bool,
     pub source: String,
@@ -154,6 +159,9 @@ pub(crate) trait ExtrasFetcher: Send + Sync {
 static GLOBAL_MB_LAST_REQUEST: LazyLock<tokio::sync::Mutex<Option<tokio::time::Instant>>> =
     LazyLock::new(|| tokio::sync::Mutex::new(None));
 
+type LyricsQuery = (String, String, Option<String>, Option<u32>);
+type PendingLyrics = tokio::sync::OnceCell<Result<Option<FetchedLyrics>, String>>;
+
 /// Live HTTP fetcher backed by Cover Art Archive, MusicBrainz, and LRCLIB.
 pub(crate) struct LiveExtrasFetcher {
     /// No-redirect client used for MusicBrainz and LRCLIB API calls.
@@ -164,6 +172,7 @@ pub(crate) struct LiveExtrasFetcher {
     caa_base: String,
     mb_base: String,
     lrclib_base: String,
+    pending_lyrics: Mutex<HashMap<LyricsQuery, Weak<PendingLyrics>>>,
     /// Minimum spacing enforced between MusicBrainz API requests.
     mb_min_spacing: Duration,
     /// Optional per-instance pacing lock (used in unit tests); `None` shares `GLOBAL_MB_LAST_REQUEST`.
@@ -236,6 +245,7 @@ impl LiveExtrasFetcher {
             caa_base,
             mb_base,
             lrclib_base,
+            pending_lyrics: Mutex::default(),
             mb_min_spacing,
             mb_last_request: Some(tokio::sync::Mutex::new(None)),
         }
@@ -259,6 +269,46 @@ impl LiveExtrasFetcher {
         *last = Some(tokio::time::Instant::now());
     }
 
+    async fn lookup_lyrics(
+        &self,
+        artist: &str,
+        title: &str,
+        album: Option<&str>,
+        duration_s: Option<u32>,
+    ) -> Result<Option<FetchedLyrics>, String> {
+        let mut params = vec![("artist_name", artist.trim()), ("track_name", title.trim())];
+        if let Some(al) = album.map(str::trim).filter(|s| !s.is_empty()) {
+            params.push(("album_name", al));
+        }
+        let duration = duration_s.filter(|d| *d > 0).map(|d| d.to_string());
+        if let Some(dur) = &duration {
+            params.push(("duration", dur));
+        }
+        let Some(body) = self.ask_lrclib::<LrcLibSearchItem>("get", &params).await? else {
+            return self.search_lyrics(artist, title, album, duration_s).await;
+        };
+        if body.instrumental {
+            return Ok(None);
+        }
+        if let Some(synced) = body.synced_lyrics.filter(|s| !s.trim().is_empty()) {
+            return Ok(Some(FetchedLyrics {
+                content: synced,
+                lyricsfile: body.lyricsfile,
+                synced: true,
+                source: "lrclib".into(),
+            }));
+        }
+        if let Some(plain) = body.plain_lyrics.filter(|s| !s.trim().is_empty()) {
+            return Ok(Some(FetchedLyrics {
+                content: plain,
+                lyricsfile: None,
+                synced: false,
+                source: "lrclib".into(),
+            }));
+        }
+        self.search_lyrics(artist, title, album, duration_s).await
+    }
+
     async fn search_lyrics(
         &self,
         artist: &str,
@@ -266,25 +316,13 @@ impl LiveExtrasFetcher {
         album: Option<&str>,
         duration_s: Option<u32>,
     ) -> Result<Option<FetchedLyrics>, String> {
-        let url = format!("{}/api/search", self.lrclib_base);
-        let resp = self
-            .client
-            .get(&url)
-            .query(&[("artist_name", artist.trim()), ("track_name", title.trim())])
-            .send()
-            .await
-            .map_err(|e| format!("LRCLIB search request failed: {e}"))?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        if !resp.status().is_success() {
-            return Err(format!(
-                "LRCLIB search returned HTTP {}",
-                resp.status().as_u16()
-            ));
-        }
-        let items: Vec<LrcLibSearchItem> =
-            read_capped_json(resp, MAX_LYRICS_BYTES, "LRCLIB search").await?;
+        let items: Vec<LrcLibSearchItem> = self
+            .ask_lrclib(
+                "search",
+                &[("artist_name", artist.trim()), ("track_name", title.trim())],
+            )
+            .await?
+            .unwrap_or_default();
         Ok(pick_best_lrclib_result(
             &items, artist, title, album, duration_s,
         ))
@@ -298,24 +336,39 @@ impl LiveExtrasFetcher {
         title: &str,
         duration_s: u32,
     ) -> Result<Vec<TrackLyricLine>, String> {
-        let duration = duration_s.to_string();
-        let named = [("artist_name", artist), ("track_name", title), ("duration", &duration)];
-        let words = |found: Option<LrcLibPublished>| {
-            found
-                .and_then(|item| item.lyricsfile)
-                .map(|yaml| word_lyrics::parse_lyricsfile(&yaml))
-                .filter(|lines| !lines.is_empty())
-        };
-        if let Some(lines) = words(self.ask_lrclib("get", &named).await?) {
+        let lines = self
+            .ask_lrclib::<LrcLibSearchItem>(
+                "get",
+                &[
+                    ("artist_name", artist),
+                    ("track_name", title),
+                    ("duration", &duration_s.to_string()),
+                ],
+            )
+            .await?
+            .and_then(|item| item.lyricsfile)
+            .map(|yaml| word_lyrics::parse_lyricsfile(&yaml))
+            .unwrap_or_default();
+        if !lines.is_empty() {
             return Ok(lines);
         }
+        self.search_published_words(artist, title, duration_s).await
+    }
+
+    pub(super) async fn search_published_words(
+        &self,
+        artist: &str,
+        title: &str,
+        duration_s: u32,
+    ) -> Result<Vec<TrackLyricLine>, String> {
         // Another release of the same recording may have them.
         let query = format!("{artist} {title}");
         let found: Vec<LrcLibListed> = self
             .ask_lrclib("v2/search", &[("q", query.as_str())])
             .await?
             .unwrap_or_default();
-        let gap = |item: &LrcLibListed| (item.duration.unwrap_or(f64::MAX) - f64::from(duration_s)).abs();
+        let gap =
+            |item: &LrcLibListed| (item.duration.unwrap_or(f64::MAX) - f64::from(duration_s)).abs();
         let Some(best) = found
             .iter()
             .filter(|item| {
@@ -328,7 +381,12 @@ impl LiveExtrasFetcher {
         else {
             return Ok(Vec::new());
         };
-        Ok(words(self.ask_lrclib(&format!("get/{}", best.id), &[]).await?).unwrap_or_default())
+        let found: Option<LrcLibSearchItem> =
+            self.ask_lrclib(&format!("get/{}", best.id), &[]).await?;
+        Ok(found
+            .and_then(|item| item.lyricsfile)
+            .map(|yaml| word_lyrics::parse_lyricsfile(&yaml))
+            .unwrap_or_default())
     }
 
     async fn ask_lrclib<T: serde::de::DeserializeOwned>(
@@ -342,14 +400,16 @@ impl LiveExtrasFetcher {
             .query(query)
             .send()
             .await
-            .map_err(|e| format!("LRCLIB request failed: {e}"))?;
+            .map_err(|e| format!("LRCLIB request failed: {}", e.without_url()))?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
         if !resp.status().is_success() {
             return Err(format!("LRCLIB returned HTTP {}", resp.status().as_u16()));
         }
-        read_capped_json(resp, MAX_LYRICS_BYTES, "LRCLIB").await.map(Some)
+        read_capped_json(resp, MAX_LYRICS_BYTES, "LRCLIB")
+            .await
+            .map(Some)
     }
 
     /// The front cover of a release: a small one for a gap, else the largest that can be had.
@@ -567,55 +627,31 @@ impl ExtrasFetcher for LiveExtrasFetcher {
         if artist.trim().is_empty() || title.trim().is_empty() {
             return Ok(None);
         }
-        let mut params: Vec<(&str, String)> = vec![
-            ("artist_name", artist.trim().to_string()),
-            ("track_name", title.trim().to_string()),
-        ];
-        if let Some(al) = album.map(str::trim).filter(|s| !s.is_empty()) {
-            params.push(("album_name", al.to_string()));
-        }
-        if let Some(dur) = duration_s.filter(|d| *d > 0) {
-            params.push(("duration", dur.to_string()));
-        }
-        let url = format!("{}/api/get", self.lrclib_base);
-        let resp = self
-            .client
-            .get(&url)
-            .query(&params)
-            .send()
+        // A missing song can be opened on several players before its sidecar is indexed.
+        // Share the active request only. Once the last waiter leaves, the result is dropped.
+        let key = (
+            artist.to_owned(),
+            title.to_owned(),
+            album.map(str::to_owned),
+            duration_s,
+        );
+        let pending = {
+            let mut active = self
+                .pending_lyrics
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            active.retain(|_, entry| entry.strong_count() > 0);
+            let entry = active.entry(key).or_default();
+            entry.upgrade().unwrap_or_else(|| {
+                let pending = Arc::new(PendingLyrics::new());
+                *entry = Arc::downgrade(&pending);
+                pending
+            })
+        };
+        pending
+            .get_or_init(|| self.lookup_lyrics(artist, title, album, duration_s))
             .await
-            .map_err(|e| format!("LRCLIB request failed: {e}"))?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
-            return self.search_lyrics(artist, title, album, duration_s).await;
-        }
-        if !resp.status().is_success() {
-            return Err(format!("LRCLIB returned HTTP {}", resp.status().as_u16()));
-        }
-        let body: LrcLibResponse = read_capped_json(resp, MAX_LYRICS_BYTES, "LRCLIB").await?;
-        if body.instrumental {
-            return Ok(None);
-        }
-        if let Some(synced) = body
-            .synced_lyrics
-            .filter(|s| !s.trim().is_empty())
-        {
-            return Ok(Some(FetchedLyrics {
-                content: synced,
-                synced: true,
-                source: "lrclib".into(),
-            }));
-        }
-        if let Some(plain) = body
-            .plain_lyrics
-            .filter(|s| !s.trim().is_empty())
-        {
-            return Ok(Some(FetchedLyrics {
-                content: plain,
-                synced: false,
-                source: "lrclib".into(),
-            }));
-        }
-        self.search_lyrics(artist, title, album, duration_s).await
+            .clone()
     }
 }
 
@@ -647,20 +683,18 @@ struct MbReleaseGroup {
     primary_type: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct LrcLibResponse {
-    #[serde(default)]
-    instrumental: bool,
-    #[serde(default)]
-    synced_lyrics: Option<String>,
-    #[serde(default)]
-    plain_lyrics: Option<String>,
+fn optional_lyricsfile<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::String(yaml) => Some(yaml),
+        _ => None,
+    })
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct LrcLibSearchItem {
+    #[serde(default, deserialize_with = "optional_lyricsfile")]
+    lyricsfile: Option<String>,
     #[serde(default)]
     track_name: String,
     #[serde(default)]
@@ -675,13 +709,6 @@ struct LrcLibSearchItem {
     synced_lyrics: Option<String>,
     #[serde(default)]
     plain_lyrics: Option<String>,
-}
-
-/// A record of LRCLIB with the file that holds its word times.
-#[derive(Deserialize)]
-struct LrcLibPublished {
-    #[serde(default)]
-    lyricsfile: Option<String>,
 }
 
 /// A search result of LRCLIB that says whether there are word times, without the lyrics.
@@ -790,6 +817,21 @@ fn pick_best_lrclib_result(
                 score,
                 FetchedLyrics {
                     content: content.to_string(),
+                    // A fuzzy match is sufficient for text, but not for recording-specific timing.
+                    lyricsfile: item
+                        .lyricsfile
+                        .as_ref()
+                        .filter(|_| {
+                            word_lyrics::same_name(&item.artist_name, artist)
+                                && word_lyrics::same_name(&item.track_name, title)
+                                && duration_s
+                                    .zip(item.duration)
+                                    .is_some_and(|(wanted, found)| {
+                                        (f64::from(wanted) - found).abs()
+                                            <= word_lyrics::SAME_RECORDING_SECS
+                                    })
+                        })
+                        .cloned(),
                     synced: is_synced,
                     source: "lrclib".into(),
                 },
@@ -1748,6 +1790,7 @@ mod tests {
                     source: "coverartarchive:test-release".into(),
                 }),
                 lyrics: Some(FetchedLyrics {
+                    lyricsfile: None,
                     content: "[00:01.00] O Holy Night".into(),
                     synced: true,
                     source: "lrclib".into(),
@@ -2152,6 +2195,42 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn lrclib_keeps_synced_lyrics_when_lyricsfile_is_not_text() {
+        use axum::{routing::get, Json, Router};
+        use serde_json::json;
+
+        const LINE: &str = "[00:01.00]Test line";
+        let app = Router::new()
+            .route(
+                "/api/get",
+                get(|| async { Json(json!({"lyricsfile": {}, "syncedLyrics": LINE})) }),
+            )
+            .route(
+                "/api/search",
+                get(|| async {
+                    Json(json!([{
+                        "artistName": "Example", "trackName": "Test",
+                        "lyricsfile": [], "syncedLyrics": LINE
+                    }]))
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let fetcher = LiveExtrasFetcher::with_bases(base.clone(), base.clone(), base);
+
+        for result in [
+            fetcher.fetch_lyrics("Example", "Test", None, None).await,
+            fetcher.search_lyrics("Example", "Test", None, None).await,
+        ] {
+            let lyrics = result.unwrap().unwrap();
+            assert!(lyrics.synced);
+            assert_eq!(lyrics.content, LINE);
+            assert!(lyrics.lyricsfile.is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn lrclib_falls_back_to_search_on_404_and_prefers_synced_closest_duration() {
         use axum::{routing::get, Json, Router};
 
@@ -2283,9 +2362,37 @@ mod tests {
     }
 
     #[test]
+    fn lrclib_fuzzy_search_does_not_cache_other_recordings_word_times() {
+        let item = LrcLibSearchItem {
+            artist_name: "Test artist".into(),
+            track_name: "Test song".into(),
+            album_name: None,
+            duration: Some(225.0),
+            instrumental: false,
+            synced_lyrics: Some("[00:01.00]Test case".into()),
+            plain_lyrics: None,
+            lyricsfile: Some("timing".into()),
+        };
+        let found = |duration| {
+            pick_best_lrclib_result(
+                std::slice::from_ref(&item),
+                "Test artist",
+                "Test song",
+                None,
+                Some(duration),
+            )
+            .unwrap()
+            .lyricsfile
+        };
+        assert_eq!(found(225).as_deref(), Some("timing"));
+        assert!(found(205).is_none());
+    }
+
+    #[test]
     fn lrclib_exact_title_plain_beats_wrong_title_synced() {
         let items = vec![
             LrcLibSearchItem {
+                lyricsfile: None,
                 track_name: "Shine On Part 2".into(),
                 artist_name: "Pink Floyd".into(),
                 album_name: None,
@@ -2295,6 +2402,7 @@ mod tests {
                 plain_lyrics: None,
             },
             LrcLibSearchItem {
+                lyricsfile: None,
                 track_name: "Shine On Part 1".into(),
                 artist_name: "Pink Floyd".into(),
                 album_name: None,

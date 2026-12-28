@@ -408,10 +408,12 @@ mod tests {
         assert_eq!(custom.listenbrainz_token.as_deref(), Some("saved"));
         assert_eq!(custom.locale.as_deref(), Some("fr"));
         for row in [absent, partial, custom] {
+            assert!(!row.lrclib_word_timing);
             assert!(!row.scrobble_discovery_previews);
             assert_eq!(row.scrobble_discovery_generation, 0);
         }
         for invalid in [
+            "lrclib_word_timing = 2",
             "scrobble_discovery_previews = 2",
             "scrobble_discovery_generation = -1",
         ] {
@@ -443,11 +445,13 @@ mod tests {
             let saved = UserSettings::get_in(&db, "listener").await.unwrap();
             assert_eq!(saved.scrobble_discovery_generation, generation);
             assert_eq!(saved.scrobble_discovery_previews, generation % 2 == 1);
+            assert_eq!(saved.lrclib_word_timing, generation > 0);
             if generation < 3 {
                 let edit = UpdateUserSettings {
                     expected_user_id: Some(ctx.user_id.clone()),
                     expected_scrobble_discovery_generation: Some(generation),
                     scrobble_discovery_previews: Some(!saved.scrobble_discovery_previews),
+                    lrclib_word_timing: (generation == 0).then_some(true),
                     ..Default::default()
                 };
                 let result = update_in(&db, &navi, None, &ctx, edit).await.unwrap();

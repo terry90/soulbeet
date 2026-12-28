@@ -10,14 +10,16 @@ use std::time::Duration;
 
 use serde::Deserialize;
 use shared::client::{TrackLyricLine, TrackLyricWord, TrackLyrics};
+use shared::recommendation::normalize_for_matching;
 use soulbeet::navidrome::models::StructuredLyrics;
+use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::extras::LiveExtrasFetcher;
 
 /// How long lyrics that can already be shown wait for word times. A slower answer is kept for
 /// the next time the song is opened.
-const WAIT: Duration = Duration::from_secs(4);
+pub(crate) const WAIT: Duration = Duration::from_secs(4);
 /// How long an answer of LRCLIB, also "nothing there", stands before it is asked again.
 const KEEP: Duration = Duration::from_secs(12 * 60 * 60);
 /// As [`KEEP`] when LRCLIB could not be reached or asked for fewer requests.
@@ -114,11 +116,16 @@ fn timed_line(start_ms: i64, mut words: Vec<TrackLyricWord>) -> TrackLyricLine {
 /// The lyrics of Navidrome, with word times where it has them.
 pub(crate) fn from_navidrome(entry: StructuredLyrics) -> TrackLyrics {
     let mut words: HashMap<usize, Vec<TrackLyricWord>> = HashMap::new();
-    let mut several_voices = Vec::new();
+    let mut keep_whole = Vec::new();
     for cue_line in entry.cue_line {
-        // Voices that overlap have no single order of words; such a line stays whole.
-        if words.contains_key(&cue_line.index) {
-            several_voices.push(cue_line.index);
+        // Players show the cues in place of the line. Only one voice with the full text fits.
+        if words.contains_key(&cue_line.index)
+            || entry
+                .line
+                .get(cue_line.index)
+                .is_none_or(|line| line.value != cue_line.value)
+        {
+            keep_whole.push(cue_line.index);
             continue;
         }
         let timed = cue_line.cue.iter().enumerate().map(|(i, cue)| {
@@ -137,7 +144,7 @@ pub(crate) fn from_navidrome(entry: StructuredLyrics) -> TrackLyrics {
             words.insert(cue_line.index, timed);
         }
     }
-    for index in several_voices {
+    for index in keep_whole {
         words.remove(&index);
     }
     TrackLyrics {
@@ -159,13 +166,6 @@ pub(crate) fn from_navidrome(entry: StructuredLyrics) -> TrackLyrics {
     }
 }
 
-fn plain(text: &str) -> String {
-    text.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
 /// Same words of two names; what stands in brackets, such as "(2017 Remaster)", does not count.
 pub(super) fn same_name(a: &str, b: &str) -> bool {
     let bare = |name: &str| {
@@ -184,7 +184,7 @@ pub(super) fn same_name(a: &str, b: &str) -> bool {
                 depth == 0
             })
             .collect();
-        plain(&kept)
+        normalize_for_matching(&kept)
     };
     let (a, b) = (bare(a), bare(b));
     !a.is_empty() && a == b
@@ -207,62 +207,110 @@ pub(crate) fn wants_words(entries: &[TrackLyrics]) -> bool {
     without_words(entries).is_some()
 }
 
+/// Split the listener's text at the same letters, keeping its punctuation and spacing.
+fn local_words(
+    text: &str,
+    published: &[TrackLyricWord],
+    offset: i64,
+) -> Option<Vec<TrackLyricWord>> {
+    let mut letters = text
+        .char_indices()
+        .filter(|(_, c)| c.is_alphanumeric())
+        .peekable();
+    let mut from = 0;
+    let mut words = Vec::with_capacity(published.len());
+    for word in published {
+        let count = word.text.chars().filter(|c| c.is_alphanumeric()).count();
+        if count == 0 {
+            continue;
+        }
+        letters.nth(count - 1)?;
+        let to = letters.peek().map_or(text.len(), |&(i, _)| i);
+        words.push(TrackLyricWord {
+            start_ms: word.start_ms.checked_add(offset)?,
+            end_ms: word.end_ms.and_then(|ms| ms.checked_add(offset)),
+            text: text[from..to].to_string(),
+        });
+        from = to;
+    }
+    (from == text.len()).then_some(words)
+}
+
 /// Lays `published` word times over the lines of `lyrics` that say the same at about the same
 /// moment. False, with nothing changed, when they are not the same lyrics at the same pace, for
 /// example because the listener moved their lines to fit another recording.
 fn lay_words(lyrics: &mut TrackLyrics, published: &[TrackLyricLine]) -> bool {
     let offset = lyrics.offset_ms.unwrap_or(0);
-    let mut by_text: HashMap<String, Vec<(i64, usize)>> = HashMap::new();
-    for (at, line) in published.iter().enumerate() {
-        if let Some(start) = line.start_ms {
+    let mut by_text: HashMap<String, Vec<(i64, &TrackLyricLine)>> = HashMap::new();
+    for line in published {
+        if let Some(start) = line.start_ms.and_then(|ms| ms.checked_add(offset)) {
             by_text
-                .entry(plain(&line.text))
+                .entry(normalize_for_matching(&line.text))
                 .or_default()
-                .push((start, at));
+                .push((start, line));
         }
     }
+
+    let mut timed = lyrics
+        .lines
+        .iter_mut()
+        .filter_map(|line| line.start_ms.map(|ms| (ms, line)))
+        .peekable();
+    let mut previous = None;
     let mut sung = 0;
-    let mut found: Vec<(usize, usize, i64)> = Vec::new();
-    for (index, line) in lyrics.lines.iter().enumerate() {
-        let (Some(start), text) = (line.start_ms, plain(&line.text)) else {
-            continue;
-        };
+    let mut found = Vec::new();
+    let mut gaps = Vec::new();
+    while let Some((start, line)) = timed.next() {
+        let before = previous.replace(start);
+        let after = timed.peek().map(|(next, _)| *next);
+        let text = normalize_for_matching(&line.text);
         if text.is_empty() {
             continue;
         }
         sung += 1;
-        let start = start - offset;
-        let Some(same) = by_text.get_mut(&text) else {
+        let Some(same) = by_text.get(&text) else {
             continue;
         };
-        let nearest = (0..same.len()).min_by_key(|i| (same[*i].0 - start).abs());
-        if let Some(i) = nearest.filter(|i| (same[*i].0 - start).abs() <= SAME_LINE_MS) {
-            let (published_start, at) = same.remove(i);
-            found.push((index, at, (published_start - start).abs()));
+        let mut nearest = None;
+        let mut gap = u64::MAX;
+        for &(at, source) in same {
+            let distance = at.abs_diff(start);
+            if distance < gap {
+                nearest = Some((at, source));
+                gap = distance;
+            } else if distance == gap {
+                nearest = None;
+            }
+        }
+        let Some((at, source)) = nearest else {
+            continue;
+        };
+        // A timing must be closer to this line than to either neighbour, including blank lines.
+        if gap > SAME_LINE_MS as u64
+            || [before, after]
+                .into_iter()
+                .flatten()
+                .any(|other| at.abs_diff(other) <= gap)
+        {
+            continue;
+        }
+        if let Some(words) = local_words(&line.text, &source.words, offset) {
+            found.push((line, at, words));
+            gaps.push(gap);
         }
     }
-    let mut gaps: Vec<i64> = found.iter().map(|(_, _, gap)| *gap).collect();
     gaps.sort_unstable();
     if found.len() * 2 < sung
         || gaps
             .get(gaps.len() / 2)
-            .is_none_or(|gap| *gap > SAME_TIMING_MS)
+            .is_none_or(|gap| *gap > SAME_TIMING_MS as u64)
     {
         return false;
     }
-    for (index, at, _) in found {
-        let mut line = published[at].clone();
-        // Clients take the offset of the lyrics off every time, also off these.
-        line.start_ms = line.start_ms.map(|ms| ms + offset);
-        for word in &mut line.words {
-            word.start_ms += offset;
-            word.end_ms = word.end_ms.map(|ms| ms + offset);
-        }
-        lyrics.lines[index] = line;
+    for (line, at, words) in found {
+        line.start_ms = Some(at);
+        line.words = words;
     }
-    lyrics
-        .lines
-        .sort_by_key(|line| line.start_ms.unwrap_or(i64::MAX));
     true
 }
 
@@ -273,88 +321,150 @@ struct Song {
     duration_s: u32,
 }
 
-type Published = Arc<Vec<TrackLyricLine>>;
+impl Song {
+    fn new(artist: &str, title: &str, duration_s: Option<u32>) -> Option<Self> {
+        let duration_s = duration_s.filter(|s| *s > 0)?;
+        let artist = artist.trim();
+        let title = title.trim();
+        if artist.is_empty() || title.is_empty() {
+            return None;
+        }
+        Some(Self {
+            artist: artist.into(),
+            title: title.into(),
+            duration_s,
+        })
+    }
+}
 
-/// What LRCLIB said about the songs opened last.
+type Published = Arc<Vec<TrackLyricLine>>;
+type Answer = Option<(Instant, Published)>;
+type Lookup = watch::Receiver<Answer>;
+
+/// Pending queries share the same receiver as their eventual cached answer.
 #[derive(Default)]
-struct Kept(HashMap<Song, (Instant, Published)>);
+struct Kept(HashMap<Song, Lookup>);
 
 impl Kept {
-    fn get(&self, song: &Song) -> Option<Published> {
-        let (until, lines) = self.0.get(song)?;
-        (*until > Instant::now()).then(|| lines.clone())
+    fn get(&self, song: &Song) -> Option<Lookup> {
+        let lookup = self.0.get(song)?;
+        let current = match &*lookup.borrow() {
+            Some((until, _)) => *until > Instant::now(),
+            None => lookup.has_changed().is_ok(),
+        };
+        current.then(|| lookup.clone())
     }
 
-    fn put(&mut self, song: Song, lines: Published, keep: Duration) {
-        let now = Instant::now();
+    fn reserve(&mut self, song: Song) -> Option<(watch::Sender<Answer>, Lookup)> {
+        self.0.remove(&song);
         if self.0.len() >= KEPT_SONGS {
-            self.0.retain(|_, (until, _)| *until > now);
+            // Evict the earliest expiry, never a request still running.
+            let first = self
+                .0
+                .iter()
+                .filter_map(|(key, lookup)| {
+                    let until = match &*lookup.borrow() {
+                        Some((until, _)) => *until,
+                        None if lookup.has_changed().is_err() => Instant::now(),
+                        None => return None,
+                    };
+                    Some((key, until))
+                })
+                .min_by_key(|(_, until)| *until)?
+                .0
+                .clone();
+            self.0.remove(&first);
         }
-        if self.0.len() >= KEPT_SONGS {
-            let first = self.0.iter().min_by_key(|(_, (until, _))| *until);
-            if let Some(song) = first.map(|(song, _)| song.clone()) {
-                self.0.remove(&song);
-            }
+        let (send, receive) = watch::channel(None);
+        self.0.insert(song, receive.clone());
+        Some((send, receive))
+    }
+
+    fn lookup(
+        &mut self,
+        fetcher: Arc<LiveExtrasFetcher>,
+        song: Song,
+        exact_checked: bool,
+    ) -> Option<Lookup> {
+        if let Some(known) = self.get(&song) {
+            return Some(known);
         }
-        self.0.insert(song, (now + keep, lines));
+        let (send, lookup) = self.reserve(song.clone())?;
+        // A caller can time out while the published times finish loading for the next play.
+        tokio::spawn(async move {
+            let answer = if exact_checked {
+                fetcher
+                    .search_published_words(&song.artist, &song.title, song.duration_s)
+                    .await
+            } else {
+                fetcher
+                    .fetch_published_words(&song.artist, &song.title, song.duration_s)
+                    .await
+            };
+            let (lines, keep) = match answer {
+                Ok(lines) => (Arc::new(lines), KEEP),
+                Err(e) => {
+                    tracing::debug!("LRCLIB word times are not available: {e}");
+                    (Published::default(), KEEP_FAILURE)
+                }
+            };
+            send.send_replace(Some((Instant::now() + keep, lines)));
+        });
+        Some(lookup)
     }
 }
 
 static KEPT: LazyLock<Mutex<Kept>> = LazyLock::new(Mutex::default);
 
-fn kept() -> std::sync::MutexGuard<'static, Kept> {
-    KEPT.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+/// Keep the timing from a successful fallback for later plays after Navidrome
+/// indexes the line-only sidecar. Unrelated or unusable results never enter the cache.
+pub(crate) fn apply_lyricsfile(
+    lyrics: &mut TrackLyrics,
+    file: Option<&str>,
+    duration_s: Option<u32>,
+) -> bool {
+    let Some(file) = file else { return false };
+    let lines = parse_lyricsfile(file);
+    if !lay_words(lyrics, &lines) {
+        return false;
+    }
+    if let Some(song) = Song::new(
+        lyrics.display_artist.as_deref().unwrap_or_default(),
+        lyrics.display_title.as_deref().unwrap_or_default(),
+        duration_s,
+    ) {
+        let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((send, _)) = kept.reserve(song) {
+            send.send_replace(Some((Instant::now() + KEEP, Arc::new(lines))));
+        }
+    }
+    true
 }
 
-/// Adds published word times to the lyrics the clients will show, if there are any for this
-/// recording. Never fails: without an answer the lyrics stay as they are.
 pub(crate) async fn add_published_words(
-    fetcher: &'static LiveExtrasFetcher,
+    fetcher: &Arc<LiveExtrasFetcher>,
     entries: &mut [TrackLyrics],
     artist: &str,
     title: &str,
     duration_s: Option<u32>,
+    exact_checked: bool,
 ) {
     let Some(shown) = without_words(entries) else {
         return;
     };
-    let Some(duration_s) = duration_s.filter(|s| *s > 0) else {
+    let Some(song) = Song::new(artist, title, duration_s) else {
         return;
     };
-    if artist.trim().is_empty() || title.trim().is_empty() {
-        return;
-    }
-    let song = Song {
-        artist: artist.trim().to_string(),
-        title: title.trim().to_string(),
-        duration_s,
-    };
-    let known = kept().get(&song);
-    let published = match known {
-        Some(lines) => lines,
-        None => {
-            // On its own, so that an answer after the wait is still there the next time.
-            let asked = tokio::spawn(async move {
-                let answer = fetcher
-                    .fetch_published_words(&song.artist, &song.title, song.duration_s)
-                    .await;
-                let (lines, keep) = match answer {
-                    Ok(lines) => (Arc::new(lines), KEEP),
-                    Err(e) => {
-                        tracing::debug!("LRCLIB word times are not available: {e}");
-                        (Published::default(), KEEP_FAILURE)
-                    }
-                };
-                kept().put(song, lines.clone(), keep);
-                lines
-            });
-            match tokio::time::timeout(WAIT, asked).await {
-                Ok(Ok(lines)) => lines,
-                _ => return,
-            }
+    let lookup =
+        KEPT.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .lookup(fetcher.clone(), song, exact_checked);
+    let Some(mut lookup) = lookup else { return };
+    if let Ok(answer) = lookup.wait_for(Option::is_some).await {
+        if let Some((_, published)) = answer.as_ref() {
+            lay_words(&mut entries[shown], published);
         }
     };
-    lay_words(&mut entries[shown], &published);
 }
 
 #[cfg(test)]
@@ -498,6 +608,26 @@ mod tests {
     }
 
     #[test]
+    fn navidrome_cues_must_cover_the_same_line_in_one_voice() {
+        let entry: StructuredLyrics = serde_json::from_value(serde_json::json!({
+            "synced": true,
+            "line": [
+                {"start": 1000, "value": "Full line"},
+                {"start": 2000, "value": "Both voices"}
+            ],
+            "cueLine": [
+                {"index": 0, "value": "Full", "cue": [{"start": 1000, "byteStart": 0}]},
+                {"index": 1, "value": "Both", "cue": [{"start": 2000, "byteStart": 0}]},
+                {"index": 1, "value": "Both voices", "cue": [{"start": 2100, "byteStart": 0}]}
+            ]
+        }))
+        .unwrap();
+        let mapped = from_navidrome(entry);
+        assert_eq!(mapped.lines[0], line(1000, "Full line"));
+        assert_eq!(mapped.lines[1], line(2000, "Both voices"));
+    }
+
+    #[test]
     fn names_match_without_their_brackets_but_not_across_songs() {
         assert!(same_name("Last Resort (2020)", "last resort"));
         assert!(same_name("Кино", "КИНО"));
@@ -513,12 +643,104 @@ mod tests {
             duration_s: 1,
         };
         let mut kept = Kept::default();
-        kept.put(song(0), Published::default(), Duration::ZERO);
+        let publish = |kept: &mut Kept, key, keep| {
+            let (send, _) = kept.reserve(key).unwrap();
+            send.send_replace(Some((Instant::now() + keep, Published::default())));
+        };
+        publish(&mut kept, song(0), Duration::ZERO);
         assert!(kept.get(&song(0)).is_none());
         for n in 1..=KEPT_SONGS + 5 {
-            kept.put(song(n), Published::default(), KEEP);
+            publish(&mut kept, song(n), KEEP);
         }
         assert_eq!(kept.0.len(), KEPT_SONGS);
         assert!(kept.get(&song(KEPT_SONGS + 5)).is_some());
+    }
+}
+
+#[cfg(test)]
+mod alignment_tests {
+    use super::super::extras::parse_lrc;
+    use super::*;
+
+    fn sung(start: i64, parts: &[&str]) -> TrackLyricLine {
+        timed_line(
+            start,
+            parts
+                .iter()
+                .enumerate()
+                .map(|(i, part)| TrackLyricWord {
+                    start_ms: start + 100 * i as i64,
+                    end_ms: None,
+                    text: part.to_string(),
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn word_times_follow_local_spelling_spacing_and_punctuation() {
+        let local = "«Été»,  à nous !";
+        let mut own = parse_lrc(&format!("[00:01.00]{local}"), true, None, None);
+        let published = sung(1_000, &["é", "té ", "à ", "nous"]);
+        assert!(lay_words(&mut own, &[published]));
+        let line = &own.lines[0];
+        assert_eq!(line.text, local);
+        let words: Vec<_> = line.words.iter().map(|w| w.text.as_str()).collect();
+        assert_eq!(words, ["«É", "té»,  ", "à ", "nous !"]);
+        assert_eq!(words.concat(), local);
+    }
+
+    #[test]
+    fn different_word_boundaries_never_match() {
+        let mut own = parse_lrc("[00:01.00]A part", true, None, None);
+        let before = own.clone();
+        assert!(!lay_words(&mut own, &[sung(1_000, &["Apart"])]));
+        assert_eq!(own, before);
+    }
+
+    #[test]
+    fn a_published_line_cannot_cross_or_hide_a_local_line() {
+        for start in [2_000, 2_200] {
+            let mut own = parse_lrc(
+                "[00:01.00]First\n[00:02.00]Second\n[00:03.00]Third\n[00:04.00]Fourth",
+                true,
+                None,
+                None,
+            );
+            let before = own.clone();
+            let published = [
+                sung(start, &["First"]),
+                sung(3_000, &["Third"]),
+                sung(4_000, &["Fourth"]),
+            ];
+            assert!(lay_words(&mut own, &published));
+            assert_eq!(own.lines[..2], before.lines[..2]);
+            assert_eq!(own.lines[2..], published[1..]);
+        }
+    }
+
+    #[test]
+    fn two_equally_close_recorded_repeats_are_ambiguous() {
+        let mut own = parse_lrc("[00:02.00]Again", true, None, None);
+        let before = own.clone();
+        let published = [sung(1_500, &["Again"]), sung(2_500, &["Again"])];
+        assert!(!lay_words(&mut own, &published));
+        assert_eq!(own, before);
+    }
+
+    #[test]
+    fn a_missing_repeat_does_not_take_the_next_ones_timing() {
+        let mut own = parse_lrc(
+            "[offset:-250]\n[00:01.00]Again\n[00:02.00]Again",
+            true,
+            None,
+            None,
+        );
+        let before = own.clone();
+        assert!(!lay_words(&mut own, &[sung(1_750, &["Again"])]));
+        assert_eq!(own, before);
+        assert!(lay_words(&mut own, &[sung(2_200, &["Again"])]));
+        assert_eq!(own.lines[0], before.lines[0]);
+        assert_eq!(own.lines[1], sung(1_950, &["Again"]));
     }
 }
