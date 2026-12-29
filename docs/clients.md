@@ -236,7 +236,11 @@ Moving an Endless song up among your own keeps it in the queue when you refresh 
 
 ### Soulbeet Connect
 
-Soulbeet Connect provides live multi-device presence and playback handoff over WebSocket (`WS /api/ws/connect?device_id=<id>&name=<name>&platform=<platform>`). Each signed-in Web, Desktop, or Android client announces its device and publishes `PlaybackSnapshot` updates so you can transfer the active track, queue (`Up Next` and `Endless` provenance), Endless state, and playback position between devices from **Devices** in the player. Connect 2.0 remote control also supports `SetEndless` to toggle Endless mode on a remote device.
+Open **Devices** to move music between players on your account or control it where it plays. You can also [share controls with another member](#share-controls-with-another-member).
+
+#### Your own devices
+
+Soulbeet Connect uses a live connection (`WS /api/ws/connect`) to show your players. When you move music between them, the current song, your place in it, the queue and the Endless setting move together.
 
 On Android, reopening the app brings back the phone's queue and your place in the song. If Android stopped the player, the queue comes back paused. If the widget or notification showed another device while the app was closed, the app keeps controlling it.
 
@@ -250,17 +254,32 @@ By default, the phone automatically controls the device playing music only when 
 - While the music moves, it is paused where it was, and the player says **Moving to** with the name of the device. It says **Playing on** only once that device really plays the song. If no answer comes within ten seconds, the song stays paused where it was, and you choose **Play here** or **Try again**. Nothing starts by itself. An answer that comes later still counts, unless you chose something else meanwhile.
 - Two devices with the same name get a number, which stays with the device. The pencil renames the device you are using.
 - If a device leaves while **Devices** is open, its row stays and says **No longer online**. If your own connection breaks, the rows keep what they said last and the line above them says why nothing can be chosen.
-- On a phone narrower than 360 px, **Devices** is only in Now Playing, so that the small player has room for the name of the song.
+- In a browser narrower than 360 px, open Now Playing to reach **Devices**.
 
 Older apps and servers can take part. They do not confirm a move, so the player waits until the song shows up on the other device.
 
-While you control another device, on every client:
+When you control another device on your account, these choices apply to the song playing there.
 
 - **Drop**, **Favorite & keep**, **Keep**, the favorite and the stars are about the song that plays there. Undo brings a dropped song back to its place in the queue of that device, also after you switched to another one. If its queue was replaced meanwhile, the song plays next. If the device cannot be reached, the song is only back in Discover, and the message says so.
 - If the connection breaks, the player shows **Reconnecting to** with the name of the device, and the buttons for that song wait. Control ends when the device stays away for a minute, and a message says so. From then on **Play** starts the music on the device you are using, even if another one is active.
 - You do not have to wait. **Stop controlling**, in the menu of this device in **Devices**, returns to your own queue at once, and this device does not go back by itself. A tap on this device goes on here with the music the other device played last. If that device returns and still plays the same music, it is paused once. While the device you are using has no connection of its own, a song you choose plays here at once.
 - If a **Drop** cannot reach the device, nothing is dropped and a message says so.
 - What you decided there counts for the queue that waits here too: a dropped or deleted song has left it, a song you only hid stays, and a kept one takes no second decision.
+
+#### Share controls with another member
+
+You can let someone else on your Soulbeet server control the living room TV while keeping your phone private. Sharing is off by default for every device. The two of you can have different libraries.
+
+1. Open Soulbeet on the player you want to share. On a phone or computer signed in to your account, open **Devices > Share controls**. On Android phones and iPhone, you can open **Devices** from the top of Home even with no song playing.
+2. Choose the connected player, enter the member’s exact Soulbeet username and select **Allow control**. Sharing a browser player applies to that tab only.
+3. Start music on the shared player. The member opens **Devices** and picks the player under **Shared with you**. Their own music keeps playing. If you move yours to another device, the remote won’t follow it.
+4. To stop sharing, open **Devices > Share controls** and choose **Remove access** for that member and player. You can do this even when the player is offline.
+
+The member sees your username, device name and current song, including Discovery previews and paused songs. They can pause, resume and seek within the song. While it plays they can also skip forward or back and adjust volume where supported. On Android this changes the device’s media volume and can unmute it. An iPhone playing the music keeps its own volume controls.
+
+The remote gives no access to your library, queue, favorites or ratings. Members can’t transfer the music. Plays count toward your listening history according to your settings, and early skips can influence [Endless suggestions](endless.md#live-skip-steering-and-hard-guardrails).
+
+If a shared player is missing, check that it’s online and start a song there. Reconnecting with a saved queue alone doesn’t make the player available. A TV or iPhone can disconnect when you leave the app while paused.
 
 ### When the catalog does not answer
 
@@ -463,7 +482,7 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 - **Album-grouped Artist Detail & Shuffle:** Artist views group releases into clickable albums alongside top tracks and one-tap **Shuffle**.
 - **Service-hosted Sleep Timer:** Set a countdown or **End of Track** from Now Playing; `SleepTimerController` runs inside the media service with a gentle volume fade-out before pausing so it stays accurate even when the screen is off.
 - **Lockscreen & Quick Settings media controls:** Context-aware 2-slot notification actions adapt automatically: the first button is **Keep** for a pending Discovery track and the heart for a library track. A song that Soulbeet downloaded for a seasonal mix has the heart too. There it is named **Add to favorites and library**, and after the press the artist line says for a moment that the song is in your library. The second follows **Android Auto shortcut** in Settings, also in the car. With **1★ & Skip** it is **Drop** for a Discovery track and **1★ & Skip** for a library track. With **Track Radio** it is **Skip** for a Discovery track and **Track Radio** for a library track. A Drop from there has no Undo. A song you keep or favorite in the app changes the buttons there at once.
-- **4x2 Glance Home Screen Widget:** Control playback, view current track artwork and metadata, and jump straight into Now Playing from your launcher. While the phone controls another device, the widget, the notification and the lock screen show and control the song that plays there, and name the device, also after Android has closed the app. If that device cannot be reached, nothing is changed and the widget says so. The volume keys change the volume of that device.
+- **4x2 Glance Home Screen Widget:** Control playback, view current track artwork and metadata, and jump straight into Now Playing from your launcher. While the phone controls another device on your account, the widget, the notification and the lock screen show and control the song that plays there, and name the device, also after Android has closed the app. If that device cannot be reached, nothing is changed and the widget says so. The volume keys change the volume of that device.
 
 ### Playback quality, offline sync and credential storage
 
@@ -482,6 +501,8 @@ Install the same Android APK on Android TV or Google TV. Open Soulbeet from the 
 Use the arrow keys to browse playlists and mixes. Press **OK** to play one. In **Now Playing**, use Previous, Play or Pause, and Next. Press **Back** to return to the same selection while the music continues. Select **Now Playing** or the playing card to reopen the player without restarting the music. The TV stays on while music plays in Soulbeet. After a pause, its own screensaver and standby times count again.
 
 If another device on your account is playing, choose **Play on this TV** to bring its queue and position to the TV. To pick an individual song, search, seek or change the queue, open **Devices** on your phone and tap the TV. If your phone has music too, choose the music that is already on the TV. The TV plays the audio. You can still start a playlist or mix with the remote when the phone is away.
+
+To let another member pause or skip songs on this TV, [share its controls](#share-controls-with-another-member) from your phone or computer.
 
 **Favorites** is the first card under **Your Playlists** and plays your favorite songs, newest first. It is there as soon as you have one.
 

@@ -38,6 +38,7 @@ pub use command_palette::{
 };
 pub use cover_image::{ArtFallbackKind, CoverImage, PlaylistArtwork};
 pub use device_commands::{device_command, device_commands};
+pub use devices::members::MemberRemote;
 pub use device_words::{DeviceNames, Elsewhere, MusicPlace, PlaceMark, Shown, ThisDevice};
 pub use discovery_decision::{DecisionSize, DiscoveryDecision};
 pub use i18n::{

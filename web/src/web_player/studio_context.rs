@@ -67,6 +67,8 @@ pub struct WebStudioContext {
     pub connect_status: Signal<ConnectHubStatus>,
     pub local_device_id: Signal<String>,
     pub local_device_name: Signal<String>,
+    /// None without an audio engine, false on iOS WebKit where the volume is fixed.
+    pub(super) member_volume: Signal<Option<bool>>,
     pub controlled_device_id: Signal<Option<String>>,
     pub connect_outbound: Signal<Option<UnboundedSender<ConnectClientMessage>>>,
     pub connect_ui_action: Signal<Option<Callback<ui::DeviceAct>>>,

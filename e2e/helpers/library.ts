@@ -66,7 +66,21 @@ export async function openLibrary(context: BrowserContext, page: Page, secondSon
   });
   await context.route('**/rest/**', (route) => {
     const method = new URL(route.request().url()).pathname.split('/').pop()!.replace('.view', '');
-    if (method === 'stream') return route.fulfill({ body: silence, contentType: 'audio/wav' });
+    if (method === 'stream') {
+      // Without byte ranges Chromium can play the track but a seek will return it to zero.
+      const range = /^bytes=(\d+)-(\d*)$/.exec(route.request().headers().range ?? '');
+      const start = Number(range?.[1] ?? 0);
+      const end = range?.[2] ? Math.min(Number(range[2]), silence.length - 1) : silence.length - 1;
+      return route.fulfill({
+        status: range ? 206 : 200,
+        contentType: 'audio/wav',
+        headers: {
+          'accept-ranges': 'bytes',
+          ...(range ? { 'content-range': `bytes ${start}-${end}/${silence.length}` } : {}),
+        },
+        body: silence.subarray(start, end + 1),
+      });
+    }
     const album = { id: 'night', name: 'Night Garden', artist: 'Hollow Pines', artistId: 'h', year: 2016, songCount: songs.length };
     const answers: Record<string, Record<string, unknown>> = {
       getAlbum: { album: { ...album, song: songs.filter(({ id }) => !library.gone.has(id)).map((song) => song.id === 's2' ? { ...song, title: secondSong } : song) } },

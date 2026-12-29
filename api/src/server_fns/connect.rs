@@ -184,6 +184,28 @@ pub async fn connect_ws(
                         continue;
                     };
                     match received {
+                        Ok(ConnectEnvelope::Member(intent)) => {
+                            if !intent.for_connection(reg.conn_id) {
+                                continue;
+                            }
+                            if !session_still_valid(
+                                token.as_deref(),
+                                &crate::db::DB,
+                                crate::secret_key::current(),
+                                &user,
+                            ).await {
+                                break;
+                            }
+                            let Some(event) = CONNECT_HUB
+                                .member_event(&crate::db::DB, &user, &reg.device_id, reg.conn_id, intent)
+                                .await
+                            else {
+                                continue;
+                            };
+                            if socket.send(event).await.is_err() {
+                                break;
+                            }
+                        }
                         Ok(ConnectEnvelope::Superseded {
                             device_id,
                             before_conn_id,
@@ -280,7 +302,7 @@ pub async fn connect_ws(
                                 }
                             }
                         }
-                        Ok(ConnectClientMessage::UpdateState { snapshot }) => {
+                        Ok(ConnectClientMessage::UpdateState { snapshot, member_volume }) => {
                             if let Some(ref reg) = registered {
                                 let status = CONNECT_HUB
                                     .update_state_conn(
@@ -290,6 +312,7 @@ pub async fn connect_ws(
                                         &reg.name,
                                         reg.platform,
                                         snapshot,
+                                        member_volume,
                                     )
                                     .await;
                                 if status == ConnStatus::Superseded {

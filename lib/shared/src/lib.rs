@@ -20,6 +20,7 @@ pub mod library_care;
 pub mod library_import;
 pub mod live;
 pub mod matching;
+pub mod member_remote;
 pub mod metadata;
 pub mod navidrome;
 pub mod notifications;

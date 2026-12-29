@@ -1328,7 +1328,7 @@ async fn handle_ws_socket(
                     .send(Message::Binary(serde_json::to_vec(&event).unwrap().into()))
                     .await;
             }
-            ConnectClientMessageDto::UpdateState { snapshot } => {
+            ConnectClientMessageDto::UpdateState { snapshot, .. } => {
                 let event = ConnectServerEventDto::PlaybackUpdated {
                     device_id: "android-1".to_string(),
                     snapshot,

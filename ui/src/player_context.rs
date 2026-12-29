@@ -3,6 +3,7 @@ use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use shared::client::{ConnectDevice, DeviceMusic};
 use shared::endless::{EndlessFeel, QueueItemOrigin};
+use shared::member_remote::{MemberAction, MemberCommand};
 use shared::replaygain::{sanitize_preamp_db, ReplayGainInfo, ReplayGainMode};
 
 mod preview;
@@ -449,6 +450,66 @@ impl Default for PlayerState {
             preview: None,
         }
     }
+}
+
+fn member_duration(state: &PlayerState, duration_secs: f64) -> f64 {
+    if duration_secs == 0.0 {
+        return state
+            .current_track
+            .as_ref()
+            .and_then(|song| song.duration_secs)
+            .map(f64::from)
+            .unwrap_or_default();
+    }
+    duration_secs
+}
+
+/// A member may use a settled local player, never a mirror or an empty or finished queue.
+pub fn can_share_playback(state: &PlayerState, position_secs: f64, duration_secs: f64) -> bool {
+    let Some(song) = state.current_track.as_ref() else {
+        return false;
+    };
+    let duration_secs = member_duration(state, duration_secs);
+    matches!(state.status, PlaybackStatus::Playing | PlaybackStatus::Paused)
+        && !state.offline_only
+        && !state.autoplay_blocked
+        && state.remote_device_id.is_none()
+        && !song.id.trim().is_empty()
+        && state
+            .queue_index
+            .and_then(|i| state.queue.get(i))
+            .is_some_and(|t| t.id == song.id)
+        && position_secs.is_finite()
+        && position_secs >= 0.0
+        && duration_secs.is_finite()
+        && (duration_secs == 0.0 || position_secs < duration_secs)
+}
+
+/// Recheck the song and play state at the moment of dispatch, before translating to a toggle.
+pub fn local_member_action(
+    state: &PlayerState,
+    position_secs: f64,
+    duration_secs: f64,
+    command: MemberCommand,
+) -> Option<PlayerCommand> {
+    if !can_share_playback(state, position_secs, duration_secs)
+        || !command.matches(
+            state.song_to_move(),
+            state.queue_index?,
+            state.status.is_playing(),
+            (member_duration(state, duration_secs) * 1000.0).round() as u64,
+            true,
+        )
+    {
+        return None;
+    }
+    Some(match command.action {
+        MemberAction::Play | MemberAction::Pause => PlayerCommand::TogglePlayPause,
+        MemberAction::Next => PlayerCommand::Next,
+        MemberAction::Previous => PlayerCommand::Previous,
+        MemberAction::Seek { position_ms } => PlayerCommand::Seek(position_ms as f64 / 1000.0),
+        MemberAction::Volume { volume } => PlayerCommand::SetVolume(volume),
+    })
 }
 
 impl PlayerState {
@@ -2875,6 +2936,43 @@ mod tests {
             duration_secs: Some(duration_secs),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn member_remote_only_controls_the_same_local_song_and_queue_position() {
+        let mut state = PlayerState::default();
+        state.hydrate_restored_session(
+            vec![track("song", 180), track("song", 180)],
+            1,
+            PlaybackStatus::Playing,
+        );
+        let command = MemberCommand {
+            song_id: "song".into(),
+            queue_index: 1,
+            playing: true,
+            action: MemberAction::Pause,
+        };
+        let press = |state: &PlayerState| local_member_action(state, 30., 180., command.clone());
+        assert_eq!(press(&state), Some(PlayerCommand::TogglePlayPause));
+        assert_eq!(local_member_action(&state, 180., 180., command.clone()), None);
+        state.queue_index = Some(0);
+        assert_eq!(press(&state), None);
+        state.queue_index = Some(1);
+        state.remote_device_id = Some("kitchen".into());
+        assert_eq!(press(&state), None);
+        state.remote_device_id = None;
+        state.offline_only = true;
+        assert_eq!(press(&state), None);
+        state.offline_only = false;
+        for status in [PlaybackStatus::Idle, PlaybackStatus::Loading, PlaybackStatus::Buffering] {
+            state.status = status;
+            assert!(!can_share_playback(&state, 30., 180.));
+        }
+        state.status = PlaybackStatus::Paused;
+        assert!(can_share_playback(&state, 30., 180.));
+        assert_eq!(press(&state), None, "a second pause must not start playback");
+        state.autoplay_blocked = true;
+        assert!(!can_share_playback(&state, 30., 180.));
     }
 
     #[test]

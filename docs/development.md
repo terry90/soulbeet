@@ -84,6 +84,15 @@ The player sends qualifying previews to Soulbeet even with direct streaming. The
 - With a preview queued offline, turn history off and on from another device. Reconnect twice. The old play must stay unsent and a simultaneous favorite or rating must sync. Check `pending_discovery_plays` separately from `mutation_outbox`. Repeat with a different login and an older server.
 - On Android, try metered Wi-Fi and a full audio cache. Attempt to lower the limit below the size of manual downloads. Verify the app rejects the reduction and leaves the previous limit in place. Upgrade a device already over budget and check that downloads pause while saved songs remain playable. Include a shared folder containing an unrelated file.
 
+### Verifying shared playback controls
+
+Use three test accounts on the same server. Give the owner and member different libraries and a player with the same name on each account. Leave the third account without access.
+
+1. Check that [sharing controls](clients.md#share-controls-with-another-member) starts off after an upgrade and on a fresh install. Share one player with the member. Check access again after restarting the server. The third account should see no shared player.
+2. With both accounts playing, use **Shared with you** to pause, resume, seek, skip and adjust volume where supported. Verify the owner’s player responds once and the member’s music keeps playing. Check that the member makes no requests for the owner’s audio or artwork and that the shared song stays out of the member’s listening history, widget and lock screen.
+3. Start a seek, then move playback on the owner’s account. Release the slider and verify that neither player seeks. Repeat while removing access. Reconnect both players and check that no command repeats. Remove access with the player offline and verify it stays private when it returns.
+4. Close **Devices**. Check that requests for shared players stop and that ordinary transfers and remote controls still work between devices on the same account.
+
 ## Running the server and web UI from source
 
 1. Install Rust, the Dioxus CLI (`dioxus-cli`), Node.js and npm.

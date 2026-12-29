@@ -1,6 +1,10 @@
 package org.soulbeet.app
 
 import android.app.Application
+import android.content.Intent
+import android.media.AudioManager
+import android.os.Looper
+import androidx.media3.common.Player
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -19,6 +23,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.StoredAuthKind
@@ -31,6 +36,8 @@ import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiMemberAction
+import org.soulbeet.core.FfiMemberCommand
 import org.soulbeet.core.FfiMoveReceipt
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.corebindings.CoreClient
@@ -77,8 +84,12 @@ class TvConnectTest {
     private var dials = 0
     private var disconnects = 0
     private val published = mutableListOf<FfiPlaybackSnapshot>()
+    private val offered = mutableListOf<Boolean?>()
     private val core = object : CoreClient by stub {
-        override suspend fun connectUpdateState(snapshot: FfiPlaybackSnapshot) { published += snapshot }
+        override suspend fun connectUpdateStateForMember(snapshot: FfiPlaybackSnapshot, volume: Boolean?) {
+            published += snapshot
+            offered += volume
+        }
         override suspend fun connectState() = live
         override suspend fun connectClaimActive() { claims++ }
         override suspend fun connectWs(heartbeatIntervalSecs: ULong) { dials++ }
@@ -107,6 +118,154 @@ class TvConnectTest {
             controller.detachAndDisconnect(core)
             SoulbeetApplication.setForegroundForTesting(false)
         }
+    }
+
+    private fun TestScope.playHere(controller: SoulbeetConnectController) {
+        val tv = FfiConnectDevice("tv", "Living room", FfiDevicePlatform.ANDROID, true, 1L, snapshot)
+        live = FfiConnectState(true, listOf(tv), tv.deviceId, mapOf(tv.deviceId to snapshot))
+        controller.launchConnectWsDial(core, config)
+        repository.updateActiveTrack("song", "Song", "", "", null, 100_000, listOf("song", "song"), 0, false, false, 0, false, null)
+        repository.updatePlaybackStatus(true, false, 900, 100_000, playWhenReady = true)
+        runCurrent()
+    }
+
+    private fun member(action: FfiMemberAction, playing: Boolean = true, index: ULong = 0uL) =
+        FfiConnectEvent.MemberCommand(FfiMemberCommand("song", index, playing, action))
+
+    @Test
+    fun memberControlsOnlyTheCurrentOccurrenceAndCannotStartAPausedQueueBySkipping() = withTv { controller ->
+        playHere(controller)
+        controller.pushPlaybackSnapshotNow()
+        assertEquals(true, offered.last())
+        val listener = requireNotNull(stub.capturedEventListener)
+        val allowed = listOf(
+            FfiMemberAction.Next, FfiMemberAction.Previous, FfiMemberAction.Seek(12uL),
+            FfiMemberAction.Volume(0.5f), FfiMemberAction.Pause,
+        )
+        for (action in allowed) listener.onConnectEvent(member(action))
+        listener.onConnectEvent(member(FfiMemberAction.Next, index = 1uL))
+        listener.onConnectEvent(member(FfiMemberAction.Volume(Float.NaN)))
+        listener.onConnectEvent(member(FfiMemberAction.Seek(ULong.MAX_VALUE)))
+        listener.onConnectEvent(member(FfiMemberAction.Play, false))
+        runCurrent()
+        assertEquals(allowed, bridge.memberActions)
+
+        repository.updatePlaybackStatus(false, false, 900, 100_000, playWhenReady = false)
+        listener.onConnectEvent(member(FfiMemberAction.Volume(1f), false))
+        listener.onConnectEvent(member(FfiMemberAction.Next, false))
+        listener.onConnectEvent(member(FfiMemberAction.Play, false))
+        runCurrent()
+        assertEquals(allowed + FfiMemberAction.Play, bridge.memberActions)
+        assertTrue(stub.enqueuedMutations.isEmpty() && stub.sentCommands.isEmpty() && stub.moves.isEmpty())
+    }
+
+    @Test
+    fun pausingWhileMedia3BuffersKeepsTheSessionButWaitsForReadyToResume() = withTv { controller ->
+        playHere(controller)
+        val listener = requireNotNull(stub.capturedEventListener)
+        controller.pushPlaybackSnapshotNow()
+        assertEquals(true, offered.last())
+        // The hub ends a paused session on a private report, even if READY follows it.
+        for (seeking in listOf(false, true)) {
+            repository.updatePlaybackStatus(
+                false, true, 900, 100_000, isSeekPending = seeking, playWhenReady = false,
+            )
+            controller.pushPlaybackSnapshotNow()
+            assertEquals(true, offered.last())
+            listener.onConnectEvent(member(FfiMemberAction.Play, false))
+            runCurrent()
+            assertTrue(bridge.memberActions.isEmpty())
+        }
+        repository.updatePlaybackStatus(false, false, 900, 100_000, isSeekPending = false, playWhenReady = false)
+        listener.onConnectEvent(member(FfiMemberAction.Play, false))
+        runCurrent()
+        assertEquals(listOf(FfiMemberAction.Play), bridge.memberActions)
+        // A pending start is not another pause, even while a seek is in progress.
+        repository.updatePlaybackStatus(false, true, 900, 100_000, isSeekPending = true, playWhenReady = true)
+        controller.pushPlaybackSnapshotNow()
+        assertNull(offered.last())
+    }
+
+    @Test
+    fun cannotResumeAfterHeadphonesUnplugOrFocusLossUntilTheOwnerPlaysAgain() = withTv { controller ->
+        playHere(controller)
+        val listener = requireNotNull(stub.capturedEventListener)
+        val user = Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST
+        fun ready(plays: Boolean, reason: Int) {
+            repository.observePlayWhenReady(plays, reason)
+            repository.updatePlaybackStatus(plays, false, 900, 100_000, playWhenReady = plays)
+        }
+        for (reason in listOf(
+            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY,
+            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS,
+            Player.PLAY_WHEN_READY_CHANGE_REASON_SUPPRESSED_TOO_LONG,
+        )) {
+            ready(false, reason)
+            // The controller also reports playback status, without the service's reason.
+            repository.updatePlaybackStatus(false, false, 900, 100_000, playWhenReady = false)
+            controller.pushPlaybackSnapshotNow()
+            assertNull(offered.last())
+            listener.onConnectEvent(member(FfiMemberAction.Play, false))
+            listener.onConnectEvent(member(FfiMemberAction.Seek(45uL), false))
+            runCurrent()
+            assertTrue(bridge.memberActions.isEmpty())
+            ready(true, user)
+        }
+        ready(false, user)
+        controller.pushPlaybackSnapshotNow()
+        assertEquals(true, offered.last())
+        listener.onConnectEvent(member(FfiMemberAction.Play, false))
+        runCurrent()
+        assertEquals(listOf(FfiMemberAction.Play), bridge.memberActions)
+    }
+
+    @Test
+    fun cannotResumeMusicWhenHeadphonesWereRemovedWhileAlreadyPaused() = withTv { controller ->
+        playHere(controller)
+        repository.updatePlaybackStatus(false, false, 900, 100_000, playWhenReady = false)
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        app.sendBroadcast(Intent(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
+        shadowOf(Looper.getMainLooper()).idle()
+        controller.pushPlaybackSnapshotNow()
+        assertNull(offered.last())
+        requireNotNull(stub.capturedEventListener).onConnectEvent(member(FfiMemberAction.Play, false))
+        runCurrent()
+        assertTrue(bridge.memberActions.isEmpty())
+    }
+
+    @Test
+    fun memberPressesCannotEscapeAMovePlaybackChangeOrDisconnect() = withTv { controller ->
+        playHere(controller)
+        val listener = requireNotNull(stub.capturedEventListener)
+        val press = member(FfiMemberAction.Pause)
+        listener.onConnectEvent(press)
+        repository.setRemoteControlling(true)
+        runCurrent()
+        controller.pushPlaybackSnapshotNow()
+        assertNull(offered.last())
+        repository.setRemoteControlling(false)
+        repository.whileQueueComes {
+            listener.onConnectEvent(press)
+            runCurrent()
+        }
+        for (moving in listOf(
+            snapshot.copy(movedAway = true),
+            snapshot.copy(receipt = FfiMoveReceipt("transfer", false)),
+        )) {
+            listener.onConnectStateChanged(live.copy(snapshots = mapOf("tv" to moving)))
+            listener.onConnectEvent(press)
+            runCurrent()
+        }
+        listener.onConnectStateChanged(live)
+        listener.onConnectEvent(press)
+        listener.onConnectStateChanged(live.copy(connected = false))
+        listener.onConnectStateChanged(live)
+        runCurrent()
+        listener.onConnectEvent(press)
+        repository.updateActiveTrack("other", "Other", "", "", null, 100_000, listOf("other"), 0, false, false, 0, false, null)
+        runCurrent()
+        assertTrue(bridge.memberActions.isEmpty())
+        assertEquals(0, bridge.pauseCount)
     }
 
     @Test
