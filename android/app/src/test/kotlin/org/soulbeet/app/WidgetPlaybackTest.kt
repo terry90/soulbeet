@@ -6,6 +6,8 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.ReceiverCallNotAllowedException
 import android.content.ServiceConnection
+import android.media.AudioTrack
+import android.os.SystemClock
 import androidx.glance.GlanceId
 import androidx.glance.action.actionParametersOf
 import androidx.media3.common.Player
@@ -27,6 +29,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
+import org.robolectric.shadows.ShadowAudioTrack
 import org.soulbeet.app.widget.WidgetPlayPauseAction
 import org.soulbeet.app.widget.WidgetSong
 import org.soulbeet.core.FfiAudioQualityProfile
@@ -38,8 +43,19 @@ import org.soulbeet.media.SoulbeetMediaLibraryService
 import org.soulbeet.media.SoulbeetMediaRepository
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], application = Application::class)
+@Config(sdk = [34], application = Application::class, shadows = [WidgetPlaybackTest.TimedAudioTrack::class])
 class WidgetPlaybackTest {
+    // Robolectric counts every frame written as already played. Limit playback of our
+    // 8 kHz file to elapsed test time so it cannot finish between widget presses.
+    @Implements(AudioTrack::class)
+    class TimedAudioTrack : ShadowAudioTrack() {
+        private val startMs = SystemClock.elapsedRealtime()
+
+        @Implementation
+        override fun getPlaybackHeadPosition(): Int =
+            minOf(super.getPlaybackHeadPosition(), ((SystemClock.elapsedRealtime() - startMs) * 8).toInt())
+    }
+
     @get:Rule val folder = TemporaryFolder()
 
     private fun until(what: String, done: () -> Boolean) =
