@@ -4,6 +4,10 @@ Soulbeet's own source code is licensed under the MIT License (see [LICENSE](LICE
 
 The `:full` container image (`:latest-full`, `:v*-full`, `:full`) bundles additional third-party models and runtime components under their respective licenses to power local Sonic audio analysis, audio decoding, and ReplayGain. The `:light` and `:medium` container images do not bundle the Essentia model weights, `onnxruntime`, or static `ffmpeg`.
 
+## Soulbeet for iPhone
+
+The [iPhone app](ios/) includes code and artwork from [Soulbeet for iPhone](https://github.com/RizwanAhsan99/Soulbeet-iOS) by Rizwan Ahsan, copyright 2026. See its [MIT license](ios/LICENSE) and [third-party notices](ios/NOTICE).
+
 ## MTG-UPF Essentia Discogs-EffNet Model Weights
 
 - **Components:** `discogs-effnet-bsdynamic-1.onnx` pre-trained music audio embedding weights plus 11 MTG-UPF Essentia classification and regression head models (`voice_instrumental-discogs-effnet-1.onnx`, `danceability-discogs-effnet-1.onnx`, `mood_acoustic-discogs-effnet-1.onnx`, `mood_aggressive-discogs-effnet-1.onnx`, `mood_relaxed-discogs-effnet-1.onnx`, `mood_happy-discogs-effnet-1.onnx`, `mood_sad-discogs-effnet-1.onnx`, `mood_party-discogs-effnet-1.onnx`, `engagement_regression-discogs-effnet-1.onnx`, `approachability_regression-discogs-effnet-1.onnx`, and `mtg_jamendo_moodtheme-discogs-effnet-1.onnx`), all installed under `/opt/sonic/models/` in `:full`

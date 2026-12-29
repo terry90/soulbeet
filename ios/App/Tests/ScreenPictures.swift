@@ -1,0 +1,1317 @@
+import SoulbeetCore
+import SwiftUI
+import Testing
+
+@testable import Soulbeet
+
+/// The whole app with stand-in music, in a window of its own.
+@MainActor
+final class Stage {
+    let core = FakeCore()
+    let engine = FakeEngine()
+    let speaker = FakeCastChannel()
+    let phone = FakePhoneVolume()
+    let silence = FakeSilence()
+    let services: AppServices
+    let account: Account
+    private let folder = URL.temporaryDirectory.appending(path: "Stage-\(UUID().uuidString)")
+    private(set) var window: UIWindow?
+
+    init(look: Look = .glass, pages: [String: String] = [:], prepare: (inout FakeCore.Answers) -> Void = { _ in }) async throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var answers = core.answers
+        try Self.addMusic(to: &answers, covers: folder)
+        prepare(&answers)
+        core.answers = answers
+        let store = SessionStore(service: folder.lastPathComponent, mark: folder.appending(path: "installed"))
+        _ = try store.load()
+        let server = try #require(URL(string: "https://example.com"))
+        account = Account(server: server, userID: "u1", username: "alice")
+        try store.save(SavedSession(account: account, token: "old", renewedAt: .now, isLeaving: false))
+        let settings = AppSettings()
+        settings.lookChoice = look
+        let website = StubServer { .init(body: pages[$0.url.path()] ?? "<html></html>") }
+        services = AppServices(
+            session: SessionService(
+                store: store, cores: FakeCores(core),
+                client: { _ in SignInClient(server: website.url, configuration: StubServer.configuration) },
+                stepLimit: .milliseconds(200)), settings: settings, choices: nil,
+            engine: engine, finder: CastFinder(looks: false),
+            speaker: { [speaker] _ in speaker }, picked: PickedLyrics(), phone: phone, silence: silence,
+            network: StubServer.configuration)
+        core.answers.streams = website.url
+        await services.session.start()
+        // A sync that is held never ends.
+        if answers.holdsSync { Task { [services] in await services.sync.syncNow() } } else { await services.sync.syncNow() }
+    }
+
+    isolated deinit {
+        window?.isHidden = true
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    func show(_ view: some View, size: DynamicTypeSize = .large, most: Int = 40) async throws {
+        let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = UIHostingController(
+            rootView: view.appStyle().environment(services).environment(Navigator()).environment(\.dynamicTypeSize, size))
+        window.isHidden = false
+        self.window = window
+        try await settle(most: most)
+    }
+
+    /// As after a restart: in the player, but not playing.
+    func load(song index: Int) {
+        let songs = core.answers.songs
+        var queue = PlayQueue()
+        queue.start(songs.map(\.id), at: index, shuffled: false)
+        services.player.restore(queue, songs: songs, position: 60)
+    }
+
+    /// Waits until two pictures in a row are the same, or for `most` pictures where a text keeps moving.
+    func settle(most: Int = 40) async throws {
+        var last: Data?
+        for _ in 0..<most {
+            try await Task.sleep(for: .milliseconds(150))
+            let next = picture(scale: 1)?.cgImage?.dataProvider?.data as Data?
+            if next != nil, next == last { return }
+            last = next
+        }
+    }
+
+    func picture(scale: CGFloat? = nil) -> UIImage? {
+        guard let window else { return nil }
+        let format = UIGraphicsImageRendererFormat.preferred()
+        if let scale { format.scale = scale }
+        return UIGraphicsImageRenderer(bounds: window.bounds, format: format).image { _ in
+            window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+        }
+    }
+
+    /// Scrolls the page in front to its end and tells how much of the page the bars cover there.
+    func coveredAtTheEnd() throws -> CGFloat {
+        func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+        let window = try #require(window)
+        let page = try #require(
+            all(window).compactMap { $0 as? UIScrollView }
+                .filter { $0.contentSize.height > $0.bounds.height && $0.window != nil && !$0.isHidden }.first)
+        // Lists learn the real size of their rows on the way.
+        for _ in 0..<10 {
+            page.contentOffset.y = page.contentSize.height + page.adjustedContentInset.bottom - page.bounds.height
+            page.layoutIfNeeded()
+        }
+        let end = page.convert(CGPoint(x: 0, y: page.contentSize.height), to: window).y
+        return window.bounds.height - end
+    }
+
+    /// How much wider and higher the page in front is than its room.
+    func overflow() throws -> CGSize {
+        func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+        let window = try #require(window)
+        let page = try #require(
+            all(window).compactMap { $0 as? UIScrollView }.max { $0.bounds.height < $1.bounds.height })
+        let room = page.bounds.inset(by: page.adjustedContentInset)
+        return CGSize(width: page.contentSize.width - room.width, height: page.contentSize.height - room.height)
+    }
+
+    /// At one pixel per point, four bytes each.
+    private func pixels() throws -> (bytes: [UInt8], width: Int, height: Int) {
+        let image = try #require(picture(scale: 1)?.cgImage)
+        let (width, height) = (image.width, image.height)
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try #require(
+            CGContext(
+                data: &bytes, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: space,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return (bytes, width, height)
+    }
+
+    /// How many points at the bottom, where the tabs are, have this color.
+    func pointsInTheTabs(where matches: (_ red: Int, _ green: Int, _ blue: Int) -> Bool) throws -> Int {
+        let (bytes, width, height) = try pixels()
+        return stride(from: (height - 110) * width * 4, to: bytes.count, by: 4)
+            .count { matches(Int(bytes[$0]), Int(bytes[$0 + 1]), Int(bytes[$0 + 2])) }
+    }
+
+    /// The color at the left edge in the middle of the page, and how wide everything in another color is there.
+    func middle() throws -> (edge: [UInt8], width: Int) {
+        let (bytes, width, height) = try pixels()
+        func color(_ x: Int, _ y: Int) -> [UInt8] { Array(bytes[(y * width + x) * 4..<(y * width + x) * 4 + 3]) }
+        let edge = color(4, height / 2)
+        let columns = (0..<width).filter { x in
+            (height * 2 / 5..<height * 3 / 5).contains { y in zip(color(x, y), edge).contains { abs(Int($0) - Int($1)) > 40 } }
+        }
+        return (edge, (columns.last ?? 0) - (columns.first ?? 0))
+    }
+
+    /// How many points in the bar at the top of a sheet, between the title and the last button, are bright.
+    func brightPointsBesideTheTitle() throws -> Int {
+        let (bytes, width, _) = try pixels()
+        return (50..<120).reduce(0) { sum, y in
+            sum + (width * 65 / 100..<width * 83 / 100).count { x in bytes[(y * width + x) * 4..<(y * width + x) * 4 + 3].allSatisfy { $0 > 180 } }
+        }
+    }
+
+    /// Text of controls that iOS draws, in a font that is not the app's.
+    func otherFonts() throws -> [String] {
+        func labels(in view: UIView) -> [UILabel] { (view as? UILabel).map { [$0] } ?? view.subviews.flatMap(labels) }
+        return try labels(in: #require(window)).filter { label in
+            label.text?.isEmpty == false && !["Space Grotesk", "Commit Mono", "CommitMono"].contains { label.font.familyName.hasPrefix($0) }
+        }.map { "\($0.text ?? ""): \($0.font.familyName)" }
+    }
+
+    /// The controls of iOS on the page, which are glass since version 26.
+    func drawnByIOS() throws -> [String] {
+        func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+        let views = all(try #require(window))
+        let kinds: [(String, UIView.Type)] = [
+            ("UISegmentedControl", UISegmentedControl.self), ("UISlider", UISlider.self), ("UISwitch", UISwitch.self),
+        ]
+        return kinds.filter { kind in views.contains { $0.isKind(of: kind.1) } }.map(\.0)
+    }
+
+    /// Into the folder named by PICTURES_DIR, for looking at it.
+    func save(_ name: String) throws {
+        let data = try #require(picture()?.pngData())
+        guard let folder = ProcessInfo.processInfo.environment["PICTURES_DIR"] else { return }
+        try data.write(to: URL(filePath: folder).appending(path: name + ".png"))
+    }
+
+    private static func addMusic(to answers: inout FakeCore.Answers, covers: URL) throws {
+        let colors: [UIColor] = [.systemOrange, .systemTeal, .systemIndigo, .white, .systemYellow, .systemRed]
+        for (index, color) in colors.enumerated() {
+            let image = UIGraphicsImageRenderer(size: CGSize(width: 300, height: 300)).image { context in
+                color.setFill()
+                context.fill(CGRect(x: 0, y: 0, width: 300, height: 300))
+                UIColor.black.withAlphaComponent(0.7).setFill()
+                context.cgContext.fillEllipse(in: CGRect(x: 60, y: 60, width: 180, height: 180))
+            }
+            let file = covers.appending(path: "cover\(index).png")
+            try image.pngData()?.write(to: file)
+            answers.covers["cover\(index)"] = file.path
+        }
+        let names = ["Glass Atlas", "Night Owls", "Paper Harbor", "Long Way Down", "Kopper", "Red Letter"]
+        answers.albums = names.enumerated().map { index, name in
+            var album = FfiAlbum.fake("album\(index)", artist: "artist\(index)", cover: "cover\(index)", created: "2026-12-0\(index + 1)")
+            album.name = name
+            album.artistName = "Static Harbor"
+            album.year = 2020
+            return album
+        }
+        answers.artists = names.indices.map { FfiArtist.fake("artist\($0)", name: "Static Harbor") }
+        answers.playlists = [
+            .mix("winter_holiday", kind: "seasonal", cover: "cover5"), .mix("drive", cover: "cover0"),
+            .mix("late_night", cover: "cover2"), .mix("rainy_day"), .mix("taste_island_core_1", cover: "cover3"),
+            .mix("taste_island_core_2", cover: "cover4"), .mix("taste_island_core_3", cover: "cover5"),
+            .own("Road Trip", cover: "cover1"), .own("Sunday Dinner", songs: 1), .own("For the Long Way Home", cover: "cover4")]
+        let mixNames = ["Christmas Mix", "Drive Mix", "Late Night", "Rainy Day", "Indie Rock & Friends", "Electronic", "Jazz"]
+        for (index, name) in mixNames.enumerated() { answers.playlists[index].name = name }
+        answers.tiles = (0..<5).map { index in
+            FfiResumeTile(
+                playlist: false, collectionId: "album\(index)", title: names[index], subtitle: "Morning Tide",
+                coverArtId: "cover\(index)", slug: nil, kind: nil, songId: "s\(index)", index: 0,
+                positionMs: UInt64(index) * 30_000, durationMs: 150_000, finishing: false)
+        }
+        answers.playlists += [
+            .mix("focus", cover: "cover1"), .mix("balanced", kind: "discovery", cover: "cover2"),
+            .mix("deep_cuts", kind: "discovery", cover: "cover0"), .mix("forgotten_gems", cover: "cover3"),
+            .mix("fresh_arrivals", cover: "cover4"), .mix("decade_90s", cover: "cover5"), .mix("decade_2000s"),
+            .mix("taste_island_specialty_kids", cover: "cover1"),
+        ]
+        answers.listsSongs = true
+        let titles = [
+            "Morning Tide", "A Very Long Song Title That Does Not Fit on One Line at All", "Echo", "Kestrel", "Under Glass",
+            "Lanterns",
+        ]
+        answers.songs = (0..<24).map { index in
+            var song = FfiTrack.fake("s\(index)", album: "album\(index % 6)", seconds: Int64(150 + index * 7))
+            song.title = titles[index % 6]
+            song.artistName = "Static Harbor"
+            song.artistId = "artist\(index % 6)"
+            song.albumName = names[index % 6]
+            song.coverArtId = "cover\(index % 6)"
+            song.starred = index % 4 == 0
+            song.userRating = Int64(index % 6)
+            song.isDiscovery = (6...8).contains(index)
+            return song
+        }
+        answers.triage = (6...8).map { index in
+            let expires = Date.now.addingTimeInterval(Double(index - 6) * 3 * 86_400 + 7_200).formatted(.iso8601)
+            var row = FfiDiscoveryTrack.fake("pick\(index)", song: "s\(index)", expires: expires)
+            row.mixSlug = index == 7 ? "deep_cuts" : "balanced"
+            if index < 8 { row.reasonJson = #"{"summary":"Because you often play Static Harbor in the evening"}"# }
+            return row
+        }
+    }
+}
+
+@MainActor
+@Suite(.timeLimit(.minutes(2)))
+struct ScreenPictures {
+    @Test(arguments: Look.allCases, [Navigator.Area.home, .discover, .search, .library, .activity])
+    func tabs(look: Look, area: Navigator.Area) async throws {
+        let stage = try await Stage(look: look)
+        let navigator = Navigator()
+        navigator.select(area)
+        try await stage.show(MainScreen(account: stage.account, navigator: navigator))
+        try stage.save("\(area)-\(look)")
+    }
+
+    /// Right after signing in there is nothing to show yet.
+    @Test(arguments: Look.allCases)
+    func firstSync(look: Look) async throws {
+        let stage = try await Stage(look: look) {
+            ($0.songs, $0.albums, $0.artists, $0.playlists, $0.tiles) = ([], [], [], [], [])
+            $0.holdsSync = true
+        }
+        // The spinner never stands still.
+        try await stage.show(MainScreen(account: stage.account), most: 8)
+        try stage.save("first-sync-\(look)")
+        let middle = try stage.middle()
+        #expect(zip(middle.edge, [0x0F, 0x05, 0x18] as [UInt8]).allSatisfy { abs(Int($0) - Int($1)) <= 3 }, "\(middle.edge)")
+        #expect(middle.width > 120)
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func discover(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look)
+        await stage.services.libraryChanged()
+        #expect(stage.services.offersMoods)
+        let navigator = Navigator()
+        navigator.select(.discover)
+        try await stage.show(MainScreen(account: stage.account, navigator: navigator), size: size)
+        try stage.save("discover-top-\(look)-\(size)")
+        _ = try stage.coveredAtTheEnd()
+        try await stage.settle()
+        try stage.save("discover-end-\(look)-\(size)")
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func bars(look: Look, size: DynamicTypeSize) async throws {
+        for (name, index) in [("song", 1), ("bright", 3)] {
+            let stage = try await Stage(look: look)
+            stage.load(song: index)
+            try await stage.show(MainScreen(account: stage.account), size: size)
+            try stage.save("bar-\(name)-\(look)-\(size)")
+        }
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func activity(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look) { $0.transfers = .many }
+        let navigator = Navigator()
+        navigator.select(.activity)
+        try await stage.show(MainScreen(account: stage.account, navigator: navigator), size: size)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("activity-transfers-\(look)-\(size)")
+        _ = try stage.coveredAtTheEnd()
+        try await stage.settle()
+        try stage.save("activity-transfers-end-\(look)-\(size)")
+        navigator.select(.home)
+        try await stage.settle()
+        try stage.save("activity-home-\(look)-\(size)")
+    }
+
+    /// The tab counts what comes to this iPhone and what the server does, and opens where something happens.
+    @Test(arguments: Look.allCases)
+    func phoneDownloadsOnTheTab(look: Look) async throws {
+        let songs = FfiPinTarget.playlist(id: "Songs")
+        let stage = try await Stage(look: look) {
+            $0.members[songs] = $0.songs.prefix(4).map(\.id)
+            $0.pins = [songs]
+            $0.holdsDownloads = true
+        }
+        let services = stage.services
+        await services.downloads.refresh()
+        for _ in 0..<200 where services.downloads.remaining < 4 { try await Task.sleep(for: .milliseconds(10)) }
+        let navigator = Navigator()
+        try await stage.show(MainScreen(account: stage.account, navigator: navigator))
+        #expect(services.activityCount == services.transfers.badge + 4)
+        try stage.save("tab-count-\(look)")
+        navigator.select(.activity)
+        try await stage.settle()
+        #expect(navigator.activity == (services.transfers.badge > 0 ? .transfers : .downloads))
+        try stage.save("tab-count-open-\(look)")
+        stage.core.answers.pins = []
+        stage.core.answers.holdsDownloads = false
+        for _ in 0..<200 where !services.downloads.loading.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    /// iOS would draw it red.
+    @Test(arguments: Look.allCases)
+    func theCountIsGreen(look: Look) async throws {
+        let stage = try await Stage(look: look) {
+            ($0.songs, $0.albums, $0.artists, $0.playlists, $0.tiles) = ([], [], [], [], [])
+            $0.transfers = .many
+        }
+        try await stage.show(MainScreen(account: stage.account))
+        #expect(stage.services.activityCount > 0)
+        try stage.save("tab-count-color-\(look)")
+        #expect(try stage.pointsInTheTabs { $0 > 200 && $1 < 110 && $2 < 110 } == 0)
+        #expect(try stage.pointsInTheTabs { $0 < 25 && abs($1 - 0xE5) < 15 && abs($2 - 0x8D) < 15 } > 60)
+    }
+
+    @Test(arguments: Look.allCases)
+    func collections(look: Look) async throws {
+        let stage = try await Stage(look: look) {
+            $0.pins = [.album(id: "album4"), .album(id: "album1"), .playlist(id: "Road Trip"), .track(id: "s3"), .track(id: "s2")]
+        }
+        let sections = LibrarySection.allCases.map { ($0.rawValue, Route.section($0)) }
+        let pages = [
+            ("album", Route.album(id: "album1")), ("artist", .artist(id: "artist1", albumID: "album1")),
+            ("playlist", .playlist(id: "Road Trip", name: "Road Trip")),
+        ]
+        for (name, route) in pages + sections {
+            let navigator = Navigator()
+            navigator.open(route)
+            try await stage.show(MainScreen(account: stage.account, navigator: navigator))
+            try stage.save("\(name)-\(look)")
+        }
+    }
+
+    /// Under the bars, there must be room for the last row of a page.
+    @Test(arguments: Look.allCases, [Route.section(.songs), .album(id: "album1")])
+    func theLastRowCanBeReached(look: Look, route: Route) async throws {
+        let stage = try await Stage(look: look)
+        stage.load(song: 1)
+        let navigator = Navigator()
+        navigator.open(route)
+        try await stage.show(MainScreen(account: stage.account, navigator: navigator), size: .accessibility3)
+        let covered = try stage.coveredAtTheEnd()
+        #expect(covered >= (look == .classic ? 150 : 130))
+        try stage.save("end-\(look)-\(route == .section(.songs) ? "songs" : "album")")
+    }
+
+    /// Every state of the page, and the player while another device plays.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func devices(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look)
+        let (services, core) = (stage.services, stage.core)
+        func page(_ name: String, _ view: some View = DevicesScreen()) async throws {
+            try await stage.show(view, size: size, most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("devices-\(name)-\(look)-\(size)")
+        }
+        func hear(_ others: [FfiConnectDevice], active: String? = nil) async throws {
+            core.hear([.fake(CoreStore.deviceID(), name: "iPhone")] + others, active: active)
+            for _ in 0..<100 where services.devices.devices != others { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(services.devices.devices.map(\.deviceId) == others.map(\.deviceId))
+        }
+        var music = FfiPlaybackSnapshot.fake(["s3", "s4"], seconds: 73)
+        music.title = "Kestrel"
+        music.coverArtId = "cover3"
+        let kitchen = FfiConnectDevice.fake("kitchen", music: music)
+        let long = FfiConnectDevice.fake("long", name: "The Computer in the Very Large Living Room Upstairs")
+
+        services.devices.screenChanged(isOnScreen: true)
+        for _ in 0..<100 where !core.journal.all.contains("link 30") { try await Task.sleep(for: .milliseconds(10)) }
+        music.isPlaying = true
+        try await hear([.fake("kitchen", music: music)], active: "kitchen")
+        #expect(services.showsPlayer && services.otherDeviceName == "Kitchen")
+        try await page("elsewhere", MainScreen(account: stage.account))
+        stage.load(song: 0)
+        try await hear([])
+        try await page("none")
+        try await hear([kitchen, long])
+        try await page("list")
+        // Asked while the page is open. Closing the page takes the question back.
+        try await stage.show(DevicesScreen(), size: size, most: 8)
+        services.mover.move(to: "kitchen")
+        #expect(services.mover.question != nil)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(try stage.overflow().width <= 0.5, "question")
+        try stage.save("devices-question-\(look)-\(size)")
+        try await page("list")
+        #expect(services.mover.question == nil)
+        services.mover.move(to: "long")
+        try await page("moving")
+        core.answers.cannotSend = true
+        services.mover.forget()
+        services.mover.move(to: "long")
+        try await page("no-answer")
+        services.mover.forget()
+        try await hear([.fake("kitchen", music: music), long], active: "kitchen")
+        services.remote.control("kitchen")
+        try await page("controlled")
+        try await page("bar", MainScreen(account: stage.account))
+        try await page("player", NowPlayingScreen(tint: RGB(0x30B0C7)) { _ in }.padding(.top, 12))
+        if size == .large { #expect(try stage.overflow().height <= 0.5, "It must fit without scrolling.") }
+        // Nothing plays there. The devices must stay in reach.
+        try await hear([long])
+        services.remote.control("long")
+        #expect(services.shown.queue.current == nil && services.showsPlayer)
+        try await page("empty")
+        try await page("empty-bar", MainScreen(account: stage.account))
+        services.remote.stopControlling()
+        #expect(services.shown.queue.current != nil && services.otherDeviceName == nil)
+    }
+
+    /// Google Cast speakers on the Devices page, and the player while one of them plays.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func speakers(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look)
+        let (services, channel) = (stage.services, stage.speaker)
+        func page(_ name: String, _ view: some View = DevicesScreen()) async throws {
+            try await stage.show(view, size: size, most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("speakers-\(name)-\(look)-\(size)")
+        }
+        let kitchen = CastSpeaker.fake("Kitchen")
+        stage.load(song: 0)
+        services.cast.finder.changed(.waiting(.dns(-65570)))
+        try await page("denied")
+        services.cast.finder.changed(.ready)
+        services.cast.finder.show([kitchen, .fake("The Speaker in the Very Large Living Room Upstairs")])
+        try await page("list")
+        services.cast.move(to: kitchen)
+        try await page("connecting")
+        try await page("connecting-bar", MainScreen(account: stage.account))
+        for _ in 0..<100 where channel.last("LAUNCH") == nil { try await Task.sleep(for: .milliseconds(10)) }
+        channel.status(try #require(channel.last("LAUNCH")).request, level: 0.4)
+        for _ in 0..<100 where services.cast.state != .on(kitchen) { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(services.otherDeviceName == "Kitchen" && services.cast.volume == 0.4)
+        services.player.resume()
+        for _ in 0..<100 where channel.last("QUEUE_LOAD") == nil { try await Task.sleep(for: .milliseconds(10)) }
+        let load = try #require(channel.last("QUEUE_LOAD")), media = try #require(load.items.first?["media"])
+        channel.media(load.request, ["playerState": "PLAYING", "currentTime": 20, "currentItemId": 1, "media": media])
+        for _ in 0..<100 where services.player.state != .playing { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(services.place.line == "Playing on Kitchen")
+        try await page("on")
+        try await page("bar", MainScreen(account: stage.account))
+        try await page("player", NowPlayingScreen(tint: RGB(0x30B0C7)) { _ in }.padding(.top, 12))
+        stage.window?.makeKey()
+        services.cast.isInFront = true
+        for _ in 0..<100 where !stage.phone.isWatched { try await Task.sleep(for: .milliseconds(10)) }
+        stage.phone.press(3)
+        #expect(abs((services.cast.volume ?? 0) - 0.55) < 0.001 && stage.phone.level == 0.5)
+        try await stage.settle(most: 4)
+        try stage.save("speakers-volume-\(look)-\(size)")
+        services.connection.settings.isOfflineOnly = true
+        for _ in 0..<100 where services.cast.state != .none { try await Task.sleep(for: .milliseconds(10)) }
+        try await page("offline")
+    }
+
+    /// The library, the catalog with every kind of button, and every way to find nothing.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func search(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look, prepare: Self.addCatalog)
+        let (services, navigator) = (stage.services, Navigator())
+        navigator.select(.search)
+        try await stage.show(MainScreen(account: stage.account, navigator: navigator), size: size)
+        func page(_ name: String, words: String? = nil, tab: SearchTab = .all) async throws {
+            if let words { services.catalog.words = words }
+            services.catalog.tab = tab
+            try await stage.settle(most: 4)
+            for _ in 0..<200 where services.catalog.isAsking { try await Task.sleep(for: .milliseconds(10)) }
+            try await stage.settle(most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("search-\(name)-\(look)-\(size)")
+        }
+        try await page("all", words: "song")
+        _ = try stage.coveredAtTheEnd()
+        try await page("all-end")
+        services.requests.received(Self.onItsWay)
+        services.requests.watch([.fake("Imported"), .fake("Match")])
+        try await page("tracks", tab: .tracks)
+        try await page("albums", tab: .albums)
+        try await page("artists", tab: .artists)
+        try await page("nothing", words: "nothing")
+        try await page("no-answer", words: "slow")
+        services.connection.settings.isOfflineOnly = true
+        try await page("offline", words: "song")
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func catalogPages(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(
+            look: look,
+            pages: [
+                "/api/folder": "null",
+                "/api/metadata/editions": """
+                    [{"id":"e1","title":"Morning Light","year":"2021","country":"GB","disambiguation":"deluxe edition",
+                    "format":"CD","track_count":18},{"id":"e2","title":"Morning Light","year":"2022","country":null,
+                    "disambiguation":null,"format":"Digital Media","track_count":1}]
+                    """,
+            ], prepare: Self.addCatalog)
+        await stage.services.requests.checkFolder()
+        #expect(stage.services.requests.folder == .missing)
+        for (name, route) in [
+            ("album", Route.onlineAlbum(.fake("Morning Light"))), ("artist", .onlineArtist(id: "deezer:Harbor", name: "Harbor")),
+            ("missing", .onlineAlbum(.fake("Gone"))),
+        ] {
+            let navigator = Navigator()
+            navigator.select(.search)
+            navigator.open(route)
+            try await stage.show(MainScreen(account: stage.account, navigator: navigator), size: size)
+            stage.services.requests.received(Self.onItsWay)
+            try await stage.settle(most: 6)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("catalog-\(name)-\(look)-\(size)")
+            // At the usual size, they fit without scrolling.
+            guard name != "missing", size != .large else { continue }
+            _ = try stage.coveredAtTheEnd()
+            try await stage.settle(most: 6)
+            try stage.save("catalog-\(name)-end-\(look)-\(size)")
+        }
+        try await stage.show(EditionsScreen(album: .fake("Morning Light")), size: size)
+        try stage.save("catalog-editions-\(look)-\(size)")
+    }
+
+    /// The page for choosing a source, from the first moment to a part that failed.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func downloadOptions(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look)
+        let picks = stage.services.picks
+        picks.open(.album(id: "a1", title: "Morning Light", artist: "Harbor"))
+        let page = try #require(stage.core.answers.picks.first)
+        try await stage.show(DownloadOptionsSheet(picks: picks), size: size)
+        func draw(_ name: String, _ view: FfiPickView) async throws {
+            page.shown = view
+            page.listener.onChanged()
+            try await eventually { picks.view == view }
+            try await stage.settle(most: 6)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("options-\(name)-\(look)-\(size)")
+        }
+        let ticked = [FfiPickSong.fake("One", .ticked), .fake("A Very Long Song Title That Does Not Fit on One Line", .ticked), .fake("Three")]
+        let cards = [
+            FfiPickCard.fake("Morning Light (Deluxe Edition)", best: true, open: true, all: .some, songs: ticked),
+            .fake("Morning Light", quality: "FLAC 16/44", expected: 14, freeSlot: false, queue: 12),
+            .fake("morning_light_320", service: "Other", startsLossy: true, quality: "MP3 320"),
+        ]
+        try await draw("searching", .fake(searching: true))
+        var found = FfiPickView.fake(
+            cards: cards, bar: .choose(songs: 2, services: ["Soulseek"], nameServices: false, folderMissing: false))
+        found.sources = 50
+        found.unavailable = [FfiPickService(id: "o", name: "Other", sources: 0)]
+        found.services.append(FfiPickService(id: "o", name: "Other", sources: 1))
+        try await draw("sources", found)
+        found.bar = .choose(songs: 2, services: ["Soulseek"], nameServices: false, folderMissing: true)
+        try await draw("no-folder", found)
+        found.cards[0].songs = [.fake("One", .queued), .fake("Two", .notShared), .fake("Three", .busy)]
+        found.cards[0].all = .noBox
+        found.bar = .result(
+            result: .fake(
+                .needsSource, queued: 1, songs: 2,
+                reasons: [FfiPickReason(why: .busy, title: "Three", songs: 1, wait: 20)], retry: 1, wait: 20, otherSource: 1, transfers: true))
+        try await draw("result", found)
+        found.otherSource = FfiPickMissing(title: "Two", songs: 1, othersQueued: 1)
+        found.cards = [cards[1]]
+        found.bar = .choose(songs: 0, services: [], nameServices: false, folderMissing: false)
+        try await draw("other", found)
+        var nothing = FfiPickView.fake(hasOpenSongs: false)
+        nothing.nothingFound = true
+        nothing.leftOut = .lossy
+        nothing.earlier = [cards[1]]
+        try await draw("nothing", nothing)
+        nothing.nothingFound = false
+        nothing.noAnswer = .timedOut
+        nothing.leftOut = nil
+        try await draw("no-answer", nothing)
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func directSearch(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look, pages: ["/api/folder": "null"]) { answers in
+            answers.directServices = .success([
+                FfiDirectService(id: "slskd", name: "Soulseek", isSlow: false),
+                FfiDirectService(id: "dc", name: "Direct Connect", isSlow: true),
+            ])
+        }
+        let (services, navigator) = (stage.services, Navigator())
+        await services.requests.checkFolder()
+        navigator.select(.search)
+        navigator.open(.directSearch)
+        try await stage.show(MainScreen(account: stage.account, navigator: navigator), size: size)
+        try await eventually { services.direct.isSettled }
+        try await stage.settle(most: 6)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("direct-empty-\(look)-\(size)")
+        services.catalog.words = "morning light"
+        services.direct.search("morning light")
+        let page = try #require(stage.core.answers.picks.first)
+        page.shown = .fake(
+            cards: [.fake("Morning Light", best: true, open: true, all: .all, songs: [.fake("One", .ticked), .fake("Two", .ticked)]), .fake("Other")],
+            bar: .choose(songs: 2, services: ["Soulseek"], nameServices: false, folderMissing: true))
+        page.listener.onChanged()
+        try await eventually { services.direct.picks.view?.cards.count == 2 }
+        try await stage.settle(most: 6)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("direct-found-\(look)-\(size)")
+        // At the usual size, it fits without scrolling.
+        guard size != .large else { return }
+        _ = try stage.coveredAtTheEnd()
+        try await stage.settle(most: 6)
+        try stage.save("direct-end-\(look)-\(size)")
+    }
+
+    /// Which release a finished download is.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func matches(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look) { answers in
+            var album = FfiMatchChoices.fake(.album, titles: ["Morning Light", "Morning Light (A Very Long Name of a Deluxe Edition)"])
+            album.candidates[0].year = 2021
+            album.candidates[0].country = "GB"
+            album.candidates[0].tracks = FfiTrackFit(matched: 12, total: 14, extraFiles: 1)
+            album.candidates[0].difference = "Year and track list differ"
+            answers.matches["album"] = album
+            answers.matches["song"] = .fake(.track, titles: ["Tide"])
+            answers.matches["none"] = .fake(.album, titles: [])
+            answers.matches["tags"] = .fake(.track, titles: [], missingTags: true)
+        }
+        for item in ["album", "song", "none", "tags", "failed"] {
+            let picker = stage.services.transfers.matches(of: item)
+            await picker.load()
+            if item == "album" { picker.picked = picker.choices?.candidates.first }
+            try await stage.show(MatchScreen(title: "Morning Light", picker: picker), size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(item)")
+            try stage.save("match-\(item)-\(look)-\(size)")
+        }
+    }
+
+    private static func addCatalog(to answers: inout FakeCore.Answers) {
+        let songs = ["Song of the Harbor", "Getting", "Started", "Choose", "Match", "Imported", "Old Song with a Very Long Name That Needs Two Lines"]
+        var results = FfiRemoteCatalogResults.fake(
+            "song", songs: songs, albums: ["Morning Light", "Coming"], artists: ["Harbor", "The Very Long Name of an Orchestra", "Kestrel"],
+            gap: .artists)
+        results.artists[1].fanCount = 12_345_678
+        answers.catalog["song"] = results
+        answers.catalog["nothing"] = .fake(
+            "nothing", end: .fake(.nothing, musicBrainz: true, words: "nothing"),
+            endWhenOwned: .fake(.nothing, musicBrainz: true, words: "nothing"))
+        answers.catalogErrors["slow"] = FfiCatalogMiss.Missed(end: .fake(.timedOut, musicBrainz: true, words: "slow"))
+        answers.listed = ["Match": .needsMatch, "Imported": .imported]
+        let album = FfiOnlineAlbumMatch.fake("Morning Light", tracks: 14)
+        answers.remoteAlbums[album.id] = FfiRemoteAlbumDetail(album: album, tracks: songs.map { .fake($0) })
+        var single = FfiOnlineAlbumMatch.fake("Getting", id: "deezer:single")
+        single.releaseTypes = ["Single"]
+        var other = FfiOnlineArtistMatch.fake("Harbor")
+        other.id = "deezer:other"
+        other.disambiguation = "folk band from Norway"
+        answers.remoteArtists["deezer:Harbor"] = FfiRemoteArtistDetail(
+            artist: .fake("Harbor"), provider: "deezer", others: [other], topTracks: songs.prefix(3).map { .fake($0) },
+            albums: [album, single, .fake("Coming")], complete: false)
+    }
+
+    private static var onItsWay: FfiTransferSnapshot {
+        func key(_ title: String) -> String { FfiOnlineTrackMatch.fake(title).nameKey ?? "" }
+        var list = FfiTransferSnapshot.fake()
+        list.freshness = .live
+        list.holdsRequests = false
+        var waiting = FfiTransferGroup.fake("waits", .needsSource)
+        waiting.waiting = FfiWaiting(
+            jobId: "j1", target: .song(title: "Choose", artist: "Artist", album: nil, recordingMbid: nil, seconds: nil),
+            nameKey: key("Choose"))
+        list.groups = [waiting]
+        list.onItsWay = .fake(
+            songs: [key("Getting"): .getting(percent: 40), key("Started"): .getting(percent: nil)],
+            albums: [key("Coming"): .getting(percent: 70)])
+        return list
+    }
+
+    @Test func anotherLookKeepsTabAndPages() async throws {
+        let stage = try await Stage()
+        let navigator = Navigator()
+        navigator.select(.discover)
+        navigator.open(.album(id: "album1"))
+        try await stage.show(MainScreen(account: stage.account, navigator: navigator))
+        for look in [Look.classic, .glass] {
+            stage.services.connection.settings.lookChoice = look
+            try await stage.settle()
+            #expect(navigator.area == .discover && navigator.path(of: .discover) == [.album(id: "album1")])
+        }
+    }
+}
+
+/// Pages that stand alone or cover others. They run on another simulator, to save time.
+@MainActor
+@Suite(.timeLimit(.minutes(2)))
+struct SheetPictures {
+    private func activityPage(_ section: ActivitySection) -> some View {
+        let navigator = Navigator()
+        navigator.activity = section
+        return NavigationStack { ActivityScreen() }.environment(navigator)
+    }
+
+    /// Songs with long titles in the library, new, in Japanese and in Arabic, and a new song on its last day.
+    @Test(arguments: [1, 7, 6, 13, 19], [DynamicTypeSize.large, .accessibility5])
+    func nowPlaying(song: Int, size: DynamicTypeSize) async throws {
+        let details = #"{"subsonic-response":{"song":{"bitDepth":24,"samplingRate":96000}}}"#
+        let stage = try await Stage(pages: ["/rest/getSong": details]) {
+            for index in $0.songs.indices { ($0.songs[index].suffix, $0.songs[index].isLossless) = ("flac", true) }
+            $0.songs[13].title = "夜明け前の静かな港で聞こえる古い歌とその長い余韻について"
+            $0.songs[13].artistName = "静かな港の楽団と友人たち、そして遠い街から来た多くのゲスト歌手"
+            $0.songs[19].title = "أغنية طويلة جدا عن الميناء الهادئ في الصباح الباكر"
+        }
+        stage.core.answers.files = ["s1"]
+        await stage.services.downloads.refresh()
+        await stage.services.edits.refresh()
+        #expect((stage.services.edits.pick(for: stage.core.answers.songs[song]) != nil) == [6, 7].contains(song))
+        stage.load(song: song)
+        // A sheet leaves some of the screen free.
+        try await stage.show(NowPlayingScreen(tint: RGB(0x30B0C7)) { _ in }.padding(.top, 12), size: size, most: 10)
+        let overflow = try stage.overflow()
+        #expect(overflow.width <= 0.5)
+        if size == .large { #expect(overflow.height <= 0.5, "It must fit without scrolling.") }
+        try stage.save("player-\(song)-\(size)")
+        stage.services.player.resume()
+        try await stage.settle(most: 6)
+        #expect(stage.services.player.isActive)
+        #expect(stage.services.quality?.text == (song == 1 ? "MP3 320" : "FLAC 24/96"))
+        #expect(try stage.overflow().width <= 0.5)
+        if size == .large { #expect(try stage.overflow().height <= 0.5, "It must fit without scrolling.") }
+        try stage.save("player-\(song)-\(size)-playing")
+    }
+
+    /// Without playlists, the forms, and a new playlist without songs.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func playlists(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look) {
+            $0.playlists = [.own("Late Drive", songs: 0)]
+            $0.members[.playlist(id: "Late Drive")] = []
+        }
+        func page(_ name: String, _ view: some View) async throws {
+            try await stage.show(view, size: size, most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("playlists-\(name)-\(look)-\(size)")
+        }
+        let playlist = stage.core.answers.playlists[0]
+        #expect(stage.services.playlists.canEdit(playlist))
+        try await page("no-songs", NavigationStack { PlaylistScreen(id: playlist.id, name: playlist.name) })
+        try await page("create", PlaylistDetails(playlist: nil) { _ in })
+        try await page("change", PlaylistDetails(playlist: playlist) { _ in })
+        stage.core.answers.playlists = []
+        try await page("none", NavigationStack { PlaylistsList().pageTop("Playlists") })
+    }
+
+    /// The questions before a file is deleted, and Undo after it.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func deleting(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(
+            look: look,
+            pages: [
+                "/api/curation/album-guard-preview/album0": DeletingTests.album(free: 8, shared: 2),
+                "/api/curation/guard-preview/s1": DeletingTests.shared,
+            ])
+        let song = try #require(stage.core.answers.songs.first { $0.id == "s1" })
+        let album = try #require(stage.core.answers.albums.first)
+        let deleting = stage.services.deleting
+        func question() async throws {
+            for _ in 0..<100 where deleting.question == nil { try await Task.sleep(for: .milliseconds(20)) }
+            #expect(deleting.question != nil)
+        }
+        func page(_ name: String) async throws {
+            let page = NavigationStack { AlbumScreen(id: album.id) }.overlay(alignment: .bottom) { NoticeView() }.editQuestions()
+            try await stage.show(page, size: size, most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("deleting-\(name)-\(look)-\(size)")
+        }
+        deleting.ask(album)
+        try await question()
+        try await page("album")
+        deleting.answer(true)
+        try await page("undo")
+        #expect(deleting.leaving != nil)
+        deleting.undo()
+        deleting.ask(song)
+        try await question()
+        try await page("hide")
+        deleting.answer(false)
+    }
+
+    /// Without sound analysis, with all of it, and when nothing matches.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func moods(look: Look, size: DynamicTypeSize) async throws {
+        for (name, tier, count) in [("simple", "library_only", 120), ("full", "full_audio", 0)] {
+            let stage = try await Stage(
+                look: look, pages: ["/api/vibe/capabilities": MoodTests.lists(tier), "/api/vibe/preview": MoodTests.preview(count)])
+            let moods = stage.services.moods
+            await moods.load()
+            moods.filter.toggle(style: "Rock")
+            if tier == "full_audio" {
+                moods.filter.toggle(feel: "chill")
+                moods.filter.setEnergy(max: 45)
+            }
+            try await stage.show(NavigationStack { MoodScreen() }, size: size, most: 20)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            #expect(moods.count == count)
+            try stage.save("moods-\(name)-\(look)-\(size)")
+        }
+    }
+
+    /// One mix of new songs, and the rows in Settings.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func mixSettings(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look) { $0.mixSettings = .fake() }
+        await stage.services.mixSettings.load()
+        let mix = try #require(stage.services.mixSettings.known?.mixes.first)
+        func page(_ name: String, _ view: some View) async throws {
+            try await stage.show(NavigationStack { view }, size: size, most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("mixes-\(name)-\(look)-\(size)")
+        }
+        try await page("rows", CardList { Section { MixSettingsRows() } })
+        try await page("one", MixPage(mix: mix))
+    }
+
+    /// Choosing a playlist for songs, and one with songs that can be taken out.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func playlistSongs(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look)
+        func page(_ name: String, _ view: some View) async throws {
+            try await stage.show(view, size: size, most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("playlists-\(name)-\(look)-\(size)")
+        }
+        stage.services.choices.setPinned(true, playlist: "For the Long Way Home")
+        let song = stage.core.answers.songs[0]
+        try await page("picker", PlaylistPicker(adding: SongsToAdd(songs: [song], name: song.title)))
+        try await page("songs", NavigationStack { PlaylistScreen(id: "Road Trip", name: "Road Trip") })
+    }
+
+    /// Every step of an import.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func playlistImport(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(
+            look: look,
+            pages: [
+                "/api/playlists/import/preview": PlaylistImporterTests.preview, "/api/playlists/import/commit": PlaylistImporterTests.result,
+            ])
+        let importer = stage.services.importer
+        // Closing the page would forget everything, so it stays.
+        try await stage.show(PlaylistImportScreen { _ in }, size: size, most: 8)
+        func picture(_ name: String) async throws {
+            try await stage.settle(most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("import-\(name)-\(look)-\(size)")
+        }
+        importer.link = "https://example.org/a-playlist-with-a-long-address"
+        try await picture("link")
+        await importer.look()
+        #expect(importer.preview != nil)
+        try await picture("review")
+        await importer.start()
+        #expect(importer.result != nil)
+        try await picture("done")
+    }
+
+    /// Care with something of everything, its pages, and a library without faults.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func care(look: Look, size: DynamicTypeSize) async throws {
+        func open(run: String) async throws -> Stage {
+            let stage = try await Stage(
+                look: look,
+                pages: [
+                    "/api/library-care/audit": CareServerTests.audit, "/api/library-care/duplicates": CareServerTests.duplicates,
+                    "/api/library-care/low-bitrate": CareServerTests.low, "/api/library-care/backfill/status": run,
+                ])
+            await stage.services.care.scan()
+            #expect(stage.services.care.audit.known != nil && stage.services.care.duplicates.known != nil)
+            return stage
+        }
+        func page(_ name: String, _ view: some View, on stage: Stage) async throws {
+            try await stage.show(NavigationStack { view }, size: size, most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("care-\(name)-\(look)-\(size)")
+        }
+        let stage = try await open(run: "null")
+        try await page("found", CareScreen().pageTop("Care"), on: stage)
+        for (name, part) in [("duplicates", CarePart.duplicates), ("quality", .quality), ("files", .files), ("unmatched", .unmatched)] {
+            try await page(name, CarePage(part: part), on: stage)
+        }
+        try await page("running", CareScreen().pageTop("Care"), on: try await open(run: CareServerTests.run))
+    }
+
+    /// The pages that change something: the review of copies, the files to replace, and a song's details.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func careChanges(look: Look, size: DynamicTypeSize) async throws {
+        let care = "/api/library-care"
+        let stage = try await Stage(
+            look: look,
+            pages: [
+                "\(care)/duplicates/preview-delete": DuplicateReviewTests.reviewed, "\(care)/replace/review": ReplacementReviewTests.files,
+                "\(care)/inspect/s1": SongDetailsTests.song, "\(care)/retag": SongDetailsTests.found,
+            ])
+        func page(_ name: String, _ view: some View) async throws {
+            try await stage.show(view, size: size, most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("care-\(name)-\(look)-\(size)")
+        }
+        let server = CareServer(stage.services)
+        let copies = DuplicateReview(
+            groups: [DuplicateReviewTests.group([DuplicateReviewTests.copy("a", "flac"), DuplicateReviewTests.copy("s2")])], server: server) {}
+        copies.toggle("s2")
+        await copies.check()
+        try #require(copies.preview != nil)
+        try await page("review", DeleteReview(review: copies))
+
+        let files = ReplacementReview(server: server, folder: nil, onStarted: { _ in }, onUnsure: {})
+        try await page("replace", ReplacementScreen(review: files))
+        await files.check()
+        files.ticked = ["1"]
+        try await page("replace-files", ReplacementScreen(review: files))
+
+        let details = SongDetails(songID: "s1", server: server) {}
+        await details.load()
+        details.fields[.year] = "1997"
+        try await page("details", SongDetailsScreen(details: details))
+        details.tab = .match
+        await details.findMatches()
+        details.picked = details.matches?.first
+        try await page("match", SongDetailsScreen(details: details))
+    }
+
+    /// With figures, before anything was played, and with a tap on a song.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func stats(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look) {
+            $0.insights = .fake(tracks: 12_345, rated: 6789, plays: 98_765)
+            $0.insights.genres.append(FfiCounted(name: "A Very Long Genre That Does Not Fit Beside Its Number", count: 3))
+        }
+        func page(_ name: String) async throws {
+            try await stage.show(NavigationStack { StatsPage().pageTop("Stats") }, size: size, most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("stats-\(name)-\(look)-\(size)")
+        }
+        try await page("top")
+        _ = try stage.coveredAtTheEnd()
+        try await stage.settle(most: 6)
+        try stage.save("stats-end-\(look)-\(size)")
+        stage.core.answers.insights = .fake(rated: 0, average: 0, ratings: [0, 0, 0, 0, 0], plays: 0)
+        stage.core.answers.insights.topArtists = []
+        stage.core.answers.insights.topSongs = []
+        stage.core.answers.insights.genres = []
+        try await page("new")
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func serverLists(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(
+            look: look,
+            pages: [
+                "/api/library-import/batches": ServerExamples.imports, "/api/playlists/import/jobs": ServerExamples.jobs,
+                "/api/archival-upgrades": ServerExamples.upgrades, "/api/navidrome/deletion-history": ServerExamples.deletions,
+                "/api/shares/history": ServerExamples.shares([1, 2], next: "50"),
+            ])
+        for section in [ActivitySection.imports, .upgrades, .history] {
+            await stage.services.activity.load(section)
+            try await stage.show(activityPage(section), size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(section)")
+            try stage.save("server-\(section)-\(look)-\(size)")
+        }
+        let failed = try await Stage(look: look)
+        await failed.services.activity.load(.imports)
+        try await failed.show(activityPage(.imports), size: size)
+        try failed.save("server-failed-\(look)-\(size)")
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func phoneDownloads(look: Look, size: DynamicTypeSize) async throws {
+        let songs = FfiPinTarget.playlist(id: "Songs")
+        let stage = try await Stage(look: look) {
+            $0.members[songs] = $0.songs.map(\.id)
+            $0.pins = [songs]
+            $0.paused = ["s4"]
+            $0.holdsDownloads = true
+        }
+        let downloads = stage.services.downloads
+        await downloads.refresh()
+        for _ in 0..<200 where downloads.loading.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(downloads.loading.count == 2)
+        try await stage.show(activityPage(.downloads), size: size)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("downloads-\(look)-\(size)")
+        stage.core.answers.pins = []
+        stage.core.answers.holdsDownloads = false
+        for _ in 0..<200 where !downloads.loading.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        await downloads.refresh()
+        try await stage.settle()
+        try stage.save("downloads-none-\(look)-\(size)")
+    }
+
+    /// A row that is swiped to pin must not take the swipe from the edge.
+    @Test(arguments: Look.allCases)
+    func theEdgeGoesBack(look: Look) async throws {
+        let stage = try await Stage(look: look)
+        try await stage.show(
+            NavigationStack(path: .constant([1])) {
+                Text("Home").navigationDestination(for: Int.self) { _ in SectionList(section: .playlists).pageTop("Playlists") }
+            })
+        func stack(in controller: UIViewController?) -> UINavigationController? {
+            controller as? UINavigationController ?? controller?.children.lazy.compactMap(stack).first
+        }
+        let edge = try #require(stack(in: stage.window?.rootViewController)?.interactivePopGestureRecognizer)
+        let rules = try #require(edge.delegate)
+        #expect(rules.gestureRecognizerShouldBegin?(edge) == true)
+        #expect(rules.gestureRecognizer?(edge, shouldBeRequiredToFailBy: UIPanGestureRecognizer()) == true)
+        #expect(rules.gestureRecognizer?(edge, shouldBeRequiredToFailBy: UITapGestureRecognizer()) == false)
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func pinnedPlaylists(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look)
+        for id in ["For the Long Way Home", "gone", "drive"] { stage.services.choices.setPinned(true, playlist: id) }
+        try await stage.show(NavigationStack { SectionList(section: .playlists).pageTop("Playlists") }, size: size)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("pins-\(look)-\(size)")
+    }
+
+    @Test(arguments: Look.allCases)
+    func license(look: Look) async throws {
+        let parts = LicenseScreen.parts
+        #expect(parts.allSatisfy { $0.text.count > 500 }, "A file is missing.")
+        #expect(
+            parts.map(\.title) == [
+                "Soulbeet for iPhone by Rizwan Ahsan", "Built on Soulbeet by Terry Raimondo", "Icons: Lucide", "Font: Space Grotesk",
+                "Font: Commit Mono",
+            ])
+        let mine = try #require(parts.first).text
+        #expect(mine.components(separatedBy: "\n\n").contains("Copyright (c) 2026 Rizwan Ahsan") && !mine.contains("Raimondo"))
+        #expect(parts[1].text.contains("Copyright (c) 2025 Terry Raimondo"))
+        let stage = try await Stage(look: look)
+        try await stage.show(NavigationStack { LicenseScreen() })
+        try stage.save("license-\(look)")
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func settings(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look) {
+            $0.endlessState = FfiEndlessState(
+                settings: FfiEndlessSettings(
+                    enabled: true, feel: .balanced, batchSize: 5, triggerRemaining: 2, includeDiscovery: false), sync: .conflict)
+        }
+        try await stage.show(SettingsScreen(account: stage.account), size: size)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("settings-\(look)-\(size)")
+        _ = try stage.coveredAtTheEnd()
+        try await stage.settle()
+        try stage.save("settings-end-\(look)-\(size)")
+    }
+
+    /// A line that wraps needs the same room above and below as a short one.
+    @Test(arguments: [DynamicTypeSize.large, .accessibility3])
+    func lyricsLinesAreEvenlyApart(size: DynamicTypeSize) {
+        func height(_ view: some View) -> CGFloat {
+            let page = UIHostingController(rootView: view.environment(\.dynamicTypeSize, size))
+            return page.sizeThatFits(in: CGSize(width: 340, height: CGFloat.infinity)).height
+        }
+        let texts = ["Low tide", "and a very long line that does not fit into one row of the page"]
+        let rooms = texts.map { height(LyricsLine(text: $0, isCurrent: false)) - height(Text($0).role(.title)) }
+        #expect(abs(rooms[0] - rooms[1]) < 0.5 && rooms[0] >= 20, "\(rooms)")
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func lyrics(look: Look, size: DynamicTypeSize) async throws {
+        let words = ["Lanterns on the water", "and a very long line that does not fit into one row of the page", "", "Low tide, slow light"]
+        let timed = (0..<24).map { #"{"start_ms":\#($0 * 5000),"text":"\#(words[$0 % 4])"}"# }.joined(separator: ",")
+        let plain = words.map { #"{"text":"\#($0)"}"# }.joined(separator: ",")
+        let answers = [
+            "timed": #"[{"synced":true,"lines":[\#(timed)]}]"#, "plain": #"[{"synced":false,"lines":[\#(plain)]}]"#, "none": "[]",
+        ]
+        for (name, answer) in answers {
+            let stage = try await Stage(look: look, pages: ["/api/client/lyrics": answer])
+            // At 60 seconds, which is the 13th line.
+            stage.load(song: 0)
+            await stage.services.lyrics.show(stage.core.answers.songs[0])
+            try await stage.show(LyricsScreen(), size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("lyrics-\(name)-\(look)-\(size)")
+            guard name == "none" else { continue }
+            try stage.services.lyrics.use(words.joined(separator: "\n"), for: stage.core.answers.songs[0])
+            try await stage.settle()
+            #expect(stage.services.lyrics.isPicked)
+            try stage.save("lyrics-picked-\(look)-\(size)")
+        }
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func lyricsSearch(look: Look, size: DynamicTypeSize) async throws {
+        func entry(_ id: Int, _ title: String, _ album: String, _ seconds: Int, _ text: String) -> String {
+            #"{"id":\#(id),"trackName":"\#(title)","artistName":"Static Harbor","albumName":"\#(album)","duration":\#(seconds),"plainLyrics":"\#(text)"}"#
+        }
+        let found = [
+            entry(1, "Morning Tide", "Glass Atlas", 151, "[00:01.00] low water"),
+            entry(2, "Morning Tide", "A Very Long Album Name That Does Not Fit on One Line at All", 158, "low water\\n\\nslow light"),
+            entry(3, "Morning Tide (Live at the Old Harbor With Everybody Singing)", "Night Owls", 3725, "[00:02.00] low water"),
+        ]
+        let answers: [(String, StubServer.Reply)] = [
+            ("found", .init(body: "[\(found.joined(separator: ","))]")), ("nothing", .init(body: "[]")), ("failed", .init(status: 500)),
+        ]
+        let stage = try await Stage(look: look)
+        let song = stage.core.answers.songs[0]
+        for (name, answer) in answers {
+            let search = LyricsSearch(
+                song: song, server: Lrclib(server: StubServer(answer).url, configuration: StubServer.configuration),
+                connection: stage.services.connection)
+            await search.search()
+            try await stage.show(LyricsSearchScreen(search: search), size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("lyrics-search-\(name)-\(look)-\(size)")
+            guard case .found(let list) = search.state else { continue }
+            try await stage.show(NavigationStack { LyricsPreview(found: list[1], song: song) {} }, size: size)
+            #expect(try stage.overflow().width <= 0.5)
+            try stage.save("lyrics-search-preview-\(look)-\(size)")
+        }
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func notifications(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look) {
+            $0.notifications = [
+                .share("a", isAlbum: true, songs: 9, cover: "cover2"), .share("b", songs: 3, cover: "cover1"),
+                .share("c", isRead: true),
+            ]
+            $0.shares["batch"] = .fake(
+                [
+                    .fake("s1", title: "Morning Tide"), .fake("s2", title: "Echo"), .fake("x", title: "Kestrel", status: .indexing),
+                    .fake("y", title: "Under Glass", status: .removed),
+                ], isAlbum: true)
+        }
+        await stage.services.inbox.refresh()
+        let shared = NavigationStack { SharedMusicScreen(batchID: "batch") {} }
+        for (name, page) in [("notifications", AnyView(NotificationsScreen())), ("shared", AnyView(shared))] {
+            try await stage.show(page, size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("\(name)-\(look)-\(size)")
+        }
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func otherPages(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look)
+        stage.load(song: 1)
+        let signIn = stage.services.signIn
+        let changes = [
+            WaitingChange(id: 1, songID: "s1", text: "Added to favorites", hasFailed: true),
+            WaitingChange(id: 2, songID: "s2", text: "Rated 4 stars", hasFailed: false),
+        ]
+        let pages: [(String, AnyView)] = [
+            ("queue", AnyView(QueueScreen())), ("settings", AnyView(SettingsScreen(account: stage.account))),
+            ("signin", AnyView(SignInScreen(model: signIn))),
+            ("who", AnyView(NavigationStack { SignInForm(model: signIn) })),
+            ("scanner", AnyView(CodeScannerSheet { _ in })), ("broken", AnyView(CannotOpenScreen(text: "The file is damaged."))),
+            ("changes", AnyView(NavigationStack { WaitingChangesScreen(changes: changes) {} })),
+            ("sent", AnyView(NavigationStack { WaitingChangesScreen(changes: []) {} })),
+        ]
+        for (name, page) in pages {
+            try await stage.show(page, size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("\(name)-\(look)-\(size)")
+        }
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func controls(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look)
+        let page = NavigationStack {
+            CardList {
+                Switch("On", isOn: .constant(true))
+                Switch("Off, with a Longer Name", isOn: .constant(false))
+                Switch("Not Possible Now", isOn: .constant(true)).disabled(true)
+                ChoiceRow(title: "Mobile Data Quality", selection: .constant(1), options: [(1, "MP3, 320 kbps"), (2, "Original")])
+                SegmentedChoice(title: "Direction", selection: .constant(1), options: [(1, "All"), (2, "Received"), (3, "Sent")])
+                LevelSlider(value: .constant(0.4))
+            }
+            .pageTop("Controls")
+        }
+        try await stage.show(page, size: size)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("controls-\(look)-\(size)")
+        #expect(try stage.drawnByIOS() == (look == .glass ? ["UISegmentedControl", "UISlider", "UISwitch"] : []))
+        #expect(try stage.otherFonts() == [])
+    }
+
+    /// iOS makes a black check mark of its own button, on a circle that Classic does not have.
+    @Test(arguments: Look.allCases, [EditMode.inactive, .active])
+    func queueCanBeEdited(look: Look, mode: EditMode) async throws {
+        let stage = try await Stage(look: look)
+        stage.load(song: 1)
+        try await stage.show(QueueScreen(editMode: mode))
+        try stage.save("queue-\(mode == .active ? "editing" : "still")-\(look)")
+        #expect(try stage.brightPointsBesideTheTitle() > 20)
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func queueWithEndless(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look) {
+            $0.endlessState.settings = FfiEndlessSettings(
+                enabled: true, feel: .balanced, batchSize: 5, triggerRemaining: 2, includeDiscovery: false)
+        }
+        await stage.services.endlessSettings.load()
+        let songs = stage.core.answers.songs
+        var queue = PlayQueue()
+        queue.start(songs[0..<3].map(\.id), at: 1, shuffled: false)
+        queue.appendEndless(songs[4..<6].map { ($0.id, "Similar to \(songs[0].title)") })
+        stage.services.player.restore(queue, songs: songs, position: 60)
+        try await stage.show(QueueScreen(), size: size)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("queue-endless-\(look)-\(size)")
+    }
+
+    @Test(arguments: Look.allCases)
+    func queueCanBeCleared(look: Look) async throws {
+        let stage = try await Stage(look: look)
+        stage.load(song: 3)
+        stage.services.player.clearNext()
+        try await stage.show(QueueScreen())
+        try stage.save("queue-cleared-\(look)")
+        #expect(stage.services.player.cleared != nil)
+        let songs = SongsToAdd(songs: stage.services.player.queuedSongs, name: "Queue, 26 December")
+        try await stage.show(PlaylistDetails(playlist: nil, adding: songs, name: songs.name) { _ in })
+        try stage.save("queue-save-\(look)")
+    }
+
+    /// With everything that a menu can hold.
+    @Test(arguments: [DynamicTypeSize.large, .accessibility5])
+    func classicMenu(size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: .classic)
+        let song = stage.core.answers.songs[7]
+        for (name, button) in [("top", CGRect(x: 340, y: 70, width: 44, height: 44)), ("bottom", CGRect(x: 340, y: 700, width: 44, height: 44))] {
+            let menu = FloatingMenu(button: button) {
+                if name == "top" {
+                    Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {}
+                    Button("Not Possible Now", systemImage: "globe") {}.disabled(true)
+                    SortOptions(list: .songs)
+                    Section { Button("Delete Playlist", systemImage: "trash", role: .destructive) {} }
+                } else {
+                    SongMenu(song: song) { _ in }
+                }
+            }
+            try await stage.show(menu, size: size)
+            try stage.save("menu-\(name)-\(size)")
+        }
+    }
+
+    /// One that iOS draws would be an alert.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func questions(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look)
+        let shown = Binding.constant(true)
+        let long = "This deletes the library, downloads and unsent changes on this iPhone. Your music on the server stays."
+        let pages: [(String, AnyView)] = [
+            ("delete", AnyView(Color.clear.question("Delete “A Playlist with a Rather Long Name”?", isPresented: shown) {
+                Button("Cancel", role: .cancel) {}
+                Button("Delete Playlist", role: .destructive) {}
+            } message: { Text(long) })),
+            ("rename", AnyView(Color.clear.question("Rename This iPhone", isPresented: shown) {
+                TextField("Name", text: .constant("iPhone"))
+            } actions: {
+                Button("Cancel", role: .cancel) {}
+                Button("Save") {}
+            } message: { Text("Your other devices show this name.") })),
+            ("options", AnyView(Color.clear.options("An Album", isPresented: shown) {
+                Button("Try Again") {}
+                Button("Stop and Remove Download", role: .destructive) {}
+            } message: { Text("2 songs could not be downloaded") })),
+            ("told", AnyView(Color.clear.question("Could Not Sign Out", isPresented: shown) {} message: { Text("There is no connection.") })),
+        ]
+        for (name, page) in pages {
+            try await stage.show(page, size: size, most: 12)
+            let front = try #require(stage.window?.rootViewController?.presentedViewController, "\(name)")
+            #expect((front is UIAlertController) == (look == .glass), "\(name)")
+            try stage.save("question-\(name)-\(look)-\(size)")
+        }
+    }
+}

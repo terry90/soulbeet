@@ -10,6 +10,10 @@ on:
         description: Run macOS desktop checks
         type: boolean
         default: false
+      ios:
+        description: Run iPhone simulator tests and build an unsigned IPA
+        type: boolean
+        default: false
   # The image workflow runs these before it pushes anything.
   workflow_call:
     inputs:
@@ -154,6 +158,10 @@ jobs:
 
       - name: Build, verify and launch the signed app
         run: bash desktop/packaging/macos/test-app-bundle.sh
+
+  ios:
+    if: inputs.ios
+    uses: ./.github/workflows/ios.yml
 
   probe:
     runs-on: ubuntu-latest

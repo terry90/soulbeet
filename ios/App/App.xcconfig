@@ -1,0 +1,4 @@
+#include "../build/Version.xcconfig"
+SOULBEET_BUNDLE_ID = fr.insynia.soulbeet
+// Set DEVELOPMENT_TEAM and any personal bundle ID override in this ignored file.
+#include? "Local.xcconfig"

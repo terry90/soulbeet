@@ -1,0 +1,56 @@
+import Foundation
+import Observation
+
+/// How streams arrive on this iPhone. Downloads and Cast speakers are not affected.
+enum StreamQuality: String, CaseIterable {
+    case original, high, medium, low
+
+    /// In kbps. Nil for the original file.
+    var bitRate: UInt32? {
+        switch self {
+        case .original: nil
+        case .high: 320
+        case .medium: 192
+        case .low: 128
+        }
+    }
+}
+
+/// What the user chose for this phone. Settings of the account are on the server.
+@MainActor
+@Observable
+final class AppSettings {
+    var wifiQuality: StreamQuality { didSet { defaults?.set(wifiQuality.rawValue, forKey: "wifiQuality") } }
+    var mobileQuality: StreamQuality { didSet { defaults?.set(mobileQuality.rawValue, forKey: "mobileQuality") } }
+    var balance: Balance { didSet { defaults?.set(balance.rawValue, forKey: "balance") } }
+    /// Nothing leaves the phone. For checks, the launch argument "-offlineOnly YES" does the same until the next start.
+    var isOfflineOnly: Bool { didSet { defaults?.set(isOfflineOnly, forKey: "offlineOnly") } }
+    var lookChoice: Look { didSet { defaults?.set(lookChoice.rawValue, forKey: "look") } }
+    /// The look that applies on this phone.
+    var look: Look { .shown(choice: lookChoice, supportsGlass: Look.supportsGlass) }
+    /// How many songs load at the same time.
+    var concurrentDownloads: Int { didSet { defaults?.set(concurrentDownloads, forKey: "concurrentDownloads") } }
+    static let downloadChoices = 1...4
+    /// How other devices show this iPhone. iOS tells apps no better name.
+    var deviceName: String { didSet { defaults?.set(deviceName, forKey: "deviceName") } }
+    @ObservationIgnored private let defaults: UserDefaults?
+
+    /// Without defaults, the choices last as long as this object.
+    init(defaults: UserDefaults? = nil) {
+        self.defaults = defaults
+        wifiQuality = defaults?.string(forKey: "wifiQuality").flatMap(StreamQuality.init) ?? .original
+        mobileQuality = defaults?.string(forKey: "mobileQuality").flatMap(StreamQuality.init) ?? .high
+        balance = defaults?.string(forKey: "balance").flatMap(Balance.init) ?? .automatic
+        isOfflineOnly = defaults.map(Self.isOfflineOnly) ?? false
+        lookChoice = defaults?.string(forKey: "look").flatMap(Look.init) ?? .glass
+        deviceName = defaults.map(Self.deviceName) ?? "iPhone"
+        let saved = defaults?.object(forKey: "concurrentDownloads") as? Int ?? 2
+        concurrentDownloads = min(max(saved, Self.downloadChoices.lowerBound), Self.downloadChoices.upperBound)
+    }
+
+    nonisolated static func deviceName(in defaults: UserDefaults) -> String {
+        defaults.string(forKey: "deviceName") ?? "iPhone"
+    }
+
+    nonisolated static func isOfflineOnly(in defaults: UserDefaults) -> Bool { defaults.bool(forKey: "offlineOnly") }
+}

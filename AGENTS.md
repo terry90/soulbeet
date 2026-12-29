@@ -1,6 +1,6 @@
 # Working on Soulbeet
 
-Soulbeet is a self-hosted music player, downloader and library manager. The Rust server uses Axum and SQLite. Web and desktop use Dioxus 0.7. Android and Android Auto use Kotlin with a Rust core shared with desktop.
+Soulbeet is a self-hosted music player, downloader and library manager. The Rust server uses Axum and SQLite. Web and desktop use Dioxus 0.7. Android and Android Auto use Kotlin. The iPhone app uses SwiftUI. All three native clients share the Rust core.
 
 Start with the listener's workflow. Trace a similar action through the affected clients, server and storage. Identify what must stay unchanged and where a change could lose data or repeat expensive work.
 
@@ -15,7 +15,7 @@ while giving demanding users deep control over their experience.
 The application absorbs complexity so the listener doesn't have to.
 
 This principle applies to every feature, interaction, setting, screen,
-and platform (Web, Desktop, Android).
+and platform (Web, Desktop, Android, iPhone).
 
 ### Design for simplicity
 
@@ -67,7 +67,7 @@ a user-facing setting. Every exposed choice must serve a real need.
 ### Consistency across clients
 
 - When a UI element changes, check every client that offers the same interaction. Apply the change to all eligible clients in the same work. Keep the appearance, wording and behavior consistent while respecting platform conventions.
-- Reuse shared components and logic. Keep separate implementations only when sharing would add more complexity than it removes. For example, web and desktop can share a Dioxus component while Android uses native Compose with the same behavior.
+- Reuse shared components and logic. Keep separate implementations only when sharing would add more complexity than it removes. For example, web and desktop can share a Dioxus component while Android uses Compose and iPhone uses SwiftUI with the same behavior.
 
 ### Mandatory design review
 
@@ -98,7 +98,8 @@ complexity of the application.
 | Shared Dioxus components and contexts | `ui/src/` |
 | Desktop player | `desktop/src/` |
 | Android and Android Auto | `android/app/`, `android/android-media/` |
-| Offline library, sync and cache for desktop and Android | `lib/client-core/` |
+| iPhone app, tests and Swift bindings | `ios/App/`, `ios/SoulbeetCore/`, [iPhone builds](ios/README.md#build-from-source) |
+| Offline library, sync and cache for native clients | `lib/client-core/` |
 | Request and response types shared across builds | `lib/shared/` |
 | Translations and generated resources | `locales/`, `lib/i18n/`, `tools/i18n-sync/` |
 | Server functions and MCP tools | `api/src/server_fns/`, `api/src/mcp/` and their shared logic in `api/src/core/` |

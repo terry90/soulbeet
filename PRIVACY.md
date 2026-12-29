@@ -7,6 +7,8 @@
 
 ## Overview
 
+For the iPhone app, see [Soulbeet for iPhone privacy policy](ios/PRIVACY.md).
+
 Soulbeet is an open-source, self-hosted music client for Android and Android Auto. It connects exclusively to the Soulbeet and Navidrome servers that you host and configure yourself.
 
 The developer does **not** operate any central backend for the app, does **not** run analytics or advertising SDKs, and does **not** collect, store, sell, or share any personal data.

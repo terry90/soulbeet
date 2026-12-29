@@ -28,28 +28,28 @@ Read the [warning about names](#warning-the-same-name-joins-the-same-account) be
 
 ## Native Browser SSO and QR Device Pairing
 
-Once OpenID Connect is enabled for the Web UI, native Android and Desktop clients work immediately with **no additional redirect URIs** required at your identity provider (Authentik, Authelia, Pocket ID, Keycloak, etc.).
+Once OpenID Connect is enabled for the Web UI, the Android, iPhone and desktop apps work immediately with **no additional redirect URIs** required at your identity provider (Authentik, Authelia, Pocket ID, Keycloak, etc.).
 
-### Zero-reconfig Native Browser SSO (Android & Desktop)
+### Browser sign-in on Android, iPhone and desktop
 
 Instead of asking your identity provider to redirect directly to a mobile custom scheme or localhost port, Soulbeet bounces native sign-ins through its existing web callback (`/api/auth/oidc/callback`) and hands a short-lived, single-use, PKCE-bound (`S256`) handoff code back to the native app:
 
-1. The native client opens the system browser (Chrome Custom Tabs on Android; the default desktop browser on Linux/Windows) to Soulbeet's OIDC start endpoint with a `code_challenge`, `client_state`, and `native_redirect`.
+1. The native client opens the system browser (Chrome Custom Tabs on Android, a web authentication session on iPhone or the default desktop browser) to Soulbeet's OIDC start endpoint with a `code_challenge`, `client_state`, and `native_redirect`.
 2. Soulbeet strictly allowlists only two native return targets:
-   - **Android:** exact `soulbeet://auth/callback`
+   - **Android and iPhone:** exact `soulbeet://auth/callback`
    - **Desktop:** RFC 8252 IPv4 loopback `http://127.0.0.1:<port>/callback` (`port >= 1024`)
 3. Your identity provider authenticates the user and returns to your already-registered `/api/auth/oidc/callback` URL.
 4. Soulbeet verifies the OIDC flow, mints a single-use handoff code, and redirects the browser to the native callback (`soulbeet://auth/callback` or `http://127.0.0.1:<port>/callback`).
 5. The native app verifies `state` and redeems the code alongside its PKCE `code_verifier` via `POST /api/auth/handoff/exchange` to receive a scoped session token.
 
-Because the identity provider only ever sees `/api/auth/oidc/callback`, adding Android or Desktop clients requires zero provider reconfiguration.
+Because the identity provider only ever sees `/api/auth/oidc/callback`, adding native clients requires zero provider reconfiguration.
 
 ### QR Device Pairing (`Link a Device`)
 
 Any signed-in user (whether authenticated via OIDC, password, or reverse-proxy header auth) can link a phone, computer or TV without re-entering their password.
 
 1. Open **Settings > Account > Link a Device** in the web, desktop or Android app to generate a short-lived QR code and human-readable pairing code (`POST /api/auth/pairing/create`).
-2. On **Android**, scan the QR code during Onboarding using the built-in FOSS CameraX + ZXing scanner (or type the pairing code). On **Desktop**, choose **Pairing Code**, then paste the full pairing link or enter the server address and eight-character code.
+2. On **iPhone** or **Android**, scan the QR code at sign-in or type the pairing code. On **Desktop**, choose **Pairing Code**, then paste the full pairing link or enter the server address and eight-character code.
 3. The native client redeems the code via `POST /api/auth/pairing/redeem`, while the app that made the code polls `GET /api/auth/pairing/status` and shows which device signed in (unused codes can be cancelled at any time via `POST /api/auth/pairing/revoke`, and closing the dialog does so).
 
 A code works once and for 90 seconds. The status answers `expires_in_secs` for a code that still waits, so an app can hide it in time without relying on its own clock. Too many codes in a short time answer `429` with `{"reason":"wait","seconds":42}` in the error details.
