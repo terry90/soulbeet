@@ -26,6 +26,7 @@ internal class ControlledPlayer(
     class Live(
         val volume: Float,
         val positionMs: () -> Long,
+        val muted: Boolean = false,
         val send: suspend (ElsewhereAct.OnLockScreen) -> Unit,
     )
 

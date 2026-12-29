@@ -26,6 +26,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.core.FfiMoveReceipt
 import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.core.CoreEventListener
@@ -771,6 +773,138 @@ class ConnectRemoteControlTest {
             controller.detachAndDisconnect(core)
             scope.cancel()
         }
+    }
+
+    @Test
+    fun aSlowConnectionCheckDoesNotHideTheTvThatJustStartedPlaying() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val stub = StubCoreClient(emptyMap())
+        var result = CompletableDeferred<FfiConnectState>()
+        val core = object : CoreClient by stub {
+            override suspend fun connectState() = result.await()
+        }
+        val controller = SoulbeetConnectController(
+            appContext = null,
+            appScope = backgroundScope,
+            playbackBridge = FakeConnectPlaybackBridge(),
+            mediaRepository = SoulbeetMediaRepository(),
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            coreAwaitProvider = { core },
+            coreGetProvider = { core },
+        )
+        val config = PersistedAppConfig(serverUrl = "http://home", authKind = StoredAuthKind.BEARER, authToken = "t")
+        controller.launchConnectWsDial(core, config)
+        runCurrent()
+        val tv = FfiConnectDevice("tv", "TV", FfiDevicePlatform.ANDROID, true, 1L, sampleSnapshot())
+        val playing = FfiConnectState(true, listOf(tv), tv.deviceId, emptyMap())
+        val listener = requireNotNull(stub.capturedEventListener)
+        val offline = FfiConnectState(false, emptyList(), null, emptyMap())
+        listener.onConnectStateChanged(playing)
+        runCurrent()
+        result.complete(offline)
+        runCurrent()
+        assertEquals(playing, controller.connectState.value)
+        assertFalse(controller.isConnectingConnectWs.value)
+        assertEquals(1, stub.published.size)
+
+        listener.onConnectStateChanged(offline)
+        result = CompletableDeferred()
+        val refresh = launch { assertEquals(offline, controller.refreshConnectState(core)) }
+        runCurrent()
+        listener.onConnectStateChanged(offline)
+        result.complete(playing)
+        refresh.join()
+        runCurrent()
+        assertEquals(offline, controller.connectState.value)
+        assertEquals(1, stub.published.size)
+
+        assertEquals(playing, controller.refreshConnectState(core))
+        runCurrent()
+        assertEquals(2, stub.published.size)
+    }
+
+    @Test
+    fun aDetachedListenerCannotReplaceTheNextAccountsDevicesOrCancelItsRefresh() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val old = StubCoreClient(emptyMap())
+        val current = StubCoreClient(emptyMap())
+        val result = CompletableDeferred<FfiConnectState>()
+        val core = object : CoreClient by current {
+            override suspend fun connectState() = result.await()
+        }
+        val controller = SoulbeetConnectController(
+            appContext = null,
+            appScope = backgroundScope,
+            playbackBridge = FakeConnectPlaybackBridge(),
+            mediaRepository = SoulbeetMediaRepository(),
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            coreAwaitProvider = { core },
+            coreGetProvider = { core },
+        )
+        controller.attachCore(old)
+        val late = requireNotNull(old.capturedEventListener)
+        controller.detachAndDisconnect(old)
+        controller.attachCore(core)
+        val online = FfiConnectState(true, emptyList(), null, emptyMap())
+        requireNotNull(current.capturedEventListener).onConnectStateChanged(online)
+        val refresh = launch { controller.refreshConnectState(core) }
+        runCurrent()
+        late.onConnectStateChanged(FfiConnectState(false, emptyList(), null, emptyMap()))
+        assertEquals(online, controller.connectState.value)
+        val tv = FfiConnectDevice("tv", "TV", FfiDevicePlatform.ANDROID, true, 1L, sampleSnapshot())
+        val playing = online.copy(devices = listOf(tv), activeDeviceId = tv.deviceId)
+        result.complete(playing)
+        refresh.join()
+        assertEquals(playing, controller.connectState.value)
+        assertEquals(1, current.published.size)
+    }
+
+    @Test
+    fun aSecondDisconnectWhileLookingUpThePhoneKeepsTheTransferredSongPaused() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val phone = SoulbeetMediaRepository()
+        val core = StubCoreClient(mapOf("a" to sampleTrack("a", "One", "Artist")))
+        val bridge = FakeConnectPlaybackBridge()
+        val settings = CompletableDeferred<PersistedAppConfig>()
+        val controller = SoulbeetConnectController(
+            appContext = null,
+            appScope = backgroundScope,
+            playbackBridge = bridge,
+            mediaRepository = phone,
+            ioDispatcher = dispatcher,
+            mainDispatcher = dispatcher,
+            coreAwaitProvider = { core },
+            coreGetProvider = { core },
+            configProvider = { settings.await() },
+        )
+        controller.attachCore(core)
+        val listener = requireNotNull(core.capturedEventListener)
+        val sent = sampleSnapshot(songId = "a")
+        listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.TransferPlayback("web", sent, "m1")))
+        runCurrent()
+        assertEquals(1, bridge.playQueueCalls.size)
+        phone.updateActiveTrack("a", "One", "", "", null, 200_000, listOf("a"), 0, false, false, 0, false, null)
+        phone.updatePlaybackStatus(false, isBuffering = true, 0, 200_000, playWhenReady = true)
+        val offline = FfiConnectState(false, emptyList(), null, emptyMap())
+        listener.onConnectStateChanged(offline)
+        runCurrent()
+        assertEquals(1, bridge.pauseCount)
+        phone.updatePlaybackStatus(false, isBuffering = false, 0, 200_000, playWhenReady = false)
+        val waiting = sent.copy(isPlaying = false, receipt = FfiMoveReceipt("m1", settled = false))
+        val here = FfiConnectDevice("phone", "Phone", FfiDevicePlatform.ANDROID, true, 1L, waiting)
+        val online = FfiConnectState(true, listOf(here), here.deviceId, emptyMap())
+        listener.onConnectStateChanged(online)
+        runCurrent()
+        listener.onConnectStateChanged(offline)
+        runCurrent()
+        settings.complete(PersistedAppConfig(deviceId = here.deviceId))
+        runCurrent()
+        assertEquals("still disconnected", 0, bridge.playCount)
+        listener.onConnectStateChanged(online)
+        runCurrent()
+        assertEquals("reconnected and still wanted", 1, bridge.playCount)
     }
 
     @Test

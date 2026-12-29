@@ -49,6 +49,7 @@ class DeviceWordsTest {
     fun aLongNameIsCutBeforeItsNumber() {
         assertEquals("Samsung Internet on And…", shortName("Samsung Internet on Android"))
         assertEquals("Samsung Internet on… (2)", shortName("Samsung Internet on Android (2)"))
+        assertEquals("Samsung Internet on And…", shortName("Samsung Internet on Android (000000000000000000000001)"))
         assertEquals("Kitchen (12)", shortName(" Kitchen (12) "))
         assertEquals("Kit… (2)", shortName("Kitchen (2)", 8))
     }

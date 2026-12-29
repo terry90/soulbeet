@@ -61,7 +61,7 @@ internal data class MusicPlace(
 internal const val LONGEST_NAME = 24
 internal const val SHORTEST_NAME = 4
 
-private val NUMBERED = Regex("""(.*\S)( \(\d+\))""", RegexOption.DOT_MATCHES_ALL)
+private val NUMBERED = Regex("""(.*\S)( \(\d{1,5}\))""", RegexOption.DOT_MATCHES_ALL)
 
 /** A name that leaves room for what is said about the device. The number behind it is never cut. */
 internal fun shortName(name: String, longest: Int = LONGEST_NAME): String {

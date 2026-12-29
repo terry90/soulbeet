@@ -26,8 +26,13 @@ internal class SavedMove(context: Context?) {
         edit.apply()
     }
 
-    fun read(): DeviceMove? {
-        val saved = saved ?: return null
+    fun read(): DeviceMove? = try {
+        saved?.let(::readMove)
+    } catch (_: ClassCastException) {
+        null
+    }
+
+    private fun readMove(saved: SharedPreferences): DeviceMove? {
         return DeviceMove(
             id = saved.getString("id", null) ?: return null,
             from = saved.getEnd("from"),

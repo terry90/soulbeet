@@ -13,6 +13,7 @@ import org.soulbeet.app.AppUiState
 import org.soulbeet.app.R
 import org.soulbeet.app.activeRemoteQueueRow
 import org.soulbeet.app.hasTransferableContent
+import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.corebindings.CoreClient
@@ -78,7 +79,6 @@ internal class TvConnect(private val context: Context) {
         started: Boolean = false,
     ) {
         val transfer = action == TvConnectAction.TRANSFER
-        if (transfer) pending.get()?.takeIf { it.deviceId == sender }?.received?.complete(Unit)
         val name = state?.devices?.firstOrNull { it.deviceId == sender }?.name.orEmpty()
             .ifBlank { "Soulbeet Connect" }
         val text = if (transfer) R.string.android_tv_transferred_from else R.string.android_tv_controlled_from
@@ -90,34 +90,38 @@ internal class TvConnect(private val context: Context) {
         pending.getAndSet(null)?.received?.cancel()
     }
 
-    /** Somebody has asked on this TV for the music of another device. */
-    val isClaiming: Boolean get() = pending.get() != null
+    /** A move with its own ID was requested elsewhere, even if the source is the same. */
+    fun claimFor(command: FfiConnectCommand): CompletableDeferred<Unit>? {
+        if (command !is FfiConnectCommand.TransferPlayback || command.moveId != null) return null
+        return pending.get()?.takeIf { it.deviceId == command.fromDeviceId }?.received
+    }
 
     suspend fun claim(handoff: TvHandoff, core: CoreClient?, current: () -> AppUiState) {
         val request = Claim(handoff.deviceId)
         if (!pending.compareAndSet(null, request)) return
         try {
-            val accepted = withTimeoutOrNull(15_000L) {
-                if (core == null || core.isOfflineOnly()) return@withTimeoutOrNull false
+            withTimeoutOrNull(15_000L) {
+                if (core == null || core.isOfflineOnly()) return@withTimeoutOrNull
                 val live = core.connectState()
                 request.received.ensureActive()
                 val state = current()
                 if (!handoff.matches(state.tvHandoff) || !handoff.matches(state.handoffFrom(live))) {
-                    return@withTimeoutOrNull false
+                    return@withTimeoutOrNull
                 }
                 // The socket send only queues a request. Wait for the player to accept the queue.
                 core.connectClaimActive()
                 request.received.await()
-                true
             }
-            if (accepted == true) return
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
             // A disconnected socket and a stale source need the same retry.
         } finally {
             pending.compareAndSet(request, null)
+            request.received.cancel()
         }
+        // The player can accept the queue on the last tick before the timeout resumes us.
+        if (!request.received.isCancelled) return
         val message = LocalizedContext.wrapSaved(context).getString(R.string.android_tv_transfer_failed)
         feedback.emit(TvConnectEvent(message, TvConnectAction.FAILED))
     }

@@ -301,8 +301,12 @@ class SignOutTest {
     @Test
     fun theNextSignInBeginsOnceTheSignOutIsOverAndStays() = runTest(dispatcher) {
         val vm = start()
+        prefs.setOfflineOnly(true)
+        waitFor("offline mode") { vm.uiState.value.config.offlineOnly }
+        var offline = true
         val next = core().apply {
             fetchBootstrapHandler = {
+                check(!offline) { "Bootstrap disabled in offline only mode" }
                 FfiClientBootstrap(
                     userId = "u", username = "ben", isAdmin = false, navidrome = null, promoteThreshold = 3u,
                     autoDeleteEnabled = false, discoveryEnabled = false, scrobbleDiscoveryPreviews = null,
@@ -313,6 +317,7 @@ class SignOutTest {
         var opened = 0
         vm.openCoreAction = {
             opened++
+            offline = it.offlineOnly
             next.also(SoulbeetCoreProvider::install)
         }
         val told = hold(LOGOUT)
@@ -324,7 +329,9 @@ class SignOutTest {
         assertEquals("the library of the old account is still here", 0, opened)
         assertEquals(SignInPlace.PASSWORD, vm.uiState.value.connecting)
         told.countDown()
-        waitFor("ben") { vm.uiState.value.run { config.username == "ben" && !isCompletingInitialSync } }
+        waitFor("the next account") { vm.uiState.value.run { failedSignIn != null || (config.username == "ben" && !isCompletingInitialSync) } }
+        assertFalse("a new login must be able to fetch bootstrap", offline)
+        assertFalse(prefs.getSnapshot().offlineOnly)
         ends(vm)
         assertEquals("ben", prefs.getSnapshot().username)
         assertTrue(prefs.getSnapshot().isConfigured)

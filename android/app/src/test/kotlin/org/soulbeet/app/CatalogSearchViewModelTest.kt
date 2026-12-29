@@ -1,10 +1,15 @@
 package org.soulbeet.app
 
 import android.app.Application
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.preferencesOf
+import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -29,6 +34,7 @@ import org.soulbeet.core.FfiRemoteAlbumDetail
 import org.soulbeet.core.FfiRemoteCatalogResults
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
+import java.io.IOException
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -102,6 +108,33 @@ class CatalogSearchViewModelTest {
         model.submitSearch(words)
         advanceUntilIdle()
         return questions.last()
+    }
+
+    @Test
+    fun fullStorageDoesNotStopASearchOrRetryTheHistoryWrite() = runTest(main) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        var writes = 0
+        val storage = object : DataStore<Preferences> {
+            override val data = flowOf(preferencesOf(stringPreferencesKey("device_id") to "phone"))
+            override suspend fun updateData(transform: suspend (Preferences) -> Preferences): Preferences {
+                writes++
+                throw IOException("Storage full")
+            }
+        }
+        val model = models.own(
+            MainViewModel(app, preferencesStore = AppPreferencesStore(app, { it }, { it }, storage)),
+        )
+        model.ioDispatcher = main
+        model.uiState.first { !it.isBooting }
+        model.coreClientProvider = { core }
+        search(model, "driftwood").finds(album)
+        advanceUntilIdle()
+        assertEquals(listOf(album), model.albums)
+        assertEquals(1, questions.size)
+        assertEquals(1, writes)
+        model.clearRecentSearches()
+        advanceUntilIdle()
+        assertEquals(2, writes)
     }
 
     @Test
