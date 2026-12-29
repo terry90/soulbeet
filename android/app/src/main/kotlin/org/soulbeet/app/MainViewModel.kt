@@ -1703,9 +1703,10 @@ class MainViewModel @JvmOverloads constructor(
     private var isClosed = false
     private var nextQueueUndo = 0L
 
-    /** Above init: a queue that the service already has is read there. */
+    // Playback and Connect can replay the phone queue and controlled device synchronously in init.
     @Volatile
     private var queueTracksById: Map<String, FfiTrack> = emptyMap()
+    val decisions = SongDecisions(act = ::decide)
 
     init {
         apiClient.sessions = sessions
@@ -6584,8 +6585,6 @@ class MainViewModel @JvmOverloads constructor(
     // =========================================================================
     // Curation (Keep, Star, Rate, 5-Second Undo Drop, Multi-Listener Guard)
     // =========================================================================
-
-    val decisions = SongDecisions(act = ::decide)
 
     /** Every button, swipe and menu entry that decides about a song ends here. */
     private fun decide(song: DecisionSong, asked: SongDecision) {
