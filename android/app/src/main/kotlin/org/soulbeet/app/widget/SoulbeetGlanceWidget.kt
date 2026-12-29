@@ -362,12 +362,13 @@ internal fun SoulbeetWidgetContent(
 
                     // Next track. Without a song only its place is left.
                     if (!hasTrack) Spacer(GlanceModifier.width(38.dp)) else Box(GlanceModifier.padding(top = 6.dp)) {
+                        val shown = actionParametersOf(WidgetSong.TRACK_ID to snapshot.trackId)
                         Box(
                             modifier = GlanceModifier
                                 .size(38.dp)
                                 .cornerRadius(99.dp)
                                 .background(ColorProvider(WidgetArtBg))
-                                .clickable(actionRunCallback<WidgetNextAction>()),
+                                .clickable(actionRunCallback<WidgetNextAction>(shown)),
                             contentAlignment = Alignment.Center,
                         ) {
                             Image(
@@ -541,7 +542,7 @@ private fun WidgetPlayButton(
         }
         Row(
             modifier = button
-                .clickable(actionRunCallback<WidgetRetryAction>())
+                .clickable(actionRunCallback<WidgetRetryAction>(actionParametersOf(WidgetSong.PLAYING to waiting)))
                 .padding(horizontal = if (pill) 12.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {

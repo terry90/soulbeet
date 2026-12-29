@@ -13,7 +13,6 @@ import androidx.glance.action.ActionParameters
 import androidx.glance.appwidget.action.ActionCallback
 import androidx.glance.appwidget.state.getAppWidgetState
 import androidx.glance.state.PreferencesGlanceStateDefinition
-import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaButtonReceiver
 import androidx.media3.session.MediaController
@@ -27,6 +26,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.soulbeet.app.ControlledPlayer
 import org.soulbeet.app.DecisionSong
+import org.soulbeet.app.MediaControllerBridge
 import org.soulbeet.app.SongDecision
 import org.soulbeet.app.SoulbeetApplication
 import org.soulbeet.app.ui.components.DOUBLE_PRESS_MS
@@ -102,18 +102,9 @@ class WidgetPlayPauseAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters,
     ) {
-        val plays = parameters[WidgetSong.PLAYING]
-        if (pressedThere(context, glanceId) { playPause(!(plays ?: (playback.isPlaying && !away))) }) return
-        val handled = withWidgetMediaController(context) { controller ->
-            if (controller.isPlaying || controller.playWhenReady) {
-                controller.pause()
-            } else {
-                playFromWidget(context, controller)
-            }
-        }
-        if (!handled) {
-            triggerMediaButtonPlay(context)
-        }
+        val pause = parameters[WidgetSong.PLAYING]
+        if (pressedThere(context, glanceId) { playPause(!(pause ?: (playback.isPlaying && !away))) }) return
+        playPauseHere(context, pause)
     }
 }
 
@@ -126,30 +117,31 @@ class WidgetRetryAction : ActionCallback {
     ) {
         // Only a song of this phone can be tried again.
         if (pressedThere(context, glanceId) {}) return
-        val again = SystemClock.uptimeMillis() - pressedAtMs < DOUBLE_PRESS_MS
-        val handled = withWidgetMediaController(context) { controller ->
-            if (!controller.playWhenReady) {
-                pressedAtMs = SystemClock.uptimeMillis()
-                playFromWidget(context, controller)
-            } else if (!again) {
-                controller.pause()
-            }
-        }
-        if (!handled) triggerMediaButtonPlay(context)
+        playPauseHere(context, parameters[WidgetSong.PLAYING], retry = true)
     }
+}
 
-    private companion object {
-        @Volatile
-        var pressedAtMs = -DOUBLE_PRESS_MS
+@Volatile
+private var retriedAtMs = -DOUBLE_PRESS_MS
+
+/** Only older widgets without a button state toggle whatever the player is doing now. */
+private suspend fun playPauseHere(context: Context, pause: Boolean?, retry: Boolean = false) {
+    val again = retry && SystemClock.uptimeMillis() - retriedAtMs < DOUBLE_PRESS_MS
+    val handled = withWidgetMediaController(context) { controller ->
+        val active = MediaControllerBridge.isPlayingOrStarting(controller)
+        if (pause ?: active) {
+            if (controller.playWhenReady && !again) controller.pause()
+        } else if (!active) {
+            if (retry) retriedAtMs = SystemClock.uptimeMillis()
+            playFromWidget(context, controller)
+        }
     }
+    if (!handled && pause != true) triggerMediaButtonPlay(context)
 }
 
 private fun playFromWidget(context: Context, controller: MediaController) {
     if (controller.mediaItemCount > 0) {
-        if (controller.playbackState == Player.STATE_IDLE) {
-            controller.prepare()
-        }
-        controller.play()
+        MediaControllerBridge.prepareAndPlayFromCurrentState(controller)
     } else {
         // Cold-start playback resumption via Media3 MediaButtonReceiver
         triggerMediaButtonPlay(context)
@@ -174,8 +166,16 @@ class WidgetNextAction : ActionCallback {
         glanceId: GlanceId,
         parameters: ActionParameters,
     ) {
-        if (pressedThere(context, glanceId) { next() }) return
-        withWidgetMediaController(context) { it.seekToNextMediaItem() }
+        val songId = parameters[WidgetSong.TRACK_ID]
+        val remote = pressedThere(context, glanceId) {
+            if (songId == null || playback.currentTrackId == songId) next()
+        }
+        if (remote) return
+        withWidgetMediaController(context) { controller ->
+            if (songId == null || controller.currentMediaItem?.let(AutoBrowseTree::resolveTrackId) == songId) {
+                controller.seekToNextMediaItem()
+            }
+        }
     }
 }
 
