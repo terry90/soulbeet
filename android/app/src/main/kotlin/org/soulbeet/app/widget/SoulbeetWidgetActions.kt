@@ -46,8 +46,10 @@ private suspend fun withWidgetMediaController(
     context: Context,
     block: suspend (MediaController) -> Unit,
 ): Boolean = withContext(Dispatchers.Main) {
-    val token = SessionToken(context, ComponentName(context, SoulbeetMediaLibraryService::class.java))
-    val future = MediaController.Builder(context, token).buildAsync()
+    // Glance can pass a broadcast receiver context, which cannot bind to the media service.
+    val app = context.applicationContext
+    val token = SessionToken(app, ComponentName(app, SoulbeetMediaLibraryService::class.java))
+    val future = MediaController.Builder(app, token).buildAsync()
     val controller = withTimeoutOrNull(4_000L) {
         runCatching { future.await() }.getOrNull()
     }
