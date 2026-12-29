@@ -1646,6 +1646,94 @@ test("The next song failing while the listener is away reports its own second tr
   ]);
 });
 
+function delayNextPlay(deck) {
+  const { promise, reject } = Promise.withResolvers();
+  deck.playBehavior = () => {
+    deck.playBehavior = null;
+    deck.paused = false;
+    return promise;
+  };
+  return (name) => reject(Object.assign(new Error(name), { name }));
+}
+
+test("A late codec rejection cannot restart a paused song", async () => {
+  for (const [source, pause] of Object.entries({
+    app: (h) => h.engine.pause(),
+    browser: (h) => h.engine._audioElement().simulatePause(),
+    pause: (h) => h.mediaSession.handlers.get("pause")(),
+    stop: (h) => h.mediaSession.handlers.get("stop")(),
+  })) {
+    const h = createAudioEngineHarness({ isIos: true });
+    const deck = h.engine._audioElement();
+    const reject = delayNextPlay(deck);
+    h.engine.loadTrack(makeTrack("p", { mediaActions: { pause: true, stop: true } }));
+    pause(h);
+    h.clearEvents();
+    reject("NotSupportedError");
+    await h.flushMicrotasks();
+    assert.equal(deck.paused, true, source);
+    assert.equal(deck.playCalls, 1, source);
+    assert.deepEqual(deck.srcHistory, ["/api/stream/p"], source);
+    assert.deepEqual(kinds(h), [], source);
+  }
+});
+
+test("A late rejection on the next deck cannot restart a paused song on the previous deck", async () => {
+  const h = createAudioEngineHarness({ isIos: false });
+  const previous = h.engine._audioElement();
+  const next = h.engine._standbyElement();
+  h.engine.loadTrack(makeTrack("a", { nextTrack: makeTrack("b") }));
+  previous.simulateMetadata(180);
+  previous.simulatePlaying();
+  previous.simulateTimeUpdate(170);
+  next.simulateMetadata(180);
+  next.simulateCanPlay();
+  const reject = delayNextPlay(next);
+  previous.simulateEnded();
+  assert.equal(h.engine._audioElement(), next);
+  h.engine.pause();
+  h.clearEvents();
+  reject("NotAllowedError");
+  await h.flushMicrotasks();
+  assert.equal(previous.playCalls, 1);
+  assert.equal(h.engine._audioElement(), next);
+  assert.equal(next.paused, true);
+  assert.deepEqual(kinds(h), []);
+});
+
+test("Only the latest play request for the same song can trigger a retry", async () => {
+  const h = createAudioEngineHarness();
+  const deck = h.engine._audioElement();
+  const reject = delayNextPlay(deck);
+  h.engine.loadTrack(makeTrack("p"));
+  h.engine.play();
+  deck.simulatePlaying();
+  h.clearEvents();
+  reject("NotSupportedError");
+  await h.flushMicrotasks();
+  assert.equal(deck.playCalls, 2);
+  assert.equal(deck.paused, false);
+  assert.deepEqual(deck.srcHistory, ["/api/stream/p"]);
+  assert.deepEqual(kinds(h), []);
+});
+
+test("A queued pause event cannot cancel a newer play request", async () => {
+  const h = createAudioEngineHarness();
+  const deck = h.engine._audioElement();
+  h.engine.loadTrack(makeTrack("p"));
+  deck.simulatePlaying();
+  h.engine.pause();
+  const reject = delayNextPlay(deck);
+  h.engine.play();
+  h.clearEvents();
+  deck.dispatchEvent("pause");
+  reject("NotSupportedError");
+  await h.flushMicrotasks();
+  assert.deepEqual(kinds(h), ["recovering"]);
+  assert.equal(deck.playCalls, 3);
+  assert.equal(deck.paused, false);
+});
+
 test("A pause wins over the second try", () => {
   const h = createAudioEngineHarness({ isIos: true });
   const deck = h.engine._audioElement();
