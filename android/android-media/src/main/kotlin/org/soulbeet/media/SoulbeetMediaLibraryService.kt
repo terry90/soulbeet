@@ -43,6 +43,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
@@ -51,6 +52,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -1539,7 +1541,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     /** What Undo can still bring back, by key. Emptied when another queue takes over. */
     private val queueCuts = OpenQueueCuts()
     private var isCuttingQueue = false
-    private val behindPicks = QueueBehindPicks { waits ->
+    private val behindPicks = QueueBehindPicks(queueCuts::endlessEdition) { waits ->
         repository.updateQueueWaits(waits)
         sessionPlayer.publishCommands()
     }
@@ -1562,7 +1564,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     private var enablingRestoredShuffle = false
     private var hadLiveQueue = false
     private var playlistEdited = false
-    private var resumptionRequested = false
+    private val pendingResumptions = MutableStateFlow(0)
     private var installingPhoneQueue = false
     private var untouchedPhoneQueue: SessionSnapshot? = null
     @Volatile private var restoredStreamPositionMs: Long? = null
@@ -2404,7 +2406,6 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 if (sessionPlayer.isRejected(controller)) {
                     throw UnsupportedOperationException("Selection rejected")
                 }
-                resumptionRequested = true
                 val request = transportIntent.generation
                 val localOnly = isOfflineBrowser(controller) || repository.playbackState.value.offlineOnly
                 val restored = withContext(Dispatchers.IO) {
@@ -2426,7 +2427,12 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                     restored.startIndex,
                     restored.startPositionMs,
                 )
-            })
+            }).also { result ->
+                // System UI also asks for a recent item without starting playback. Let Media3
+                // install any real car selection before the phone checks the player again.
+                pendingResumptions.value++
+                result.addListener({ pendingResumptions.value-- }, Dispatchers.Main.asExecutor())
+            }
 
         override fun onCustomCommand(
             session: MediaSession,
@@ -2503,9 +2509,12 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         val offline = repository.playbackState.value.offlineOnly || core.isOfflineOnly()
         // Only a fresh player is eligible. A clear, a car selection or a handoff wins even
         // when it is still resolving and Media3 has no items yet.
-        fun canRestore() = player === active && coreOrNull() === core && !resumptionRequested &&
-            transportIntent.generation == 0L && active.mediaItemCount == 0 && !active.playWhenReady &&
-            offline == (repository.playbackState.value.offlineOnly || core.isOfflineOnly())
+        suspend fun canRestore(): Boolean {
+            pendingResumptions.first { it == 0 }
+            return player === active && coreOrNull() === core &&
+                transportIntent.generation == 0L && active.mediaItemCount == 0 && !active.playWhenReady &&
+                offline == (repository.playbackState.value.offlineOnly || core.isOfflineOnly())
+        }
         if (!canRestore()) return SessionResult(SessionError.INFO_CANCELLED)
         val restored = try {
             withContext(Dispatchers.IO) {
