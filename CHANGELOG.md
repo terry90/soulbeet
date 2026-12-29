@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.1 - 2026-12-29
 
 ### Word-by-word lyrics, Android remote control and Navidrome 0.66 library checks
 
