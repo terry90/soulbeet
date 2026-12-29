@@ -250,7 +250,10 @@ pub(super) fn LibraryResults(
                     }
                     div { class: SONG_ROWS, role: "list", aria_label: t.search_library_matches_aria(),
                         for song in pending {
-                            PendingSong { key: "pending-{song.id}", song }
+                            PendingSong {
+                                key: "pending-{song.discovery_track_id.as_deref().unwrap_or(&song.id)}",
+                                song,
+                            }
                         }
                         for (at, song) in songs.iter().enumerate() {
                             LibrarySong { key: "{song.id}", songs: songs.clone(), at }
@@ -335,5 +338,67 @@ pub(super) fn SearchIdle() -> Element {
             }
         }
         p { class: "text-[13px] leading-[18px] text-beet-text-tertiary", "{t.search_empty_hint()}" }
+    }
+}
+
+#[cfg(all(test, feature = "server"))]
+mod tests {
+    use super::*;
+    use crate::web_player::WebStudioProvider;
+    use dioxus::history::{History, MemoryHistory};
+
+    #[derive(Clone, Debug, PartialEq, Routable)]
+    enum TestRoute {
+        #[route("/")]
+        Results {},
+    }
+
+    #[component]
+    fn Results() -> Element {
+        let pending = use_context::<Signal<Vec<PlayerTrack>>>();
+        rsx! {
+            LibraryResults {
+                filter: SearchFilter::All,
+                offline_only: false,
+                pending: pending(),
+                songs: Rc::default(),
+                albums: Vec::new(),
+                artists: Vec::new(),
+                on_play_album: |_| {},
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn narrowing_search_with_unindexed_discoveries_keeps_the_matching_row() {
+        let mut dom = VirtualDom::new(|| {
+            use_context_provider(|| ui::Auth::new(Signal::new(None)));
+            rsx! { WebStudioProvider { Router::<TestRoute> {} } }
+        });
+        let discovery = |id: &str, title: &str| PlayerTrack {
+            discovery_track_id: Some(id.to_string()),
+            is_discovery: true,
+            artist: "Vela Norte".to_string(),
+            title: title.to_string(),
+            ..Default::default()
+        };
+        let mut pending = dom.in_scope(ScopeId::ROOT, || {
+            Signal::new(vec![
+                discovery("a", "Cold Frame"),
+                discovery("b", "Moth Lantern"),
+            ])
+        });
+        dom.provide_root_context::<Rc<dyn History>>(Rc::new(MemoryHistory::default()));
+        dom.provide_root_context(pending);
+        dom.rebuild_in_place();
+        let both = dioxus::ssr::render(&dom);
+        assert!(both.contains("Cold Frame") && both.contains("Moth Lantern"));
+
+        dom.in_scope(ScopeId::ROOT, || {
+            pending.write().retain(|song| song.title.contains("Moth"))
+        });
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        let narrowed = dioxus::ssr::render(&dom);
+        assert!(!narrowed.contains("Cold Frame") && narrowed.contains("Moth Lantern"));
     }
 }
