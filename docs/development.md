@@ -19,6 +19,12 @@ Start with the tests closest to the change, then cover the clients and services 
 
 For changes to Android seeking, buffering or stream reuse, run the [seek checks](#verifying-android-seeks). For Android player UI changes, [check the layout](#checking-the-android-player-layout) on the candidate build.
 
+### Checking Android release builds
+
+R8 runs on release builds. After generating the Rust bindings, run `(cd android && ./gradlew :app:bundleRelease)` and `python3 scripts/check_android_bundle.py android/app/build/outputs/bundle/release/app-release.aab`. The check reads the mapping embedded in the bundle. It verifies that R8 renamed app and media classes and kept the names used by the native bridge, widgets and background work.
+
+When changing keep rules, install a signed release over the previous build. Reopen the app with a saved queue, check the widget and background sync, and confirm the native core opens the library. To decode a crash outside Google Play, use the mapping from that exact build, available in the bundle at `BUNDLE-METADATA/com.android.tools.build.obfuscation/proguard.map`.
+
 ### Verifying queue and playlist confirmations
 
 On Android, web and desktop, add a track to the queue and immediately open **Add to Playlist**. Check that the first message clears, only one confirmation appears after saving, and the last row stays reachable. Try two actions in quick succession. Check that the second message replaces the first and gets its own timeout. Taps and clicks should reach the controls underneath. Try the same flow with a shared song and while controlling another device.

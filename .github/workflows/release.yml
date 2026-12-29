@@ -255,6 +255,7 @@ jobs:
           mkdir -p ../dist ../dist-play
           if [[ "$IS_SIGNED" == "true" ]]; then
             ./gradlew :app:assembleRelease :app:bundleRelease --no-daemon
+            python3 ../scripts/check_android_bundle.py app/build/outputs/bundle/release/app-release.aab
             cp app/build/outputs/apk/release/app-release.apk "../dist/soulbeet-${RELEASE_TAG}-android.apk"
             cp app/build/outputs/bundle/release/app-release.aab "../dist-play/soulbeet-${RELEASE_TAG}-android.aab"
           else
