@@ -145,8 +145,14 @@ impl KeptDownloads {
     }
 
     fn fail(&mut self, song: &str) {
-        let attempts = self.pauses.get(song).map_or(0, |pause| pause.attempts);
-        let until = now_unix() + PAUSES_SECS[attempts.min(PAUSES_SECS.len() - 1)];
+        let now = now_unix();
+        let previous = self.pauses.get(song);
+        // Parallel downloads can all report the same shortage.
+        if song == STORAGE && previous.is_some_and(|pause| pause.waits(now)) {
+            return;
+        }
+        let attempts = previous.map_or(0, |pause| pause.attempts);
+        let until = now + PAUSES_SECS[attempts.min(PAUSES_SECS.len() - 1)];
         self.pauses.insert(song.to_owned(), Pause { attempts: attempts + 1, until });
     }
 

@@ -838,6 +838,13 @@ impl CacheManager {
         let resp = subsonic.authorized_get(&url).await?.send().await?;
         self.check_transfer(cancelled)?;
         let status = resp.status();
+        // A download requests the whole song. A range's length cannot verify the saved file.
+        if status == reqwest::StatusCode::PARTIAL_CONTENT {
+            return Err(CoreError::ServerHttp {
+                status: status.as_u16(),
+                body: "Incomplete audio download".into(),
+            });
+        }
         if !status.is_success() {
             let body = resp.text().await.unwrap_or_default();
             return Err(CoreError::ServerHttp {

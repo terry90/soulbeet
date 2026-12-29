@@ -225,6 +225,32 @@ async fn an_album_kept_by_an_older_version_is_never_given_up_by_a_press_on_the_r
 }
 
 #[tokio::test]
+async fn parallel_downloads_share_one_retry_delay_when_storage_is_full() {
+    let kept = Kept::new(&["a", "b", "c"], 50).await;
+    kept.core.pin(&kept.album).await.unwrap();
+
+    for delay in [15 * MINUTE, HOUR, 24 * HOUR, 24 * HOUR] {
+        let due = kept.pending().await.due;
+        assert_eq!(due.len(), 3);
+        let start = now_unix();
+        let downloads = due.iter().map(|song| {
+            kept.core.download_track(song, &AudioQualityProfile::LosslessFlac, false, None)
+        });
+        for result in futures::future::join_all(downloads).await {
+            assert!(matches!(result, Err(CoreError::AudioStorageFull)));
+        }
+        let next = kept.core.cache().next_pin_retry_at().await.unwrap().unwrap();
+        assert!(
+            (start + delay..=now_unix() + delay).contains(&next),
+            "expected {delay}s, got {}s", next - start
+        );
+        assert_eq!(kept.server().asked.len(), 3);
+        assert!(kept.quiet_run().await.is_empty());
+        kept.time_goes_by(delay + 1).await;
+    }
+}
+
+#[tokio::test]
 async fn full_storage_is_not_tried_at_every_sync_but_at_once_when_there_is_room() {
     let kept = Kept::new(&["a", "b", "c"], 150).await;
     kept.core.pin(&kept.album).await.unwrap();

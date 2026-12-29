@@ -1846,6 +1846,57 @@ async fn lru_cache_eviction_subsonic_error_guard_and_path_safety() {
 }
 
 #[tokio::test]
+async fn partial_audio_cannot_replace_a_download_or_count_as_a_new_one() {
+    let requests = Arc::new(AtomicUsize::new(0));
+    let audio = get(|State(count): State<Arc<AtomicUsize>>| async move {
+        if matches!(count.fetch_add(1, Ordering::SeqCst), 1 | 2) {
+            return (
+                StatusCode::PARTIAL_CONTENT,
+                [("content-type", "audio/flac"), ("content-range", "bytes 0-3/8")],
+                b"fLaC".to_vec(),
+            )
+                .into_response();
+        }
+        ([("content-type", "audio/flac")], b"fLaC1234".to_vec()).into_response()
+    });
+    let app = Router::new()
+        .route("/rest/download", audio.clone())
+        .route("/rest/stream", audio)
+        .with_state(requests.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let dir = TempDir::new().unwrap();
+    let core = SoulbeetCore::init(test_config(&dir, Some(base), 10_000_000))
+        .await
+        .unwrap();
+    let raw = AudioQualityProfile::LosslessFlac;
+    let original = core.download_track("saved", &raw, true, None).await.unwrap();
+    let opus = AudioQualityProfile::CellularOpus160;
+    let replacement = core.download_track("saved", &opus, true, None).await;
+    let first = core.download_track("new", &raw, true, None).await;
+
+    core.set_offline_only(true);
+    let saved = core.resolve_playback_source("saved", &raw).await.unwrap();
+    assert!(matches!(saved, PlaybackSource::LocalFile { path, .. } if path == original.local_path));
+    assert_eq!(std::fs::read(&original.local_path).unwrap(), b"fLaC1234");
+    assert!(matches!(
+        core.resolve_playback_source("new", &raw).await,
+        Err(CoreError::Offline(_))
+    ));
+    for result in [replacement, first] {
+        assert!(matches!(result, Err(CoreError::ServerHttp { status: 206, .. })));
+    }
+    assert_eq!(core.cache_stats().await.unwrap().total_audio_bytes, 8);
+
+    core.set_offline_only(false);
+    let retry = core.download_track("new", &raw, true, None).await.unwrap();
+    assert_eq!(std::fs::read(retry.local_path).unwrap(), b"fLaC1234");
+    assert_eq!(requests.load(Ordering::SeqCst), 4);
+    server.abort();
+}
+
+#[tokio::test]
 async fn manual_pins_survive_offline_and_recheck_files_without_restoring_removed_pins() {
     let base_url = start_stub_server(Arc::new(StubState::default())).await;
     let dir = TempDir::new().unwrap();
