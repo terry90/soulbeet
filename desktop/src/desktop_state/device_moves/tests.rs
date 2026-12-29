@@ -204,6 +204,7 @@ struct Desktop {
     dom: VirtualDom,
     host: App,
     sent: mpsc::UnboundedReceiver<ConnectClientMessage>,
+    mpv: mpsc::Receiver<MpvCommand>,
     server: mpsc::UnboundedSender<Option<String>>,
     _files: tempfile::TempDir,
 }
@@ -238,7 +239,14 @@ impl Desktop {
             cover_art_dir: files.path().join("covers"),
             soulbeet_base_url: Some(room(out, says).await),
             soulbeet_auth: Some(SoulbeetAuth::Bearer("token".into())),
-            navidrome: None,
+            navidrome: Some(NavidromeCredentials {
+                base_url: "http://127.0.0.1:9".into(),
+                username: "listener".into(),
+                subsonic_salt: "salt".into(),
+                subsonic_token: "token".into(),
+                api_version: "1.16.1".into(),
+                client_name: "test".into(),
+            }),
             device_id: HERE.into(),
             device_name: "Studio PC".into(),
             platform: CorePlatform::Desktop,
@@ -252,9 +260,11 @@ impl Desktop {
         let mut dom = VirtualDom::new(root);
         dom.rebuild_in_place();
         let host = OUT.with_borrow_mut(Option::take).unwrap();
-        let mut app = Self { dom, host, sent, server, _files: files };
+        let (commands, mpv) = mpsc::channel(64);
+        let mut app = Self { dom, host, sent, mpv, server, _files: files };
         app.run(|host| {
             let mut studio = host.studio;
+            studio.mpv_cmd_tx.set(Some(commands));
             studio.core.set(Some(Arc::new(core)));
             studio.connect_devices.set(devices);
         });
@@ -335,6 +345,20 @@ impl Desktop {
             self.pass(20).await;
         }
         panic!("never {what}");
+    }
+
+    async fn playing_from(&mut self) -> f64 {
+        self.until("a song sent to mpv", |host| host.studio.has_live_source()).await;
+        let mut loads = Vec::new();
+        while let Ok(command) = self.mpv.try_recv() {
+            if let MpvCommand::LoadTrack { start_position_secs, start_paused, .. } = command {
+                loads.push((start_position_secs, start_paused));
+            }
+        }
+        let [(Some(seconds), false)] = loads.as_slice() else {
+            panic!("expected one playing song with a start position, got {loads:?}");
+        };
+        *seconds
     }
 
     fn controlled(&mut self) -> Option<String> {
@@ -457,6 +481,7 @@ async fn without_an_answer_the_listener_decides_and_the_song_stands_where_it_was
     app.pass(50).await;
     assert_eq!(app.status(), PlaybackStatus::Paused, "nothing starts by itself");
     app.run(|host| host.stay());
+    assert_eq!(app.playing_from().await, 104.0);
     assert!(app.status().is_active());
     assert_eq!(app.run(|host| *host.player.position_signal().peek()), 104.0);
     assert!(app.run(|host| host.studio.device_moves.peek()).is_none());
@@ -507,15 +532,20 @@ async fn play_here_brings_the_music_of_a_device_that_is_gone_and_it_does_not_pla
     let there = snapshot("s5", true);
     let kitchen = |is_active| device("kitchen", is_active, Some(there.clone()));
     let mut app = Desktop::new(vec![device(HERE, false, None), kitchen(true)]).await;
+    let before = Utc::now().timestamp_millis();
     app.run(|host| {
         let mut studio = host.studio;
         host.control("kitchen");
+        assert_eq!(*host.player.position_signal().peek(), 7.0);
         studio.keep_last_seen();
         studio.connect_devices.set(vec![device(HERE, false, None)]);
         studio.wait_for_controlled_device(host.player, "kitchen", &mut ui::DeviceBreak::default());
         host.move_to(HERE, None);
     });
-    app.pass(300).await;
+    // The last seen song advances only for the time it takes to bring it here.
+    let start = app.playing_from().await;
+    let elapsed_ms = Utc::now().timestamp_millis() - before;
+    assert!((7.0..=(7000 + elapsed_ms) as f64 / 1000.0).contains(&start), "started at {start}");
     assert_eq!(app.controlled(), None);
     assert!(app.status().is_active());
     let song = app.run(|host| host.player.state_signal().peek().current_track.clone());
@@ -589,6 +619,7 @@ async fn a_song_that_was_sent_starts_after_a_break_only_while_somebody_waits_for
             assert!(!app.run(|host| host.studio.device_moves.holds()), "{about}");
         }
         tokio::time::resume();
+        assert_eq!(app.playing_from().await, 104.0);
     }
 }
 

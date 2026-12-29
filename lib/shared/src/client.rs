@@ -551,15 +551,17 @@ impl PlaybackSnapshot {
     }
 
     /// Interpolates the current playback position at `now_ms` (Unix epoch milliseconds).
-    /// Returns `position_ms` unchanged when paused; when playing, advances by non-negative elapsed
-    /// time since [`Self::effective_updated_at_ms`] and clamps to `duration_ms` when `duration_ms > 0`.
+    /// A playing device advances only from a known timestamp, up to the end of the song.
     pub fn interpolated_position_ms(&self, now_ms: i64) -> u64 {
         if !self.is_playing {
             return self.position_ms;
         }
-        let elapsed_ms = now_ms
-            .saturating_sub(self.effective_updated_at_ms())
-            .max(0) as u64;
+        let reported = self.effective_updated_at_ms();
+        let elapsed_ms = if reported > 0 {
+            now_ms.saturating_sub(reported).max(0) as u64
+        } else {
+            0
+        };
         let interpolated = self.position_ms.saturating_add(elapsed_ms);
         if self.duration_ms > 0 {
             interpolated.min(self.duration_ms)
@@ -1011,6 +1013,21 @@ mod tests {
         assert_eq!(snap.interpolated_position_ms(1_700_000_120_500), 60_000);
         // Clock skew in the past -> no negative rewind
         assert_eq!(snap.interpolated_position_ms(1_700_000_000_000), 10_000);
+    }
+
+    #[test]
+    fn interpolated_position_keeps_the_reported_place_without_a_timestamp() {
+        let mut playing = base_snapshot(true);
+        playing.updated_at_ms = 0;
+        playing.updated_at_unix = 0;
+        let now = 1_700_000_050_000;
+        assert_eq!(playing.interpolated_position_ms(now), 10_000);
+        playing.duration_ms = 0;
+        assert_eq!(playing.interpolated_position_ms(now), 10_000);
+        playing.updated_at_unix = -1;
+        assert_eq!(playing.interpolated_position_ms(now), 10_000);
+        playing.duration_ms = 8_000;
+        assert_eq!(playing.interpolated_position_ms(now), 8_000);
     }
 
     #[test]
