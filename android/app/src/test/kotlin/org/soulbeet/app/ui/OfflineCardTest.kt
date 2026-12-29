@@ -1,5 +1,7 @@
 package org.soulbeet.app.ui
 
+import android.app.Application
+import android.content.Intent
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.CompositionLocalProvider
@@ -11,6 +13,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
@@ -22,14 +25,17 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowSystemClock
+import org.robolectric.shadows.ShadowToast
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.data.OfflineChange
 import org.soulbeet.app.data.OfflineChange.Step
@@ -131,6 +137,18 @@ class OfflineCardTest {
     }
 
     @Test
+    fun lostFolderCanBeChosenAgainWhenThePickerReturns() {
+        compose.setContent {
+            SoulbeetTheme {
+                NothingSaved(AppUiState(downloadFolderLost = true), onGoOnline = { error("went online") }) {
+                    error("no folder chosen")
+                }
+            }
+        }
+        compose.onNodeWithText("Choose folder").tryWithoutFolderPicker()
+    }
+
+    @Test
     fun withNothingSavedTheListSaysWhy() {
         var state by mutableStateOf(AppUiState())
         var online = 0
@@ -148,4 +166,17 @@ class OfflineCardTest {
         compose.onNodeWithText("Can’t open the folder with your music").assertIsDisplayed()
         compose.onNodeWithText("Choose folder").assertIsDisplayed()
     }
+}
+
+internal fun SemanticsNodeInteraction.tryWithoutFolderPicker() {
+    val app = shadowOf(ApplicationProvider.getApplicationContext<Application>())
+    app.checkActivities(true)
+    try {
+        performClick()
+        assertEquals("Can’t open the folder with your music", ShadowToast.getTextOfLatestToast())
+    } finally {
+        app.checkActivities(false)
+    }
+    performClick()
+    assertEquals(Intent.ACTION_OPEN_DOCUMENT_TREE, app.nextStartedActivity?.action)
 }

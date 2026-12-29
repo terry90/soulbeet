@@ -378,6 +378,16 @@ class SettingsSheetComposeTest {
     }
 
     @Test
+    fun missingFolderPickerLeavesTheDownloadLocationAlone() {
+        val writes = mutableListOf<String>()
+        showSettings(writes)
+        composeRule.onNodeWithText("My Library").performScrollTo().performClick()
+        composeRule.onNodeWithText("Downloads").performScrollTo().performClick()
+        composeRule.onNodeWithText("Choose folder").performScrollTo().tryWithoutFolderPicker()
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test
     fun emptyTemporaryStorageKeepsManualDownloadsOutOfCleanup() {
         val empty = FfiCacheStats(3072uL, 3072uL, 0uL, 1uL, 1uL, 0uL, 0uL, 4096uL)
         var stats by mutableStateOf(empty)
