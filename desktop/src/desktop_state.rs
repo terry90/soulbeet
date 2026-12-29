@@ -14220,7 +14220,15 @@ pub(crate) mod tests {
     async fn curation_server(
         reply: impl Fn(&str) -> Option<(u16, serde_json::Value)> + Send + 'static,
     ) -> (String, Requests) {
+        curation_server_after(reply, std::future::ready(())).await
+    }
+
+    async fn curation_server_after(
+        reply: impl Fn(&str) -> Option<(u16, serde_json::Value)> + Send + 'static,
+        before_first_reply: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> (String, Requests) {
         use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
+        let mut before_first_reply = Some(before_first_reply);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen = Requests::default();
@@ -14246,6 +14254,9 @@ pub(crate) mod tests {
                 client.read_exact(&mut body).await.unwrap();
                 let answer = reply(&path);
                 log.lock().unwrap().push((path, String::from_utf8(body).unwrap()));
+                if let Some(wait) = before_first_reply.take() {
+                    wait.await;
+                }
                 if let Some((status, reply)) = answer {
                     let reply = reply.to_string();
                     let answer = format!(
@@ -14464,12 +14475,15 @@ pub(crate) mod tests {
         (200, serde_json::json!({ "subsonic-response": library }))
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test]
     async fn a_play_that_is_on_its_way_at_the_limit_is_not_sent_again() {
         let tmp = tempfile::tempdir().unwrap();
-        let (base, seen) = curation_server(|_| {
-            std::thread::sleep(Duration::from_millis(400));
-            Some(empty_library())
+        let (received, first) = std::sync::mpsc::channel();
+        let (base, seen) = curation_server_after(|_| Some(empty_library()), async move {
+            received.send(()).unwrap();
+            // Answer just after the deadline, inside the grace period for the current play.
+            tokio::time::sleep(LEAVE_LIMIT + LAST_ANSWER / 2).await;
+            tokio::time::resume();
         })
         .await;
         let mut cfg = test_client_config(tmp.path());
@@ -14484,7 +14498,12 @@ pub(crate) mod tests {
             };
             core.enqueue_mutation(play).await.unwrap();
         }
-        drain_until(&core, tokio::time::Instant::now() + Duration::from_millis(100)).await;
+        // A blocking task keeps Tokio's paused clock from jumping to the deadline
+        // while SQLite and the socket are getting the first request to the server.
+        tokio::time::pause();
+        let started = tokio::task::spawn_blocking(move || first.recv_timeout(Duration::from_secs(10)));
+        drain_until(&core, tokio::time::Instant::now() + LEAVE_LIMIT).await;
+        started.await.unwrap().expect("the server never received the first play");
 
         assert_eq!(seen.lock().unwrap().len(), 1, "nothing new starts after the limit");
         let waiting = core.pending_outbox().await.unwrap();
