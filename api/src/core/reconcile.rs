@@ -8,7 +8,7 @@
 use crate::auth::{UserCtx, UserId};
 use crate::config::CONFIG;
 use crate::core::acquire::{
-    alternates_from, backend_of, catalog_expected_durations, discard_files,
+    alternates_from, backend_of, catalog_expected_durations, discard_files_with_stamps,
     enqueue_and_watch_with_durations, fail_job, manual_batch_label, run_search, spawn_monitor,
     Acquisition, AutoRun, NewBatch, RequestBatch,
 };
@@ -25,8 +25,8 @@ use crate::models::folder::Folder;
 use crate::server_fns::download::enqueue::{already_running, held_failure, transfer_key};
 use crate::server_fns::download::failover::{alternates_for, SourcePool, MAX_SOURCES_PER_TRACK};
 use crate::server_fns::download::monitor::{
-    cancelled_on_request, source_changed, verify_with_stamp, DownloadMonitor, FileStamp,
-    WatchedTransfer,
+    cancelled_on_request, source_changed, verify_with_stamp_for_cleanup, DownloadMonitor,
+    FileStamp, WatchedTransfer,
 };
 use crate::server_fns::download::process::{
     find_on_disk, import_job, resolve_on_disk, unresolved_row, Downloaded, ResolvedSlot,
@@ -210,11 +210,20 @@ impl Resumed {
         base: &Path,
         expected_duration_s: Option<u32>,
     ) {
-        match verify_with_stamp(file.path.clone(), batch.verify_policy, expected_duration_s).await {
+        match verify_with_stamp_for_cleanup(
+            file.path.clone(),
+            batch.verify_policy,
+            expected_duration_s,
+        )
+        .await
+        {
             Ok(stamp) => self.finished.push((file, stamp)),
-            Err(failure) => {
-                if failure.code != FailureCode::SourceFileChanged {
-                    for (path, error) in discard_files(&[file.path], base).await {
+            Err((failure, stamp)) => {
+                if let Some(stamp) = stamp {
+                    let stamps = HashMap::from([(file.path.clone(), stamp)]);
+                    for (path, error) in
+                        discard_files_with_stamps(&[file.path], base, Some(&stamps)).await
+                    {
                         warn!(
                             "Could not discard rejected download {}: {error}",
                             path.display()
@@ -1496,6 +1505,50 @@ mod tests {
         );
         let (file, _) = &resumed.finished[0];
         assert_eq!(file.row.job, Some(slot));
+    }
+
+    #[test]
+    fn a_recovered_preview_replaced_before_cleanup_keeps_the_new_file() {
+        let base = tempfile::tempdir().unwrap();
+        let b = batch("Come Over");
+        let folder = base.path().join(&b.destination);
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("01.flac");
+        std::fs::write(&path, test_audio(2)).unwrap();
+        let row = transfer("peer", "01.flac", "t-01", DownloadState::Completed);
+        let file = ResolvedSlot {
+            path: path.clone(),
+            row: b.mark(row).with_job(slot_of_j1(0)),
+            destination: Some(b.destination.clone()),
+        };
+        let mut resumed = Resumed::default();
+        let replacement = test_audio(60);
+        let incoming = base.path().join("replacement.flac");
+        std::fs::write(&incoming, &replacement).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap()
+            .block_on(async {
+                // Drain verification on the sole blocking worker before polling cleanup.
+                let (release, wait) = std::sync::mpsc::channel();
+                let blocked = tokio::task::spawn_blocking(move || wait.recv().unwrap());
+                let mut finish = Box::pin(resumed.finish(file, &b, base.path(), Some(60)));
+                assert!(futures::poll!(&mut finish).is_pending());
+                release.send(()).unwrap();
+                blocked.await.unwrap();
+                tokio::task::spawn_blocking(|| ()).await.unwrap();
+                std::fs::rename(incoming, &path).unwrap();
+                finish.await;
+            });
+        assert_eq!(
+            resumed.failed[0].failure.as_ref().unwrap().code,
+            FailureCode::AudioTruncated
+        );
+        assert!(
+            std::fs::read(path).is_ok_and(|bytes| bytes == replacement),
+            "cleanup must leave a replacement file intact"
+        );
     }
 
     #[tokio::test]

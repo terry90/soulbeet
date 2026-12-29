@@ -2430,22 +2430,9 @@ pub(crate) fn source_changed() -> Failure {
     )
 }
 
-/// Keep the identity that passed verification, even when a sibling takes
-/// a long time to download or the import sits in a queue.
-pub(crate) async fn verify_with_stamp(
-    path: PathBuf,
-    policy: VerifyPolicy,
-    expected_duration_s: Option<u32>,
-) -> Result<FileStamp, Failure> {
-    verify_with_stamp_for_cleanup(path, policy, expected_duration_s)
-        .await
-        .map_err(|(failure, _)| failure)
-}
-
-/// Like [`verify_with_stamp`], also returning the verified [`FileStamp`] on
-/// non-`SourceFileChanged` verification errors so cleanup can check the stamp
-/// before deleting the rejected file.
-async fn verify_with_stamp_for_cleanup(
+/// Keep the verified file's identity for import or cleanup. A failure without a
+/// stamp leaves the file in place because verification could not confirm its identity.
+pub(crate) async fn verify_with_stamp_for_cleanup(
     path: PathBuf,
     policy: VerifyPolicy,
     expected_duration_s: Option<u32>,
