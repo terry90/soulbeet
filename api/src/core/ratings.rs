@@ -3611,6 +3611,15 @@ mod tests {
     #[tokio::test]
     async fn expiry_waits_for_unresolved_songs_and_rechecks_late_favorites() {
         let lib = Library::new().await;
+        set(
+            &lib.db,
+            UpdateUserSettings {
+                external_rating_sync_enabled: Some(true),
+                discovery_promote_threshold: Some(3),
+                ..Default::default()
+            },
+        )
+        .await;
         let (guard, queue) = (lib.guard(), queue());
         let folder = Folder::get_by_id_in(&lib.db, "alice-music")
             .await
@@ -3619,6 +3628,8 @@ mod tests {
         let mut expirable = HashSet::new();
         for (id, song, rating) in [
             ("new-favorite", Some("new-favorite"), 5),
+            ("new-threshold", Some("new-threshold"), 3),
+            ("local-score", Some("local-score"), 3),
             ("unindexed", None, 0),
             ("not-found", Some("not-found"), 0),
             ("unrated", Some("unrated"), 0),
@@ -3631,6 +3642,10 @@ mod tests {
                 .await;
             expirable.insert(id.to_string());
         }
+        sqlx::query("UPDATE discovery_tracks SET rating = 3 WHERE id = 'local-score'")
+            .execute(&lib.db)
+            .await
+            .unwrap();
         lib.fake.unsee("alice", "not-found");
         let later = chrono::Utc::now() + chrono::Duration::days(8);
         let expired = crate::core::discovery::expire_checked_in(
@@ -3643,11 +3658,54 @@ mod tests {
             Some((&guard, 4)),
         )
         .await;
-        assert_eq!(expired, Ok(1));
-        for id in ["new-favorite", "unindexed", "not-found"] {
+        assert_eq!(expired, Ok(2));
+        for id in ["new-favorite", "new-threshold", "unindexed", "not-found"] {
             assert_eq!(lib.track_status(id).await, "Pending");
         }
+        assert_eq!(lib.track_status("local-score").await, "Removed");
         assert_eq!(lib.track_status("unrated").await, "Removed");
+    }
+
+    #[tokio::test]
+    async fn expiry_defers_when_the_listener_has_just_enabled_external_ratings() {
+        let lib = Library::new().await;
+        let rel = "alice/Discovery/Balanced/late-sync.flac";
+        let path = lib.root.join("music").join(rel);
+        lib.song("late-sync", rel, b"audio");
+        lib.fake.rates("alice", "late-sync", 5);
+        lib.pending_track(
+            "late-sync",
+            "alice-music",
+            "Balanced",
+            &path,
+            Some("late-sync"),
+        )
+        .await;
+        let folder = Folder::get_by_id_in(&lib.db, "alice-music")
+            .await
+            .unwrap()
+            .unwrap();
+        set(
+            &lib.db,
+            UpdateUserSettings {
+                external_rating_sync_enabled: Some(true),
+                ..Default::default()
+            },
+        )
+        .await;
+        let expired = crate::core::discovery::expire_checked_in(
+            &lib.db,
+            &queue(),
+            &folder,
+            &HashMap::new(),
+            chrono::Utc::now() + chrono::Duration::days(8),
+            &HashSet::from(["late-sync".to_owned()]),
+            None,
+        )
+        .await;
+        assert_eq!(expired, Ok(0));
+        assert!(path.exists());
+        assert_eq!(lib.track_status("late-sync").await, "Pending");
     }
 
     #[tokio::test]

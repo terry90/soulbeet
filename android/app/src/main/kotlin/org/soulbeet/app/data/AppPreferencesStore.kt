@@ -360,6 +360,7 @@ class AppPreferencesStore internal constructor(
         val existing = getSnapshot()
         dataStore.edit { prefs ->
             if (prefs[KEY_SIGNING_OUT] == true) forgetSession(prefs)
+            if (!existing.isConfigured) prefs.remove(KEY_OFFLINE_ONLY)
             prefs[KEY_SERVER_URL] = serverUrl.trim().trimEnd('/')
             prefs[KEY_USERNAME] = username.trim()
             writeLogin(prefs, authKind, authToken, navidrome, role)

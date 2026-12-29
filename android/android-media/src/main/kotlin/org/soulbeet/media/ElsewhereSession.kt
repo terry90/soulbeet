@@ -30,6 +30,7 @@ class ElsewherePlayback(
     val volume: Float,
     val positionMs: () -> Long,
     val act: (ElsewhereAct) -> Unit,
+    val muted: Boolean = false,
 )
 
 sealed interface ElsewhereAct {
@@ -41,6 +42,7 @@ sealed interface ElsewhereAct {
     data object Previous : OnLockScreen
     data class SeekTo(val positionMs: Long) : OnLockScreen
     data class Volume(val volume: Float) : OnLockScreen
+    data class Mute(val muted: Boolean) : OnLockScreen
     data object Next : ElsewhereAct
     data object Keep : ElsewhereAct
     data object Drop : ElsewhereAct
@@ -157,6 +159,7 @@ internal class ElsewherePlayer(
         val state = State.Builder()
             .setAvailableCommands(if (id != null) COMMANDS else NOTHING_PLAYS)
             .setDeviceInfo(DeviceInfo.Builder(DeviceInfo.PLAYBACK_TYPE_REMOTE).setMaxVolume(LOUDEST).build())
+            .setIsDeviceMuted(there.muted)
             .setDeviceVolume((there.volume * LOUDEST).toInt().coerceIn(0, LOUDEST))
         val metadata = MediaMetadata.Builder()
             .setTitle(song.title)
@@ -194,6 +197,8 @@ internal class ElsewherePlayer(
 
     override fun handleSetDeviceVolume(deviceVolume: Int, flags: Int) =
         send(ElsewhereAct.Volume(deviceVolume.toFloat() / LOUDEST))
+
+    override fun handleSetDeviceMuted(muted: Boolean, flags: Int) = send(ElsewhereAct.Mute(muted))
 
     override fun handleIncreaseDeviceVolume(flags: Int) = handleSetDeviceVolume(volumeAfter(STEP), flags)
 

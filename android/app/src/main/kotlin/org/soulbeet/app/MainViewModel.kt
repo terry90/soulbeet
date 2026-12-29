@@ -253,6 +253,7 @@ import org.soulbeet.media.isSeasonal
 import org.soulbeet.media.leavesWithSeason
 import org.soulbeet.media.normalizeEndlessFeelKey
 import org.soulbeet.media.parseEndlessFeel
+import java.io.IOException
 import java.time.LocalTime
 import java.text.NumberFormat
 import java.util.concurrent.ConcurrentHashMap
@@ -1262,6 +1263,7 @@ class MainViewModel @JvmOverloads constructor(
     internal var apiClient: SoulbeetApiClient = SoulbeetApiClient(),
     preferencesStore: AppPreferencesStore? = null,
     connect: SoulbeetConnectController? = null,
+    internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : AndroidViewModel(application) {
 
     /** Ties what is kept for the open pages to them: both end with the app. */
@@ -1381,7 +1383,6 @@ class MainViewModel @JvmOverloads constructor(
                 protectOnly = protectOnly,
             )
         }
-    internal var ioDispatcher: CoroutineDispatcher = Dispatchers.IO
     internal val libraryTracks = LibraryTracksController(
         viewModelScope,
         dispatcher = { ioDispatcher },
@@ -1708,7 +1709,7 @@ class MainViewModel @JvmOverloads constructor(
     private var queueTracksById: Map<String, FfiTrack> = emptyMap()
     val decisions = SongDecisions(act = ::decide)
 
-    init {
+    private fun startObservers() {
         apiClient.sessions = sessions
         viewModelScope.launch {
             sessions.rejected.collect {
@@ -1875,7 +1876,11 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             _uiState.map { shown ->
                 shown.elsewhere?.let { device ->
-                    Triple(device, shown.effectivePlayback.copy(positionMs = 0L), shown.effectiveRemoteVolume)
+                    Triple(
+                        device,
+                        shown.effectivePlayback.copy(positionMs = 0L),
+                        RemoteVolume(shown.effectiveRemoteVolume, shown.effectiveRemoteMuted),
+                    )
                 }
             }
                 .distinctUntilChanged()
@@ -2111,9 +2116,9 @@ class MainViewModel @JvmOverloads constructor(
                 if (remote) undoHost.withdrawGroup(UNDO_QUEUE)
             }
         }
+    }
 
-        lasting = viewModelScope.coroutineContext.job.children.toSet()
-
+    private fun boot() {
         // Boot core & hydrate local SQLite + discovery cache before flipping isBooting = false.
         viewModelScope.launch {
             var snapshotCfg = _uiState.value.config
@@ -2359,6 +2364,7 @@ class MainViewModel @JvmOverloads constructor(
                 authKind = authKind,
                 authToken = authToken,
                 renewalToken = null,
+                offlineOnly = baseSnapshot.isConfigured && baseSnapshot.offlineOnly,
                 username = username,
                 role = role.ifBlank { baseSnapshot.role },
                 navidrome = preloadedNavidrome ?: baseSnapshot.navidrome,
@@ -4541,13 +4547,8 @@ class MainViewModel @JvmOverloads constructor(
                     _uiState.update { it.copy(isConnectingConnectWs = false) }
                     return@launch
                 }
-                val liveState = withContext(Dispatchers.IO) {
-                    runCatching { core.connectState() }.getOrNull()
-                }
+                val liveState = withContext(Dispatchers.IO) { connectController.refreshConnectState(core) }
                 val needConnectDial = force || liveState?.connected != true
-                if (liveState != null) {
-                    connectController.updateCachedConnectState(liveState)
-                }
                 _uiState.update {
                     it.copy(
 
@@ -4921,7 +4922,7 @@ class MainViewModel @JvmOverloads constructor(
                     if (isSigningIn()) return@launch
                     if (alreadySignedIn(saved)) {
                         // Android may have reclaimed the app while the browser was open.
-                        val flow = prefsStore.readPendingOidcFlow() ?: return@launch
+                        val flow = nativeOidcController.pendingRecovery() ?: return@launch
                         if (flow.recoveryAccount != saved.account || flow.serverUrl != saved.normalizedServerUrl() ||
                             !NativeOidcController.constantTimeEquals(flow.clientState, route.state.orEmpty())
                         ) return@launch
@@ -6180,9 +6181,10 @@ class MainViewModel @JvmOverloads constructor(
         sendRemoteCommand(FfiConnectCommand.SetVolume(clamped))
     }
 
-    fun toggleRemoteMute() {
+    fun toggleRemoteMute() = setRemoteMute(!_uiState.value.effectiveRemoteMuted)
+
+    private fun setRemoteMute(nextMuted: Boolean) {
         if (!_uiState.value.isRemoteControlling || saysDeviceIsAway()) return
-        val nextMuted = !_uiState.value.effectiveRemoteMuted
         _uiState.update { it.copy(optimisticRemoteMuted = nextMuted) }
         sendRemoteCommand(FfiConnectCommand.SetMute(nextMuted))
     }
@@ -8054,7 +8056,13 @@ class MainViewModel @JvmOverloads constructor(
             }
             return
         }
-        viewModelScope.launch { prefsStore.addRecentSearch(trimmed) }
+        viewModelScope.launch {
+            try {
+                prefsStore.addRecentSearch(trimmed)
+            } catch (_: IOException) {
+                // A failed history write must not interrupt the search.
+            }
+        }
         launchSplitSearch(
             query = trimmed,
             displayQuery = trimmed,
@@ -8065,7 +8073,13 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun clearRecentSearches() {
-        viewModelScope.launch { prefsStore.clearRecentSearches() }
+        viewModelScope.launch {
+            try {
+                prefsStore.clearRecentSearches()
+            } catch (_: IOException) {
+                showNotice(savedLanguageString(R.string.settings_common_not_saved), isError = true)
+            }
+        }
     }
 
     fun setSearchFilter(filter: SearchFilter) {
@@ -10264,8 +10278,10 @@ class MainViewModel @JvmOverloads constructor(
 
     fun keepMusicHere() = musicMover.stay()
 
+    private data class RemoteVolume(val level: Float, val muted: Boolean)
+
     /** The device and its buttons for everything outside the screens. */
-    private fun playerOf(device: Elsewhere, playback: MediaPlaybackUiState, volume: Float) = ControlledPlayer(
+    private fun playerOf(device: Elsewhere, playback: MediaPlaybackUiState, volume: RemoteVolume) = ControlledPlayer(
         deviceId = device.id,
         playback = playback.copy(sourceLabel = device.name),
         playPause = { on -> sendRemoteCommand(ElsewhereAct.Play(on).command()) },
@@ -10273,12 +10289,13 @@ class MainViewModel @JvmOverloads constructor(
         decide = { song, decision -> decisions.decide(song, decision) },
         platform = device.platform,
         away = device.away,
-        live = ControlledPlayer.Live(volume, { playbackPositionMs.value }) { act ->
+        live = ControlledPlayer.Live(volume.level, { playbackPositionMs.value }, volume.muted) { act ->
             when (act) {
                 is ElsewhereAct.Play -> sendRemoteCommand(act.command())
                 ElsewhereAct.Previous -> skipPrevious()
                 is ElsewhereAct.SeekTo -> seekTo(act.positionMs)
                 is ElsewhereAct.Volume -> setRemoteVolume(act.volume)
+                is ElsewhereAct.Mute -> setRemoteMute(act.muted)
             }
         },
     )
@@ -10371,9 +10388,7 @@ class MainViewModel @JvmOverloads constructor(
                         .onFailure { err ->
                             android.util.Log.w("SoulbeetConnect", "Failed to rename Connect device", err)
                         }
-                    runCatching { core.connectState() }.getOrNull()?.let { st ->
-                        connectController.updateCachedConnectState(st)
-                    }
+                    connectController.refreshConnectState(core)
                 }
             }
             showNotice(savedLanguageString(R.string.player_devices_renamed, savedName))
@@ -12185,6 +12200,14 @@ class MainViewModel @JvmOverloads constructor(
                 }
             }
         }
+    }
+
+    // Keep this after every instance property. Playback, Connect and library observers
+    // can all run synchronously as soon as they subscribe.
+    init {
+        startObservers()
+        lasting = viewModelScope.coroutineContext.job.children.toSet()
+        boot()
     }
 
     companion object {

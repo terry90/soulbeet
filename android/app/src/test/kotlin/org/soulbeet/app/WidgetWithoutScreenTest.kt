@@ -54,6 +54,7 @@ import org.soulbeet.app.widget.WidgetSong
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiMoveReceipt
@@ -141,6 +142,24 @@ class WidgetWithoutScreenTest {
     @Test
     fun theButtonsStartThisPhoneForItsOwnSong() = runTest(dispatcher) {
         WidgetPlayPauseAction().press(widgetOf(deviceName = ""))
+        assertEquals(1, mediaButtons().size)
+    }
+
+    @Test
+    fun pauseDoesNotRestartThePhoneWhenItsPlayerIsGone() = runTest(dispatcher) {
+        val id = widgetOf(deviceName = "")
+        repeat(2) { WidgetPlayPauseAction().press(id, *pause) }
+        assertEquals(emptyList<Intent>(), mediaButtons())
+        WidgetPlayPauseAction().press(id, *play)
+        assertEquals(1, mediaButtons().size)
+    }
+
+    @Test
+    fun pauseDuringRetryDoesNotRestartThePhoneWhenItsPlayerIsGone() = runTest(dispatcher) {
+        val id = widgetOf(deviceName = "")
+        WidgetRetryAction().press(id, *pause)
+        assertEquals(emptyList<Intent>(), mediaButtons())
+        WidgetRetryAction().press(id, *play)
         assertEquals(1, mediaButtons().size)
     }
 
@@ -285,6 +304,21 @@ class WidgetWithoutScreenTest {
     }
 
     @Test
+    fun nextDoesNotSkipANewSongBeforeTheWidgetRedraws() = runTest(dispatcher) {
+        val id = widgetOf("Living room")
+        endedWhileControlling()
+        tv = playing("c", "d")
+        hears(room())
+        runCurrent()
+        assertEquals("c", shown.currentTrackId)
+
+        WidgetNextAction().press(id, WidgetSong.TRACK_ID to "a")
+        assertEquals(emptyList<Any>(), stub.sentCommands)
+        WidgetNextAction().press(id, WidgetSong.TRACK_ID to "c")
+        assertEquals(listOf("tv" to FfiConnectCommand.Next), stub.sentCommands)
+    }
+
+    @Test
     fun aDecisionIsAboutTheSongThatWasShown() = runTest(dispatcher) {
         val id = widgetOf("Living room")
         endedWhileControlling()
@@ -423,6 +457,36 @@ class WidgetWithoutScreenTest {
         WidgetDropAction().press(id, *pick)
         assertEquals(emptyList<Any>(), stub.enqueuedMutations)
         assertNotNull(controlled.words.value)
+    }
+
+    @Test
+    fun aKeptSongBelongsOnlyToTheAccountThatKeptIt() = runTest(dispatcher) {
+        val controlled = endedWhileControlling()
+        tv = checkNotNull(tv).copy(isPendingDiscovery = true)
+        controlled.heard(FfiCurationPatch("a", null, null, false, true))
+        assertEquals(false, shown.isPendingDiscovery)
+        controlled.forget()
+        val pending = MediaPlaybackUiState(currentTrackId = "a", isPendingDiscovery = true, sourceLabel = "Living room")
+        controlled.showOnScreen(ControlledPlayer("tv", pending, {}, {}, { _, _ -> }))
+        controlled.goOnWithoutScreen(room())
+        controlled.heard(room())
+        runCurrent()
+        assertEquals(true, shown.isPendingDiscovery)
+    }
+
+    @Test
+    fun malformedSavedControlDoesNotStopTheNextLaunch() = runTest(dispatcher) {
+        app.getSharedPreferences("controlled_device", Context.MODE_PRIVATE).edit()
+            .putString("id", "tv").putString("playing", "true").commit()
+        newController()
+        assertNull(ControlledPlayer.current.value)
+    }
+
+    @Test
+    fun malformedSavedMoveDoesNotStopTheNextLaunch() = runTest(dispatcher) {
+        app.getSharedPreferences("open_move", Context.MODE_PRIVATE).edit()
+            .putString("id", "move").putString("asked", "123").commit()
+        assertNull(newController().moves.open.value)
     }
 
     @Test

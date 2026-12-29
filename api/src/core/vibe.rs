@@ -34,7 +34,7 @@ use crate::core::catalog::{
 };
 use crate::core::contextual::{
     catalog_song_to_mix_track, daily_track_hash, fingerprint_deleted, fingerprint_pending,
-    is_staged_discovery_path, normalized_rating, upsert_mix_definition_in,
+    is_staged_discovery_path, normalized_rating, reserved_mix_slug, save_mix_definition_in, MixEditor,
 };
 use crate::core::index::NavidromeOf;
 use crate::core::sonic::SONIC;
@@ -381,8 +381,7 @@ pub(crate) async fn preview_vibe_mix_in(
     })
 }
 
-/// Saves a Play a Mood filter as a personal Living Mix through the canonical
-/// `upsert_mix_definition_in` pipeline (enforcing permissions, validation, and cache invalidation).
+/// A supplied slug edits the listener's own mix, even for an administrator.
 pub(crate) async fn save_vibe_as_living_mix_in(
     db: &SqlitePool,
     ctx: &UserCtx,
@@ -412,11 +411,6 @@ pub(crate) async fn save_vibe_as_living_mix_in(
         }
     }
 
-    let slug = match req.slug.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(explicit) => explicit.to_string(),
-        None => derive_unique_custom_slug(db, &title).await?,
-    };
-
     let has_trigger = req.hour_window.is_some()
         || !req.days_of_week.is_empty()
         || !req.weather_conditions.is_empty();
@@ -431,7 +425,7 @@ pub(crate) async fn save_vibe_as_living_mix_in(
     };
 
     let upsert_req = UpsertContextualMixRequest {
-        slug,
+        slug: req.slug.unwrap_or_default(),
         kind: ContextualMixKind::Moment,
         custom_name: Some(title),
         custom_description: subtitle,
@@ -454,7 +448,7 @@ pub(crate) async fn save_vibe_as_living_mix_in(
         selection_rules: Some(rules),
     };
 
-    upsert_mix_definition_in(db, ctx, upsert_req).await
+    save_mix_definition_in(db, ctx, upsert_req, MixEditor::PersonalMood).await
 }
 
 /// Returns a warm, human-translated sound profile and playable similar library tracks for `song_id`.
@@ -847,7 +841,7 @@ fn slugify_title(title: &str) -> String {
     }
     if out.is_empty() {
         "custom_mix".to_string()
-    } else if out.len() < 2 || out.starts_with("taste_island_") {
+    } else if out.len() < 2 || reserved_mix_slug(&out) {
         format!("mood_{out}")
     } else {
         out
@@ -1100,6 +1094,91 @@ mod tests {
             let preview = preview.unwrap();
             assert_eq!((preview.matching_count, preview.eligible_total), (0, 0));
         }
+    }
+
+    #[tokio::test]
+    async fn new_mix_names_leave_seasonal_presets_and_their_aliases_intact() {
+        let db = test_db::migrated().await;
+        for (role, title, preset) in [
+            (Role::Admin, "Holiday", "winter_holiday"),
+            (Role::User, "Noel", "winter_holiday"),
+            (Role::Admin, "NYE", "new_years_eve"),
+        ] {
+            let ctx = UserCtx { role, ..listener() };
+            folder_of(&db, &ctx.user_id).await;
+            let original = ContextualMixDefinitionRow::get_by_slug_in(&db, preset)
+                .await
+                .unwrap()
+                .unwrap();
+            let req = serde_json::from_value(serde_json::json!({
+                "title": title, "filter": {}
+            })).unwrap();
+            let saved = save_vibe_as_living_mix_in(&db, &ctx, req).await.unwrap();
+            let legacy = SetMixEnabledRequest { slug: title.into(), enabled: original.enabled };
+            assert_eq!(set_mix_enabled_in(&db, &ctx, legacy).await.unwrap(), original);
+            assert_eq!(saved.owner_user_id.as_deref(), Some(ctx.user_id.as_str()));
+            assert_eq!(saved.custom_name.as_deref(), Some(title));
+            delete_mix_definition_in(&db, &ctx, &saved.slug).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn new_mix_names_leave_rolling_and_seasonal_slugs_available() {
+        let db = test_db::migrated().await;
+        let ctx = listener();
+        folder_of(&db, &ctx.user_id).await;
+        for title in ["Balanced", "Conservative", "Adventurous", "Holiday"] {
+            let req = serde_json::from_value(serde_json::json!({
+                "slug": "", "kind": "moment", "custom_name": title
+            })).unwrap();
+            let saved = upsert_mix_definition_in(&db, &ctx, req).await.unwrap();
+            assert_ne!(saved.slug, title.to_ascii_lowercase());
+            delete_mix_definition_in(&db, &ctx, &saved.slug).await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn mood_edits_cannot_replace_seasonal_presets_even_for_an_admin() {
+        let db = test_db::migrated().await;
+        let ctx = UserCtx { role: Role::Admin, ..listener() };
+        folder_of(&db, &ctx.user_id).await;
+        let before = ContextualMixDefinitionRow::get_by_slug_in(&db, "winter_holiday")
+            .await
+            .unwrap();
+        for slug in ["holiday", "winter_holiday"] {
+            let req = serde_json::from_value(serde_json::json!({
+                "slug": slug, "title": "Chill", "filter": {}
+            })).unwrap();
+            let error = save_vibe_as_living_mix_in(&db, &ctx, req).await.unwrap_err();
+            assert_eq!(error.code, FailureCode::PermissionNotGranted);
+        }
+        assert_eq!(
+            ContextualMixDefinitionRow::current_in(&db, "winter_holiday").await.unwrap(),
+            before
+        );
+    }
+
+    #[tokio::test]
+    async fn mood_edits_require_an_existing_personal_mix() {
+        let db = test_db::migrated().await;
+        let ctx = listener();
+        folder_of(&db, &ctx.user_id).await;
+        let edit = || serde_json::from_value(serde_json::json!({
+            "slug": " Balanced ", "title": "Chill", "filter": {}
+        })).unwrap();
+        let error = save_vibe_as_living_mix_in(&db, &ctx, edit()).await.unwrap_err();
+        assert_eq!(error.code, FailureCode::PermissionNotGranted);
+        assert!(ContextualMixDefinitionRow::current_in(&db, "balanced").await.unwrap().is_none());
+
+        // A personal mix created before rolling names were reserved can still be edited.
+        let old = serde_json::from_value(serde_json::json!({
+            "slug": "balanced", "kind": "moment", "custom_name": "Balanced"
+        })).unwrap();
+        upsert_mix_definition_in(&db, &ctx, old).await.unwrap();
+        let saved = save_vibe_as_living_mix_in(&db, &ctx, edit()).await.unwrap();
+        assert_eq!(saved.slug, "balanced");
+        assert_eq!(saved.custom_name.as_deref(), Some("Chill"));
+        assert_eq!(saved.owner_user_id.as_deref(), Some(ctx.user_id.as_str()));
     }
 
     #[tokio::test]

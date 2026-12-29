@@ -236,6 +236,37 @@ async fn a_song_that_is_kept_during_a_move_is_no_answer() {
     assert!(heard.iter().all(|r| r.as_ref().is_some_and(|r| !r.settled)), "{heard:?}");
 }
 
+#[tokio::test]
+async fn a_song_kept_while_a_device_sleeps_stays_kept_on_waking() {
+    let (room, mut inboxes) = Room::new(&["browser", "kitchen", "phone"]).await;
+    for (device, song) in [("kitchen", "a"), ("phone", "b")] {
+        let waits = PlaybackSnapshot { is_pending_discovery: true, ..sample_snapshot(song, false) };
+        room.says(device, waits).await;
+    }
+    room.falls_asleep().await;
+    room.heartbeat("browser").await;
+    recv_for(&mut inboxes[0], "browser");
+    room.hub.song_kept(&room.user, "a").await;
+    room.hub.song_kept(&room.user, "a").await;
+    assert!(recv_for(&mut inboxes[0], "browser").is_empty());
+    for device in ["kitchen", "phone"] {
+        assert_eq!(room.heartbeat(device).await, ConnStatus::ReRegistered);
+    }
+    assert!(!room.of("kitchen").await.snapshot.unwrap().is_pending_discovery);
+    assert!(room.of("phone").await.snapshot.unwrap().is_pending_discovery);
+}
+
+#[tokio::test]
+async fn a_song_kept_while_a_move_is_disconnected_stays_kept_on_reconnect() {
+    let (mut room, _inboxes) = Room::new(&["browser", "kitchen"]).await;
+    let waits = PlaybackSnapshot { is_pending_discovery: true, ..sample_snapshot("a", true) };
+    room.moves("browser", "kitchen", Some("m1"), waits).await;
+    room.leave("kitchen").await;
+    room.hub.song_kept(&room.user, "a").await;
+    assert_eq!(room.kitchen_reads().await, waits_for("m1"));
+    assert!(!room.of("kitchen").await.snapshot.unwrap().is_pending_discovery);
+}
+
 /// The listener did not wait and plays on in the browser. The kitchen was away and starts late.
 #[tokio::test]
 async fn a_late_start_does_not_take_the_music_from_where_the_listener_chose_it() {

@@ -405,7 +405,7 @@ pub(crate) fn expires_at_with_seasonal(
     }
     let created = parse_created_at(&track.created_at)?;
     let days = lifetime_of(lifetime_days, &track.profile);
-    Some(created + Duration::days(days.into()))
+    created.checked_add_signed(Duration::days(days.into()))
 }
 
 /// Preserve the last deadline even if an interrupted import returns to Pending.
@@ -503,27 +503,60 @@ pub(crate) async fn expire_in(
     expire_checked_in(db, queue, folder, lifetime_days, now, expirable, None).await
 }
 
-/// A listener can re-enable or extend a season while we wait for a rating.
+enum ExpiryRating {
+    Unchecked,
+    FileGone,
+    Confirmed(u8),
+}
+
+/// A listener can pause Discovery or change review and rating rules while we wait.
 /// Recheck and claim together, with no network or file operations under the write lock.
-async fn claim_expired_seasonal_in(
+async fn claim_expired_in(
     db: &SqlitePool,
     user_id: &str,
     track: &DiscoveryTrack,
     now: DateTime<Utc>,
+    rating: ExpiryRating,
 ) -> Result<bool, String> {
     let mut tx = db
         .begin_with("BEGIN IMMEDIATE")
         .await
         .map_err(|e| e.to_string())?;
-    let fresh = SeasonalExpiryLookup::read_in(&mut *tx, user_id, &[&track.id]).await?;
-    if fresh.by_track.get(&track.id).is_none_or(|end| now < *end) {
+    let settings = UserSettings::read(&mut *tx, user_id).await?;
+    if !settings.discovery_enabled {
+        return Ok(false);
+    }
+    if settings.external_rating_sync_enabled {
+        match rating {
+            ExpiryRating::Unchecked => return Ok(false),
+            ExpiryRating::Confirmed(r)
+                if r >= settings.discovery_promote_threshold && Some(r) != track.rating =>
+            {
+                return Ok(false);
+            }
+            _ => {}
+        }
+    }
+    let seasonal = if track
+        .pack_slug
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        SeasonalExpiryLookup::read_in(&mut *tx, user_id, &[&track.id]).await?
+    } else {
+        SeasonalExpiryLookup::default()
+    };
+    if expires_at_with_seasonal(track, &settings.parse_lifetime_days(), &seasonal)
+        .is_none_or(|end| now < end)
+    {
         return Ok(false);
     }
     // Only the exact file and song whose rating was checked can be removed.
     let claimed = sqlx::query(
         "UPDATE discovery_tracks SET status = 'Removing'
          WHERE id = ? AND status = 'Pending' AND folder_id = ? AND path = ?
-           AND song_id IS ? AND pack_slug = ? AND created_at = ?",
+           AND song_id IS ? AND pack_slug IS ? AND created_at = ? AND profile = ?
+           AND folder_id IN (SELECT id FROM folders WHERE user_id = ?)",
     )
     .bind(&track.id)
     .bind(&track.folder_id)
@@ -531,6 +564,8 @@ async fn claim_expired_seasonal_in(
     .bind(&track.song_id)
     .bind(&track.pack_slug)
     .bind(&track.created_at)
+    .bind(&track.profile)
+    .bind(user_id)
     .execute(&mut *tx)
     .await
     .map_err(|e| e.to_string())?;
@@ -538,7 +573,7 @@ async fn claim_expired_seasonal_in(
     Ok(claimed.rows_affected() == 1)
 }
 
-/// Removes, as expired (remove_staged_in), each pending track of `folder` in `expirable` whose
+/// Removes, as expired, each pending track of `folder` in `expirable` whose
 /// expires_at is at or before `now`. `expirable` is what the cycle's rating sync found not rated
 /// to keep (SyncReport::expirable): any other track waits for a sync that tells. A track that
 /// cannot be removed is logged and stays. The number expired.
@@ -569,14 +604,20 @@ pub(crate) async fn expire_checked_in(
         // Reconciliation and other users' syncs may have taken minutes since
         // this track was listed. An unindexed file or unreadable rating must
         // wait. A staged file already gone has no audio left to protect.
-        if let Some((guard, threshold)) = rating_check {
-            if !matches!(tokio::fs::try_exists(&track.path).await, Ok(false)) {
+        let rating = match rating_check {
+            None => ExpiryRating::Unchecked,
+            Some(_) if matches!(tokio::fs::try_exists(&track.path).await, Ok(false)) => {
+                ExpiryRating::FileGone
+            }
+            Some((guard, threshold)) => {
                 let Some(song_id) = track.song_id.as_deref().filter(|id| !id.is_empty()) else {
                     continue;
                 };
                 let actor = UserId::new(&folder.user_id);
                 match crate::core::ratings::confirmed_rating(guard, &actor, track, song_id).await {
-                    Ok(Some(rating)) if rating < threshold || Some(rating) == track.rating => {}
+                    Ok(Some(rating)) if rating < threshold || Some(rating) == track.rating => {
+                        ExpiryRating::Confirmed(rating)
+                    }
                     Ok(_) => continue,
                     Err(f) => {
                         warn!(
@@ -588,37 +629,18 @@ pub(crate) async fn expire_checked_in(
                     }
                 }
             }
-        }
-        let removal = if track
-            .pack_slug
-            .as_deref()
-            .is_some_and(|s| !s.trim().is_empty())
-        {
-            match claim_expired_seasonal_in(db, &folder.user_id, track, now).await {
-                Ok(true) => {
-                    remove_claimed_with_mbid_in(
-                        db,
-                        queue,
-                        track,
-                        folder,
-                        StagedOutcome::Expired,
-                        None,
-                    )
-                    .await
-                }
-                Ok(false) => continue,
-                Err(e) => {
-                    warn!(
-                        "Could not verify the season before expiring {}: {e}",
-                        track.id
-                    );
-                    continue;
-                }
-            }
-        } else {
-            remove_staged_in(db, queue, track, folder, StagedOutcome::Expired).await
         };
-        match removal {
+        match claim_expired_in(db, &folder.user_id, track, now, rating).await {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(e) => {
+                warn!("Could not verify expiry for {}: {e}", track.id);
+                continue;
+            }
+        }
+        match remove_claimed_with_mbid_in(db, queue, track, folder, StagedOutcome::Expired, None)
+            .await
+        {
             Ok(()) => {
                 expired += 1;
                 if let Some(sid) = track
@@ -630,10 +652,6 @@ pub(crate) async fn expire_checked_in(
                     expired_song_ids.push(sid.to_string());
                 }
             }
-            Err(f) if is_not_pending(&f) => debug!(
-                "{} of user {} is no longer pending, so it does not expire",
-                track.title, folder.user_id
-            ),
             Err(f) => warn!(
                 "Could not expire {} for user {}: {}",
                 track.title,
@@ -1545,6 +1563,15 @@ mod tests {
             Some("2026-11-22T19:00:00+00:00".into())
         );
         assert_eq!(expires_at(&track("yesterday", "Balanced")), None);
+        let legacy = UserSettings::lifetime_days(r#"{"Balanced":4294967295}"#);
+        assert_eq!(
+            expires_at_with_seasonal(
+                &track("2026-11-15 20:00:00", "Balanced"),
+                &legacy,
+                &SeasonalExpiryLookup::default(),
+            ),
+            None
+        );
     }
 
     #[test]
@@ -2501,7 +2528,11 @@ mod tests {
         let pending = DiscoveryTrackRow::get_pending_by_folder_in(&lib.db, &folder.id).await.unwrap();
         let all = pending.into_iter().map(|t| t.id).collect();
         let now = now.parse().unwrap();
-        expire_in(&lib.db, &queue, &folder, &HashMap::new(), now, &all).await.unwrap()
+        let days = UserSettings::get_in(&lib.db, "alice")
+            .await
+            .unwrap()
+            .parse_lifetime_days();
+        expire_in(&lib.db, &queue, &folder, &days, now, &all).await.unwrap()
     }
 
     #[tokio::test]
@@ -2638,27 +2669,15 @@ mod tests {
             .is_none());
     }
 
-    #[tokio::test]
-    async fn seasonal_reenable_while_cleanup_waits_protects_the_file() {
-        let lib = Library::new().await;
-        let alice = crate::core::test_ctx("alice");
-        let slug = "waiting";
-        crate::core::contextual::upsert_mix_definition_in(&lib.db, &alice, made_mix(slug, None))
-            .await
-            .unwrap();
-        stage_seasonal(&lib, slug, "2026-09-05 12:00:00").await;
-        let setting = |enabled| crate::models::user_settings::UpdateUserSettings {
-            discovery_seasonal_enabled: Some(enabled),
-            ..Default::default()
-        };
-        UserSettings::upsert_in(&lib.db, "alice", setting(false))
-            .await
-            .unwrap();
-        let lock = crate::core::ratings::lock_rating(slug).await;
-        let expiry = expired_at(&lib, "2026-10-25T12:00:00Z");
+    async fn change_while_cleanup_waits(
+        lib: &Library,
+        id: &str,
+        update: UpdateUserSettings,
+    ) -> u32 {
+        let lock = crate::core::ratings::lock_rating(id).await;
+        let expiry = expired_at(lib, "2026-10-25T12:00:00Z");
         tokio::pin!(expiry);
-        // The global registry holds only weak references. Wait for the worker to
-        // take a second strong reference after it has read the disabled setting.
+        // The registry holds only weak references. The second owner is the waiting worker.
         let mutex = tokio::sync::OwnedMutexGuard::mutex(&lock);
         let waiting = async {
             while std::sync::Arc::strong_count(mutex) == 1 {
@@ -2669,11 +2688,96 @@ mod tests {
             _ = &mut expiry => panic!("cleanup finished before checking the rating"),
             result = tokio::time::timeout(std::time::Duration::from_secs(5), waiting) => result.unwrap(),
         }
-        UserSettings::upsert_in(&lib.db, "alice", setting(true))
+        UserSettings::upsert_in(&lib.db, "alice", update)
             .await
             .unwrap();
         drop(lock);
-        let count = expiry.await;
+        expiry.await
+    }
+
+    async fn check_rolling_expiry(id: &str, update: UpdateUserSettings) {
+        let lib = Library::new().await;
+        let rel = "alice/Discovery/Balanced/01.flac";
+        let path = lib.root.join("music").join(rel);
+        lib.write(rel, b"audio");
+        lib.pending_track(id, "alice-music", "Balanced", &path, None)
+            .await;
+        sqlx::query("UPDATE discovery_tracks SET created_at = '2026-10-17 12:00:00' WHERE id = ?")
+            .bind(id)
+            .execute(&lib.db)
+            .await
+            .unwrap();
+
+        let expired = change_while_cleanup_waits(&lib, id, update).await;
+        assert!(path.exists());
+        assert_eq!(expired, 0);
+        assert_eq!(expired_at(&lib, "2026-10-25T12:00:00Z").await, 0);
+        assert_eq!(lib.track_status(id).await, "Pending");
+        assert_eq!(std::fs::read(&path).unwrap(), b"audio");
+
+        let resume = UpdateUserSettings {
+            discovery_enabled: Some(true),
+            ..Default::default()
+        };
+        UserSettings::upsert_in(&lib.db, "alice", resume).await.unwrap();
+        assert_eq!(expired_at(&lib, "2026-11-17T12:00:00Z").await, 1);
+        assert_eq!(expired_at(&lib, "2026-11-17T12:00:00Z").await, 0);
+        assert!(!path.exists());
+        assert_eq!(lib.track_status(id).await, "Removed");
+    }
+
+    #[tokio::test]
+    async fn extending_the_review_period_while_cleanup_waits_protects_the_file() {
+        let update = UpdateUserSettings {
+            discovery_lifetime_days: Some(r#"{"Conservative":7,"Balanced":30,"Adventurous":7}"#.into()),
+            ..Default::default()
+        };
+        check_rolling_expiry("rolling_longer", update).await;
+    }
+
+    #[tokio::test]
+    async fn disabling_discovery_while_cleanup_waits_protects_the_file() {
+        let update = UpdateUserSettings {
+            discovery_enabled: Some(false),
+            ..Default::default()
+        };
+        check_rolling_expiry("rolling_disabled", update).await;
+    }
+
+    #[tokio::test]
+    async fn disabling_discovery_while_cleanup_waits_protects_the_file_of_an_expired_pack() {
+        let lib = Library::new().await;
+        let slug = "old_pack";
+        stage_seasonal(&lib, slug, "2026-09-05 12:00:00").await;
+        let update = UpdateUserSettings {
+            discovery_enabled: Some(false),
+            ..Default::default()
+        };
+        assert_eq!(change_while_cleanup_waits(&lib, slug, update).await, 0);
+        assert_eq!(lib.track_status(slug).await, "Pending");
+        assert!(lib
+            .root
+            .join(format!("music/alice/Discovery/Seasonal/{slug}/1.flac"))
+            .exists());
+    }
+
+    #[tokio::test]
+    async fn seasonal_reenable_while_cleanup_waits_protects_the_file() {
+        let lib = Library::new().await;
+        let alice = crate::core::test_ctx("alice");
+        let slug = "waiting";
+        crate::core::contextual::upsert_mix_definition_in(&lib.db, &alice, made_mix(slug, None))
+            .await
+            .unwrap();
+        stage_seasonal(&lib, slug, "2026-09-05 12:00:00").await;
+        let setting = |enabled| UpdateUserSettings {
+            discovery_seasonal_enabled: Some(enabled),
+            ..Default::default()
+        };
+        UserSettings::upsert_in(&lib.db, "alice", setting(false))
+            .await
+            .unwrap();
+        let count = change_while_cleanup_waits(&lib, slug, setting(true)).await;
         assert!(lib
             .root
             .join(format!("music/alice/Discovery/Seasonal/{slug}/1.flac"))

@@ -4,12 +4,14 @@ import android.app.Application
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -55,12 +57,13 @@ class TvConnectTest {
     private val load = FfiConnectCommand.LoadQueue(listOf("song"), 0u, 0uL, true)
     private var hydration: CompletableDeferred<Unit>? = null
     private var hydrationCancelled = false
+    private var finishLookupOnCancel = false
     private val stub = ConnectRemoteControlTest.StubCoreClient(
         tracks = mapOf("song" to sampleTrack("song", "Song", "Artist")),
         onGetTracksByIds = {
             hydration?.let { gate ->
                 try {
-                    gate.await()
+                    if (finishLookupOnCancel) withContext(NonCancellable) { gate.await() } else gate.await()
                 } finally {
                     hydrationCancelled = !gate.isCompleted
                 }
@@ -275,6 +278,81 @@ class TvConnectTest {
         runCurrent()
         assertEquals(1, disconnects)
         assertNull(controller.connectState.value)
+    }
+
+    @Test
+    fun aTimedOutClaimCannotStartMusicAfterTheLookupFinishes() = withTv { controller ->
+        val tv = requireNotNull(controller.tvConnect)
+        val listener = requireNotNull(stub.capturedEventListener)
+        val events = mutableListOf<TvConnectEvent>()
+        backgroundScope.launch { tv.events.collect { events.add(it) } }
+        val gate = CompletableDeferred<Unit>()
+        hydration = gate
+        val offer = requireNotNull(screen.tvHandoff)
+        val transfer = FfiConnectEvent.Command("web", FfiConnectCommand.TransferPlayback("web", snapshot, moveId = null))
+        launch { tv.claim(offer, core) { screen } }
+        runCurrent()
+        listener.onConnectEvent(transfer)
+        runCurrent()
+        assertEquals(1, stub.getTracksByIdsCalls)
+        advanceTimeBy(15_001)
+        runCurrent()
+        assertTrue(events.single().failed)
+
+        gate.complete(Unit)
+        runCurrent()
+        assertEquals(0, bridge.playQueueCalls.size)
+        assertTrue(hydrationCancelled)
+        assertTrue(events.single().failed)
+
+        launch { tv.claim(offer, core) { screen } }
+        runCurrent()
+        listener.onConnectEvent(transfer)
+        runCurrent()
+        assertTrue(bridge.playQueueCalls.single().autoPlay)
+        assertEquals(2, events.size)
+        assertTrue(events.last().transfer)
+    }
+
+    @Test
+    fun aClaimThatExpiresBehindAnotherLookupNeverStartsLoading() = withTv { controller ->
+        val tv = requireNotNull(controller.tvConnect)
+        val listener = requireNotNull(stub.capturedEventListener)
+        val gate = CompletableDeferred<Unit>()
+        hydration = gate
+        finishLookupOnCancel = true
+        listener.onConnectEvent(FfiConnectEvent.Command("web", load))
+        runCurrent()
+
+        val claim = launch { tv.claim(requireNotNull(screen.tvHandoff), core) { screen } }
+        runCurrent()
+        listener.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.TransferPlayback("web", snapshot, moveId = null)))
+        advanceTimeBy(15_001)
+        runCurrent()
+        gate.complete(Unit)
+        assertTrue(claim.isCompleted)
+        runCurrent()
+        assertEquals(0, bridge.playQueueCalls.size)
+        assertEquals(1, stub.getTracksByIdsCalls)
+    }
+
+    @Test
+    fun timingOutAClaimLeavesASeparateMoveFromTheSameDeviceAlone() = withTv { controller ->
+        val tv = requireNotNull(controller.tvConnect)
+        val gate = CompletableDeferred<Unit>()
+        hydration = gate
+        val claim = launch { tv.claim(requireNotNull(screen.tvHandoff), core) { screen } }
+        runCurrent()
+        val move = FfiConnectCommand.TransferPlayback("web", snapshot, moveId = "m1")
+        requireNotNull(stub.capturedEventListener).onConnectEvent(FfiConnectEvent.Command("web", move))
+        runCurrent()
+        advanceTimeBy(15_001)
+        runCurrent()
+        assertTrue(claim.isCompleted)
+        assertFalse(hydrationCancelled)
+        gate.complete(Unit)
+        runCurrent()
+        assertTrue(bridge.playQueueCalls.single().autoPlay)
     }
 
     @Test

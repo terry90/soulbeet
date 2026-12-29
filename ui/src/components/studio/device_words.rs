@@ -131,7 +131,9 @@ pub fn short_name(name: &str) -> String {
 /// The number has the space before it, and is empty for a name that has none.
 pub fn name_and_number(name: &str) -> (&str, &str) {
     let at = name.rfind(" (").filter(|at| {
-        name[at + 2..].strip_suffix(')').is_some_and(|number| number.parse::<u16>().is_ok())
+        name[at + 2..]
+            .strip_suffix(')')
+            .is_some_and(|number| number.len() <= 5 && number.parse::<u16>().is_ok())
     });
     name.split_at(at.unwrap_or(name.len()))
 }
@@ -412,6 +414,7 @@ mod tests {
 
         assert_eq!(short_name("Samsung Internet on Android (2)"), "Samsung Internet on… (2)");
         assert_eq!(short_name("Samsung Internet on Android (beta)"), "Samsung Internet on And…");
+        assert_eq!(short_name("Samsung Internet on Android (000000000000000000000001)"), "Samsung Internet on And…");
 
         let mut known = Vec::new();
         meet(&mut known, &[device("a", "kitchen"), device("b", "Kitchen")], "here");

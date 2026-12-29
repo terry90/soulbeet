@@ -4,6 +4,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.io.IOException
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -77,6 +78,17 @@ class NativeOidcController(
         }
     }
 
+    // Only exchange a callback after reading and removing the saved sign-in.
+    private suspend fun <T> pendingSignIn(action: suspend () -> T): Result<T> = try {
+        Result.success(action())
+    } catch (_: IOException) {
+        Result.failure(SignInException(SignInFailure.BrowserStopped))
+    } catch (_: ClassCastException) {
+        Result.failure(SignInException(SignInFailure.BrowserStopped))
+    } catch (_: SecurityException) {
+        Result.failure(SignInException(SignInFailure.BrowserStopped))
+    }
+
     /** [open] opens the address in a browser and says whether one came. */
     suspend fun startSignIn(rawServerUrl: String, open: (String) -> Boolean): Result<Unit> {
         val normalized = runCatching { SoulbeetApiClient.normalizeBaseUrl(rawServerUrl) }
@@ -86,14 +98,13 @@ class NativeOidcController(
         val challenge = computeS256Challenge(verifier)
         val clientState = generateClientState()
 
-        savePendingFlow(
-            PendingOidcFlow(
-                serverUrl = normalized,
-                codeVerifier = verifier,
-                clientState = clientState,
-                createdAtMs = nowMs(),
-            ),
+        val flow = PendingOidcFlow(
+            serverUrl = normalized,
+            codeVerifier = verifier,
+            clientState = clientState,
+            createdAtMs = nowMs(),
         )
+        pendingSignIn { savePendingFlow(flow) }.onFailure { return Result.failure(it) }
 
         val loginUrl = buildNativeLoginUrl(
             serverUrl = normalized,
@@ -102,16 +113,17 @@ class NativeOidcController(
         )
         _state.update { it.copy(isAwaitingBrowser = true, isExchanging = false) }
         if (open(loginUrl)) return Result.success(Unit)
-        clearPendingFlow()
-        _state.update { it.copy(isAwaitingBrowser = false) }
+        giveUp()
         return Result.failure(SignInException(SignInFailure.BrowserStopped))
     }
 
     /** Somebody signed in another way, so what the browser may still bring counts no more. */
     suspend fun giveUp() {
-        clearPendingFlow()
+        pendingSignIn { clearPendingFlow() }
         _state.update { it.copy(isAwaitingBrowser = false, isExchanging = false) }
     }
+
+    internal suspend fun pendingRecovery(): PendingOidcFlow? = pendingSignIn(readPendingFlow).getOrNull()
 
     fun onResumedWithoutCallback() {
         if (_state.value.isAwaitingBrowser && !_state.value.isExchanging) {
@@ -130,8 +142,11 @@ class NativeOidcController(
             return Result.failure(SignInException(failure))
         }
 
-        val pending = readPendingFlow()
-        clearPendingFlow()
+        val pending = pendingSignIn {
+            val saved = readPendingFlow()
+            clearPendingFlow()
+            saved
+        }.getOrNull()
         if (pending == null || nowMs() - pending.createdAtMs !in 0L..FLOW_TTL_MS) {
             return stopped(SignInFailure.BrowserStopped)
         }

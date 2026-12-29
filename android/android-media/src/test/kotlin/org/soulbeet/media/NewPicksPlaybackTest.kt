@@ -410,6 +410,41 @@ class NewPicksPlaybackTest {
     }
 
     @Test
+    fun turningEndlessOffDuringPicksKeepsHistoryAndManualAdditions() = listening {
+        for (index in listOf(0, 2)) {
+            exo.replaceMediaItem(index, AutoBrowseTree.withEndlessFlag(exo.getMediaItemAt(index), true, null))
+        }
+        picks()
+        send(AutoCustomActions.COMMAND_SET_ENDLESS) {
+            putBoolean(AutoCustomActions.EXTRA_ENABLED, false)
+            putBoolean(AutoCustomActions.EXTRA_PLAYBACK_ONLY, true)
+        }
+        add("n")
+        picks("z")
+        send(AutoCustomActions.COMMAND_LEAVE_PICKS)
+        assertEquals("a *b n paused at 61", queue)
+    }
+
+    @Test
+    fun refreshingEndlessDuringPicksPrunesInListeningOrderEvenAfterUndoingClear() = listening {
+        for (index in listOf(0, 2)) {
+            exo.replaceMediaItem(index, AutoBrowseTree.withEndlessFlag(exo.getMediaItemAt(index), true, null))
+        }
+        controller.shuffleModeEnabled = true
+        until("shuffled") { exo.shuffleModeEnabled }
+        exo.setShuffleOrder(DefaultShuffleOrder(intArrayOf(2, 1, 0), 7))
+        picks()
+        send(AutoCustomActions.COMMAND_CUT_QUEUE, AutoCustomActions.EXTRA_CUT_KEY to "clear") {
+            putBoolean(AutoCustomActions.EXTRA_CUT_UP_NEXT, true)
+        }
+        send(AutoCustomActions.COMMAND_REFRESH_ENDLESS)
+        send(AutoCustomActions.COMMAND_RESTORE_QUEUE_CUT, AutoCustomActions.EXTRA_CUT_KEY to "clear")
+        send(AutoCustomActions.COMMAND_LEAVE_PICKS)
+        assertEquals("*b c paused at 61", queue)
+        assertEquals(listOf(1, 0), repository.playbackState.value.shuffleOrder)
+    }
+
+    @Test
     fun whatEndlessPutBehindAPickDoesNotWait() = listening({
         endlessNextHandler = { FfiEndlessResponse(listOf(suggestion("e")), FfiEndlessFeel.BALANCED, false) }
     }) {

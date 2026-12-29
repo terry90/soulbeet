@@ -164,9 +164,6 @@ class MediaControllerBridge(
         }
     }
 
-    private fun currentTrackIdOf(active: MediaController): String? =
-        active.currentMediaItem?.let { AutoBrowseTree.resolveTrackId(it) }?.takeIf { it.isNotBlank() }
-
     private fun effectivePositionMs(active: MediaController): Long =
         (active.currentPosition.coerceAtLeast(0L) + SoulbeetMediaRepository.shared.streamBaseOffsetMs.value)
             .coerceAtLeast(0L)
@@ -211,23 +208,6 @@ class MediaControllerBridge(
         _playbackPositionMs.value = positionMs
         publishBufferedAndStatus(active, positionMs)
         _snapshotTriggerFlow.tryEmit(Unit)
-    }
-
-    private fun requiresServiceSeek(active: MediaController): Boolean =
-        active.currentMediaItem != null &&
-            (SoulbeetMediaRepository.shared.streamBaseOffsetMs.value > 0L ||
-                SoulbeetMediaRepository.shared.sequentialTrackId?.let { it == currentTrackIdOf(active) } == true ||
-                (active.playbackState == Player.STATE_READY && !active.isCurrentMediaItemSeekable))
-
-    private fun sendStreamSeek(active: MediaController, targetMs: Long) {
-        val args = Bundle().apply {
-            putString(AutoBrowseTree.EXTRA_TRACK_ID, currentTrackIdOf(active))
-            putLong(SoulbeetMediaLibraryService.EXTRA_SEEK_TARGET_MS, targetMs)
-        }
-        active.sendCustomCommand(
-            SessionCommand(SoulbeetMediaLibraryService.ACTION_SEEK_NON_SEEKABLE_STREAM, Bundle.EMPTY),
-            args,
-        )
     }
 
     private fun schedulePendingSeekTimeout() {
@@ -795,29 +775,10 @@ class MediaControllerBridge(
         }
     }
 
-    private fun prepareAndPlayFromCurrentState(active: MediaController) {
-        if (active.playbackState == Player.STATE_IDLE && active.mediaItemCount > 0) {
-            active.prepare()
-        } else if (active.playbackState == Player.STATE_ENDED && active.mediaItemCount > 0) {
-            if (requiresServiceSeek(active)) {
-                sendStreamSeek(active, 0L)
-            } else {
-                val curIdx = active.currentMediaItemIndex
-                if (curIdx != C.INDEX_UNSET) {
-                    active.seekTo(curIdx, 0L)
-                } else {
-                    active.seekToDefaultPosition()
-                }
-            }
-            _playbackPositionMs.value = 0L
-        }
-        active.play()
-    }
-
     fun play() {
         chooseMusic { active ->
             if (!active.isPlaying) {
-                prepareAndPlayFromCurrentState(active)
+                prepareAndPlayFromCurrentState(active) { _playbackPositionMs.value = 0L }
             }
         }
     }
@@ -832,16 +793,10 @@ class MediaControllerBridge(
 
     fun togglePlayPause() {
         chooseMusic { active ->
-            val shouldPause = active.isPlaying || (
-                active.playWhenReady && (
-                    active.playbackState == Player.STATE_READY ||
-                        active.playbackState == Player.STATE_BUFFERING
-                    )
-                )
-            if (shouldPause) {
+            if (isPlayingOrStarting(active)) {
                 active.pause()
             } else {
-                prepareAndPlayFromCurrentState(active)
+                prepareAndPlayFromCurrentState(active) { _playbackPositionMs.value = 0L }
             }
         }
     }
@@ -898,16 +853,7 @@ class MediaControllerBridge(
     }
 
     private fun restartCurrentItemAtZero(active: MediaController) {
-        if (requiresServiceSeek(active)) {
-            sendStreamSeek(active, 0L)
-        } else {
-            val curIdx = active.currentMediaItemIndex
-            if (curIdx != C.INDEX_UNSET) {
-                active.seekTo(curIdx, 0L)
-            } else {
-                active.seekToDefaultPosition()
-            }
-        }
+        seekToStart(active)
         _playbackPositionMs.value = 0L
         _snapshotTriggerFlow.tryEmit(Unit)
     }
@@ -1288,6 +1234,52 @@ class MediaControllerBridge(
         private const val PENDING_SEEK_TIMEOUT_MS: Long = 8_000L
         private const val PENDING_SEEK_MAX_BUFFERING_TIMEOUT_MS: Long = 45_000L
         internal const val ENQUEUE_IPC_CHUNK_SIZE: Int = 50
+
+        private fun currentTrackIdOf(active: MediaController): String? =
+            active.currentMediaItem?.let { AutoBrowseTree.resolveTrackId(it) }?.takeIf { it.isNotBlank() }
+
+        private fun requiresServiceSeek(active: MediaController): Boolean =
+            active.currentMediaItem != null &&
+                (SoulbeetMediaRepository.shared.streamBaseOffsetMs.value > 0L ||
+                    SoulbeetMediaRepository.shared.sequentialTrackId?.let { it == currentTrackIdOf(active) } == true ||
+                    (active.playbackState == Player.STATE_READY && !active.isCurrentMediaItemSeekable))
+
+        private fun sendStreamSeek(active: MediaController, targetMs: Long) {
+            val args = Bundle().apply {
+                putString(AutoBrowseTree.EXTRA_TRACK_ID, currentTrackIdOf(active))
+                putLong(SoulbeetMediaLibraryService.EXTRA_SEEK_TARGET_MS, targetMs)
+            }
+            active.sendCustomCommand(
+                SessionCommand(SoulbeetMediaLibraryService.ACTION_SEEK_NON_SEEKABLE_STREAM, Bundle.EMPTY),
+                args,
+            )
+        }
+
+        private fun seekToStart(active: MediaController) {
+            when {
+                requiresServiceSeek(active) -> sendStreamSeek(active, 0L)
+                active.currentMediaItemIndex == C.INDEX_UNSET -> active.seekToDefaultPosition()
+                else -> active.seekTo(active.currentMediaItemIndex, 0L)
+            }
+        }
+
+        /** Media3 can retain playWhenReady after the last song ends. */
+        internal fun isPlayingOrStarting(active: Player): Boolean =
+            active.isPlaying || active.playWhenReady &&
+                (active.playbackState == Player.STATE_READY || active.playbackState == Player.STATE_BUFFERING)
+
+        internal fun prepareAndPlayFromCurrentState(active: MediaController, onRestart: () -> Unit = {}) {
+            if (active.mediaItemCount > 0) {
+                when (active.playbackState) {
+                    Player.STATE_IDLE -> active.prepare()
+                    Player.STATE_ENDED -> {
+                        seekToStart(active)
+                        onRestart()
+                    }
+                }
+            }
+            active.play()
+        }
 
         internal data class EnqueueDispatchOp<T>(
             val command: SessionCommand,

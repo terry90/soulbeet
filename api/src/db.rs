@@ -140,7 +140,15 @@ pub(crate) async fn migrate_install(
         }
         tx.commit().await?;
     }
-    MIGRATOR.run(pool).await?;
+    match MIGRATOR.run(pool).await {
+        Err(sqlx::migrate::MigrateError::ExecuteMigration(
+            sqlx::Error::Database(e),
+            20261219000000,
+        )) if e.is_unique_violation() => {
+            migrate_duplicate_archival_requests(pool).await?;
+        }
+        result => result?,
+    }
     let mut tx = pool.begin().await?;
     let seeded =
         sqlx::query("UPDATE app_config SET value = 'true' WHERE key = ? AND value = 'seeding'")
@@ -178,6 +186,40 @@ pub(crate) async fn migrate_install(
     }
     tx.commit().await?;
     Ok(())
+}
+
+// Older servers could queue the same song under different artist or title spellings.
+// Prefer the most advanced transfer so a restart can finish restoring its annotations.
+#[cfg(feature = "server")]
+async fn migrate_duplicate_archival_requests(pool: &SqlitePool) -> Result<(), sqlx::Error> {
+    let mut tx = pool.begin_with("BEGIN IMMEDIATE").await?;
+    sqlx::query(
+        "WITH ranked AS (
+             SELECT a.id, row_number() OVER (
+                 PARTITION BY a.user_id, a.navidrome_song_id
+                 ORDER BY (a.status = 'downloading') DESC,
+                          CASE j.state WHEN 'done' THEN 5 WHEN 'indexing' THEN 4
+                                       WHEN 'importing' THEN 3 WHEN 'downloading' THEN 2
+                                       WHEN 'queued' THEN 1 ELSE 0 END DESC,
+                          (j.id IS NOT NULL) DESC, json_valid(ctx.value) DESC,
+                          (a.status = 'searching') DESC, a.created_at, a.rowid
+             ) AS priority
+             FROM archival_upgrade_jobs a
+             LEFT JOIN jobs j ON a.status = 'downloading' AND j.id = a.job_id
+                 AND j.user_id = a.user_id AND j.folder_id = a.folder_id
+             LEFT JOIN app_config ctx ON ctx.key = 'archival_context:' || a.id
+             WHERE a.navidrome_song_id IS NOT NULL AND a.navidrome_song_id != ''
+               AND a.status IN ('queued', 'searching', 'downloading')
+         )
+         UPDATE archival_upgrade_jobs
+         SET status = 'failed', last_error = 'Another upgrade was already requested for this song.',
+             updated_at = datetime('now')
+         WHERE id IN (SELECT id FROM ranked WHERE priority > 1)",
+    )
+    .execute(&mut *tx)
+    .await?;
+    MIGRATOR.run_direct(&mut *tx).await?;
+    tx.commit().await
 }
 
 #[cfg(all(test, feature = "server"))]
@@ -348,6 +390,100 @@ mod tests {
                 .await
                 .unwrap()
                 .is_empty());
+            db.close().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn duplicate_archival_requests_survive_upgrade_and_restart() {
+        use sqlx::migrate::Migrate;
+
+        let dir = tempfile::tempdir().unwrap();
+        let db = server_pool(dir.path()).await;
+        let mut conn = db.acquire().await.unwrap();
+        conn.ensure_migrations_table().await.unwrap();
+        for migration in super::MIGRATOR
+            .iter()
+            .take_while(|m| m.version < 20261219000000)
+        {
+            conn.apply(migration).await.unwrap();
+        }
+        drop(conn);
+        for id in ["alice", "bob"] {
+            insert_user(&db, id, id).await;
+            insert_folder(&db, id, id).await;
+        }
+        sqlx::raw_sql(
+            r#"INSERT INTO jobs (id, user_id, folder_id, created_at, updated_at, wanted, import_mode, state)
+             VALUES ('transfer', 'alice', 'alice', 1, 1, '{}', 'singleton', 'downloading'),
+                    ('other-transfer', 'alice', 'alice', 1, 1, '{}', 'singleton', 'downloading'),
+                    ('imported', 'alice', 'alice', 2, 2, '{}', 'singleton', 'done');
+             INSERT INTO app_config (key, value)
+             VALUES ('archival_context:b', '{"finalize_attempts":1}'),
+                    ('archival_context:i', '{"finalize_attempts":2}'),
+                    ('archival_context:j', '{"finalize_attempts":3}');
+             WITH requests(id, listener, song, artist, title, status, job_id) AS (VALUES
+                 ('a', 'alice', 'song', 'A', 'One', 'downloading', NULL),
+                 ('b', 'alice', 'song', 'A & B', 'One', 'downloading', 'transfer'),
+                 ('c', 'alice', 'song', 'C', 'One', 'completed', 'past'),
+                 ('d', 'bob', 'song', 'A', 'One', 'queued', NULL),
+                 ('e', 'alice', 'other', 'A', 'Two', 'queued', NULL),
+                 ('f', 'alice', 'other', 'B', 'Two', 'queued', NULL),
+                 ('g', 'alice', '', 'A', 'Three', 'queued', NULL),
+                 ('h', 'alice', '', 'B', 'Three', 'queued', NULL),
+                 ('i', 'alice', 'second', 'A', 'Four', 'downloading', 'other-transfer'),
+                 ('j', 'alice', 'second', 'B', 'Four', 'downloading', 'imported')
+             )
+             INSERT INTO archival_upgrade_jobs
+                 (id, user_id, folder_id, navidrome_song_id, artist, title, original_codec,
+                  original_backend, trigger_reason, status, job_id)
+             SELECT id, listener, listener, song, artist, title, 'mp3', 'archive', 'keep', status, job_id
+             FROM requests ORDER BY id;"#,
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        db.close().await;
+
+        for _ in 0..2 {
+            let db = server_pool(dir.path()).await;
+            super::migrate(&db, shared::changelog::running_version())
+                .await
+                .unwrap();
+            let rows: Vec<(String, String, Option<String>)> =
+                sqlx::query_as("SELECT id, status, job_id FROM archival_upgrade_jobs ORDER BY id")
+                    .fetch_all(&db)
+                    .await
+                    .unwrap();
+            assert_eq!(
+                rows,
+                [
+                    ("a".into(), "failed".into(), None),
+                    ("b".into(), "downloading".into(), Some("transfer".into())),
+                    ("c".into(), "completed".into(), Some("past".into())),
+                    ("d".into(), "queued".into(), None),
+                    ("e".into(), "queued".into(), None),
+                    ("f".into(), "failed".into(), None),
+                    ("g".into(), "queued".into(), None),
+                    ("h".into(), "queued".into(), None),
+                    ("i".into(), "failed".into(), Some("other-transfer".into())),
+                    ("j".into(), "downloading".into(), Some("imported".into())),
+                ]
+            );
+            let contexts: Vec<i64> = sqlx::query_scalar(
+                "SELECT json_extract(value, '$.finalize_attempts') FROM app_config
+                 WHERE key LIKE 'archival_context:%' ORDER BY key",
+            )
+            .fetch_all(&db)
+            .await
+            .unwrap();
+            assert_eq!(contexts, [1, 2, 3]);
+            let duplicate =
+                sqlx::query("UPDATE archival_upgrade_jobs SET status = 'queued' WHERE id = 'a'")
+                    .execute(&db)
+                    .await
+                    .unwrap_err();
+            assert!(duplicate.as_database_error().unwrap().is_unique_violation());
             db.close().await;
         }
     }

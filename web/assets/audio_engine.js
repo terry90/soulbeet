@@ -202,6 +202,7 @@
     let internalGen = 0;
     let mediaAttemptSeq = 0;
     let failedAttemptSeq = -1;
+    let playRequestSeq = 0;
 
     // Active and pre-resolved next track state.
     let currentTrack = null;
@@ -1186,9 +1187,7 @@
         "pause",
         mediaActions.pause
           ? () => {
-              if (!remoteControlled && !activeDeck.paused) {
-                activeDeck.pause();
-              }
+              if (!remoteControlled) api.pause();
               emit({ type: "mediaAction", action: "pause" });
             }
           : null
@@ -1199,9 +1198,7 @@
         "stop",
         mediaActions.stop
           ? () => {
-              if (!remoteControlled && !activeDeck.paused) {
-                activeDeck.pause();
-              }
+              if (!remoteControlled) api.pause();
               emit({ type: "mediaAction", action: "stop" });
             }
           : null
@@ -1429,9 +1426,20 @@
       });
     }
 
+    function cancelPlayRequest() {
+      playRequestSeq += 1;
+      pendingAutoplayGen = null;
+      if (currentTrack) currentTrack.autoplay = false;
+    }
+
     function playWithRejectionTracking(expectedGen, playOpts) {
       const deck = activeDeck;
       const attempt = mediaAttemptSeq;
+      // Pause or another play() can supersede a request without changing the source.
+      const request = ++playRequestSeq;
+      const isCurrent = () =>
+        !destroyed && !remoteControlled && deck === activeDeck &&
+        expectedGen === internalGen && attempt === mediaAttemptSeq && request === playRequestSeq;
       const promotedFromStandby = Boolean(playOpts && playOpts.promotedFromStandby);
       ensureAudioSession();
       resumeDesktopAudioContext();
@@ -1439,12 +1447,7 @@
       try {
         promise = deck.play();
       } catch (err) {
-        if (
-          deck === activeDeck &&
-          expectedGen === internalGen &&
-          attempt === mediaAttemptSeq &&
-          !isAbortError(err)
-        ) {
+        if (isCurrent() && !isAbortError(err)) {
           if (
             promotedFromStandby &&
             isNotAllowedError(err) &&
@@ -1465,15 +1468,7 @@
           // Defer synchronous rejection by a microtask so Rust finishes storing
           // `load_gen = load_track(...)` before evaluating the event generation.
           scheduleMicrotask(() => {
-            if (
-              destroyed ||
-              deck !== activeDeck ||
-              expectedGen !== internalGen ||
-              attempt !== mediaAttemptSeq
-            ) {
-              return;
-            }
-            reportRejectedPlay(err);
+            if (isCurrent()) reportRejectedPlay(err);
           });
         }
         return;
@@ -1485,15 +1480,7 @@
             unlockedDecks.add(deck);
           },
           (err) => {
-            if (
-              destroyed ||
-              deck !== activeDeck ||
-              expectedGen !== internalGen ||
-              attempt !== mediaAttemptSeq ||
-              isAbortError(err)
-            ) {
-              return;
-            }
+            if (!isCurrent() || isAbortError(err)) return;
             if (
               promotedFromStandby &&
               isNotAllowedError(err) &&
@@ -1933,7 +1920,8 @@
     function onPause(deck) {
       if (deck !== activeDeck) return;
       if (destroyed || !currentTrack || remoteControlled) return;
-      if (activeDeck.ended) return;
+      if (activeDeck.ended || !activeDeck.paused) return;
+      cancelPlayRequest();
       bufferingActive = false;
       pauseScrobbleClock(0);
       pushMediaPlaybackState("paused", false);
@@ -2487,10 +2475,7 @@
 
       pause() {
         if (destroyed) return;
-        pendingAutoplayGen = null;
-        if (currentTrack) {
-          currentTrack.autoplay = false;
-        }
+        cancelPlayRequest();
         pauseScrobbleClock(0);
         activeDeck.pause();
         if (currentTrack && !remoteControlled) {

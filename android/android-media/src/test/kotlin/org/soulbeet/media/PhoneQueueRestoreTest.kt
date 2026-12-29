@@ -10,6 +10,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionResult
+import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
@@ -27,6 +28,9 @@ import org.robolectric.annotation.Config
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiPersistedPlaybackSession
 import org.soulbeet.corebindings.SoulbeetCoreProvider
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(UnstableApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -205,6 +209,82 @@ class PhoneQueueRestoreTest {
         assertEquals(17_000uL, core.persistedSession?.positionMs)
     }
 
+    private fun SoulbeetMediaLibraryService.requestResumption(): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        val caller = MediaSession.ControllerInfo.createTestOnlyControllerInfo(
+            "com.android.systemui", 1, 1, 1, 1, true, Bundle.EMPTY,
+        )
+        val callback = javaClass.getDeclaredField("libraryCallback")
+            .apply { isAccessible = true }.get(this) as MediaSession.Callback
+        return callback.onPlaybackResumption(requireNotNull(onGetSession(caller)), caller)
+    }
+
+    private fun <T> ListenableFuture<T>.finish(): T {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (!isDone && System.nanoTime() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(2)
+        }
+        shadowOf(Looper.getMainLooper()).idle()
+        return get(0, TimeUnit.MILLISECONDS)
+    }
+
+    @Test
+    fun recentMediaCardDoesNotConsumeThePhoneRestore() = runTest {
+        val core = FakeCoreClient()
+        core.persistedSession = saved
+        saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+        withService(core) { service, player ->
+            // Media3 reads one item for System UI without installing the returned queue.
+            val recent = service.requestResumption().finish()
+            assertEquals(2, recent.startIndex)
+            assertEquals(0, player.mediaItemCount)
+            assertEquals(SessionResult.RESULT_SUCCESS, service.restorePhoneQueue().resultCode)
+            assertEquals(2, player.currentMediaItemIndex)
+            assertEquals(42_000L, player.currentPosition)
+            assertFalse(player.playWhenReady)
+        }
+        assertEquals(saved, core.persistedSession)
+    }
+
+    @Test
+    fun openingDuringResumptionWaitsForTheCarOrRestoresPausedAfterACardRead() = runTest {
+        for (play in listOf(false, true)) {
+            val reading = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val reads = AtomicInteger()
+            val core = object : FakeCoreClient() {
+                override suspend fun loadPlaybackSession(): FfiPersistedPlaybackSession {
+                    reads.incrementAndGet()
+                    if (reading.complete(Unit)) release.await()
+                    return saved
+                }
+            }
+            saved.queueTrackIds.forEach { core.tracksById[it] = FakeCoreClient.sampleTrack(it) }
+            withService(core) { service, player ->
+                val request = service.requestResumption()
+                reading.await()
+                // A second metadata request finishes before the first one.
+                service.requestResumption().finish()
+                val phone = async(start = CoroutineStart.UNDISPATCHED) { service.restorePhoneQueue() }
+                assertFalse(phone.isCompleted)
+                if (play) {
+                    request.addListener({
+                        val resumed = request.get()
+                        player.setMediaItems(resumed.mediaItems, resumed.startIndex, resumed.startPositionMs)
+                        player.play()
+                    }, { it.run() })
+                }
+                release.complete(Unit)
+                request.finish()
+                val expected = if (play) SessionResult.RESULT_INFO_SKIPPED else SessionResult.RESULT_SUCCESS
+                assertEquals(expected, phone.await().resultCode)
+                assertEquals(if (play) 2 else 3, reads.get())
+                assertEquals(42_000L, player.currentPosition)
+                assertEquals(play, player.playWhenReady)
+            }
+        }
+    }
+
     @Test
     fun goingOnlineCanRestoreASavedQueueWithNoDownloads() = runTest {
         val core = FakeCoreClient()
@@ -214,6 +294,8 @@ class PhoneQueueRestoreTest {
         withService(core) { service, player ->
             service.restorePhoneQueue()
             assertEquals(0, player.mediaItemCount)
+            val failed = runCatching { service.requestResumption().finish() }.exceptionOrNull()
+            assertTrue(failed is ExecutionException && failed.cause is UnsupportedOperationException)
             core.setOfflineOnly(false)
             service.restorePhoneQueue()
             assertEquals(3, player.mediaItemCount)

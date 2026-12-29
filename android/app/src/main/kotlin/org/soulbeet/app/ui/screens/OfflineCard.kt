@@ -1,5 +1,8 @@
 package org.soulbeet.app.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -32,6 +35,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -233,23 +237,37 @@ private fun StorageBar(state: AppUiState) {
     }
 }
 
+@Composable
+internal fun rememberDownloadFolderPicker(onResult: (Uri?) -> Unit): (Uri?) -> Unit {
+    val context = LocalContext.current
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree(), onResult)
+    fun unavailable() = Toast.makeText(context, R.string.modal_offline_folder, Toast.LENGTH_SHORT).show()
+    return { start ->
+        try {
+            picker.launch(start)
+        } catch (_: ActivityNotFoundException) {
+            unavailable()
+        } catch (_: SecurityException) {
+            unavailable()
+        }
+    }
+}
+
 /** In place of what Library lists, while Offline only is on and nothing here can be played. */
 @Composable
 internal fun NothingSaved(
     state: AppUiState,
     onGoOnline: () -> Unit,
-    onChooseFolder: (android.net.Uri) -> Unit,
+    onChooseFolder: (Uri) -> Unit,
 ) {
-    val folders = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
-        it?.let(onChooseFolder)
-    }
+    val choose = rememberDownloadFolderPicker { it?.let(onChooseFolder) }
     if (state.downloadFolderLost) {
         ListMessage(
             icon = Icons.Outlined.FolderOff,
             title = stringResource(R.string.modal_offline_folder),
             line = stringResource(R.string.modal_offline_folder_line),
             action = stringResource(R.string.android_settings_choose_folder),
-            onAction = { folders.launch(null) },
+            onAction = { choose(null) },
         )
     } else {
         ListMessage(

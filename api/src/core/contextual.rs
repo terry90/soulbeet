@@ -583,6 +583,13 @@ fn canonical_slug(raw: &str) -> Result<String, Failure> {
     }
 }
 
+// These routes are already in use even without a row in contextual_mix_definitions.
+pub(super) fn reserved_mix_slug(slug: &str) -> bool {
+    is_taste_island_slug(slug)
+        || rolling_profile_for_slug(slug).is_some()
+        || canonical_slug(slug).is_ok_and(|canonical| canonical != slug)
+}
+
 /// Normalizes a Subsonic/DB rating into `1..=5` (`0` means unrated -> `None`).
 pub(crate) fn normalized_rating(raw: Option<u8>) -> Option<u8> {
     raw.filter(|&r| (1..=5).contains(&r))
@@ -1325,6 +1332,20 @@ pub(crate) async fn upsert_mix_definition_in(
     ctx: &UserCtx,
     req: UpsertContextualMixRequest,
 ) -> Result<ContextualMixDefinition, Failure> {
+    save_mix_definition_in(db, ctx, req, MixEditor::Definition).await
+}
+
+pub(super) enum MixEditor {
+    Definition,
+    PersonalMood,
+}
+
+pub(super) async fn save_mix_definition_in(
+    db: &SqlitePool,
+    ctx: &UserCtx,
+    req: UpsertContextualMixRequest,
+    editor: MixEditor,
+) -> Result<ContextualMixDefinition, Failure> {
     if req.kind == ContextualMixKind::Rolling {
         return Err(Failure::new(
             FailureCode::InvalidInput,
@@ -1438,7 +1459,8 @@ pub(crate) async fn upsert_mix_definition_in(
         }
     }
 
-    let slug = if req.slug.trim().is_empty() {
+    let new_mix = req.slug.trim().is_empty();
+    let slug = if new_mix {
         let base_title = req
             .custom_name
             .as_deref()
@@ -1447,7 +1469,10 @@ pub(crate) async fn upsert_mix_definition_in(
             .unwrap_or("custom_mix");
         crate::core::vibe::derive_unique_custom_slug(db, base_title).await?
     } else {
-        canonical_slug(&req.slug)?
+        match editor {
+            MixEditor::Definition => canonical_slug(&req.slug)?,
+            MixEditor::PersonalMood => normalize_slug(&req.slug)?,
+        }
     };
     if is_taste_island_slug(&slug) {
         return Err(Failure::new(
@@ -1462,19 +1487,26 @@ pub(crate) async fn upsert_mix_definition_in(
         .await
         .map_err(|e| database_failure(Stage::Input, e))?;
 
-    if let Some(ref ex) = existing {
-        let is_owner = ex.owner_user_id.as_deref() == Some(ctx.user_id.as_str());
-        if !is_owner && !ctx.role.is_admin() {
-            return Err(Failure::new(
-                FailureCode::PermissionNotGranted,
-                Stage::Input,
-                RetryAdvice::NotRetryable,
-                format!("Mix '{slug}' is unavailable or cannot be modified"),
-            ));
-        }
-    } else if DiscoveryTrackRow::has_staged_pack_in(db, &slug, None)
-        .await
-        .map_err(|e| database_failure(Stage::Input, e))?
+    let is_owner = existing.as_ref().is_some_and(|mix| {
+        mix.owner_user_id.as_deref() == Some(ctx.user_id.as_str())
+    });
+    let allowed = match editor {
+        MixEditor::Definition => existing.is_none() || is_owner || ctx.role.is_admin(),
+        MixEditor::PersonalMood if new_mix => existing.is_none(),
+        MixEditor::PersonalMood => is_owner,
+    };
+    if !allowed {
+        return Err(Failure::new(
+            FailureCode::PermissionNotGranted,
+            Stage::Input,
+            RetryAdvice::NotRetryable,
+            format!("Mix '{slug}' is unavailable or cannot be modified"),
+        ));
+    }
+    if existing.is_none()
+        && DiscoveryTrackRow::has_staged_pack_in(db, &slug, None)
+            .await
+            .map_err(|e| database_failure(Stage::Input, e))?
     {
         return Err(Failure::new(
             FailureCode::InvalidInput,

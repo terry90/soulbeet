@@ -95,7 +95,10 @@ class SignInViewModelTest {
     private val store = AppPreferencesStore(
         ApplicationProvider.getApplicationContext<Application>(),
         encryptSecret = { it },
-        decryptSecret = { it },
+        decryptSecret = {
+            if (it == "unreadable-verifier") throw SecurityException("Cannot read the saved sign-in")
+            it
+        },
     )
 
     /** Paths whose answer stays back until its latch is released. */
@@ -526,6 +529,19 @@ class SignInViewModelTest {
             }
         }
         assertEquals(listOf(REDEEM, REDEEM), asked)
+    }
+
+    @Test
+    fun aCallbackWithAnUnreadableVerifierLeavesTheSignedInAccountAlone() = runTest(dispatcher) {
+        val model = model(bootstrap = null)
+        model.connectWithPassword(SERVER, "mara", "secret")
+        model.uiState.first { it.config.isConfigured && it.connecting == null }
+        store.savePendingOidcFlow(SERVER, "unreadable-verifier", "state", System.currentTimeMillis())
+        model.handleIncomingRoute(IncomingRoute.OidcCallback(code = "from-the-browser", error = null, state = "state"))
+        advanceUntilIdle()
+        assertEquals(listOf(LOGIN), signInsAsked())
+        assertFalse(model.uiState.value.signingBackIn)
+        assertEquals("mara", model.uiState.value.config.username)
     }
 
     @Test

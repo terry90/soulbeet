@@ -4576,8 +4576,11 @@ impl DesktopStudio {
         let load_gen_arc = self.load_gen.peek().clone();
         let seek_gen_arc = self.seek_gen.peek().clone();
         let initial_seek_gen = seek_gen_arc.load(Ordering::SeqCst);
-        let studio = *self;
-        let mpv_tx = self.mpv_cmd_tx.peek().clone();
+        let Some(mpv_tx) = self.mpv_cmd_tx.peek().clone() else {
+            self.playback_failed(player, my_gen, PlaybackFailure::Load);
+            return;
+        };
+        let mut studio = *self;
 
         self.scrobbler.write().prepare(&track, my_gen, restored, active_play);
         self.preview_can_count.set(None);
@@ -4587,6 +4590,10 @@ impl DesktopStudio {
             let resolved = resolve_desktop_source(&core, &track.id).await;
             match resolved {
                 Ok(source) => {
+                    let Ok(slot) = mpv_tx.reserve().await else {
+                        studio.playback_failed(player, my_gen, PlaybackFailure::Load);
+                        return;
+                    };
                     if load_gen_arc.load(Ordering::SeqCst) != my_gen {
                         return;
                     }
@@ -4607,17 +4614,13 @@ impl DesktopStudio {
                         seek_gen_arc.load(Ordering::SeqCst),
                         position_secs,
                     );
-                    let mpv_src = playback_source_to_mpv(&core, source);
-                    if let Some(tx) = mpv_tx {
-                        let mut live = studio.live_source_gen;
-                        live.set(Some(my_gen));
-                        let _ = tx.try_send(MpvCommand::LoadTrack {
-                            load_gen: my_gen,
-                            source: mpv_src,
-                            start_paused,
-                            start_position_secs,
-                        });
-                    }
+                    slot.send(MpvCommand::LoadTrack {
+                        load_gen: my_gen,
+                        source: playback_source_to_mpv(&core, source),
+                        start_paused,
+                        start_position_secs,
+                    });
+                    studio.live_source_gen.set(Some(my_gen));
                     let local_art = match track.cover_art_id.as_deref() {
                         Some(cid) => core
                             .cache()
@@ -4653,7 +4656,6 @@ impl DesktopStudio {
                     } else {
                         crate::playback_cause::from_core_error(&err)
                     };
-                    let mut studio = studio;
                     studio.playback_failed(player, my_gen, failure);
                 }
             }

@@ -215,7 +215,7 @@ fun SettingsSheet(
     var showDisconnectConfirm by rememberSaveable { mutableStateOf(false) }
     val askToDisconnect = onceUncovered(linkDeviceOpen) { showDisconnectConfirm = true }
     var restoreFolderFocus by rememberSaveable { mutableStateOf(false) }
-    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { result ->
+    val folderPicker = rememberDownloadFolderPicker { result ->
         restoreFolderFocus = true
         result?.let(onSelectDownloadFolder)
     }
@@ -466,7 +466,7 @@ fun SettingsSheet(
                                 HorizontalDivider(color = colors.borderSubtle)
                                 DownloadLocation(
                                     state.config.downloadTreeUri, permissionCheckRevision, onSelectDownloadFolder,
-                                    onPick = { folderPicker.launch(it) },
+                                    onPick = folderPicker,
                                     restoreFocus = restoreFolderFocus,
                                     onFocusRestored = { restoreFolderFocus = false },
                                 )

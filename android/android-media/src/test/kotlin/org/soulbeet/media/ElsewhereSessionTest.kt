@@ -45,8 +45,8 @@ class ElsewhereSessionTest {
         currentTrackId = "s1", title = "Paper Lanterns", artist = "Static Harbor", isPlaying = true, durationMs = 180_000L,
     )
 
-    private fun kitchen(song: MediaPlaybackUiState = this.song) =
-        ElsewherePlayback(song, "Playing on Kitchen · Static Harbor", 0.4f, { at }, acts::add)
+    private fun kitchen(song: MediaPlaybackUiState = this.song, muted: Boolean = false) =
+        ElsewherePlayback(song, "Playing on Kitchen · Static Harbor", 0.4f, { at }, acts::add, muted)
 
     private fun looks() = shadowOf(Looper.getMainLooper()).idle()
 
@@ -62,6 +62,21 @@ class ElsewhereSessionTest {
 
     @After
     fun reset() = SoulbeetMediaRepository.shared.reset()
+
+    @Test
+    fun systemMuteCommandsReachTheRemotePlayer() {
+        val player = ElsewherePlayer(kitchen(), "art")
+        player.setDeviceMuted(true, 0)
+        assertFalse(player.isDeviceMuted)
+        player.show(kitchen(muted = true))
+        assertTrue(player.isDeviceMuted)
+        player.setDeviceMuted(false, 0)
+        player.show(kitchen())
+        assertFalse(player.isDeviceMuted)
+        assertEquals(40, player.deviceVolume)
+        assertEquals(listOf(ElsewhereAct.Mute(true), ElsewhereAct.Mute(false)), acts)
+        player.release()
+    }
 
     @Test
     fun itSaysWhereTheMusicPlaysAndEveryPressGoesThere() {

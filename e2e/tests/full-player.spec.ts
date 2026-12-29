@@ -545,15 +545,26 @@ test.describe('in German', () => {
         .replace('{reason}', text['player.heart_reason_refused']!));
     const server = await openDiscover(context, page);
     const sheet = await openPlayer(page, 'de');
+    const button = (key: string) => sheet.getByRole('button', { name: text[key]!, exact: true });
+    const keep = button('player.keep');
+    const favorite = button('player.favorite_short');
+    const radio: string[] = [];
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/radio/start') radio.push(request.method());
+    });
     server.refuses = true;
-    await places(sheet).nth(2).click();
+    await keep.click();
     await expect(said('player.keep_failed')).toBeVisible();
     expect(await said('player.keep_failed').evaluate((node) => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1);
     server.refuses = false;
-    await pressUntil(places(sheet).nth(2), sheet.getByRole('button', { name: text['player.radio']! }));
+    // Radio takes Keep's place after the save. A retry must never press it.
+    await pressUntil(keep, favorite);
+    await expect(button('player.radio')).toBeVisible();
     // After a 500 a heart waits and is sent again.
     server.refuses = 409;
-    await places(sheet).nth(1).click();
+    await favorite.click();
     await expect(said('player.heart_add_failed')).toBeVisible();
+    expect(server.asked).toEqual(['keep s0', 'keep s0', 'star s0']);
+    expect(radio).toEqual([]);
   });
 });

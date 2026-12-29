@@ -9,7 +9,7 @@ Soulbeet can read your songs again when Navidrome hides the library folder from 
 - **Lyrics**: Follow each word as it’s sung on web, desktop and Android. In Settings > My Library, turn on Look up word timing to ask LRCLIB for times when your lyrics only have line times.
 - **Imports**: Use Check library again to find a song Navidrome has already indexed.
 - **Discovery**: Soulbeet can check which songs you own and read your listening history for seasonal mixes.
-- **File safety**: If Soulbeet can’t verify a song’s location, it leaves the file in place.
+- **File safety**: If Soulbeet can’t verify a song’s location, it leaves the file in place. Android and desktop keep saved songs when a library search misses them.
 - **Android**: Your sign-in renews automatically, even during background sync. Signing in again keeps your queue and downloads. Reopening the app restores your queue and control of the device shown in the widget. Turn on Follow other devices in Settings > Advanced to follow playback even with a paused queue.
 
 ## 1.0.0 - 2026-12-20

@@ -25,6 +25,7 @@ import org.soulbeet.app.data.PendingOidcFlow
 import org.soulbeet.app.data.SignInFailure
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.data.StoredAuthKind
+import java.io.IOException
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -32,6 +33,40 @@ import java.util.concurrent.TimeUnit
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class NativeOidcControllerTest {
+
+    @Test
+    fun aStorageOrKeystoreFailureStopsSignInBeforeOpeningTheBrowser() = runTest {
+        for (error in listOf(SecurityException("Keystore unavailable"), IOException("Storage full"))) {
+            val controller = NativeOidcController(
+                apiClient = SoulbeetApiClient(),
+                savePendingFlow = { throw error },
+                readPendingFlow = { null },
+                clearPendingFlow = {},
+            )
+            val result = controller.startSignIn("https://music.example.com") { error("Opened browser") }
+            assertEquals(SignInFailure.BrowserStopped, SignInFailure.of(result.exceptionOrNull()!!))
+            assertFalse(controller.state.value.isAwaitingBrowser)
+        }
+    }
+
+    @Test
+    fun aBrowserCallbackNeedsReadableStateAndASuccessfulClear() = runTest {
+        for (canRead in listOf(false, true)) {
+            var pending: PendingOidcFlow? = null
+            val controller = NativeOidcController(
+                apiClient = SoulbeetApiClient(),
+                savePendingFlow = { pending = it },
+                readPendingFlow = { if (canRead) pending else throw ClassCastException("Wrong field type") },
+                clearPendingFlow = { throw IOException("Storage full") },
+            )
+            controller.startSignIn("https://music.example.com") { true }
+            val result = controller.handleCallback("code", null, pending?.clientState, "phone")
+            assertEquals(SignInFailure.BrowserStopped, SignInFailure.of(result.exceptionOrNull()!!))
+            assertFalse(controller.state.value.isAwaitingBrowser)
+            assertFalse(controller.state.value.isExchanging)
+            controller.giveUp()
+        }
+    }
 
     @Test
     fun pkceS256MatchesRfc7636Vector() {

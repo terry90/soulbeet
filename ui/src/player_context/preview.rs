@@ -35,6 +35,7 @@ pub(super) struct Preview {
     index: usize,
     position_secs: f64,
     shuffle_order: Vec<usize>,
+    endless_epoch: u64,
     mix_slug: Option<String>,
     playlist_id: Option<String>,
     album_id: Option<String>,
@@ -78,16 +79,24 @@ impl Preview {
     }
 
     /// If the song it stood on is gone, the next one in the order of play starts from its beginning.
-    fn leave_out(&mut self, gone: &HashSet<String>) {
+    fn leave_out(&mut self, gone: &HashSet<String>, keep_endless: bool) {
+        if keep_endless && gone.is_empty() {
+            return;
+        }
         let is_gone = |id: &String| gone.contains(id);
         let left = |t: &PlayerTrack| is_gone(&t.id) || t.discovery_track_id.as_ref().is_some_and(is_gone);
-        let stays: Vec<bool> = self.tracks.iter().map(|t| !left(t)).collect();
+        let mut stays: Vec<bool> = self.tracks.iter().map(|t| !left(t)).collect();
+        let order = match self.shuffle_order.as_slice() {
+            [] => (0..stays.len()).collect(),
+            order => order.to_vec(),
+        };
+        let turn = order.iter().position(|&at| at == self.index).unwrap_or_default();
+        if !keep_endless {
+            for &at in order.iter().skip(turn + 1) {
+                stays[at] &= self.tracks[at].origin != QueueItemOrigin::Endless;
+            }
+        }
         if !stays.get(self.index).copied().unwrap_or(true) {
-            let order = match self.shuffle_order.as_slice() {
-                [] => (0..stays.len()).collect(),
-                order => order.to_vec(),
-            };
-            let turn = order.iter().position(|&at| at == self.index).unwrap_or_default();
             let mut nearest = order[turn..].iter().chain(order[..turn].iter().rev());
             self.index = nearest.find(|&&at| stays[at]).copied().unwrap_or_default();
             self.position_secs = 0.0;
@@ -133,6 +142,7 @@ impl PlayerState {
             tracks: self.queue.clone(),
             index,
             position_secs,
+            endless_epoch: self.endless_epoch,
             shuffle_order: match self.is_shuffle_order_active() {
                 true => self.shuffle_order.clone(),
                 false => Vec::new(),
@@ -248,8 +258,12 @@ impl PlayerContext {
     // Not a choice of the listener, so a press that still collects its songs stays valid.
     fn show_queue_behind(&self) -> bool {
         let mut state = self.state;
-        if let Some(preview) = state.write().preview.as_mut() {
-            preview.leave_out(&GONE.peek());
+        {
+            let mut state = state.write();
+            let endless = state.endless.then_some(state.endless_epoch);
+            if let Some(preview) = state.preview.as_mut() {
+                preview.leave_out(&GONE.peek(), endless == Some(preview.endless_epoch));
+            }
         }
         let Some(command) = state.peek().queue_behind() else {
             return false;
@@ -613,7 +627,7 @@ mod tests {
             player.state.shuffle_order = order.to_vec();
             player.preview(&["x"], 0);
             let gone: HashSet<String> = gone.into_iter().map(Into::into).collect();
-            player.state.preview.as_mut().unwrap().leave_out(&gone);
+            player.state.preview.as_mut().unwrap().leave_out(&gone, true);
             player.come_back();
             let track = player.state.current_track.as_ref().unwrap();
             assert_eq!((track.id.as_str(), player.position), (ready, 0.0), "{gone:?} {order:?}");
@@ -739,6 +753,44 @@ mod tests {
             app.act(|on| on.player.next());
             assert_eq!(app.shown(), shown);
             assert_eq!(app.act(|on| on.player.state_signal().peek().endless_waits()), waits);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn discarded_endless_songs_stay_out_of_the_queue_behind_picks() {
+        for (shuffled, undo) in [(false, false), (true, false), (true, true)] {
+            let mut app = App::listening_to(&["x"]);
+            app.act(|on| on.player.leave_preview());
+            app.act(|on| {
+                let player = on.player;
+                let generation = player.state_signal().peek().queue_generation;
+                player.append_endless(tracks(&["e", "f", "g"]), generation);
+                if shuffled {
+                    player.toggle_shuffle();
+                    player.move_queue_item(5, 3);
+                }
+                player.select_queue_index(if shuffled { 3 } else { 4 });
+                player.enqueue_next(track("n"));
+                player.seek(61.0);
+            });
+            app.act(|on| on.player.preview(|| on.player.play_queue(tracks(&["x", "y"]), 0)));
+            if undo {
+                app.act(|on| on.queue.clear_up_next());
+                app.act(|on| on.player.refresh_endless());
+                assert!(app.act(|on| on.songs.undo.undo_latest()));
+            } else {
+                app.act(|on| on.player.set_endless(false));
+            }
+            assert!(app.act(|on| on.player.leave_preview()));
+            let (paused, next) = if shuffled {
+                ("a b c *e n g 61 paused", "a b c e *n g 0")
+            } else {
+                ("a b c e *f n 61 paused", "a b c e f *n 0")
+            };
+            assert_eq!(app.shown(), paused);
+            app.act(|on| on.player.next());
+            assert_eq!(app.shown(), next);
+            assert!(!app.act(|on| on.player.state_signal().peek().has_next_track()));
         }
     }
 

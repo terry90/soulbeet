@@ -88,16 +88,18 @@ internal class ControlledDevice(
     /** No screen is there: a new process, or the app was closed. */
     fun goOnWithoutScreen(state: FfiConnectState?) {
         hasScreen = false
-        val (deviceId, playback) = read() ?: return end()
-        val platform = FfiDevicePlatform.entries.firstOrNull { it.name == saved?.getString("platform", null) }
-        ControlledPlayer.showNotReached(saved?.getBoolean("not_reached", false) == true)
+        val (deviceId, playback, platform) = try {
+            read()
+        } catch (_: ClassCastException) {
+            null
+        } ?: return end()
         repository.setRemoteControlling(true)
         // The app was just closed: the notification goes on with what the screen knew.
         val known = ControlledPlayer.current.value?.takeIf { it.deviceId == deviceId }?.live
         val away = deviceReach.isAway(state, deviceId)
         show(
             deviceId, playback, platform ?: FfiDevicePlatform.WEB,
-            known?.let { live(deviceId, it.volume, it.positionMs(), playback.isPlaying && !away) },
+            known?.let { live(deviceId, it.volume, it.positionMs(), playback.isPlaying && !away, it.muted) },
             away,
         )
     }
@@ -138,6 +140,7 @@ internal class ControlledDevice(
     /** It belongs to an account that is signed out. */
     fun forget() {
         letGo()
+        kept = emptySet()
         _words.value = null
     }
 
@@ -165,7 +168,7 @@ internal class ControlledDevice(
         val before = there.playback
         if (deviceReach.isAway(state, there.deviceId)) {
             val stoodAt = there.live?.positionMs?.invoke() ?: 0L
-            val live = there.live?.let { live(there.deviceId, it.volume, stoodAt, playing = false) }
+            val live = there.live?.let { live(there.deviceId, it.volume, stoodAt, playing = false, muted = it.muted) }
             if (!there.away) show(there.deviceId, before, there.platform, live, away = true)
             return
         }
@@ -190,7 +193,7 @@ internal class ControlledDevice(
             device.platform,
             live(
                 there.deviceId, told?.volume ?: there.live?.volume ?: 1f,
-                told?.positionMs?.toLong() ?: 0L, told?.isPlaying == true,
+                told?.positionMs?.toLong() ?: 0L, told?.isPlaying == true, told?.muted ?: false,
             ),
             away = false,
         )
@@ -243,10 +246,11 @@ internal class ControlledDevice(
         show(there.deviceId, there.playback.copy(isStarred = patch.starred ?: there.playback.isStarred).withKept(kept))
     }
 
-    private fun live(deviceId: String, volume: Float, positionMs: Long, playing: Boolean): ControlledPlayer.Live {
+    private fun live(deviceId: String, volume: Float, positionMs: Long, playing: Boolean, muted: Boolean): ControlledPlayer.Live {
         val since = clock()
         return ControlledPlayer.Live(
             volume = volume,
+            muted = muted,
             positionMs = { if (playing) positionMs + clock() - since else positionMs },
             send = { act -> press { reach(deviceId) { listOf(act.command()) } } },
         )
@@ -405,10 +409,10 @@ internal class ControlledDevice(
         edit.apply()
     }
 
-    private fun read(): Pair<String, MediaPlaybackUiState>? {
+    private fun read(): Triple<String, MediaPlaybackUiState, FfiDevicePlatform?>? {
         val saved = saved ?: return null
         val id = saved.getString("id", null) ?: return null
-        return id to MediaPlaybackUiState(
+        val playback = MediaPlaybackUiState(
             currentTrackId = saved.getString("song", null),
             title = saved.getString("title", null).orEmpty(),
             artist = saved.getString("artist", null).orEmpty(),
@@ -422,6 +426,9 @@ internal class ControlledDevice(
             sourceLabel = saved.getString("name", null),
             isRemoteControlling = true,
         )
+        val platform = saved.getString("platform", null)
+        ControlledPlayer.showNotReached(saved.getBoolean("not_reached", false))
+        return Triple(id, playback, FfiDevicePlatform.entries.firstOrNull { it.name == platform })
     }
 }
 
@@ -429,6 +436,7 @@ internal fun ElsewhereAct.OnLockScreen.command(): FfiConnectCommand = when (this
     is ElsewhereAct.Play -> if (on) FfiConnectCommand.Play else FfiConnectCommand.Pause
     ElsewhereAct.Previous -> FfiConnectCommand.Previous
     is ElsewhereAct.SeekTo -> FfiConnectCommand.Seek(positionMs.coerceAtLeast(0L).toULong())
+    is ElsewhereAct.Mute -> FfiConnectCommand.SetMute(muted)
     is ElsewhereAct.Volume -> FfiConnectCommand.SetVolume(volume.coerceIn(0f, 1f))
 }
 
@@ -441,6 +449,7 @@ internal fun ControlledPlayer.inNotification(res: Resources, run: (suspend () ->
         song = if (song.hasMusic) song else song.copy(title = place),
         line = if (song.hasMusic) listOf(place, song.artist).filter { it.isNotBlank() }.joinToString(" · ") else "",
         volume = live.volume,
+        muted = live.muted,
         positionMs = live.positionMs,
         act = { act ->
             run {

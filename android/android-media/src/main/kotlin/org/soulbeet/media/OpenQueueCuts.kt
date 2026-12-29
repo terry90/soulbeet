@@ -18,7 +18,8 @@ internal class OpenQueueCuts(private val clockMs: () -> Long = SystemClock::elap
     /** A cleared queue keeps Endless from filling it while it can come back, at most until then. */
     private val endlessHolds = HashMap<String, Long>()
     private var shuffleDeal = 0L
-    private var endlessEdition = 0L
+    var endlessEdition = 0L
+        private set
 
     val keys: Set<String> get() = cuts.keys.toSet()
 

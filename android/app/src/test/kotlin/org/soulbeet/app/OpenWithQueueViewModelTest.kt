@@ -14,6 +14,9 @@ import org.robolectric.annotation.Config
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiRefusedDecision
+import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SoulbeetMediaRepository
 
@@ -24,8 +27,10 @@ class OpenWithQueueViewModelTest {
     private val app get() = ApplicationProvider.getApplicationContext<SoulbeetApplication>()
     private val queue = listOf("lantern", "frame")
 
+    private val dispatcher = UnconfinedTestDispatcher()
+
     @get:Rule
-    val models = MainViewModelRule(UnconfinedTestDispatcher())
+    val models = MainViewModelRule(dispatcher)
 
     @Before
     fun setUp() = SoulbeetMediaRepository.shared.reset()
@@ -33,11 +38,26 @@ class OpenWithQueueViewModelTest {
     @After
     fun tearDown() {
         app.connectController.controlled.forget()
+        SoulbeetCoreProvider.clear()
         SoulbeetMediaRepository.shared.reset()
     }
 
     // Outside runTest so playback and Connect can both replay during construction.
     private fun openApp() = models.own(MainViewModel(app)).uiState.value
+
+    @Test
+    fun aRunningServiceCanReportPendingChangesAsTheScreenOpens() {
+        var reads = 0
+        val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(emptyMap()) {
+            override suspend fun takeRefusedDecisions(): List<FfiRefusedDecision> {
+                reads++
+                return emptyList()
+            }
+        }
+        SoulbeetCoreProvider.install(core)
+        models.own(MainViewModel(app, ioDispatcher = dispatcher))
+        assertEquals(1, reads)
+    }
 
     @Test
     fun theAppOpensWhileTheServiceHasAQueue() {

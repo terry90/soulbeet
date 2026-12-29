@@ -1331,13 +1331,24 @@ impl ConnectHub {
             room.kept_songs.truncate(MAX_KEPT_SONGS - 1);
             room.kept_songs.push_front(song_id.to_string());
         }
+        let mark_kept = |snapshot: &mut PlaybackSnapshot| {
+            if snapshot.song_id.as_deref() != Some(song_id) {
+                return false;
+            }
+            std::mem::take(&mut snapshot.is_pending_discovery)
+        };
+        for asleep in room.asleep.values_mut() {
+            mark_kept(&mut asleep.held);
+        }
+        if let Some((_, sent)) = &mut room.away {
+            mark_kept(sent);
+        }
         let mut settled = Vec::new();
         for (device_id, entry) in &mut room.devices {
             let Some(snapshot) = entry.device.snapshot.as_mut() else {
                 continue;
             };
-            if snapshot.is_pending_discovery && snapshot.song_id.as_deref() == Some(song_id) {
-                snapshot.is_pending_discovery = false;
+            if mark_kept(snapshot) {
                 settled.push((device_id.clone(), snapshot.clone()));
             }
         }
