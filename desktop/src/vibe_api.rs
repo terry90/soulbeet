@@ -48,8 +48,9 @@ fn friendly_http_error(status: u16, body: &str) -> String {
             }
         }
     }
-    if trimmed.len() > 180 {
-        format!("{}...", &trimmed[..180])
+    let end = trimmed.floor_char_boundary(180);
+    if end < trimmed.len() {
+        format!("{}...", &trimmed[..end])
     } else {
         trimmed.to_string()
     }
@@ -598,6 +599,15 @@ mod tests {
                 }
             }}
         })
+    }
+
+    #[tokio::test]
+    async fn your_sound_shortens_long_errors_at_a_character_boundary() {
+        let base = server(502, serde_json::json!({ "reason": "é".repeat(100) })).await;
+        let client = client_core::api_http_client_builder().build().unwrap();
+        let error = fetch_your_sound_portrait(&client, &base, None).await.unwrap_err();
+        assert!(error.ends_with("é..."));
+        assert_eq!(error.len(), 179 + "...".len());
     }
 
     #[tokio::test]

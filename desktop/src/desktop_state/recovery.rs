@@ -901,6 +901,35 @@ mod tests {
         }
     }
 
+    async fn expect_failed_load_then_retry(mut rig: Rig) {
+        assert!(rig.loads(SOON).await.is_empty());
+        assert_eq!(rig.state().status, PlaybackStatus::Error(PlaybackFailure::Load));
+        rig.act(|studio, _| assert!(!studio.has_live_source()));
+
+        let (tx, rx) = mpsc::channel(64);
+        rig.mpv = rx;
+        rig.act(|studio, _| studio.mpv_cmd_tx.set(Some(tx)));
+        rig.press(PlayerCommand::TogglePlayPause);
+        assert_eq!(rig.next_load().await, PLAYS);
+        rig.act(|studio, _| assert!(studio.has_live_source()));
+    }
+
+    #[tokio::test]
+    async fn unavailable_player_at_startup_does_not_leave_the_song_loading() {
+        let mut rig = Rig::new(NOWHERE).await;
+        rig.act(|studio, _| studio.mpv_cmd_tx.set(None));
+        rig.press(PlayerCommand::PlayTrack(song("a")));
+        expect_failed_load_then_retry(rig).await;
+    }
+
+    #[tokio::test]
+    async fn unavailable_player_while_resolving_does_not_leave_the_song_loading() {
+        let mut rig = Rig::new(NOWHERE).await;
+        rig.press(PlayerCommand::PlayTrack(song("a")));
+        rig.mpv.close();
+        expect_failed_load_then_retry(rig).await;
+    }
+
     #[tokio::test]
     async fn a_saved_song_that_does_not_load_waits_for_play() {
         for start_position_ms in [80_000, 199_800] {

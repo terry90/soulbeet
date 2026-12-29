@@ -137,7 +137,7 @@ pub fn normalize_manual_code(raw: &str) -> Option<String> {
 
 /// Formats an 8-character normalized manual code as `XXXX-XXXX`.
 pub fn format_manual_code(normalized: &str) -> String {
-    if normalized.len() == MANUAL_CODE_LEN {
+    if normalized.len() == MANUAL_CODE_LEN && normalized.is_ascii() {
         format!("{}-{}", &normalized[..4], &normalized[4..])
     } else {
         normalized.to_string()
@@ -255,6 +255,13 @@ mod tests {
         // Invalid: U is excluded, wrong length, punctuation
         for bad in ["", "K7P4-M9X", "K7P4-M9X22", "K7P4-U9X2", "K7P4!M9X"] {
             assert_eq!(normalize_manual_code(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn manual_code_display_leaves_non_ascii_input_intact() {
+        for code in ["ABCé123", "ABé1234"] {
+            assert_eq!(format_manual_code(code), code);
         }
     }
 
