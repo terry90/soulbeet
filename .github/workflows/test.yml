@@ -367,6 +367,12 @@ jobs:
           SOULBEET_SCREENSHOT_DIR: ${{ runner.temp }}/android-ui
         run: ./gradlew :android-media:testDebugUnitTest :app:testDebugUnitTest --rerun --no-daemon --continue
 
+      - name: Check release obfuscation and Android entry points
+        working-directory: android
+        run: |
+          ./gradlew :app:bundleRelease --no-daemon
+          python3 ../scripts/check_android_bundle.py app/build/outputs/bundle/release/app-release.aab
+
       - name: Collect player states
         if: github.event_name == 'pull_request'
         run: python3 scripts/android_ui_gallery.py "$RUNNER_TEMP/android-ui"

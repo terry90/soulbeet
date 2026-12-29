@@ -2,7 +2,10 @@ package org.soulbeet.app
 
 import android.app.Application
 import android.content.ComponentName
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.ReceiverCallNotAllowedException
+import android.content.ServiceConnection
 import androidx.glance.GlanceId
 import androidx.glance.action.actionParametersOf
 import androidx.media3.common.Player
@@ -79,10 +82,21 @@ class WidgetPlaybackTest {
             until("the queue ends") { player.playbackState == Player.STATE_ENDED }
             assertTrue(player.playWhenReady)
 
-            val press = CoroutineScope(Dispatchers.Main).launch {
-                WidgetPlayPauseAction().onAction(app, object : GlanceId {}, actionParametersOf(WidgetSong.PLAYING to false))
+            // Glance delivers actions through a BroadcastReceiver. Its context cannot bind a service.
+            val receiver = object : ContextWrapper(app) {
+                override fun bindService(service: Intent, conn: ServiceConnection, flags: Int): Boolean {
+                    throw ReceiverCallNotAllowedException("Cannot bind from a receiver")
+                }
             }
-            until("the widget restarts the last song") { press.isCompleted && player.isPlaying && player.currentPosition < 10_000L }
+            fun press(playing: Boolean) = CoroutineScope(Dispatchers.Main).launch {
+                WidgetPlayPauseAction().onAction(receiver, object : GlanceId {}, actionParametersOf(WidgetSong.PLAYING to playing))
+            }
+            val restart = press(playing = false)
+            until("the widget restarts the last song") { restart.isCompleted && player.isPlaying && player.currentPosition < 10_000L }
+            val pause = press(playing = true)
+            until("the widget pauses") { pause.isCompleted && !player.playWhenReady }
+            val resume = press(playing = false)
+            until("the widget resumes") { resume.isCompleted && player.isPlaying }
         } finally {
             MediaController.releaseFuture(connecting)
             service.destroy()
