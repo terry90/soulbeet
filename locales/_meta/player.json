@@ -166,6 +166,11 @@
     "context": "The listener ends control while the other device is away, and nothing of its music is known here",
     "android": "app"
   },
+  "player.google_cast": {
+    "context": "Button to choose a Google Cast speaker or control the connected speaker",
+    "protected_terms": ["Google Cast"],
+    "android": "app"
+  },
   "player.devices_title": {
     "context": "Title of the sheet with the devices of this account",
     "android": "app"

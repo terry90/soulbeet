@@ -1451,6 +1451,7 @@
     <string name="player_favorite_track">Zu Favoriten hinzufügen</string>
     <string name="player_favorited">Favorit</string>
     <string name="player_favorited_and_added">Zu Favoriten und deiner Mediathek hinzugefügt</string>
+    <string name="player_google_cast">Google Cast</string>
     <string name="player_heart_add_failed">„%1$s“ konnte nicht zu Favoriten hinzugefügt werden. %2$s</string>
     <string name="player_heart_reason_gone">Er ist nicht mehr in deiner Mediathek.</string>
     <string name="player_heart_reason_refused">Dein Server hat die Änderung nicht angenommen.</string>

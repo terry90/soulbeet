@@ -30,6 +30,7 @@ import org.soulbeet.app.widget.SoulbeetWidgetUpdater
 import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
+import org.soulbeet.media.CastLibrary
 import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.PlaybackSessionRecovery
 import org.soulbeet.media.ReplayGainMode
@@ -47,7 +48,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * repository preferences, application-scoped IO work, and periodic WorkManager sync across the
  * Compose phone UI, Android Auto, and background sync workers.
  */
-class SoulbeetApplication : Application(), ImageLoaderFactory, SessionMaintenance, PlaybackSessionRecovery {
+class SoulbeetApplication : Application(), ImageLoaderFactory, SessionMaintenance, PlaybackSessionRecovery, CastLibrary {
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .okHttpClient { SoulbeetHttp.default.newBuilder().build() }
         .build()
@@ -68,6 +69,28 @@ class SoulbeetApplication : Application(), ImageLoaderFactory, SessionMaintenanc
 
     override suspend fun recoverPlaybackSession(core: CoreClient, url: String, rejected: List<FfiHttpHeader>) =
         sessions.recoverPlaybackSession(core, url, rejected)
+
+    private val castApi by lazy { SoulbeetApiClient().also { it.sessions = sessions } }
+
+    private suspend fun castAccount(core: CoreClient) = preferencesStore.sessionSnapshot().also {
+        check(!signOut.isRunning && core === SoulbeetCoreProvider.getOrNull() && !core.isOfflineOnly())
+        check(it.isConfigured && !it.offlineOnly)
+    }
+
+    override suspend fun castUrl(core: CoreClient, song: String, raw: Boolean): String {
+        val account = castAccount(core)
+        val url = castApi.castUrl(account, song, raw)
+        check(castAccount(core).account == account.account)
+        return url
+    }
+
+    override suspend fun announceCast(core: CoreClient, song: String, playId: String): Boolean {
+        val account = castAccount(core)
+        val state = SoulbeetMediaRepository.shared.playbackState.value
+        if (state.castName == null || !state.isPlaying || state.currentTrackId != song || state.activePlay?.playId != playId) return false
+        castApi.askAs(account, "api/client/cast/playing", org.json.JSONObject().put("song_id", song)) { _, _ -> }
+        return true
+    }
 
     internal val listeningHistory = ListeningHistory()
 

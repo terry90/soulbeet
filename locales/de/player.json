@@ -62,6 +62,7 @@
   "player.connect_not_reached": "{device} ist nicht erreichbar. Nichts geändert.",
   "player.connect_lost": "{device} ist getrennt. Du steuerst wieder dieses Gerät.",
   "player.connect_back_here": "Du steuerst wieder dieses Gerät.",
+  "player.google_cast": "Google Cast",
   "player.devices_title": "Geräte",
   "player.devices_move_to": "Musik verschieben auf",
   "player.devices_control_another": "Anderes Gerät steuern",

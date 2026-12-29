@@ -140,6 +140,7 @@ class DevicesSheetTest {
             rename = { asked += "name $it" },
             reconnect = { asked += "reconnect" },
             goOnline = { asked += "go online" },
+            cast = { asked += "cast" },
         )
         compose.setContent {
             SoulbeetTheme { DevicesSheet(state.value, move.value, question.value, "test", actions, { closed++ }, {}) }
@@ -176,6 +177,22 @@ class DevicesSheetTest {
     private fun row(text: String) = compose.onNode(hasText(text) and hasClickAction())
     private fun answer(text: String) = compose.onNode(hasText(text, substring = true) and hasClickAction())
     private fun says(text: String) = compose.onNodeWithText(text, substring = true).assertExists()
+
+    @Test
+    fun castUsesItsOwnChooserAndNamesTheSpeakerWithoutMovingTheQueue() {
+        val phone = here.copy(playback = here.playback.copy(castAvailable = true))
+        open(phone)
+        compose.saveScreen("devices-cast")
+        row("Google Cast").assertHeightIsAtLeast(48.dp).press()
+        compose.runOnIdle { assertEquals(listOf("cast"), asked) }
+        turn { state.value = phone.copy(playback = phone.playback.copy(castName = "Downstairs")) }
+        says("Playing on Downstairs")
+        compose.saveScreen("devices-casting")
+        turn { state.value = phone.controls("k") }
+        compose.onNodeWithText("Google Cast").assertDoesNotExist()
+        turn { state.value = phone.copy(config = phone.config.copy(offlineOnly = true)) }
+        compose.onNodeWithText("Google Cast").assertDoesNotExist()
+    }
 
     @Test
     fun theCardSaysWhereTheMusicIsAndARowMovesItOrOnlyControls() {
@@ -589,6 +606,11 @@ class DevicesSheetTest {
         val before = places()
         val label = heading(R.string.player_devices_move_to).getUnclippedBoundsInRoot()
         compose.saveScreen("devices-$case-here")
+        turn { state.value = here.copy(playback = here.playback.copy(castAvailable = true)) }
+        if (case == "plain") says("Google Cast") else compose.onNodeWithContentDescription("Google Cast").assertIsDisplayed()
+        assertEquals("while Cast becomes available", before, places())
+        compose.saveScreen("devices-$case-cast")
+        turn { state.value = here }
         compose.onNodeWithContentDescription(string(R.string.player_connect_rename_aria)).press()
         compose.onNode(hasSetTextAction()).assertIsDisplayed()
         compose.saveScreen("devices-$case-rename")

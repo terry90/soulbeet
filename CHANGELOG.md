@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Google Cast on Android
+
+Update your server and Android app to play music on a Cast speaker, TV or speaker group.
+
+- **Devices**: Open Google Cast in the player’s Devices menu to choose a speaker.
+- **Playback**: Keep your queue on your phone and control the speaker’s volume from Now Playing.
+- **Returning to your phone**: Stop casting to leave the song paused at the speaker’s last position.
+
 ## 1.0.1 - 2026-12-29
 
 ### Word-by-word lyrics, Android remote control and Navidrome 0.66 library checks
