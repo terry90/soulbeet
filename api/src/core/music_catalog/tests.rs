@@ -721,7 +721,10 @@ async fn a_long_look_at_a_new_catalog_ends_when_the_installation_is_stopped() {
     *lock(&world.probe_takes) = Duration::from_secs(3600);
     let idle = Arc::strong_count(&world.probing);
     catalog.control(CatalogControl::Install).await.unwrap();
-    until("the look at it", || Arc::strong_count(&world.probing) > idle).await;
+    until("the look at it", || {
+        Arc::strong_count(&world.probing) > idle
+    })
+    .await;
     catalog.control(CatalogControl::Cancel).await.unwrap();
     ended(&catalog).await;
     until("its end", || Arc::strong_count(&world.probing) == idle).await;

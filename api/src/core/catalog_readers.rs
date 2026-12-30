@@ -469,7 +469,9 @@ mod tests {
         let (full, additions) = installed(dir.path());
         test_readers::change(&additions, "DROP TABLE recording").await;
         let additions = Some(additions);
-        let refused = probe(&Files { full, additions }, SAMPLE_TIME).await.unwrap_err();
+        let refused = probe(&Files { full, additions }, SAMPLE_TIME)
+            .await
+            .unwrap_err();
         assert!(refused.contains("recording"), "{refused}");
     }
 

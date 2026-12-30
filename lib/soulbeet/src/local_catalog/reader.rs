@@ -305,8 +305,7 @@ impl LocalCatalog {
         let (started, limit) = (Instant::now(), self.time_limit);
         for db in &mut files {
             let is_over = is_over.clone();
-            let goes_on =
-                move || !is_over.load(Ordering::Relaxed) && started.elapsed() < limit;
+            let goes_on = move || !is_over.load(Ordering::Relaxed) && started.elapsed() < limit;
             db.lock_handle().await?.set_progress_handler(STEPS, goes_on);
         }
         Ok(Lookup {
