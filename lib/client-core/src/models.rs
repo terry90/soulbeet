@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use shared::catalog_search::{give_up, CatalogRows, CatalogSection, Staged};
+use shared::catalog_search::{give_up, keep_rows, CatalogRows, CatalogSection, Staged};
 pub use shared::client::ActiveDiscoveryPlay;
 pub use shared::device_move::MoveReceipt;
 
@@ -738,6 +738,17 @@ impl Staged for RemoteCatalogResults {
 
     fn give_up(&mut self) {
         give_up(&mut self.pending, &mut self.unanswered);
+    }
+
+    fn keep_rows(&mut self, shown: &Self) {
+        use CatalogSection::*;
+        let is_open = |kind| self.pending.contains(&kind) || self.unanswered.contains(&kind);
+        let tracks = (&mut self.tracks, &mut self.owned_tracks);
+        keep_rows(is_open(Tracks), tracks, (&shown.tracks, shown.owned_tracks));
+        let albums = (&mut self.albums, &mut self.owned_albums);
+        keep_rows(is_open(Albums), albums, (&shown.albums, shown.owned_albums));
+        let artists = (&mut self.artists, &mut 0);
+        keep_rows(is_open(Artists), artists, (&shown.artists, 0));
     }
 }
 
