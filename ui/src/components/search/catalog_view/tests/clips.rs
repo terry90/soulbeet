@@ -1,7 +1,7 @@
 //! Where the button for a clip stands. What it does is tested beside it.
 
 use dioxus_ssr::render;
-use shared::catalog_search::ArtistPage;
+use shared::catalog_search::{ArtistPage, CatalogAsk};
 use shared::clips::{ClipAddress, ClipAnswer, ClipAsk, ClipOf, ClipState};
 
 use super::*;
@@ -70,7 +70,7 @@ fn results() -> Element {
             albums: if has_answer { vec![album("Driftwood Codes")] } else { vec![] },
             on_try_sources: |()| {},
             on_settings: |()| {},
-            on_show_all: |()| {},
+            on_tab: |_| {},
         }
     }
 }
