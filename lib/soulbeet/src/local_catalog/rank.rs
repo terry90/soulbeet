@@ -618,6 +618,9 @@ fn fold<'a, T>(rows: impl Iterator<Item = (&'a Song, Due, T)>, limit: usize) -> 
     let mut seen_versions = HashSet::new();
     let (mut first, mut further) = (Vec::new(), Vec::new());
     for (song, due, row) in rows {
+        if first.len() == limit {
+            break;
+        }
         let key = song_key(song);
         let is_other = seen_versions.insert((key.clone(), version_key(song)));
         if !is_other && due != Due::Always {

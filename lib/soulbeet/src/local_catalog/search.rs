@@ -499,7 +499,8 @@ impl Search<'_> {
         }
     }
 
-    /// The album of a song is only looked up for those that would be among the best.
+    /// The album of a song is only looked up for those that would be among the best, for more
+    /// each time that others take their place.
     async fn ranked_songs(
         &mut self,
         asked: &Asked,
@@ -510,16 +511,19 @@ impl Search<'_> {
         let (known, mut others) = ids.split_at(ids.len().min(BEST_KNOWN));
         let mut songs = rows::songs(self.db, names, known).await?;
         let mut has_sought_plain = false;
+        let mut looked_up = limit;
         loop {
-            let picks = select_songs(asked, &songs, limit);
-            if !others.is_empty() && !are_enough(&picks, limit) {
+            let mut picks = select_songs(asked, &songs, looked_up);
+            let best = &picks[..limit.min(picks.len())];
+            if !others.is_empty() && !are_enough(best, limit) {
                 let others = std::mem::take(&mut others);
                 songs.extend(rows::songs(self.db, names, others).await?);
                 continue;
             }
-            let unread = unread_songs(&picks, &songs);
-            if !unread.is_empty() {
+            if !unread_songs(best, &songs).is_empty() {
+                let unread = unread_songs(&picks, &songs);
                 rows::read_albums(self.db, &mut songs, &unread).await?;
+                looked_up *= 4;
                 continue;
             }
             // The plain recording of the first song may be too little known to be among them.
@@ -529,6 +533,7 @@ impl Search<'_> {
             let first = first.filter(|pick| pick.fit.version != Version::Found);
             let first = first.and_then(|pick| songs.iter().find(|song| song.id == pick.id));
             let Some(first) = first.filter(|song| !song.is_plain()) else {
+                picks.truncate(limit);
                 return Ok(picks);
             };
             let plain = first.plain_text();
