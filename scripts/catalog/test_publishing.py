@@ -398,6 +398,19 @@ class Upload(unittest.TestCase):
             self.assertEqual(self.manifest()["withdrawn"], listed)
             self.assertTrue((self.release / "manifest.json.sig").exists())
 
+    def test_a_catalog_can_be_withdrawn_after_the_next_one_was_cut_off_without_a_signature(self):
+        bad = "20261030-002619-1"
+        self.upload(bad)
+        cut = self.upload("20261230-002619-1", GH_FAILS_AT="manifest.json.sig")
+        self.assertNotEqual(cut.returncode, 0)
+        ran = self.withdraw(bad)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(self.manifest()["generation"], bad)
+        self.assertEqual(self.manifest()["withdrawn"], [bad])
+        ran = self.upload("20261230-002619-1")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(self.published(), self.files(bad, "20261230-002619-1"))
+
     def test_only_a_manifest_with_a_listed_signature_is_signed_again(self):
         self.upload("20261230-002619-1")
         manifest = self.release / "manifest.json"

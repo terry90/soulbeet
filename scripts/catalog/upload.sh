@@ -20,9 +20,25 @@ assets() {
   gh release view "$release" --json assets --jq '.assets[].name'
 }
 
-# Compares the published manifest with the new one, after a jq filter.
+has() {
+  grep -qxF -e "$1" <<<"$before"
+}
+
+fetch() {
+  gh release download "$release" --pattern "$1" --output - >"$work/$1"
+}
+
+# same <file> <jq filter>: compares a manifest of the release with the new one, after the filter.
 same() {
-  [ "$(jq -cS "$1" "$work/manifest.json")" = "$(jq -cS "$1" manifest.json)" ]
+  [ "$(jq -cS "$2" "$work/$1")" = "$(jq -cS "$2" manifest.json)" ]
+}
+
+# Ends the run when a manifest of the release lists another catalog under the new name.
+refuse_another() {
+  [ "$(jq -r .generation "$work/$1")" != "$new" ] || same "$1" 'del(.issue, .withdrawn)' || {
+    echo "Another catalog is already published as $new. Build again." >&2
+    exit 1
+  }
 }
 
 # Reads what is published now, and ends the run when `manifest.json` must not replace it.
@@ -30,25 +46,29 @@ look() {
   # Kept in a variable: a failed listing must end the run, and grep -q can cut a pipe short.
   before=$(assets)
   published=
-  grep -qx manifest.json <<<"$before" || return 0
-  gh release download "$release" --pattern manifest.json --output - >"$work/manifest.json"
-  published=$(jq -r .generation "$work/manifest.json")
-  if grep -qx manifest.json.sig <<<"$before" && same 'del(.issue)'; then
+  signed=manifest.json
+  if ! has manifest.json || ! has manifest.json.sig; then
+    # An earlier run was cut off. No server took what it left, and what it replaced still counts.
+    signed=manifest-before.json
+    if has manifest.json; then
+      fetch manifest.json
+      refuse_another manifest.json
+    fi
+  fi
+  has "$signed" && has "$signed.sig" || return 0
+  fetch "$signed"
+  published=$(jq -r .generation "$work/$signed")
+  if [ "$signed" = manifest.json ] && same "$signed" 'del(.issue)'; then
     echo "$new is already published."
     exit 0
   fi
-  if [ "$published" = "$new" ]; then
-    same 'del(.issue, .withdrawn)' || {
-      echo "Another catalog is already published as $new. Build again." >&2
-      exit 1
-    }
-  elif [ "$(printf '%s\n%s\n' "$published" "$new" | sort -V | tail -n1)" = "$published" ]; then
+  refuse_another "$signed"
+  if [ "$published" != "$new" ] &&
+    [ "$(printf '%s\n%s\n' "$published" "$new" | sort -V | tail -n1)" = "$published" ]; then
     echo "The published catalog $published is newer than $new." >&2
     exit 1
   fi
-  # One without its signature is what an earlier run left.
-  if grep -qx manifest.json.sig <<<"$before" &&
-    [ "$(jq .issue "$work/manifest.json")" -ge "$(jq .issue manifest.json)" ]; then
+  if [ "$(jq .issue "$work/$signed")" -ge "$(jq .issue manifest.json)" ]; then
     echo 'A manifest was published meanwhile. Run this job again.' >&2
     exit 1
   fi
@@ -62,12 +82,12 @@ if [ "$published" != "$new" ]; then
   look
 fi
 
-if grep -qx manifest.json.sig <<<"$before"; then
+if [ -n "$published" ] && [ "$signed" = manifest.json ]; then
   # stamp.sh goes on from these when the run ends before the new signature is there.
   cp "$work/manifest.json" "$work/manifest-before.json"
   gh release download "$release" --pattern manifest.json.sig --output - \
     >"$work/manifest-before.json.sig"
-  if grep -qx manifest-before.json.sig <<<"$before"; then
+  if has manifest-before.json.sig; then
     gh release delete-asset "$release" manifest-before.json.sig --yes
   fi
   gh release upload "$release" "$work/manifest-before.json" --clobber
