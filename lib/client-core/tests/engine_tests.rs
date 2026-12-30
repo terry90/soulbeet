@@ -602,6 +602,8 @@ async fn handle_remote_artist_detail(
         }],
         albums_complete: true,
         singles_complete: true,
+        stage: 0,
+        pending: vec![],
     };
     (StatusCode::OK, Json(serde_json::to_value(catalog).unwrap()))
 }
@@ -2783,7 +2785,7 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
     assert_eq!(album_detail.tracks[1].duration_secs, 429);
 
     let artist_detail = core
-        .get_remote_artist("dz-ar-dp", Some("Daft Punk"))
+        .get_remote_artist("dz-ar-dp", Some("Daft Punk"), 0)
         .await
         .unwrap()
         .expect("artist detail should be Some");
@@ -2794,7 +2796,7 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
 
     state.artist_returns_none.store(true, Ordering::SeqCst);
     assert!(core
-        .get_remote_artist("dz-missing", None)
+        .get_remote_artist("dz-missing", None, 0)
         .await
         .unwrap()
         .is_none());
@@ -2856,7 +2858,7 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
         Err(CoreError::Offline(_))
     ));
     assert!(matches!(
-        core.get_remote_artist("dz-ar-dp", None).await,
+        core.get_remote_artist("dz-ar-dp", None, 0).await,
         Err(CoreError::Offline(_))
     ));
     assert!(matches!(

@@ -7,8 +7,8 @@ use shared::catalog_key::canonical_mbid;
 
 use super::*;
 use crate::catalog_track::{
-    ArtistRef, CreditedArtist, DeezerId, EditionsOf, LinkedToDeezer, TrackFound, TrackOccurrence,
-    MAX_OCCURRENCES,
+    ArtistRef, CreditedArtist, DeezerId, EditionsOf, LateAlbum, LinkedToDeezer, TrackFound,
+    TrackOccurrence, MAX_OCCURRENCES,
 };
 use crate::traits::CatalogReader;
 
@@ -439,6 +439,14 @@ impl CatalogReader for MusicBrainzProvider {
             found.ok_or_else(|| not_found("no such artist"))
         };
         self.kept(&key, TTL_MUSICBRAINZ_PAGE, ask).await
+    }
+
+    async fn late_albums(
+        &self,
+        artist_mbid: &str,
+        known: &[String],
+    ) -> Result<Vec<LateAlbum>, MetadataError> {
+        late_albums::late_albums(&self.client, &mbid(artist_mbid)?, known).await
     }
 
     async fn editions(&self, of: EditionsOf<'_>) -> Result<Vec<AlbumEdition>, MetadataError> {

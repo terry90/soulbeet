@@ -115,6 +115,9 @@ final class FakeCore: SessionCore {
         var holdsCatalogCovers = false
         var remoteAlbums: [String: FfiRemoteAlbumDetail] = [:]
         var remoteArtists: [String: FfiRemoteArtistDetail] = [:]
+        /// Told before the whole page.
+        var artistParts: [String: FfiRemoteArtistDetail] = [:]
+        var holdsArtists = false
         /// Used up one by one.
         var albumErrors: [FfiError] = []
         var holdsAlbums = false
@@ -803,8 +806,12 @@ extension FakeCore {
         return album
     }
 
-    func getRemoteArtist(artistId: String, name: String?) async throws -> FfiRemoteArtistDetail {
+    func getRemoteArtist(
+        artistId: String, name: String?, more: any CatalogArtistListener
+    ) async throws -> FfiRemoteArtistDetail {
         journal.add("online artist \(artistId) \(name ?? "nil")")
+        if let part = answers.artistParts[artistId] { more.onPart(found: part) }
+        while answers.holdsArtists { try? await Task.sleep(for: .milliseconds(5)) }
         guard let artist = answers.remoteArtists[artistId] else { throw FfiError.ServerHttp(status: 500, body: "") }
         return artist
     }

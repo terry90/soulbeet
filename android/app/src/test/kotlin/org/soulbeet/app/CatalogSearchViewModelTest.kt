@@ -24,6 +24,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.soulbeet.app.data.AppPreferencesStore
+import org.soulbeet.core.CatalogArtistListener
 import org.soulbeet.core.CatalogSearchListener
 import org.soulbeet.core.FfiCatalogMiss
 import org.soulbeet.core.FfiCatalogSection
@@ -34,6 +35,7 @@ import org.soulbeet.core.FfiDirectService
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiPickTarget
 import org.soulbeet.core.FfiRemoteAlbumDetail
+import org.soulbeet.core.FfiRemoteArtistDetail
 import org.soulbeet.core.FfiRemoteCatalogResults
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
@@ -69,6 +71,7 @@ class CatalogSearchViewModelTest {
         "deezer:album:1", "Driftwood Codes", "Static Harbor", null, null, null, null, emptyList(), 3u, "deezer",
     )
     private val questions = mutableListOf<Question>()
+    private val artists = mutableListOf<Pair<CatalogArtistListener, CompletableDeferred<FfiRemoteArtistDetail>>>()
     private val albumAnswers = ArrayDeque<CompletableDeferred<FfiRemoteAlbumDetail>>()
     private var lookUps = 0
     private var bootstrap: FfiClientBootstrap? = null
@@ -79,6 +82,9 @@ class CatalogSearchViewModelTest {
         // Answers even when nobody waits for it any more, as the core can.
         override suspend fun searchRemote(query: String, provider: String?, limit: UInt, more: CatalogSearchListener) =
             Question(query, provider, more).also(questions::add).answer.await()
+
+        override suspend fun getRemoteArtist(artistId: String, name: String?, more: CatalogArtistListener) =
+            CompletableDeferred<FfiRemoteArtistDetail>().also { artists += more to it }.await()
 
         override suspend fun getRemoteAlbum(albumId: String, title: String) =
             CompletableDeferred<FfiRemoteAlbumDetail>().also(albumAnswers::add).await()
@@ -124,6 +130,42 @@ class CatalogSearchViewModelTest {
         model.submitSearch(words)
         advanceUntilIdle()
         return questions.last()
+    }
+
+    @Test
+    fun theAlbumsOfAnArtistAreThereBeforeTheRestIsLookedUp() = test { model ->
+        val artist = catalogArtist("Static Harbor")
+        val rest = album.copy(id = "2", title = "Undertow")
+        val first = FfiRemoteArtistDetail(artist, "musicbrainz", emptyList(), emptyList(), listOf(album), albumsPending = true)
+        fun page() = model.uiState.value.catalogPages.single() as RemoteArtistDetailUi
+
+        model.openRemoteArtist(artist)
+        advanceUntilIdle()
+        assertTrue(page().isLoading)
+        val (more, answer) = artists.single()
+        more.onPart(first)
+        advanceUntilIdle()
+        assertFalse(page().isLoading)
+        assertEquals(listOf(album), page().detail?.albums)
+
+        model.sawArtistAlbums(page().turn)
+        answer.complete(first.copy(albums = listOf(rest, album), albumsPending = false))
+        advanceUntilIdle()
+        assertEquals(listOf(album), page().detail?.albums)
+        assertEquals(listOf(rest), page().late)
+        model.showLateAlbums(page().turn)
+        assertEquals(listOf(rest, album), page().detail?.albums)
+        assertEquals(1, artists.size)
+    }
+
+    @Test
+    fun anAlbumThatAnotherCatalogShowsByAnotherEditionIsNotOfferedAgain() {
+        val artist = catalogArtist("Static Harbor")
+        fun stage(id: String) = FfiRemoteArtistDetail(
+            artist, "musicbrainz", emptyList(), emptyList(), listOf(album.copy(id = id, releaseGroupMbid = "group")),
+        )
+        val seen = RemoteArtistDetailUi(artist, hasSeenAlbums = true).taking(stage("cd"))
+        assertEquals(emptyList<FfiOnlineAlbumMatch>(), seen.taking(stage("vinyl")).late)
     }
 
     @Test

@@ -1108,13 +1108,14 @@ impl SoulbeetCore {
         &self,
         artist_id: &str,
         name: Option<&str>,
+        seen: u32,
     ) -> CoreResult<Option<RemoteArtistDetail>> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(
                 "remote artist detail disabled in offline_only mode".into(),
             ));
         }
-        self.search.get_remote_artist(artist_id, name).await
+        self.search.get_remote_artist(artist_id, name, seen).await
     }
 
     pub async fn download_remote_album(&self, album: &RemoteCatalogAlbum) -> CoreResult<String> {

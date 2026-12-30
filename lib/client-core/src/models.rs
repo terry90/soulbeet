@@ -759,6 +759,25 @@ pub struct RemoteArtistDetail {
     pub albums_complete: bool,
     #[serde(default)]
     pub singles_complete: bool,
+    /// See `ArtistCatalog`.
+    #[serde(default)]
+    pub stage: u32,
+    #[serde(default)]
+    pub pending: Vec<CatalogSection>,
+}
+
+impl Staged for RemoteArtistDetail {
+    fn stage(&self) -> u32 {
+        self.stage
+    }
+
+    fn is_complete(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    fn give_up(&mut self) {
+        self.pending.clear();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

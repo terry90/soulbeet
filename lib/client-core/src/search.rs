@@ -308,11 +308,12 @@ impl SearchEngine {
     }
 
     /// Fetches full remote artist detail (artist info + disambiguation list + top tracks +
-    /// discography) via `POST /api/metadata/artist`.
+    /// discography) via `POST /api/metadata/artist`. `seen` is the `stage` already shown.
     pub async fn get_remote_artist(
         &self,
         artist_id: &str,
         name: Option<&str>,
+        seen: u32,
     ) -> CoreResult<Option<RemoteArtistDetail>> {
         let trimmed = artist_id.trim();
         if trimmed.is_empty() {
@@ -329,6 +330,7 @@ impl SearchEngine {
             "input": {
                 "id": trimmed,
                 "name": name.map(str::trim).filter(|s| !s.is_empty()),
+                "seen": seen,
             }
         }));
         if let Some(auth) = self.soulbeet_auth.read().await.as_ref() {
@@ -353,6 +355,8 @@ impl SearchEngine {
             albums: c.albums.into_iter().map(Into::into).collect(),
             albums_complete: c.albums_complete,
             singles_complete: c.singles_complete,
+            stage: c.stage,
+            pending: c.pending,
         }))
     }
 
@@ -840,6 +844,8 @@ impl From<RemoteArtistDetail> for ArtistCatalog {
             albums: detail.albums.into_iter().map(Into::into).collect(),
             albums_complete: detail.albums_complete,
             singles_complete: detail.singles_complete,
+            stage: detail.stage,
+            pending: detail.pending,
         }
     }
 }
@@ -1005,21 +1011,21 @@ mod tests {
         assert_eq!(page.tracks[0].cover_url, song.cover_url);
     }
 
-    /// A search of a server that says `answer`, and what it was asked.
-    async fn searched(answer: Value, seen: Option<u32>) -> (RemoteCatalogResults, Value) {
+    /// A client of a server that says `answer`, and what the server is asked.
+    async fn told(answer: Value) -> (SearchEngine, Arc<std::sync::Mutex<Value>>) {
         use axum::{routing::post, Json, Router};
         let asked = Arc::new(std::sync::Mutex::new(Value::Null));
         let kept = asked.clone();
-        let app = Router::new().route(
-            "/api/metadata/search/unified",
-            post(move |Json(body): Json<Value>| async move {
-                *kept.lock().unwrap() = body;
-                Json(answer)
-            }),
-        );
+        let say = post(move |Json(body): Json<Value>| async move {
+            *kept.lock().unwrap() = body;
+            Json(answer)
+        });
+        let app = Router::new()
+            .route("/api/metadata/search/unified", say.clone())
+            .route("/api/metadata/artist", say);
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        tokio::spawn(async move { axum::serve(listener, app).await });
         let search = SearchEngine::new(
             crate::db::open_pool(std::path::Path::new(":memory:"))
                 .await
@@ -1028,10 +1034,33 @@ mod tests {
             Some(format!("http://{addr}")),
             Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("t".into())))),
         );
+        (search, asked)
+    }
+
+    async fn searched(answer: Value, seen: Option<u32>) -> (RemoteCatalogResults, Value) {
+        let (search, asked) = told(answer).await;
         let found = search.search_remote("salt", None, 20, false, seen).await;
-        server.abort();
         let asked = asked.lock().unwrap().clone();
         (found.unwrap(), asked)
+    }
+
+    #[tokio::test]
+    async fn an_artist_page_says_whether_more_albums_are_looked_up() {
+        let old = json!({
+            "artist": {"id": "a", "name": "Nora Vance", "provider": "musicbrainz"},
+            "provider": "musicbrainz", "top_tracks": [], "albums": []
+        });
+        let mut new = old.clone();
+        new["stage"] = json!(1);
+        new["pending"] = json!(["albums", "tours"]);
+        for (answer, seen, stage, pending) in
+            [(old, 0, 0, vec![]), (new, 1, 1, vec![CatalogSection::Albums])]
+        {
+            let (search, asked) = told(answer).await;
+            let page = search.get_remote_artist("a", None, seen).await.unwrap().unwrap();
+            assert_eq!((page.stage, page.pending), (stage, pending));
+            assert_eq!(asked.lock().unwrap()["input"]["seen"], seen);
+        }
     }
 
     #[tokio::test]

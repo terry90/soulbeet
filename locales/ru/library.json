@@ -1681,6 +1681,12 @@
   "search.downloading_named_percent": "Загружается {title}, {percent} %",
   "search.not_downloaded_named": "Не удалось загрузить «{title}»",
   "search.releases_incomplete": "Показаны не все",
+  "search.releases_more": {
+    "one": "Показать ещё {count}",
+    "few": "Показать ещё {count}",
+    "many": "Показать ещё {count}",
+    "other": "Показать ещё {count}"
+  },
   "search.release_album": "Альбом",
   "search.release_ep": "EP",
   "search.release_single": "Сингл",

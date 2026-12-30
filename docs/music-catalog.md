@@ -34,6 +34,14 @@ When the disk with the catalog was not connected at the start, searches use onli
 
 Every download is checked against a signature. A new catalog replaces the one in use only after all of it has arrived, its checksum is right and a few sample searches found something. SQLite's own check of the whole file runs once, where the catalog is built. A server does not repeat it, as the checksum proves that the file is the same one. That saves 4 to 9 minutes on a server with two cores, and more on a hard disk, since that check reads the file out of order.
 
+## New music between updates
+
+A catalog knows what MusicBrainz had on the day it was built. When you open an artist, the albums from the catalog are there at once. Soulbeet then asks MusicBrainz which albums, EPs and singles of that artist it has beside them, usually with one or two requests, and keeps the answer for a day. If they arrive while you are already looking at the albums, the page offers **Show more** with their number and moves nothing. The next time you open the artist they are in their usual place.
+
+The page never waits for MusicBrainz. If MusicBrainz is busy, the page shows what the catalog has, and Soulbeet leaves it alone for ten minutes before asking again.
+
+For the few artists with more than 1,800 albums in the catalog, such as Bach and Mozart, and for Various Artists, new albums come only with the next catalog.
+
 ## Updates and going back
 
 Soulbeet looks for a new catalog once a day while one is installed. It downloads a new one at a random moment within 7 days after it first saw it, so that not all servers download at the same time. The panel shows the day. **Update** does not wait. With **Update automatically** off, the panel only tells you that there is a new one.

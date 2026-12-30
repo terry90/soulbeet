@@ -24,6 +24,7 @@ import org.soulbeet.app.data.formatShareError
 import org.soulbeet.app.data.formatShareLinkMode
 import org.soulbeet.app.data.formatShareScanStatus
 import org.soulbeet.app.data.formatShareTimestamp
+import org.soulbeet.core.CatalogArtistListener
 import org.soulbeet.core.CatalogSearchListener
 import org.soulbeet.core.CoreEventListener
 import org.soulbeet.core.FfiAlbum
@@ -1157,7 +1158,7 @@ class ShareViewModelTest {
         override suspend fun getArtist(artistId: String): FfiArtist? = null
         override suspend fun getOrFetchCoverArt(coverArtId: String, size: UInt?): String = ""
         override suspend fun getRemoteAlbum(albumId: String, title: String): FfiRemoteAlbumDetail = throw UnsupportedOperationException()
-        override suspend fun getRemoteArtist(artistId: String, name: String?): FfiRemoteArtistDetail = throw UnsupportedOperationException()
+        override suspend fun getRemoteArtist(artistId: String, name: String?, more: CatalogArtistListener): FfiRemoteArtistDetail = throw UnsupportedOperationException()
         override suspend fun getTrack(trackId: String): FfiTrack? = null
         override suspend fun getTracksByIds(ids: List<String>): List<FfiTrack> = emptyList()
         override suspend fun libraryStats(): FfiLibraryStats = throw UnsupportedOperationException()

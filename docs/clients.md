@@ -371,7 +371,7 @@ The desktop client (`desktop/`) is a native offline-first studio player built wi
 
 ### Browsing albums and listening offline
 
-In Search, click an album to see its tracks without changing the queue. Select the artist to explore more releases. **Back** restores your search, and a download goes on while you look around.
+In Search, click an album to see its tracks without changing the queue. Select the artist to explore more releases. When Soulbeet finds albums that were not listed yet, **Show more** beside the heading puts them on top. **Back** restores your search, and a download goes on while you look around.
 
 Desktop and Android have **Offline only** at the top of **Library**. While it is on, the app plays only the music saved on this device and leaves the server alone. If another device is being controlled, or a song, album or share is still on its way from the server, the app says what happens to it and asks before it turns the mode on. A lost connection never turns the mode on or off. On Android, signing out and signing in again starts the next session online so the app can load the library.
 

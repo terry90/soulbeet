@@ -4,9 +4,9 @@
 
 use dioxus::prelude::*;
 use shared::catalog_cover::catalog_cover_path;
-use shared::catalog_search::{CatalogAnswer, CatalogAsk, CatalogRows, CatalogSection};
+use shared::catalog_search::{ArtistPage, CatalogAnswer, CatalogAsk, CatalogRows, CatalogSection};
 use shared::download::{DirectSearchScope, DownloadQuery};
-use shared::metadata::{AlbumEdition, ArtistCatalog, CatalogAlbum, CatalogArtist, CatalogProvider, CatalogTrack};
+use shared::metadata::{AlbumEdition, CatalogAlbum, CatalogArtist, CatalogProvider, CatalogTrack};
 use shared::search_norm::fold_search_text;
 use shared::standing::{Asked, Left, OnItsWay, Standing};
 use soulbeet_i18n::{use_i18n, Translator};
@@ -1092,11 +1092,11 @@ fn use_look_up(artist: String, title: Option<String>) {
     use_effect(use_reactive(&(artist, title), move |names| actions.look_up.call(names)));
 }
 
-/// An artist of the catalog. `catalog` is none while it loads.
+/// An artist of the catalog. `page` is empty while it loads.
 #[component]
 pub fn CatalogArtistPage(
     name: String,
-    catalog: Option<ArtistCatalog>,
+    page: ArtistPage,
     miss: Option<PageMiss>,
     /// Where Back leads to.
     back: String,
@@ -1106,18 +1106,30 @@ pub fn CatalogArtistPage(
     /// The tab of the releases. The page holds it, so it is still chosen after Back.
     releases: Option<ReleaseKind>,
     on_releases: EventHandler<Option<ReleaseKind>>,
+    on_albums_seen: EventHandler<()>,
+    /// Shows the albums that came late.
+    on_late: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
-    let artist = catalog.as_ref().map(|catalog| catalog.artist.clone());
+    let catalog = page.catalog();
+    let late = page.late().len();
+    let artist = catalog.map(|catalog| catalog.artist.clone());
     let said = use_said_region();
     let actions = use_context::<CatalogActions>();
-    let returning = catalog.as_ref().is_some_and(|catalog| {
+    let returning = catalog.is_some_and(|catalog| {
         let songs = catalog.top_tracks.iter().map(|track| &track.id);
         let albums = catalog.albums.iter().map(|album| &album.id);
         let others = catalog.others.iter().map(|other| &other.id);
         actions.is_back_at_one(songs.chain(albums).chain(others))
     });
     use_look_up(name.clone(), None);
+    let first_late = page.late().first().map(|album| album.id.clone());
+    let show_late = move |()| {
+        let mut returned = actions.returned;
+        returned.set(first_late.clone());
+        on_releases.call(None);
+        on_late.call(());
+    };
 
     rsx! {
         section { class: "space-y-[20px] sm:space-y-[24px]",
@@ -1146,7 +1158,9 @@ pub fn CatalogArtistPage(
                 if !catalog.others.is_empty() {
                     OtherArtists { name: catalog.artist.name.clone(), others: catalog.others.clone() }
                 }
-                if catalog.top_tracks.is_empty() && catalog.albums.is_empty() {
+                if catalog.top_tracks.is_empty() && catalog.albums.is_empty() && !catalog.pending.is_empty() {
+                    SongRowsLoading { label: t.search_loading_discography(&name) }
+                } else if catalog.top_tracks.is_empty() && catalog.albums.is_empty() {
                     p { class: "text-[13px] text-beet-text-tertiary", "{t.search_no_releases_artist()}" }
                 } else {
                     div {
@@ -1165,6 +1179,9 @@ pub fn CatalogArtistPage(
                                 folder: catalog.top_tracks.is_empty(),
                                 picked: releases,
                                 on_pick: on_releases,
+                                late,
+                                on_seen: on_albums_seen,
+                                on_late: show_late,
                             }
                         }
                     }
@@ -1246,6 +1263,10 @@ fn Discography(
     folder: bool,
     picked: Option<ReleaseKind>,
     on_pick: EventHandler<Option<ReleaseKind>>,
+    /// How many more were found meanwhile.
+    late: usize,
+    on_seen: EventHandler<()>,
+    on_late: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
     let folder = folder && !use_can_download();
@@ -1261,11 +1282,29 @@ fn Discography(
         (format!("releases-{at}"), word.to_string())
     });
     let selected = tabs.iter().position(|tab| *tab == shown).unwrap_or(0);
+    let mut is_seen = use_signal(|| false);
 
     rsx! {
         div {
+            onvisible: move |evt| {
+                if !*is_seen.peek() && evt.is_intersecting().unwrap_or(false) {
+                    is_seen.set(true);
+                    on_seen.call(());
+                }
+            },
             CatalogSubheading { title: t.search_albums_eps_singles(),
-                if folder {
+                span { role: "status", class: if late == 0 { "sr-only" },
+                    if late > 0 {
+                        button {
+                            r#type: "button",
+                            class: "min-h-[44px] text-[13px] leading-[18px] text-right font-semibold text-beet-leaf-text hover:underline cursor-pointer {FOCUS_RING}",
+                            onclick: move |_| on_late.call(()),
+                            "{t.search_releases_more(late as u64)}"
+                        }
+                    }
+                }
+                if late > 0 {
+                } else if folder {
                     FolderLegend { songs: false }
                 } else if !complete {
                     span { class: "text-[13px] leading-[18px] text-right text-beet-text-tertiary",
@@ -1483,7 +1522,10 @@ mod tests {
     use crate::components::search::{use_folder_answer_provider, Pending};
     use shared::catalog_search::CatalogTrouble;
     use shared::download::DownloadProgress;
-    use crate::components::simple::{click, click_and_find, settle, Buttons};
+    use crate::components::simple::{
+        click, click_and_find, come_into_view, settle, settle_and_find, Buttons,
+    };
+    use shared::metadata::ArtistCatalog;
     use dioxus::core::ElementId;
     use std::cell::{Cell, RefCell};
 
@@ -1921,6 +1963,9 @@ mod tests {
                     folder: false,
                     picked: None,
                     on_pick: |_| {},
+                    late: 0,
+                    on_seen: |()| {},
+                    on_late: |()| {},
                 }
             }
         }
@@ -1934,6 +1979,76 @@ mod tests {
         assert!(!all.contains("Static Harbor"), "it is their page: {all}");
         assert!(all.contains("role=\"tabpanel\""), "{all}");
         assert!(!all.contains("Not all are listed") && some.contains("Not all are listed"));
+    }
+
+    #[test]
+    fn late_albums_wait_for_a_press_once_the_listener_is_among_the_others() {
+        thread_local! {
+            static PAGE: RefCell<Option<Signal<ArtistPage>>> = const { RefCell::new(None) };
+        }
+        fn app() -> Element {
+            use_app();
+            let mut page = use_signal(ArtistPage::default);
+            let mut picked = use_signal(|| Some(ReleaseKind::Single));
+            use_hook(|| PAGE.set(Some(page)));
+            rsx! {
+                CatalogArtistPage {
+                    name: "Static Harbor",
+                    page: page(),
+                    miss: None,
+                    back: "Results",
+                    on_back: |()| {},
+                    on_retry: |()| {},
+                    on_settings: |()| {},
+                    releases: picked(),
+                    on_releases: move |kind| picked.set(kind),
+                    on_albums_seen: move |()| page.write().see_albums(),
+                    on_late: move |()| page.write().show_late(),
+                }
+            }
+        }
+        fn stage(stage: u32, pending: &[CatalogSection], titles: &[&str]) -> ArtistCatalog {
+            let single = CatalogAlbum { release_types: Some(vec!["Single".into()]), ..album("Salt") };
+            ArtistCatalog {
+                artist: serde_json::from_value(serde_json::json!({
+                    "id": "1", "name": "Static Harbor", "provider": "musicbrainz",
+                }))
+                .unwrap(),
+                provider: CatalogProvider::Musicbrainz,
+                others: vec![],
+                top_tracks: vec![],
+                albums: titles.iter().map(|title| album(title)).chain([single]).collect(),
+                albums_complete: true,
+                singles_complete: true,
+                stage,
+                pending: pending.to_vec(),
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let take = |dom: &mut VirtualDom, stage| {
+            let mut page = PAGE.with_borrow(|page| page.unwrap());
+            dom.in_scope(ScopeId::APP, || page.write().take(stage));
+        };
+        let places = |dom: &VirtualDom, titles: &[&str]| -> Vec<Option<usize>> {
+            let html = dioxus_ssr::render(dom);
+            titles.iter().map(|title| html.find(&format!(">{title}<"))).collect()
+        };
+
+        take(&mut dom, stage(1, &[CatalogSection::Albums], &["Codes"]));
+        for row in settle_and_find(&mut dom, "visible") {
+            come_into_view(&mut dom, row);
+        }
+        take(&mut dom, stage(2, &[], &["Undertow", "Codes", "Low Water"]));
+        let button = settle_and_find(&mut dom, "click");
+        assert!(dioxus_ssr::render(&dom).contains("Show 2 more"));
+        assert_eq!(places(&dom, &["Undertow", "Codes", "Low Water"]), [None; 3], "Singles stay chosen");
+
+        assert_eq!(button.len(), 1);
+        click(&mut dom, button[0]);
+        assert!(!dioxus_ssr::render(&dom).contains("Show 2 more"));
+        let shown = places(&dom, &["Undertow", "Low Water", "Codes", "Salt"]);
+        assert!(shown.iter().all(Option::is_some) && shown.is_sorted(), "{shown:?}");
     }
 
     #[test]

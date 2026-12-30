@@ -24,7 +24,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::backend_error::BackendResult;
-use crate::catalog_track::{ArtistRef, DeezerId, EditionsOf, LinkedToDeezer, TrackFound};
+use crate::catalog_track::{
+    ArtistRef, DeezerId, EditionsOf, LateAlbum, LinkedToDeezer, TrackFound,
+};
 use crate::history::HistoryError;
 use crate::knowledge::{distinct_mbids, CacheError, KnowledgeError};
 use crate::listenbrainz::models::LabsRecordingNeighbour;
@@ -105,6 +107,16 @@ pub trait CatalogReader: Send + Sync {
         artist: ArtistRef<'_>,
         limit: usize,
     ) -> std::result::Result<ArtistCatalog, MetadataError>;
+
+    /// The albums, EPs and singles of the artist beside the release groups `known`. Empty for a
+    /// reader that has nothing to add to another one.
+    async fn late_albums(
+        &self,
+        _artist_mbid: &str,
+        _known: &[String],
+    ) -> std::result::Result<Vec<LateAlbum>, MetadataError> {
+        Ok(Vec::new())
+    }
 
     /// Every official pressing. Two that differ in any fact the listener can see stay two.
     async fn editions(

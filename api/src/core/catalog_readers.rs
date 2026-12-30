@@ -10,7 +10,7 @@ use soulbeet::catalog_track::{ArtistRef, EditionsOf, TrackFound};
 use soulbeet::local_catalog::manifest::Manifest;
 use soulbeet::local_catalog::LocalCatalog;
 use soulbeet::musicbrainz::MusicBrainzProvider;
-use soulbeet::traits::CatalogReader;
+use soulbeet::traits::{CatalogReader, KnowledgeCache};
 use soulbeet::MetadataError;
 use tracing::{error, warn};
 
@@ -21,10 +21,12 @@ use crate::services;
 /// Some of these words are in every catalog worth having.
 const SAMPLES: [&str; 3] = ["love", "live", "the"];
 
-static LIVE: LazyLock<Arc<dyn CatalogReader>> = LazyLock::new(|| {
-    let cache = Arc::new(SqliteKnowledgeCache::new((*crate::db::DB).clone()));
-    Arc::new(MusicBrainzProvider::new().kept_in(cache))
-});
+/// Keeps answers of MusicBrainz for everybody on this server.
+pub(super) static KEPT: LazyLock<Arc<dyn KnowledgeCache>> =
+    LazyLock::new(|| Arc::new(SqliteKnowledgeCache::new((*crate::db::DB).clone())));
+
+static LIVE: LazyLock<Arc<dyn CatalogReader>> =
+    LazyLock::new(|| Arc::new(MusicBrainzProvider::new().kept_in(KEPT.clone())));
 
 /// The active catalog, opened.
 pub struct OpenCatalog {
@@ -154,7 +156,7 @@ pub(crate) mod test_readers {
     use shared::metadata::{
         AlbumEdition, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist, CatalogTrack,
     };
-    use soulbeet::catalog_track::{DeezerId, LinkedToDeezer};
+    use soulbeet::catalog_track::{DeezerId, LateAlbum, LinkedToDeezer};
 
     use super::*;
 
@@ -205,15 +207,18 @@ pub(crate) mod test_readers {
         pub detail: Option<CatalogAlbumDetail>,
         pub editions: Vec<AlbumEdition>,
         pub linked: Option<LinkedToDeezer>,
+        pub late: Vec<LateAlbum>,
         /// How long each answer takes.
         pub takes: Duration,
         /// The questions that get no answer.
         pub down: Mutex<HashSet<&'static str>>,
         pub asked: Mutex<Vec<&'static str>>,
+        /// The albums that the last question for late ones left out.
+        pub known: Mutex<Vec<String>>,
     }
 
-    pub const EVERYTHING: [&str; 8] = [
-        "tracks", "albums", "artists", "album", "artist", "editions", "key", "linked",
+    pub const EVERYTHING: [&str; 9] = [
+        "tracks", "albums", "artists", "album", "artist", "editions", "key", "linked", "late",
     ];
 
     impl FakeLive {
@@ -286,6 +291,14 @@ pub(crate) mod test_readers {
             _: usize,
         ) -> Result<ArtistCatalog, MetadataError> {
             self.hear("artist", None).await
+        }
+        async fn late_albums(
+            &self,
+            _: &str,
+            known: &[String],
+        ) -> Result<Vec<LateAlbum>, MetadataError> {
+            *self.known.lock().unwrap() = known.to_vec();
+            self.hear("late", Some(self.late.clone())).await
         }
         async fn editions(&self, _: EditionsOf<'_>) -> Result<Vec<AlbumEdition>, MetadataError> {
             self.hear("editions", Some(self.editions.clone())).await

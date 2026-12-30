@@ -5,6 +5,8 @@ import SwiftUI
 private struct CatalogLoaded<Page: Sendable, Head: View, Content: View>: View {
     /// A page that comes back into sight was read already.
     @Binding var page: Page?
+    /// Whether there is nothing more to wait for.
+    var isWhole: (Page) -> Bool = { _ in true }
     let load: () async -> Result<Page, CatalogStore.Miss>
     /// Other ways on when the catalog does not have it any more.
     var links: [NoticeLink] = []
@@ -45,14 +47,14 @@ private struct CatalogLoaded<Page: Sendable, Head: View, Content: View>: View {
             }
         }
         .task(id: Request(tries: tries, isOfflineOnly: isOfflineOnly)) {
-            guard page == nil, !isOfflineOnly else { return }
+            guard page.map(isWhole) != true, !isOfflineOnly else { return }
             isAsking = true
             let answer = await load()
             guard !Task.isCancelled else { return }
             isAsking = false
             switch answer {
             case .success(let new): page = new
-            case .failure(let why): miss = why.end
+            case .failure(let why): if page == nil { miss = why.end }
             }
         }
     }
@@ -140,17 +142,21 @@ struct OnlineArtistScreen: View {
     let name: String
     @Environment(AppServices.self) private var services
     @Environment(Navigator.self) private var navigator
-    @State private var page: FfiRemoteArtistDetail?
+    @State private var page: ArtistPage?
     @State private var kind: ReleaseKind?
+    @AccessibilityFocusState private var focused: String?
     @State private var edition: EditionChoice?
 
     var body: some View {
-        CatalogLoaded(page: $page, load: { await services.catalog.artist(id: id, name: name) }) { _ in
+        CatalogLoaded(page: $page, isWhole: { !$0.detail.albumsPending }, load: load) { _ in
             Text(name).role(.titleLarge).foregroundStyle(Palette.text).multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
-        } content: { page in
+        } content: { shown in
+            let page = shown.detail
             PlainList {
                 header(page)
-                if page.topTracks.isEmpty, page.albums.isEmpty {
+                if page.topTracks.isEmpty, page.albums.isEmpty, page.albumsPending {
+                    ProgressView().accessibilityLabel("Loading").frame(maxWidth: .infinity).listRowSeparator(.hidden)
+                } else if page.topTracks.isEmpty, page.albums.isEmpty {
                     Text("The catalog has nothing of this artist.").role(.body).foregroundStyle(Palette.textSecondary)
                 } else {
                     FolderNote()
@@ -159,18 +165,43 @@ struct OnlineArtistScreen: View {
                     CatalogSubheading("Top Tracks")
                     ForEach(named(page.topTracks, by: { $0.key ?? $0.id })) { CatalogSongRow(song: $0.row) }
                 }
-                if !page.albums.isEmpty { releases(page) }
+                if !page.albums.isEmpty { releases(page, late: shown.late.count) }
             }
         }
         .pageTop("")
-        .catalogPage(songs: page?.topTracks ?? [])
+        .catalogPage(songs: page?.detail.topTracks ?? [])
         .editionSheet($edition)
+        .onChange(of: page?.late.count ?? 0) { _, late in
+            if late > 0 { AccessibilityNotification.Announcement("\(late) more to show").post() }
+        }
     }
 
-    @ViewBuilder private func releases(_ page: FfiRemoteArtistDetail) -> some View {
+    private func load() async -> Result<ArtistPage, CatalogStore.Miss> {
+        let answer = await services.catalog.artist(id: id, name: name) { page = .after(page, $0) }
+        return answer.map { .after(page, $0) }
+    }
+
+    /// The first of the late ones is read out next.
+    private func showLate() {
+        let first = page?.late.first?.id
+        kind = nil
+        page?.showLate()
+        focused = first
+    }
+
+    @ViewBuilder private func releases(_ page: FfiRemoteArtistDetail, late: Int) -> some View {
         let kinds = ReleaseKind.allCases.filter { kind in page.albums.contains { ReleaseKind($0) == kind } }
         let shown = kind.flatMap { kinds.contains($0) ? $0 : nil }
-        CatalogSubheading("Albums, EPs & Singles")
+        CatalogSubheading("Albums, EPs & Singles") {
+            if late > 0 {
+                Button(action: showLate) {
+                    Text("Show \(late) more").role(.small, weight: .semibold).foregroundStyle(Palette.green)
+                        .frame(minHeight: 44).contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .onAppear { self.page?.hasSeenAlbums = true }
         if !page.complete {
             Text("Not all are listed.").role(.small).foregroundStyle(Palette.textMuted).listRowSeparator(.hidden)
         }
@@ -180,6 +211,7 @@ struct OnlineArtistScreen: View {
         }
         ForEach(named(page.albums.filter { shown == nil || ReleaseKind($0) == shown }, by: \.id)) { album in
             CatalogAlbumRow(album: album.row, isOfArtist: true) { edition = EditionChoice(album: $0) }
+                .accessibilityFocused($focused, equals: album.row.id)
         }
     }
 
