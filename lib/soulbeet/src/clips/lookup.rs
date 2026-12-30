@@ -22,7 +22,8 @@ impl ClipLookup {
 }
 
 /// What to ask for `tracks`, seen together. The second one only when the first finds no song.
-pub fn lookups(tracks: &[TrackOccurrence], words: Option<&str>) -> Vec<ClipLookup> {
+/// `typed` comes first: it serves the whole page of results, however few of its rows are new.
+pub fn lookups(tracks: &[TrackOccurrence], typed: Option<&str>) -> Vec<ClipLookup> {
     let Some(first) = tracks.first() else {
         return Vec::new();
     };
@@ -30,15 +31,11 @@ pub fn lookups(tracks: &[TrackOccurrence], words: Option<&str>) -> Vec<ClipLooku
         let first = credits.first();
         first.map(|artist| artist.name.clone()).unwrap_or_default()
     };
+    let typed = typed.and_then(ClipLookup::words);
     if tracks.iter().any(|t| t.release_mbid != first.release_mbid) {
-        let words = words.map(str::to_string).or_else(|| {
-            let same_artist = tracks.iter().map(|t| artist(&t.credits)).all_equal_value();
-            same_artist.ok()
-        });
-        return words
-            .and_then(|w| ClipLookup::words(&w))
-            .into_iter()
-            .collect();
+        let same_artist = || tracks.iter().map(|t| artist(&t.credits)).all_equal_value();
+        let words = typed.or_else(|| ClipLookup::words(&same_artist().ok()?));
+        return words.into_iter().collect();
     }
     let named = match tracks {
         [track] => format!("{} {}", artist(&track.credits), track.title),
@@ -49,8 +46,10 @@ pub fn lookups(tracks: &[TrackOccurrence], words: Option<&str>) -> Vec<ClipLooku
         (8..=14).contains(&code.len()) && code.bytes().all(|digit| digit.is_ascii_digit())
     });
     let barcode = barcode.map(|code| ClipLookup::Barcode(code.to_string()));
-    barcode
+    typed
         .into_iter()
+        .chain(barcode)
         .chain(ClipLookup::words(&named))
+        .take(2)
         .collect()
 }

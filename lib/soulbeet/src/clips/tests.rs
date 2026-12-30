@@ -759,8 +759,10 @@ fn rows_of_one_release_need_one_request() {
     );
     assert_eq!(
         lookups(&whole[..1], None),
-        [upc, words("Zeds Dead phuket sunrise")]
+        [upc.clone(), words("Zeds Dead phuket sunrise")]
     );
+    // The rest of the page needs those words too.
+    assert_eq!(lookups(&whole[..1], Some("phuket")), [words("phuket"), upc]);
     let unmarked = TrackOccurrence {
         barcode: Some("none".to_string()),
         ..track.clone()
