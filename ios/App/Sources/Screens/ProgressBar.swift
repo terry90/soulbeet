@@ -57,6 +57,8 @@ struct ProgressBar<Middle: View>: View {
                 @unknown default: break
                 }
             }
+            // The finger has more room than the line takes.
+            .padding(.top, style == .page ? 0 : -4).padding(.bottom, style == .page ? 0 : -2)
             if style == .page {
                 let times = [playingTime(Int64(shown)), playingTime(Int64(player.duration))]
                 ViewThatFits(in: .horizontal) {

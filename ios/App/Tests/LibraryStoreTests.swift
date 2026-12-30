@@ -35,12 +35,34 @@ struct LibraryStoreTests {
 
     @Test(arguments: [
         (SortKey.title, "title up", "title down"), (.artist, "artist up", "artist down"), (.album, "album up", "album down"),
-        (.recentlyAdded, "recentlyAdded down", "recentlyAdded up"),
+        (.recentlyAdded, "recentlyAdded down", "recentlyAdded up"), (.plays, "playCount down", "playCount up"),
+        (.rating, "rating down", "rating up"), (.year, "year down", "year up"), (.duration, "duration down", "duration up"),
     ])
     func asksTheCoreForTheChosenOrder(key: SortKey, forwards: String, reversed: String) async throws {
         _ = try await library.songs(by: ListOrder(key: key))
         _ = try await library.songs(by: ListOrder(key: key, isReversed: true))
         #expect(core.journal.all == ["songs \(forwards) 0+500", "songs \(reversed) 0+500"])
+    }
+
+    @Test func songsWithoutStarsComeLast() async throws {
+        core.answers.listsSongs = true
+        core.answers.songs = ["a", "b", "c"].map { .fake($0) }
+        (core.answers.songs[1].userRating, core.answers.songs[2].userRating) = (2, 5)
+        #expect(try await library.songs(by: ListOrder(key: .rating, isReversed: true)).map(\.id) == ["b", "c", "a"])
+    }
+
+    @Test func sortsAlbums() async throws {
+        core.answers.albums = [("a", "Zoo", "2026-01-02"), ("b", "Ant", "2026-03-01"), ("c", "Moon", "2025-01-01")].map {
+            var album = FfiAlbum.fake($0.0)
+            (album.name, album.createdAt) = ($0.1, $0.2)
+            return album
+        }
+        func ids(_ key: SortKey, _ reversed: Bool = false) async throws -> String {
+            try await library.albums(by: ListOrder(key: key, isReversed: reversed)).map(\.id).joined()
+        }
+        #expect(try await ids(.title) == "bca")
+        #expect(try await ids(.recentlyAdded) == "bac")
+        #expect(try await ids(.recentlyAdded, true) == "cab")
     }
 
     @Test func withoutALibraryThereIsNothing() async throws {

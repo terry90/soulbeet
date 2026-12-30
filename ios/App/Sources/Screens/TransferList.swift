@@ -23,7 +23,7 @@ struct TransferList: View {
         let isOff = services.connection.settings.isOfflineOnly
         let isLive = transfers.snapshot?.freshness == .live
         Group {
-            if let snapshot = transfers.snapshot, !snapshot.groups.isEmpty {
+            if transfers.hasGroups {
                 PlainList {
                     if let note = isOff ? "Offline Only is on, so this list may be old." : isLive ? nil : waitingText {
                         ListNote(note).listRowSeparator(.hidden)
@@ -37,7 +37,7 @@ struct TransferList: View {
                             Section {
                                 ForEach(groups, id: \.groupId) { row($0, isCurrent: isLive && !isOff) }
                             } header: {
-                                header(title, clears: section == .completed && !snapshot.history.isEmpty)
+                                header(title, clears: section == .completed && transfers.hasHistory)
                             }
                         }
                     }
@@ -99,7 +99,10 @@ struct TransferList: View {
         let steps = transferSteps(group)
         let first = steps.first.flatMap { isCurrent && !isHeld($0, in: group) ? $0 : nil }
         let open = first.flatMap { step in [.pickSource, .chooseMatch, .editTags].contains(step) ? { start(step, group) } : nil }
-        return TransferRow(group: group, isBusy: services.transfers.isBusy(group), open: open) {
+        return TransferRow(
+            group: group, songs: services.transfers.songs(of: group), text: services.transfers.text(of: group),
+            isBusy: services.transfers.isBusy(group), open: open
+        ) {
             if !steps.isEmpty {
                 ActionMenu {
                     ForEach(steps, id: \.self) { step in
@@ -170,6 +173,8 @@ struct TransferList: View {
 
 private struct TransferRow<Action: View>: View {
     let group: FfiTransferGroup
+    let songs: Int
+    let text: String
     let isBusy: Bool
     /// What a tap on the row does. Nil: nothing.
     let open: (() -> Void)?
@@ -195,9 +200,9 @@ private struct TransferRow<Action: View>: View {
     private var words: some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(group.title).role(.body, weight: .semibold).foregroundStyle(Palette.text).lineLimit(2)
-            Text(group.isAlbum && !group.items.isEmpty ? "\(group.artist) · \(songCount(group.items.count))" : group.artist)
+            Text(group.isAlbum && songs > 0 ? "\(group.artist) · \(songCount(songs))" : group.artist)
                 .role(.small).foregroundStyle(Palette.textSecondary).lineLimit(2)
-            Text(transferText(group)).role(.small).foregroundStyle(color)
+            Text(text).role(.small).foregroundStyle(color)
             if group.section == .inProgress, (1..<100).contains(group.percent) {
                 ProgressView(value: Double(group.percent), total: 100).tint(Palette.green).padding(.top, 4)
                     .accessibilityHidden(true)

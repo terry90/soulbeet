@@ -120,6 +120,7 @@ final class FakeCore: SessionCore {
         /// By job.
         var waitingSources: [String: FfiPickFound] = [:]
         var matches: [String: FfiMatchChoices] = [:]
+        var diagnoses: [String: FfiDiagnosis] = [:]
         /// Used up one by one.
         var matchErrors: [FfiError] = []
         var holdsMatches = false
@@ -837,6 +838,12 @@ extension FakeCore {
     }
 
     func dismissWaiting(jobId: String) async throws { journal.add("dismiss waiting \(jobId)") }
+
+    func jobDiagnosis(jobId: String) async throws -> FfiDiagnosis {
+        journal.add("diagnosis \(jobId)")
+        guard let known = answers.diagnoses[jobId] else { throw FfiError.ServerHttp(status: 500, body: "") }
+        return known
+    }
 
     func fetchImportChoices(item: String) async throws -> FfiMatchChoices {
         journal.add("matches \(item)")

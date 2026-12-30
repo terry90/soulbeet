@@ -42,7 +42,7 @@ struct DevicesScreen: View {
             }
             .pageTop("Devices", .sheet) { Button("Close", systemImage: "xmark") { dismiss() } }
         }
-        .overlay(alignment: .bottom) { NoticeView() }
+        .overlay(alignment: .bottom) { NoticeView(isInPlayer: true) }
         .onChange(of: services.devices.devices, initial: true) { meet() }
         .onChange(of: place.line) { AccessibilityNotification.Announcement("\(place.line). \(place.detail)").post() }
         .onAppear { services.cast.finder.start() }

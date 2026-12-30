@@ -73,7 +73,7 @@ struct QueueScreen: View {
                 Button("Close", systemImage: "xmark") { dismiss() }
             }
             .environment(\.editMode, $editMode)
-            .overlay(alignment: .bottom) { NoticeView() }
+            .overlay(alignment: .bottom) { NoticeView(isInPlayer: true) }
         }
         .playlistForms { _ in }
         .onChange(of: services.player.cleared) { _, count in

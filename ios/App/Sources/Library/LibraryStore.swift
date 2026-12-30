@@ -30,6 +30,12 @@ final class LibraryStore {
     }
 
     func albums() async throws -> [FfiAlbum] { shown(try await core()?.listAlbums(artistId: nil) ?? []) }
+    func albums(by order: ListOrder) async throws -> [FfiAlbum] {
+        let albums = try await albums()
+        return await sortedAside(order.key == .recentlyAdded ? newestFirst(albums) : albums, by: order)
+    }
+    /// The dates are written so that their text sorts by time. Without one, an album comes last.
+    private func newestFirst(_ albums: [FfiAlbum]) -> [FfiAlbum] { albums.sorted { ($0.createdAt ?? "") > ($1.createdAt ?? "") } }
     func stats() async throws -> FfiLibraryInsights { try await core()?.libraryInsights() ?? .empty }
     func artists() async throws -> [FfiArtist] { try await core()?.listArtists() ?? [] }
     /// Those without a cover, such as mixes, get the one of their first song.
@@ -47,22 +53,28 @@ final class LibraryStore {
     /// All of them. The core sorts, because only it knows when a song was added.
     func songs(by order: ListOrder) async throws -> [FfiTrack] {
         guard let core = core() else { return [] }
-        let (sort, startsLow): (FfiTrackSort, Bool) =
+        let sort: FfiTrackSort =
             switch order.key {
-            case .artist: (.artist, true)
-            case .album: (.album, true)
-            case .recentlyAdded, .recentlyDownloaded: (.recentlyAdded, false)
-            case .year: (.year, false)
-            case .title, .custom: (.title, true)
+            case .artist: .artist
+            case .album: .album
+            case .recentlyAdded, .recentlyDownloaded: .recentlyAdded
+            case .plays: .playCount
+            case .rating: .rating
+            case .year: .year
+            case .duration: .duration
+            case .title, .custom: .title
             }
         var songs: [FfiTrack] = []
         while true {
             let page = try await core.listTracks(
-                query: nil, sort: sort, ascending: startsLow != order.isReversed, offlineOnly: false, starredOnly: false,
+                query: nil, sort: sort, ascending: order.isAscending, offlineOnly: false, starredOnly: false,
                 limit: UInt32(Self.pageSize), offset: UInt32(songs.count))
             songs += page.tracks
-            if page.tracks.isEmpty || songs.count >= page.totalCount { return shown(songs) }
+            if page.tracks.isEmpty || songs.count >= page.totalCount { break }
         }
+        // Those without stars come last in both directions.
+        if order.key == .rating, order.isReversed { songs = songs.filter { $0.userRating > 0 } + songs.filter { $0.userRating <= 0 } }
+        return shown(songs)
     }
 
     func album(id: String) async throws -> (album: FfiAlbum, songs: [FfiTrack])? {
@@ -107,8 +119,7 @@ final class LibraryStore {
     func home() async throws -> HomeContent {
         guard let core = core() else { return HomeContent() }
         let albums = try await albums()
-        // The dates are written so that their text sorts by time. Without one, an album comes last.
-        let newest = albums.sorted { ($0.createdAt ?? "") > ($1.createdAt ?? "") }
+        let newest = newestFirst(albums)
         return HomeContent(
             tiles: Array(try await core.resumeTiles().filter { $0.playlist || !hiddenAlbums.contains($0.collectionId) }.prefix(6)), albums: Array(newest.prefix(12)),
             mixes: MixSections(try await playlists()))

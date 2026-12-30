@@ -39,6 +39,9 @@ struct Loaded<Value, Content: View>: View {
                 Message(title: "Could Not Read Your Library", icon: "exclamationmark.triangle", text: error)
             } else if value != nil {
                 NothingHere(text: emptyText, icon: emptyIcon)
+            } else {
+                // Keeps the size of the page until there is something to show.
+                Color.clear
             }
         }
         .refreshable { await services.sync.syncNow() }
@@ -82,5 +85,7 @@ struct NothingHere<Actions: View>: View {
 }
 
 extension NothingHere where Actions == EmptyView {
-    init(text: String, icon: String) { self.init(text: text, icon: icon) {} }
+    init(text: String, icon: String, explanation: String? = nil) {
+        self.init(text: text, icon: icon, explanation: explanation) {}
+    }
 }

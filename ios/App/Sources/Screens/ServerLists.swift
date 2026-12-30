@@ -1,42 +1,5 @@
 import SwiftUI
 
-struct ImportsList: View {
-    @Environment(AppServices.self) private var services
-
-    var body: some View {
-        let activity = services.activity
-        ServerList(section: .imports) {
-            LoadedSection(.imports, title: "Library imports", list: activity.imports, empty: "No library imports yet.") { item in
-                let isDone = Double(item.completedUnits) / Double(max(1, item.totalUnits))
-                ServerRow(
-                    title: item.sourcePath.name, detail: importCounts(item), state: importText(item), time: item.createdAt,
-                    color: color(item.status), progress: item.status == .running && item.totalUnits > 0 ? min(1, isDone) : nil)
-            }
-            LoadedSection(.imports, title: "Playlist imports", list: activity.playlistImports, empty: "No playlist imports yet.") { item in
-                ServerRow(title: item.title, detail: item.artist, state: playlistImportText(item.state), color: color(item.state))
-            }
-        }
-    }
-
-    private func color(_ status: LibraryImport.Status) -> Color {
-        switch status {
-        case .queued, .running: Palette.green
-        case .paused: Palette.gold
-        case .failed: Palette.red
-        case .completed, .cancelled, .other: Palette.textSecondary
-        }
-    }
-
-    private func color(_ state: PlaylistImport.State) -> Color {
-        switch state {
-        case .queued, .searching, .downloading, .importing, .indexing: Palette.green
-        case .needsSource, .needsMatch: Palette.gold
-        case .failed: Palette.red
-        case .done, .cancelled, .dismissed, .other: Palette.textSecondary
-        }
-    }
-}
-
 struct UpgradesList: View {
     @Environment(AppServices.self) private var services
 
@@ -110,7 +73,7 @@ struct HistoryList: View {
 }
 
 /// Loads when it is opened, and again while the server works on something in it.
-private struct ServerList<Content: View>: View {
+struct ServerList<Content: View>: View {
     let section: ActivitySection
     @ViewBuilder let content: Content
     @Environment(AppServices.self) private var services
@@ -136,15 +99,16 @@ private struct ServerList<Content: View>: View {
         .task(id: Request(isOnline: services.connection.isOnline, isOnScreen: phase != .background)) {
             guard phase != .background, !services.connection.settings.isOfflineOnly else { return }
             await services.activity.load(section)
-            while services.activity.isWorking(section) {
+            // An import can start while the page is open.
+            while true {
                 do { try await Task.sleep(for: .seconds(10)) } catch { return }
-                await services.activity.load(section)
+                if services.activity.isWorking(section) { await services.activity.load(section) }
             }
         }
     }
 }
 
-private struct LoadedSection<Item: Identifiable & Sendable, Line: View, Top: View, Footer: View>: View {
+struct LoadedSection<Item: Identifiable & Sendable, Line: View, Top: View, Footer: View>: View {
     let section: ActivitySection
     let title: String
     let list: ServerRows<Item>
@@ -192,13 +156,15 @@ private struct LoadedSection<Item: Identifiable & Sendable, Line: View, Top: Vie
     }
 }
 
-private struct ServerRow: View {
+struct ServerRow: View {
     let title: String
     let detail: String
     let state: String
     var time = ""
     var color = Palette.textSecondary
     var progress: Double?
+    /// Why something that was asked of it did not work.
+    var problem: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -206,6 +172,7 @@ private struct ServerRow: View {
             if !detail.isEmpty { Text(detail).role(.small).foregroundStyle(Palette.textSecondary) }
             let line = [state, ageText(time)].filter { !$0.isEmpty }.joined(separator: " · ")
             if !line.isEmpty { Text(line).role(.small).foregroundStyle(color) }
+            if let problem { Text(problem).role(.small).foregroundStyle(Palette.red) }
             if let progress { ProgressView(value: progress).tint(Palette.green).padding(.top, 4).accessibilityHidden(true) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

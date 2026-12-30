@@ -5,19 +5,23 @@ struct BottomPanel: View {
     let tint: RGB?
     let open: () -> Void
     @Environment(AppServices.self) private var services
+    /// The tabs reach a little into the strip that iOS keeps free at the bottom. Not every iPhone has it.
+    @State private var strip: CGFloat = 0
 
     var body: some View {
         let hasPlayer = services.showsPlayer
         VStack(spacing: 0) {
             if hasPlayer {
-                PlayerRow(coverSide: 38, open: open).padding(.horizontal, 22).frame(minHeight: 50)
+                PlayerRow(coverSide: 38, open: open).padding(.horizontal, 22).frame(minHeight: 46)
                 // A new song ends a drag that began in the one before.
                 if let song = services.shown.queue.current { ProgressBar().id(song.id).padding(.horizontal, 22) }
                 Rectangle().fill(Palette.border).frame(height: 1).padding(.horizontal, 22)
             }
             TabRow()
         }
-        .padding(.top, hasPlayer ? 9 : 4)
+        .padding(.top, hasPlayer ? 8 : 4)
+        .onGeometryChange(for: CGFloat.self) { min(6, $0.safeAreaInsets.bottom) } action: { strip = $0 }
+        .padding(.bottom, -strip)
         // The panel must leave room for the page above it.
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
         .background {
@@ -33,10 +37,11 @@ struct BottomPanel: View {
     }
 }
 
-/// The color of the cover, running out towards the bottom.
+/// The color of the cover, running out towards the bottom. Pure Black stays black.
 struct PanelGradient: View {
     let tint: RGB
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
+    @Environment(\.theme) private var theme
 
     var body: some View {
         let colors = panelColors(tint: tint).map(\.color)
@@ -53,6 +58,7 @@ struct PanelGradient: View {
                 startPoint: .topLeading,
                 endPoint: UnitPoint(x: run * slope / max(width, 1), y: run / max(height, 1)))
         }
+        .opacity(theme == .pureBlack ? 0 : 1)
         .animation(reducesMotion ? nil : .easeInOut(duration: 0.32), value: tint)
     }
 }
@@ -74,7 +80,7 @@ private struct TabRow: View {
                         Text(area.title).role(.tab, weight: isOpen ? .bold : .medium).foregroundStyle(isOpen ? .white : Palette.tab)
                             .lineLimit(1).minimumScaleFactor(0.7)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .frame(maxWidth: .infinity, minHeight: 50)
                     .contentShape(.rect)
                 }
                 .buttonStyle(PressedSmaller())

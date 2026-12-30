@@ -127,6 +127,8 @@ protocol SessionCore: AnyObject, Sendable {
     func waitingSources(jobId: String) async throws -> FfiPickFound?
     func dismissWaiting(jobId: String) async throws
     func fetchImportChoices(item: String) async throws -> FfiMatchChoices
+    /// What the server recorded about a download.
+    func jobDiagnosis(jobId: String) async throws -> FfiDiagnosis
     func resolveImportChoice(item: String, choice: FfiImportChoice, job: String?) async throws
 
     func listDiscoveryTriage(pendingOnly: Bool) async throws -> [FfiDiscoveryTrack]
@@ -174,6 +176,9 @@ struct CoreStore: CoreOpening {
 
     /// Lyrics the user picked. In `data`, so that signing out deletes them, too.
     var lyrics: URL { data.appending(path: "lyrics.json", directoryHint: .notDirectory) }
+
+    /// Downloads of the server that are over. Deleted with the rest, too.
+    var transfers: URL { data.appending(path: "transfers.json", directoryHint: .notDirectory) }
 
     var storage: DownloadStorage {
         DownloadStorage(folder: data.appending(path: "Audio", directoryHint: .isDirectory), songs: songs)

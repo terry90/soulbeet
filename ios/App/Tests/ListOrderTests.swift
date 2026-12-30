@@ -28,9 +28,12 @@ struct ListOrderTests {
         #expect(mix.options == own.options)
         #expect(own.standard == ListOrder(key: .recentlyAdded) && mix.standard == ListOrder(key: .custom))
         #expect(SortedList.downloaded.options.map(\.title) == ["Recently Downloaded", "Title", "Artist", "Album", "Year"])
-        #expect(SortedList.songs.options.map(\.title) == ["Title", "Artist", "Album", "Recently Added"])
+        #expect(
+            SortedList.songs.options.map(\.title)
+                == ["Title", "Artist", "Album", "Recently Added", "Most Played", "Rating", "Year", "Duration"])
+        #expect(SortedList.albums.options.map(\.title) == ["Title", "Artist", "Recently Added", "Year"])
         #expect(SortedList.favorites.options.map(\.title) == ["Recently Added", "Title", "Artist", "Album"])
-        for list in [SortedList.downloaded, .songs, .favorites] { #expect(list.standard == ListOrder(key: list.options[0])) }
+        for list in [SortedList.downloaded, .songs, .favorites, .albums] { #expect(list.standard == ListOrder(key: list.options[0])) }
     }
 
     @Test func sortsSongs() {
@@ -42,6 +45,27 @@ struct ListOrderTests {
         #expect(ids(songs, .artist) == "cab" && ids(songs, .artist, reversed: true) == "bac")
         #expect(ids(songs, .album) == "bca" && ids(songs, .album, reversed: true) == "acb")
         #expect(ids(songs, .year) == "bca" && ids(songs, .year, reversed: true) == "acb")
+    }
+
+    /// Up means that it starts with A or with the lowest.
+    @Test func theArrowTellsTheDirection() {
+        for key in [SortKey.title, .artist, .album, .custom] {
+            #expect(ListOrder(key: key).isAscending && !ListOrder(key: key, isReversed: true).isAscending, "\(key)")
+        }
+        for key in [SortKey.recentlyAdded, .recentlyDownloaded, .plays, .rating, .year, .duration] {
+            #expect(!ListOrder(key: key).isAscending && ListOrder(key: key, isReversed: true).isAscending, "\(key)")
+        }
+    }
+
+    @Test func sortsByWhatWasHeardAndRated() {
+        var songs = [song("a"), song("b"), song("c")]
+        (songs[0].playCount, songs[1].playCount, songs[2].playCount) = (3, 0, 12)
+        (songs[0].userRating, songs[1].userRating, songs[2].userRating) = (0, 2, 5)
+        (songs[0].durationSecs, songs[1].durationSecs, songs[2].durationSecs) = (200, 90, 400)
+        #expect(ids(songs, .plays) == "cab" && ids(songs, .plays, reversed: true) == "bac")
+        // Those without stars come last in both directions.
+        #expect(ids(songs, .rating) == "cba" && ids(songs, .rating, reversed: true) == "bca")
+        #expect(ids(songs, .duration) == "cab" && ids(songs, .duration, reversed: true) == "bac")
     }
 
     @Test func equalSongsKeepAlbumOrder() {

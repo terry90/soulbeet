@@ -27,6 +27,7 @@ final class AppServices {
     let deleting: Deleting
     let playlists: PlaylistEditor
     let importer: PlaylistImporter
+    let imports: ImportActions
     let care: CareStore
     let discoveryPlays: DiscoveryPlays
     let mixSettings: MixSettings
@@ -43,7 +44,7 @@ final class AppServices {
     let picks: SourcePicks
     let direct: DirectSearch
     let remote: RemotePlayer
-    let route = AudioRoute()
+    let route: AudioRoute
     let cast: CastService
     private let arriving: ArrivingMusic
     private let keeper: QueueKeeper
@@ -59,11 +60,14 @@ final class AppServices {
         session: SessionService = SessionService(), settings: AppSettings = AppSettings(defaults: .standard),
         choices defaults: UserDefaults? = .standard, engine: any AudioEngine = QueueEngine(),
         finder: CastFinder = CastFinder(), speaker: @escaping (CastSpeaker) -> any CastChannel = { $0.open() },
-        picked: PickedLyrics = PickedLyrics(file: CoreStore().lyrics), phone: any PhoneVolume = SystemVolume(),
+        route: AudioRoute = AudioRoute(),
+        picked: PickedLyrics = PickedLyrics(file: CoreStore().lyrics),
+        past: TransferMemory = TransferMemory(file: CoreStore().transfers), phone: any PhoneVolume = SystemVolume(),
         silence: any Silence = SystemSilence(), network: URLSessionConfiguration = .ephemeral,
         storage: DownloadStorage = CoreStore().storage
     ) {
         self.session = session
+        self.route = route
         let connection = Connection(settings: settings)
         self.connection = connection
         let sync = SyncService(session: session, connection: connection)
@@ -80,7 +84,8 @@ final class AppServices {
         artwork = ArtworkStore { session.core }
         discoveryPlays = DiscoveryPlays { session.core }
         mixSettings = MixSettings(connection: connection) { session.core }
-        let transfers = TransferStore { session.core }
+        let records = TransferRecords(writer: ServerWriter(session: session, connection: connection))
+        let transfers = TransferStore(memory: past, end: { try await records.end(of: $0) }) { session.core }
         self.transfers = transfers
         let inbox = Inbox(connection: connection) { session.core }
         self.inbox = inbox
@@ -111,6 +116,7 @@ final class AppServices {
         deleting = Deleting(
             server: DeleteServer(reader: reader, writer: writer), library: library, edits: edits, connection: connection,
             tell: { [player] in player.tell($0) }, sync: { await sync.syncNow() })
+        imports = ImportActions(server: ImportServer(reader: reader, writer: writer), activity: activity)
         care = CareStore(server: CareServer(reader: reader, writer: writer))
         let playlistServer = PlaylistServer(writer: writer)
         importer = PlaylistImporter(
@@ -216,7 +222,7 @@ final class AppServices {
         }
         player.isDownloaded = { downloads.songIDs.contains($0) }
         follow({ connection.isOnline }) { isOnline in if isOnline { sync.syncSoon() } }
-        session.beforeClosing = { [weak self, radio, keeper, edits, deleting, recorder, playlists, importer, care, library, endless, moods, mixSettings] in
+        session.beforeClosing = { [weak self, radio, keeper, edits, deleting, recorder, playlists, importer, imports, care, library, endless, moods, mixSettings] in
             cast.close()
             remote.close()
             await devices.close()
@@ -228,6 +234,7 @@ final class AppServices {
             lyrics.close()
             playlists.close()
             importer.close()
+            imports.close()
             care.close()
             library.deletedPlaylists = []
             soundDetails.close()
@@ -330,8 +337,11 @@ final class AppServices {
         if asNext { shown.playNext(songs) } else { shown.addToQueue(songs) }
         // Then it said already that nothing was changed.
         if remote.isAway { return }
-        player.tell(asNext ? "Plays next." : "Added to the queue.")
+        player.tell(asNext ? "Plays next." : "Added to the queue.", onPagesOnly: true)
     }
+
+    /// `inPlayer` also for what opens from the player.
+    func notice(inPlayer: Bool) -> String? { inPlayer && player.isNoticeForPages ? nil : player.notice }
 
     /// The one button of an album in the catalog.
     func press(_ album: FfiOnlineAlbumMatch) {
