@@ -283,7 +283,13 @@ pub fn SourcesPart(
         } else if has_none {
             NoSource { direct, on_settings }
         } else if is_settled {
-            NoticeCard { title: t.search_direct_empty_title(), detail: t.search_direct_empty_body() }
+            NoticeCard {
+                title: t.search_direct_empty_title(),
+                detail: match direct.words().read().trim() {
+                    "" => t.search_direct_empty_body(),
+                    _ => t.search_sources_ready_body(),
+                },
+            }
         }
     }
 }
@@ -314,6 +320,7 @@ fn SearchButton(direct: DirectSearch, off: bool) -> Element {
             r#type: "button",
             class: "{class} relative min-w-0 flex-1 sm:flex-none !min-h-[44px] !h-auto {FOCUS_RING}",
             class: if off { "opacity-50 !cursor-default" },
+            aria_label: t.search_sources_btn(),
             aria_busy: is_searching,
             // It keeps the keyboard focus while it waits.
             aria_disabled: off,

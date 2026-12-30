@@ -888,13 +888,13 @@ pub fn CatalogResults(
     }
 }
 
-/// The kinds that were still looked up while the rows of this question were shown already.
+/// The kinds that were looked up again or late while the rows of this question were shown already.
 fn use_waited(ask: Option<&CatalogAsk>, rows: Option<&CatalogRows>) -> Vec<CatalogSection> {
     let mut waited = use_hook(|| CopyValue::new((None::<CatalogAsk>, Vec::new())));
     if waited.peek().0.as_ref() != ask {
         waited.set((ask.cloned(), Vec::new()));
     }
-    for section in rows.iter().flat_map(|rows| &rows.pending) {
+    for section in rows.iter().flat_map(|rows| rows.pending.iter().chain(&rows.unanswered)) {
         if !waited.peek().1.contains(section) {
             waited.write().1.push(*section);
         }

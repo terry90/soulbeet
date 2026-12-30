@@ -389,6 +389,7 @@ async fn a_kind_that_could_not_be_asked_says_so_in_its_place_until_it_answers() 
     assert_eq!(asked, 1, "a second press asks nobody");
     reader.answers(found(&["Tidal Memory"], &[]));
     assert_eq!(line(&reader), None);
+    assert!(kinds(&reader)[0].1.contains("No artists in the catalog"), "its place stays");
 }
 
 #[tokio::test]
