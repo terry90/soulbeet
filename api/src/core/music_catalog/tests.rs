@@ -1667,3 +1667,20 @@ async fn an_update_that_ended_with_the_server_after_the_old_one_was_removed_goes
     catalog.close().await;
     updates.await.unwrap();
 }
+
+#[tokio::test]
+async fn a_clock_that_was_ahead_does_not_keep_the_other_copy_for_years() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1, V2]).await;
+    let year = chrono::Utc::now().timestamp() + 365 * 24 * 3600;
+    world
+        .set(keys::CATALOG_SWITCHED_AT, &year.to_string())
+        .await;
+    catalog.retire_after_a_week().await;
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V1));
+    let saved = world.setting(keys::CATALOG_SWITCHED_AT).await.unwrap();
+    assert!(
+        saved.parse::<i64>().unwrap() < year - 1000,
+        "a week from now"
+    );
+}

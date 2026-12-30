@@ -194,6 +194,14 @@ impl Catalog {
         };
         let since = self.setting(keys::CATALOG_SWITCHED_AT).await.ok().flatten();
         let since = since.and_then(|at| at.parse().ok());
+        let now = chrono::Utc::now().timestamp();
+        if since.is_some_and(|at: i64| at > now) {
+            // The clock was ahead at the switch, so the week starts again.
+            if let Err(e) = self.save(keys::CATALOG_SWITCHED_AT, &now.to_string()).await {
+                warn!("Could not correct when the music catalog was switched: {e:?}");
+            }
+            return;
+        }
         if since.is_none_or(|at| age(at) < KEEP_PREVIOUS) {
             return;
         }
