@@ -553,6 +553,17 @@ class Upload(unittest.TestCase):
         self.assertNotEqual(ran.returncode, 0)
         self.assertEqual(self.manifest()["additions"]["built_from"], NAME)
 
+    def test_a_full_catalog_does_not_get_the_name_of_published_additions(self):
+        """Both can be built from one export while neither is published."""
+        self.upload("20261230-002619-1")
+        self.add("20270127-002619-1")
+        ran = self.upload("20270127-002619-1")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("Build again", ran.stderr)
+        self.assertEqual(self.manifest()["generation"], "20261230-002619-1")
+        ran = self.upload("20270127-002619-2")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+
     def test_either_file_can_be_withdrawn_alone(self):
         self.upload("20261230-002619-1")
         bad = "20270127-002619-1"

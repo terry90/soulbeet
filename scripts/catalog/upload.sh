@@ -83,6 +83,9 @@ look() {
     exit 0
   fi
   refuse_another "$signed"
+  # Both can have been built from one export. A name that is withdrawn has to mean one of them.
+  [ "$new" != "$published_additions" ] ||
+    refuse "Additions are already published as $new. Build again."
   ! is_newer "$published" "$new" || refuse "The published catalog $published is newer than $new."
   if [ "$published" = "$new" ] && is_newer "$published_additions" "$new_additions"; then
     refuse "The published additions $published_additions are newer than ${new_additions:-none}."
