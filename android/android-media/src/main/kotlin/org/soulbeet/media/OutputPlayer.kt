@@ -90,6 +90,8 @@ internal class OutputPlayer(
     private var suspended = false
     private var loadedAt = 0L
     private var acknowledged = false
+    /** The song was over on the speaker before its pause arrived. Play goes on with the next one. */
+    private val ranOut get() = phase == STATE_READY && loadId == null
 
     init {
         player.addListener(object : Player.Listener {
@@ -179,7 +181,7 @@ internal class OutputPlayer(
         acknowledged = false
         timeout?.cancel()
         loadJob?.cancel()
-        if (phase == STATE_READY) phase = STATE_BUFFERING
+        if (phase == STATE_READY && !ranOut) phase = STATE_BUFFERING
         invalidateState()
     }
 
@@ -201,15 +203,13 @@ internal class OutputPlayer(
                 select(position, convert = true)
             }
             ReceiverState.FINISHED -> {
-                if (!ready || !wantsPlay) return
-                val next = currentTimeline.getNextWindowIndex(currentMediaItemIndex, repeatMode, shuffleModeEnabled)
-                cancelLoad()
-                if (next == C.INDEX_UNSET) {
-                    phase = STATE_ENDED
-                    position = duration.takeIf { it > 0 } ?: at
+                if (!ready) return
+                position = duration.takeIf { it > 0 } ?: at
+                if (wantsPlay) {
+                    goNext()
                 } else {
-                    automatic = true
-                    if (next == currentMediaItemIndex) select(0) else local.seekTo(next, 0)
+                    cancelLoad()
+                    phase = STATE_READY
                 }
             }
             ReceiverState.WAITING -> {
@@ -237,6 +237,17 @@ internal class OutputPlayer(
             }
         }
         invalidateState()
+    }
+
+    private fun goNext() {
+        val next = currentTimeline.getNextWindowIndex(currentMediaItemIndex, repeatMode, shuffleModeEnabled)
+        cancelLoad()
+        if (next == C.INDEX_UNSET) {
+            phase = STATE_ENDED
+        } else {
+            automatic = true
+            if (next == currentMediaItemIndex) select(0) else local.seekTo(next, 0)
+        }
     }
 
     fun volumeChanged() = invalidateState()
@@ -279,7 +290,9 @@ internal class OutputPlayer(
         }
         position = currentPosition
         wantsPlay = playWhenReady
-        if (playWhenReady && (phase == STATE_IDLE || phase == STATE_ENDED || loadId != null && expired())) {
+        if (playWhenReady && ranOut) {
+            goNext()
+        } else if (playWhenReady && (phase == STATE_IDLE || phase == STATE_ENDED || loadId != null && expired())) {
             select(if (phase == STATE_ENDED) 0 else position)
         } else if (loadId != null) {
             pendingPlay = playWhenReady
@@ -315,7 +328,7 @@ internal class OutputPlayer(
             local.seekTo(mediaItemIndex, positionMs)
         } else {
             position = positionMs.coerceAtLeast(0)
-            if (phase == STATE_ENDED || loadId != null && expired()) {
+            if (phase == STATE_ENDED || ranOut || loadId != null && expired()) {
                 select(position)
             } else if (loadId != null) {
                 pendingSeek = position

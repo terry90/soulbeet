@@ -185,6 +185,49 @@ class OutputPlayerTest {
         assertEquals(Player.STATE_ENDED, player.playbackState)
     }
 
+    /** The speaker plays [at] of the current song when it is told to pause, and the song ends first. */
+    private fun pausedTooLate(at: Long) {
+        main.idle()
+        report(ReceiverState.PLAYING, at)
+        player.pause()
+        report(ReceiverState.PLAYING, at + 100)
+        report(ReceiverState.FINISHED, 0)
+        main.idleFor(Duration.ofSeconds(40))
+        assertEquals("nothing is broken", 0, failures)
+        assertFalse(player.playWhenReady)
+        assertEquals(Player.STATE_READY, player.playbackState)
+        assertEquals(player.duration, player.currentPosition)
+    }
+
+    @Test
+    fun aSongThatEndsBeforeItsPauseArrivesIsFollowedByTheNextOnPlay() {
+        pausedTooLate(119_900)
+        assertEquals("the next one waits for Play", 1, loads.size)
+        assertEquals(1, player.currentMediaItemIndex)
+        player.play()
+        main.idle()
+        assertEquals("load b 0 true", commands.last())
+        assertEquals(Player.MEDIA_ITEM_TRANSITION_REASON_AUTO, transitions.last())
+        report(ReceiverState.PLAYING, 0)
+
+        pausedTooLate(119_900)
+        player.play()
+        main.idle()
+        assertEquals("it was the last one", Player.STATE_ENDED, player.playbackState)
+        assertEquals(2, loads.size)
+    }
+
+    @Test
+    fun anotherPlaceInASongThatEndedBeforeItsPauseArrivedIsPlayed() {
+        pausedTooLate(119_900)
+        player.seekTo(20_000)
+        main.idle()
+        assertEquals("load a 20000 false", commands.last())
+        report(ReceiverState.PAUSED, 20_000)
+        player.play()
+        assertEquals("play true", commands.last())
+    }
+
     @Test
     fun aSupersededRequestCannotFailTheNewSong() {
         resolving = {
