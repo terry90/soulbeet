@@ -651,7 +651,7 @@ async fn mock_cover_art() -> impl IntoResponse {
 
 async fn mock_connect_ws(ws: WebSocketUpgrade) -> impl IntoResponse {
     ws.on_upgrade(|mut socket| async move {
-        // Send DeviceList + Command immediately after connection
+        // A member control between two same-account events.
         let device_list = json!({
             "type": "device_list",
             "devices": [{
@@ -668,6 +668,15 @@ async fn mock_connect_ws(ws: WebSocketUpgrade) -> impl IntoResponse {
             .send(AxumWsMsg::Text(device_list.to_string().into()))
             .await;
 
+        let member = json!({
+            "type": "member_command",
+            "command": {
+                "song_id": "repeat", "queue_index": 0, "playing": true,
+                "action": { "type": "next" }
+            }
+        });
+        let _ = socket.send(AxumWsMsg::Text(member.to_string().into())).await;
+
         let cmd = json!({
             "type": "command",
             "from_device_id": "desktop-1",
@@ -682,6 +691,84 @@ async fn mock_connect_ws(ws: WebSocketUpgrade) -> impl IntoResponse {
             }
         }
     })
+}
+
+#[tokio::test]
+async fn member_remote_never_replays_a_queued_action_on_another_listener_or_socket() {
+    use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+
+    struct Listener {
+        seen: UnboundedSender<&'static str>,
+        release: Mutex<std::sync::mpsc::Receiver<()>>,
+    }
+
+    impl CoreEventListener for Listener {
+        fn on_connect_event(&self, event: FfiConnectEvent) {
+            let label = match event {
+                FfiConnectEvent::DeviceList { .. } => "list",
+                FfiConnectEvent::MemberCommand { .. } => "member",
+                FfiConnectEvent::Command { .. } => "owner",
+                _ => return,
+            };
+            let _ = self.seen.send(label);
+            if label == "list" {
+                let _ = self.release.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            }
+        }
+
+        fn on_connect_state_changed(&self, _: FfiConnectState) {}
+        fn on_sync_completed(&self, _: FfiSyncReport) {}
+        fn on_outbox_drained(&self, _: FfiDrainReport) {}
+        fn on_cache_changed(&self, _: FfiCacheStats) {}
+    }
+
+    enum WhileBlocked {
+        ReplaceListener,
+        Disconnect,
+        KeepPlaying,
+    }
+
+    use WhileBlocked::*;
+    for action in [ReplaceListener, Disconnect, KeepPlaying] {
+        let (base, _) = start_mock_server().await;
+        let tmp = TempDir::new().unwrap();
+        let handle = SoulbeetCoreHandle::open(test_config(&tmp, Some(base), false))
+            .await
+            .unwrap();
+        let (seen, mut received) = unbounded_channel();
+        let install = || {
+            let (release, wait) = std::sync::mpsc::channel();
+            handle.set_event_listener(Box::new(Listener {
+                seen: seen.clone(),
+                release: Mutex::new(wait),
+            }));
+            release
+        };
+        let release = install();
+        let mut wire = handle.core().connect_client().subscribe();
+        handle.connect_ws(30).await.unwrap();
+        let timeout = Duration::from_secs(3);
+        tokio::time::timeout(timeout, async {
+            assert_eq!(received.recv().await, Some("list"));
+            // All three events arrived while dispatch was blocked in the first callback.
+            for _ in 0..3 {
+                wire.recv().await.unwrap();
+            }
+            match action {
+                ReplaceListener => drop(install()),
+                Disconnect => handle.disconnect_ws().await.unwrap(),
+                KeepPlaying => {}
+            }
+            release.send(()).unwrap();
+            if matches!(action, KeepPlaying) {
+                assert_eq!(received.recv().await, Some("member"));
+            }
+            assert_eq!(received.recv().await, Some("owner"));
+        })
+        .await
+        .unwrap();
+        handle.shutdown().await.unwrap();
+    }
 }
 
 struct ReentrantListener {
@@ -1820,6 +1907,94 @@ fn ffi_active_play(song_id: &str) -> client_core::ffi::FfiActiveDiscoveryPlay {
         listened_ms: 9_000,
         submitted: false,
     }
+}
+
+#[test]
+fn member_remote_commands_reach_only_the_reported_playback() {
+    use client_core::ffi::{member_command_matches, FfiMemberAction, FfiMemberCommand};
+    use client_core::models::ConnectServerEventDto;
+    use shared::member_remote::MemberAction;
+
+    let event: ConnectServerEventDto = serde_json::from_value(json!({
+        "type": "member_command",
+        "command": {
+            "song_id": "repeat",
+            "queue_index": 1234,
+            "playing": true,
+            "action": { "type": "seek", "position_ms": 31_000 }
+        }
+    }))
+    .unwrap();
+    let FfiConnectEvent::MemberCommand { command } = event.into() else {
+        panic!("Member commands must never become ordinary Connect commands");
+    };
+    assert_eq!(
+        command,
+        FfiMemberCommand {
+            song_id: "repeat".into(),
+            queue_index: 1234,
+            playing: true,
+            action: FfiMemberAction::Seek { position_ms: 31_000 },
+        }
+    );
+    let matches = |song, index, playing, duration| {
+        member_command_matches(command.clone(), song, index, playing, duration, false)
+    };
+    assert!(matches(Some("repeat".into()), 1234, true, 60_000));
+    assert!(!matches(None, 1234, true, 60_000));
+    assert!(!matches(Some("repeat".into()), 1235, true, 60_000));
+    assert!(!matches(Some("repeat".into()), 1234, false, 60_000));
+    assert!(!matches(Some("repeat".into()), 1234, true, 0));
+
+    for action in [
+        MemberAction::Play,
+        MemberAction::Pause,
+        MemberAction::Next,
+        MemberAction::Previous,
+        MemberAction::Seek { position_ms: 31_000 },
+        MemberAction::Volume { volume: 0.4 },
+    ] {
+        let native = FfiMemberAction::from(action);
+        assert_eq!(MemberAction::from(native), action);
+    }
+}
+
+#[tokio::test]
+async fn member_remote_never_queues_offline_controls() {
+    use client_core::ffi::FfiMemberAction;
+
+    let tmp = TempDir::new().unwrap();
+    let handle = SoulbeetCoreHandle::open(test_config(&tmp, None, true))
+        .await
+        .unwrap();
+    for volume in [f32::NAN, f32::INFINITY, -0.5, 1.1] {
+        let err = handle
+            .control_member("grant".into(), "session".into(), FfiMemberAction::Volume { volume })
+            .await
+            .unwrap_err();
+        assert!(matches!(err, FfiError::InvalidInput { .. }));
+    }
+
+    let errors = [
+        handle.member_access().await.unwrap_err(),
+        handle.member_players().await.unwrap_err(),
+        handle
+            .grant_member("v1".into(), "tv".into(), "sam".into())
+            .await
+            .unwrap_err(),
+        handle.revoke_member("v1".into(), "grant".into()).await.unwrap_err(),
+        handle
+            .control_member("grant".into(), "session".into(), FfiMemberAction::Next)
+            .await
+            .unwrap_err(),
+    ];
+    assert!(errors.iter().all(|err| matches!(err, FfiError::Offline { .. })));
+    let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM mutation_outbox")
+        .fetch_one(handle.core().pool())
+        .await
+        .unwrap();
+    assert_eq!(pending, 0);
+    handle.shutdown().await.unwrap();
 }
 
 #[test]

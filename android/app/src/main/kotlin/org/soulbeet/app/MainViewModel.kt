@@ -1463,6 +1463,16 @@ class MainViewModel @JvmOverloads constructor(
         isInFront = { _uiState.value.selectedTab == AppTab.SEARCH },
         notices = pickNotices,
     )
+    private val AppUiState.memberAccount: String?
+        get() = if (showConnectSheet && config.isConfigured && !staysOffline && !config.offlineOnly && !needsSignIn) {
+            config.account
+        } else null
+
+    internal val memberRemote = MemberRemote(viewModelScope, { ioDispatcher }) {
+        val account = _uiState.value.memberAccount
+        if (account == null || !SoulbeetApplication.isAppInForeground.value || signOut.isRunning) null
+        else MemberConnection(coreClientProvider()?.takeUnless { it.isOfflineOnly() }, account)
+    }
     val shareInbox = ShareInbox(
         scope = viewModelScope,
         context = appContext,
@@ -1908,6 +1918,13 @@ class MainViewModel @JvmOverloads constructor(
 
         // Observe Application-scoped Connect & Transfers controller state.
         viewModelScope.launch {
+            combine(
+                _uiState.map { it.memberAccount }.distinctUntilChanged(),
+                SoulbeetApplication.isAppInForeground,
+                SoulbeetCoreProvider.clients,
+            ) { _, _, _ -> Unit }.collect { memberRemote.sync() }
+        }
+        viewModelScope.launch {
             connectController.connectState.collect { st ->
                 onConnectStateUpdated(st)
             }
@@ -2253,6 +2270,7 @@ class MainViewModel @JvmOverloads constructor(
 
     override fun onCleared() {
         isClosed = true
+        memberRemote.close()
         stopDiscoveryProgressPolling()
         sharedBatchJob?.cancel()
         sharedBatchPollJob?.cancel()
@@ -2598,6 +2616,7 @@ class MainViewModel @JvmOverloads constructor(
     /** First whatever could still bring music, then the music. A decision that is being written down goes on. */
     private fun leaveAccount() {
         interruptedRefresh = null
+        memberRemote.close()
         sessionGen.incrementAndGet()
         SoulbeetCoreProvider.getOrNull()?.let { core ->
             runCatching { core.setWeatherCoordinates(null, null) }
@@ -4433,6 +4452,7 @@ class MainViewModel @JvmOverloads constructor(
     fun setShowConnectSheet(show: Boolean) {
         if (!show) closeMoveQuestion()
         _uiState.update { it.copy(showConnectSheet = show) }
+        memberRemote.sync()
         if (show) {
             reconnectConnect(force = false)
         }

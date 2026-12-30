@@ -2045,6 +2045,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
     override fun onDestroy() {
         repository.cast?.release()
         repository.cast = null
+        repository.carConnected.value = false
         repository.transferClock = null
         sleepTimerController?.onDestroy()
         sleepTimerController = null
@@ -2105,7 +2106,18 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
                 .build()
         }
 
+        override fun onPostConnect(session: MediaSession, controller: MediaSession.ControllerInfo) {
+            if (NotificationCustomLayout.isAndroidAutoController(session, controller)) {
+                repository.carConnected.value = true
+            }
+        }
+
         override fun onDisconnected(session: MediaSession, controller: MediaSession.ControllerInfo) {
+            if (repository.carConnected.value) {
+                repository.carConnected.value = session.connectedControllers.any {
+                    it != controller && NotificationCustomLayout.isAndroidAutoController(session, it)
+                }
+            }
             offlineBrowsers.remove(controller)
             sessionPlayer.finishInteraction(controller)
         }
@@ -2921,6 +2933,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+            repository.observePlayWhenReady(playWhenReady, reason)
             val notice = repository.playbackState.value.notice
             if (!playWhenReady) {
                 supersedePlayback()

@@ -29,6 +29,10 @@ struct CoverTintTests {
             for stop in panelColors(tint: cover) {
                 #expect(contrast(RGB(0xFFED_E6F5), stop) >= 4.5)
             }
+            // The artist is dimmer, and never at the top, where the first color is.
+            for stop in panelColors(tint: cover).dropFirst() {
+                #expect(contrast(RGB(0xFFF6_F2FB).over(stop, strength: Palette.dimmed), stop) >= 7)
+            }
         }
     }
 

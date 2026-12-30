@@ -15,10 +15,17 @@ extension ServerState {
 /// Of a path on the server, only the last name. The rest is nobody's business on a phone.
 struct FolderName: Decodable, Sendable {
     let name: String
+    private let path: String
 
     init(from decoder: any Decoder) throws {
-        let path = try decoder.singleValueContainer().decode(String.self)
+        path = try decoder.singleValueContainer().decode(String.self)
         name = path.split(separator: "/").last.map(String.init) ?? "Folder"
+    }
+
+    /// Where a file is, from this folder on.
+    func inside(_ file: String) -> String {
+        let start = path.hasSuffix("/") ? path : path + "/"
+        return file.hasPrefix(start) ? String(file.dropFirst(start.count)) : file.split(separator: "/").last.map(String.init) ?? file
     }
 }
 
@@ -27,9 +34,15 @@ struct LibraryImport: Decodable, Identifiable, Sendable {
 
     let id: String
     let sourcePath: FolderName
+    let mode: ImportMode
     let status: Status
     let totalUnits, completedUnits, importedUnits, needsDecisionUnits, skippedUnits, failedUnits, alreadyIndexedFiles: Int
+    let totalFiles: Int
     let createdAt: String
+    /// Why all of it stopped, in the words of the server.
+    let error: String?
+
+    var needsListener: Int { failedUnits + needsDecisionUnits }
 }
 
 /// One song of an imported playlist.
@@ -40,8 +53,16 @@ struct PlaylistImport: Decodable, Identifiable, Sendable {
         case needsMatch = "needs_decision"
     }
 
+    /// A source that can be chosen.
+    struct Candidate: Decodable, Hashable, Sendable {
+        let candidateIndex: Int
+        let label, quality: String
+    }
+
     let jobId, artist, title: String
     let state: State
+    let failure: ServerFailure?
+    let candidates: [Candidate]?
     var id: String { jobId }
 }
 
@@ -160,6 +181,17 @@ final class ServerActivity {
         }
     }
 
+    /// What needs its listener comes first. What was taken off the list is not on it.
+    var playlistSongs: [PlaylistImport]? {
+        playlistImports.rows.map { rows in
+            let groups: [[PlaylistImport.State]] = [[.needsSource, .needsMatch], [.failed], playlistWork + [.other], [.done], [.cancelled]]
+            return groups.flatMap { states in rows.filter { states.contains($0.state) } }
+        }
+    }
+
+    /// How many songs of playlists are over.
+    var playlistHistory: Int { playlistImports.rows?.count { [.done, .cancelled].contains($0.state) } ?? 0 }
+
     private var playlistWork: [PlaylistImport.State] { [.queued, .searching, .downloading, .importing, .indexing] }
 
     func show(_ direction: ShareDirection) async {
@@ -237,6 +269,11 @@ func importCounts(_ item: LibraryImport) -> String {
         files > 0 ? "\(files) \(files == 1 ? "file" : "files") already in your library" : nil,
     ]
     .compactMap(\.self).joined(separator: " · ")
+}
+
+func playlistImportText(_ song: PlaylistImport) -> String {
+    let state = playlistImportText(song.state)
+    return song.state == .failed ? "\(state) · \(problemText(song.failure?.problem ?? .downloadFailed))" : state
 }
 
 func playlistImportText(_ state: PlaylistImport.State) -> String {

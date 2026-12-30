@@ -136,7 +136,8 @@ final class MoodTests {
         await moods.load()
         try await eventually { self.moods.canPlay }
         async let start: Void = moods.play()
-        await Task.yield()
+        // One yield is not always enough for it to begin.
+        while !moods.isStarting { await Task.yield() }
         chosen += 1
         await start
         #expect(played.isEmpty && !moods.isStarting)

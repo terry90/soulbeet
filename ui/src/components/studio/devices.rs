@@ -1,5 +1,7 @@
 //! Devices: where the music is, and a tap away every other place to listen.
 
+pub(super) mod members;
+
 use std::rc::Rc;
 
 use dioxus::prelude::*;
@@ -287,6 +289,14 @@ pub fn DevicesSheet(
     let mut places = use_hook(|| CopyValue::new(Places::default()));
     let mut card = use_signal(|| None::<Rc<MountedData>>);
 
+    let member = try_use_context::<members::MemberRemote>();
+    let account = member.as_ref().and_then(|client| (client.account)()).filter(|_| !state.offline_only);
+    let mut member_page = use_signal(|| members::Page::List);
+    let mut previous_account = use_hook(|| CopyValue::new(account.clone()));
+    if *previous_account.peek() != account {
+        previous_account.set(account.clone());
+        member_page.set(members::Page::List);
+    }
     let shown = use_hook(|| Rc::new(std::cell::Cell::new(false)));
     let leaves_page = use_hook(|| Rc::new(std::cell::Cell::new(false)));
     let open = {
@@ -329,6 +339,10 @@ pub fn DevicesSheet(
     let has_music = moving_song.is_some();
     // Without a connection the list is empty, and this device is in every other one.
     let connected = !devices.is_empty() && !state.offline_only;
+    if !connected && matches!(member_page(), members::Page::Player(_)) {
+        member_page.set(members::Page::Unavailable);
+    }
+    let heading = member_page.read().heading(t);
     let move_open = moves.open();
     let own_entry = devices.iter().find(|device| device.device_id == local_device_id);
     let here = ConnectDevice {
@@ -368,6 +382,13 @@ pub fn DevicesSheet(
         ConnectHubStatus::Connecting => NoDevices::Looking,
         ConnectHubStatus::Unavailable => NoDevices::Unreachable,
     });
+    // A shared player is already somewhere to listen. Keep existing devices and
+    // pending transfers visible, but avoid the contradictory no-devices hint.
+    let empty_hint = if connected && !others && !has_others && move_open.is_none() {
+        "group-has-[[data-member-player]]/devices:hidden"
+    } else {
+        ""
+    };
     let words = QuestionWords {
         this,
         song: song.as_ref().map(|track| track.title.clone()),
@@ -479,6 +500,8 @@ pub fn DevicesSheet(
                 event.prevent_default();
                 if *renaming.open.peek() {
                     renaming.done();
+                } else if heading.is_some() {
+                    member_page.set(members::Page::List);
                 } else {
                     on_close.call(());
                 }
@@ -496,20 +519,31 @@ pub fn DevicesSheet(
                     },
                     div { class: "sm:hidden shrink-0 mx-auto mt-[8px] h-[4px] w-[40px] rounded-full bg-beet-border-strong", aria_hidden: "true" }
                     div { class: "flex h-[44px] shrink-0 items-center justify-between gap-[8px]",
-                        h2 { id: "{DIALOG}-title", class: "min-w-0 truncate font-display text-[20px] leading-[28px] font-bold", "{t.player_devices_title()}" }
+                        if heading.is_some() {
+                            button {
+                                r#type: "button",
+                                aria_label: t.modal_back(),
+                                class: "-ml-[12px] inline-flex size-[44px] shrink-0 items-center justify-center rounded-full text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
+                                onmounted: move |e| focus(Some(e.data())),
+                                onclick: move |_| member_page.set(members::Page::List),
+                                crate::IconChevronLeft { size: 20 }
+                            }
+                        }
+                        h2 { id: "{DIALOG}-title", class: "min-w-0 flex-1 truncate font-display text-[20px] leading-[28px] font-bold", "{heading.unwrap_or_else(|| t.player_devices_title())}" }
                         button {
                             r#type: "button",
                             "data-devices-close": "",
                             aria_label: t.modal_close(),
-                            class: "group/close -mr-[17px] size-[44px] shrink-0 inline-flex items-center justify-center rounded-full text-beet-text-secondary hover:text-beet-text-primary focus-visible:shadow-none transition-colors cursor-pointer",
+                            class: "group/close -mr-[12px] size-[44px] shrink-0 inline-flex items-center justify-center rounded-full text-beet-text-secondary hover:text-beet-text-primary focus-visible:shadow-none transition-colors cursor-pointer",
                             onclick: move |_| on_close.call(()),
                             span { class: "size-[32px] inline-flex items-center justify-center rounded-full group-hover/close:bg-beet-surface-highest group-focus-visible/close:shadow-[var(--beet-focus-ring)] transition-colors",
                                 IconX { size: 20 }
                             }
                         }
                     }
-                    p { class: "sr-only", role: "status", aria_live: "polite", "{place.line}" }
-                    div { class: "mt-[8px] flex min-h-0 flex-col overflow-y-auto studio-scrollbar",
+                    div { class: "group/devices mt-[4px] -mx-[4px] -mb-[4px] p-[4px] flex min-h-0 flex-col overflow-y-auto studio-scrollbar",
+                        if heading.is_none() {
+                        p { class: "sr-only", role: "status", aria_live: "polite", "{place.line}" }
                         div {
                             class: "relative shrink-0 overflow-hidden rounded-[12px] border border-beet-border-subtle bg-beet-surface outline-none",
                             tabindex: "-1",
@@ -543,7 +577,7 @@ pub fn DevicesSheet(
                                 on_rename: rename,
                             }
                         }
-                        div { class: "relative h-[52px] shrink-0",
+                        div { class: "relative h-[52px] shrink-0 {empty_hint}",
                             h3 {
                                 id: "{DIALOG}-list",
                                 class: if unanswered || above.is_some() { "sr-only" } else { "absolute inset-x-[15px] sm:inset-x-[17px] bottom-[8px] truncate text-[14px] leading-[20px] font-semibold text-beet-text-secondary" },
@@ -556,7 +590,7 @@ pub fn DevicesSheet(
                                 NotConnected { none, beside: unanswered, on_open_status, on_go_online }
                             }
                         }
-                        div { class: "relative min-h-[128px] overflow-hidden",
+                        div { class: "relative min-h-[128px] overflow-hidden {empty_hint}",
                             // Only gives the list its height.
                             div { class: "invisible min-h-[128px]", aria_hidden: "true",
                                 for index in 0..at_first.0 {
@@ -612,6 +646,17 @@ pub fn DevicesSheet(
                                 if let Some(none) = below {
                                     NoDevicesRow { none, music_stays, on_open_status, on_go_online }
                                 }
+                            }
+                        }
+                        }
+                        if let Some(account) = account {
+                            members::Section {
+                                key: "{account}",
+                                account: account.clone(),
+                                page: member_page,
+                                devices: members::choices(&names, &devices),
+                                connected,
+                                on_open: move |_| renaming.stop(),
                             }
                         }
                     }

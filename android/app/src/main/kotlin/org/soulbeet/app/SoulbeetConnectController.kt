@@ -59,6 +59,8 @@ import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiDrainReport
 import org.soulbeet.core.FfiMoveArrivals
 import org.soulbeet.core.FfiLibraryImports
+import org.soulbeet.core.FfiMemberAction
+import org.soulbeet.core.FfiMemberCommand
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiSyncReport
 import org.soulbeet.core.FfiTrack
@@ -67,6 +69,7 @@ import org.soulbeet.core.FfiUserNotification
 import org.soulbeet.core.LibraryImportsListener
 import org.soulbeet.core.TransferEventListener
 import org.soulbeet.core.arrivingMusicStartsAtMs
+import org.soulbeet.core.memberCommandMatches
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.PlaybackContinuation
@@ -129,6 +132,7 @@ internal interface ConnectPlaybackBridge {
     val queueItems: StateFlow<List<FfiConnectQueueItem>>
     val snapshotTriggerFlow: SharedFlow<Unit>
 
+    fun controlByMember(pb: MediaPlaybackUiState, action: FfiMemberAction, volume: (Float) -> Unit): Boolean
     fun play()
     fun pause()
     fun togglePlayPause()
@@ -184,6 +188,8 @@ private class MediaControllerConnectBridge(
     override val queueItems: StateFlow<List<FfiConnectQueueItem>> get() = delegate.queueItems
     override val snapshotTriggerFlow: SharedFlow<Unit> get() = delegate.snapshotTriggerFlow
 
+    override fun controlByMember(pb: MediaPlaybackUiState, action: FfiMemberAction, volume: (Float) -> Unit) =
+        delegate.controlByMember(pb, action, volume)
     override fun play() = delegate.play()
     override fun pause() = delegate.pause()
     override fun togglePlayPause() = delegate.togglePlayPause()
@@ -406,6 +412,10 @@ class SoulbeetConnectController internal constructor(
                 val streamType = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
                 if (streamType != AudioManager.STREAM_MUSIC) return
             } else if (action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                // If the owner already paused, Media3 won't send another playWhenReady change.
+                if (mediaRepository.playbackState.value.currentTrackId != null) {
+                    mediaRepository.observePlayWhenReady(false, Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY)
+                }
                 return
             }
             val (vol, muted) = readSystemVolume()
@@ -619,6 +629,7 @@ class SoulbeetConnectController internal constructor(
             val filter = IntentFilter().apply {
                 addAction(ACTION_VOLUME_CHANGED)
                 addAction(ACTION_STREAM_MUTE_CHANGED)
+                addAction(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
             }
             val registered = runCatching {
                 ContextCompat.registerReceiver(
@@ -677,8 +688,11 @@ class SoulbeetConnectController internal constructor(
             var prevIndex = -1
             var prevEndless = mediaRepository.playbackState.value.endlessEnabled
             var prevCuration: Any? = null
+            var offeredToMembers = false
 
-            mediaRepository.playbackState.collectLatest { pb ->
+            combine(mediaRepository.playbackState, mediaRepository.inCar, playbackBridge.isConnected, moves.open) {
+                pb, _, _, _ -> pb
+            }.collectLatest { pb ->
                 val trackChanged = pb.currentTrackId != prevTrackId
                 val playChanged = pb.isPlaying != prevPlaying
                 val queueChanged = pb.queueTrackIds != prevQueueIds ||
@@ -686,6 +700,9 @@ class SoulbeetConnectController internal constructor(
                 val endlessChanged = pb.endlessEnabled != prevEndless
                 val curation = Triple(pb.isPendingDiscovery, pb.isStarred, pb.userRating)
                 val curationChanged = curation != prevCuration
+                val offer = offersMemberControl(pb)
+                val offerChanged = offeredToMembers != offer
+                offeredToMembers = offer
 
                 prevTrackId = pb.currentTrackId
                 prevPlaying = pb.isPlaying
@@ -702,7 +719,7 @@ class SoulbeetConnectController internal constructor(
                     stopPeriodicSnapshotPublisher()
                 }
 
-                if (trackChanged || playChanged || queueChanged || endlessChanged || curationChanged) {
+                if (trackChanged || playChanged || queueChanged || endlessChanged || curationChanged || offerChanged) {
                     scheduleSnapshotPublish()
                 }
             }
@@ -801,6 +818,10 @@ class SoulbeetConnectController internal constructor(
 
                 override fun onConnectEvent(event: FfiConnectEvent) {
                     if (!attached.get()) return
+                    if (event is FfiConnectEvent.MemberCommand) {
+                        receiveMemberCommand(binding, event.command)
+                        return
+                    }
                     if (event is FfiConnectEvent.PlaybackUpdated) {
                         moves.heard(event.deviceId, event.snapshot)
                     }
@@ -1300,7 +1321,69 @@ class SoulbeetConnectController internal constructor(
             held = !pb.isPlaying && !pb.playWhenReady,
         )
         val snap = buildLocalPlaybackSnapshot(pb).copy(receipt = receipt)
-        runCatching { core.connectUpdateState(snap) }
+        val volume = if (offersMemberControl(pb)) memberVolume() else null
+        runCatching { core.connectUpdateStateForMember(snap, volume) }
+    }
+
+    private fun offersMemberControl(pb: MediaPlaybackUiState): Boolean =
+        !isLeaving && !tvIdle() && !mediaRepository.inCar.value && !pb.offlineOnly &&
+            !pb.pausedBySystem && !pb.isRemoteControlling && playbackBridge.isConnected.value && moves.open.value == null &&
+            !mediaRepository.sourceLost && pb.notice == null && !pb.currentTrackId.isNullOrBlank() &&
+            pb.queueTrackIds.getOrNull(pb.currentIndex) == pb.currentTrackId &&
+            (pb.durationMs <= 0L || pb.positionMs < pb.durationMs) &&
+            // A confirmed pause survives rebuffering. Music still trying to start is not paused.
+            pb.isPlaying == pb.playWhenReady
+
+    /** Null withdraws the offer. A device with fixed media volume can still play and pause. */
+    private fun memberVolume(): Boolean? {
+        val audio = audioManager ?: return false
+        return runCatching {
+            if (audio.mode == AudioManager.MODE_NORMAL) !audio.isVolumeFixed else null
+        }.getOrNull()
+    }
+
+    /** Never queue behind a handoff, retry on reconnection or cancel the owner's pending music. */
+    private fun receiveMemberCommand(binding: WeakReference<CoreClient>, command: FfiMemberCommand) {
+        val revision = connectRevision
+        val generation = commandGeneration.get()
+        val received = SystemClock.elapsedRealtime()
+        appScope.launch(mainDispatcher) {
+            val core = binding.get() ?: return@launch
+            if (SystemClock.elapsedRealtime() - received > MEMBER_COMMAND_MS || !attached.get() ||
+                revision != connectRevision || generation != commandGeneration.get() ||
+                synchronized(attachedCoreLock) { attachedCoreRef !== binding } ||
+                coreGetProvider() !== core || core.isOfflineOnly()
+            ) return@launch
+            val room = _connectState.value ?: return@launch
+            val own = room.snapshots[ownDeviceId]
+            if (!room.connected || ownDeviceId.isBlank() || room.activeDeviceId != ownDeviceId ||
+                own?.movedAway == true || own?.receipt?.settled == false ||
+                moves.question.value != null || mediaRepository.queueComing ||
+                synchronized(commandWorkerLock) { activeQueueCommand != null }
+            ) return@launch
+            val pb = mediaRepository.playbackState.value
+            if (!offersMemberControl(pb) || pb.isBuffering || pb.isSeekPending ||
+                ControlledPlayer.current.value != null
+            ) return@launch
+            val canVolume = memberVolume() ?: return@launch
+            val matches = memberCommandMatches(
+                command, pb.currentTrackId, pb.currentIndex.toULong(), pb.isPlaying,
+                pb.durationMs.coerceAtLeast(0L).toULong(), canVolume,
+            )
+            if (!matches) return@launch
+            val applied = try {
+                playbackBridge.controlByMember(pb, command.action, ::applyRemoteVolume)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: RuntimeException) {
+                // A disconnected session or a changed audio route can reject the command.
+                false
+            }
+            if (applied) {
+                tvConnect?.remoteAction("", room)
+                scheduleSnapshotPublish()
+            }
+        }
     }
 
     // =========================================================================
@@ -1676,6 +1759,7 @@ class SoulbeetConnectController internal constructor(
         private const val PERIODIC_SNAPSHOT_INTERVAL_MS = 5_000L
         private const val VOLUME_DEBOUNCE_MS = 200L
         private const val SNAPSHOT_COALESCE_MS = 120L
+        private const val MEMBER_COMMAND_MS = 2_000L
         private const val ROOM_MS = 4_000L
         const val MAX_QUEUE_SONG_IDS = 500
         const val MAX_QUEUE_TRACKS = 100

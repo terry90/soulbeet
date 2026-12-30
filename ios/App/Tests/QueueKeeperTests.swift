@@ -37,6 +37,22 @@ struct QueueKeeperTests {
         #expect(player.queue.entries.map(\.songID) == ["a", "b", "c"] && player.currentSong?.id == "c")
     }
 
+    @Test func addedSongsStayInOrderAfterARestart() async throws {
+        let bench = try await PlayerBench()
+        await bench.keeper.restore()
+        await bench.player.play(Array(bench.songs.prefix(2)), at: 0, shuffled: false)
+        bench.player.addToQueue([bench.songs[2]])
+        await bench.keeper.finishSaving()
+        let next = try await PlayerBench()
+        next.core.answers.saved = bench.core.answers.saved
+        let keeper = QueueKeeper(player: next.player, reporter: next.reporter, library: next.library, defaults: bench.defaults) {
+            next.session.core
+        }
+        await keeper.restore()
+        next.player.addToQueue([next.songs[3]])
+        #expect(next.player.queue.entries.map(\.songID) == ["a", "c", "d", "b"])
+    }
+
     @Test func aStrangeShuffledOrderIsIgnored() async throws {
         let bench = try await PlayerBench()
         bench.core.answers.saved = saved(["a", "b", "c"], at: 1, shuffle: [1, 1, 9])

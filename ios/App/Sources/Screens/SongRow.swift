@@ -49,6 +49,8 @@ struct SongRow: View {
     var hasMenu = true
     /// Below the artist, for example why Endless added the song.
     var note: String?
+    /// In a list of songs that wait for a decision: Drop and Keep. With large text, they stand below the row.
+    var decides = false
     /// Takes the song out of the playlist on the screen.
     var remove: (() -> Void)?
     let play: () -> Void
@@ -67,6 +69,7 @@ struct SongRow: View {
                 .accessibilityElement(children: .combine)
                 .accessibilityHint(isDimmed ? "Not on your iPhone" : "")
                 .accessibilityAddTraits(isCurrent ? .isSelected : [])
+            if decides, !textSize.isAccessibilitySize { DecisionCircles(song: song) }
             if hasMenu {
                 ActionMenu {
                     SongMenu(song: song) { navigator.open($0) }
@@ -79,7 +82,9 @@ struct SongRow: View {
                 .accessibilityLabel("More for \(song.title)")
             }
         }
-        .swipeActions(edge: .trailing) { if let remove { removeButton(remove) } }
+        // With buttons to decide, the row around it has the swipe.
+        .swipeToQueue(hasMenu && !decides ? song : nil)
+        .swipeActions(edge: .trailing) { if let remove { removeButton(remove).tint(Palette.swipeRed) } }
     }
 
     private func removeButton(_ remove: @escaping () -> Void) -> some View {
@@ -108,11 +113,12 @@ struct SongRow: View {
                     Text(song.artistName).role(.small).foregroundStyle(Palette.textSecondary).lineLimit(isLarge ? 2 : 1)
                 }
                 if let note { Text(note).role(.small).foregroundStyle(Palette.textMuted).lineLimit(isLarge ? 2 : 1) }
-                if song.isDiscovery { DiscoveryLabel(song: song) }
+                if song.isDiscovery { DiscoveryLabel(song: song, hasTag: !decides) }
                 if isLarge { length }
             }
             Spacer(minLength: 0)
-            if !isLarge { length }
+            // The buttons need the room.
+            if !isLarge, !decides { length }
         }
         .contentShape(.rect)
     }
@@ -123,21 +129,46 @@ struct SongRow: View {
     }
 }
 
+extension View {
+    /// Swiping the row to the right adds its song to the queue.
+    func swipeToQueue(_ song: FfiTrack?) -> some View { modifier(SwipeToQueue(song: song)) }
+}
+
+private struct SwipeToQueue: ViewModifier {
+    let song: FfiTrack?
+    @Environment(AppServices.self) private var services
+
+    func body(content: Content) -> some View {
+        content.swipeActions(edge: .leading, allowsFullSwipe: true) {
+            if let song { AddToQueueButton(songs: [song]).tint(Palette.swipeGreen) }
+        }
+    }
+}
+
 /// Everything that can be done with a song.
 struct SongMenu: View {
     let song: FfiTrack
+    /// The song plays already, and its heart, stars and decision have their own buttons there.
+    var isInPlayer = false
     let open: (Route) -> Void
     @Environment(AppServices.self) private var services
 
     var body: some View {
-        QueueActions(songs: [song])
+        if !isInPlayer { QueueActions(songs: [song]) }
         // A new song may be gone tomorrow, and the library knows nothing similar yet.
         if services.edits.pick(for: song) == nil { StartRadioButton { services.startRadio(from: song) } }
         AddToPlaylistButton(songs: [song], name: song.title)
-        EditActions(song: song)
+        if !isInPlayer { EditActions(song: song) }
         if let id = song.albumId { Button("Go to Album", systemImage: "square.stack") { open(.album(id: id)) } }
         if let id = song.artistId {
             Button("Go to Artist", systemImage: "music.mic") { open(.artist(id: id, albumID: song.albumId)) }
+        }
+        // Its lyrics have their place there, if they can follow the song.
+        if isInPlayer, services.lyrics.timed(for: song.id) != nil {
+            let settings = services.connection.settings
+            Button(settings.showsLyricsInPlayer ? "Lyrics: On" : "Lyrics: Off", systemImage: "quote.bubble") {
+                settings.showsLyricsInPlayer.toggle()
+            }
         }
         if services.offersDetails(of: song) {
             Button("Song Details", systemImage: "info.circle") { services.openDetails(of: song) }
@@ -156,11 +187,12 @@ struct SongMenu: View {
 /// With the days that are left to decide.
 struct DiscoveryLabel: View {
     let song: FfiTrack
+    var hasTag = true
     @Environment(AppServices.self) private var services
 
     var body: some View {
         HStack(spacing: 6) {
-            Tag(text: "DISCOVERY").accessibilityLabel("Discovery")
+            if hasTag { Tag(text: "DISCOVERY").accessibilityLabel("Discovery") }
             if let days = services.edits.pick(for: song).flatMap({ daysLeft($0) }) {
                 Text(daysText(days)).role(.mono).foregroundStyle(Palette.textSecondary)
             }
@@ -189,9 +221,16 @@ struct QueueActions: View {
         Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") {
             services.add(songs, asNext: true)
         }
-        Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") {
-            services.add(songs, asNext: false)
-        }
+        AddToQueueButton(songs: songs)
+    }
+}
+
+private struct AddToQueueButton: View {
+    let songs: [FfiTrack]
+    @Environment(AppServices.self) private var services
+
+    var body: some View {
+        Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") { services.add(songs, asNext: false) }
     }
 }
 

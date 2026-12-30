@@ -18,6 +18,7 @@ mod history;
 mod insights;
 mod library_imports;
 pub mod locale;
+mod member_remote;
 mod mixes;
 mod ratings;
 mod refusals;
@@ -1222,6 +1223,15 @@ impl SoulbeetCore {
 
     pub async fn connect_update_state(&self, snapshot: PlaybackSnapshotDto) -> CoreResult<()> {
         self.connect.update_state(snapshot).await
+    }
+
+    /// Only confirmed local playback offers member controls. Some(false) omits volume.
+    pub async fn connect_update_state_for_member(
+        &self,
+        snapshot: PlaybackSnapshotDto,
+        volume: Option<bool>,
+    ) -> CoreResult<()> {
+        self.connect.update_state_for_member(snapshot, volume).await
     }
 
     pub async fn connect_send_command(

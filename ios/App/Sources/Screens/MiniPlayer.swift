@@ -55,6 +55,8 @@ struct PlayerRow: View {
         if case .on(let speaker) = services.cast.state, services.mover.open == nil, services.remote.device == nil {
             return "On \(shortName(speaker.name))"
         }
+        // Over AirPlay or Bluetooth, the artist stays.
+        if services.mover.open == nil, services.remote.device == nil, services.cast.state == .none { return nil }
         guard let device = services.remote.device, services.mover.open == nil, !services.remote.isAway else { return services.place.alone }
         return "On \(shortName(device.name))"
     }
@@ -117,6 +119,7 @@ private struct AccessoryPlayer: View {
 
 /// What the player wants to say. VoiceOver reads it from `MainScreen`.
 struct NoticeView: View {
+    var isInPlayer = false
     @Environment(AppServices.self) private var services
 
     var body: some View {
@@ -128,11 +131,11 @@ struct NoticeView: View {
                 undoable(droppedText(song)) { services.edits.undoDrop() }
             } else if let count = services.player.cleared {
                 undoable(clearedText(count)) { services.player.undoClear() }
-            } else if let notice = services.player.notice {
+            } else if let notice = services.notice(inPlayer: isInPlayer) {
                 Text(notice).noticeStyle()
             }
         }
-        .animation(.default, value: services.player.notice)
+        .animation(.default, value: services.notice(inPlayer: isInPlayer))
         .animation(.default, value: services.deleting.leaving)
         .animation(.default, value: services.edits.dropped?.id)
         .animation(.default, value: services.player.cleared)

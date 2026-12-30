@@ -1,3 +1,4 @@
+import AVFoundation
 import SoulbeetCore
 import SwiftUI
 import Testing
@@ -10,6 +11,7 @@ final class Stage {
     let core = FakeCore()
     let engine = FakeEngine()
     let speaker = FakeCastChannel()
+    let outputs = FakeOutputs()
     let phone = FakePhoneVolume()
     let silence = FakeSilence()
     let services: AppServices
@@ -37,7 +39,7 @@ final class Stage {
                 client: { _ in SignInClient(server: website.url, configuration: StubServer.configuration) },
                 stepLimit: .milliseconds(200)), settings: settings, choices: nil,
             engine: engine, finder: CastFinder(looks: false),
-            speaker: { [speaker] _ in speaker }, picked: PickedLyrics(), phone: phone, silence: silence,
+            speaker: { [speaker] _ in speaker }, route: AudioRoute(outputs: { [outputs] in outputs.now }, again: .zero), picked: PickedLyrics(), past: TransferMemory(), phone: phone, silence: silence,
             network: StubServer.configuration)
         core.answers.streams = website.url
         await services.session.start()
@@ -54,7 +56,7 @@ final class Stage {
         let scene = try #require(UIApplication.shared.connectedScenes.first as? UIWindowScene)
         let window = UIWindow(windowScene: scene)
         window.rootViewController = UIHostingController(
-            rootView: view.appStyle().environment(services).environment(Navigator()).environment(\.dynamicTypeSize, size))
+            rootView: view.modifier(AppStyle()).environment(services).environment(Navigator()).environment(\.dynamicTypeSize, size))
         window.isHidden = false
         self.window = window
         try await settle(most: most)
@@ -115,7 +117,7 @@ final class Stage {
     }
 
     /// At one pixel per point, four bytes each.
-    private func pixels() throws -> (bytes: [UInt8], width: Int, height: Int) {
+    func pixels() throws -> (bytes: [UInt8], width: Int, height: Int) {
         let image = try #require(picture(scale: 1)?.cgImage)
         let (width, height) = (image.width, image.height)
         var bytes = [UInt8](repeating: 0, count: width * height * 4)
@@ -133,6 +135,13 @@ final class Stage {
         let (bytes, width, height) = try pixels()
         return stride(from: (height - 110) * width * 4, to: bytes.count, by: 4)
             .count { matches(Int(bytes[$0]), Int(bytes[$0 + 1]), Int(bytes[$0 + 2])) }
+    }
+
+    /// The color at the left edge, this far down the page.
+    func edge(at part: Double) throws -> [UInt8] {
+        let (bytes, width, height) = try pixels()
+        let start = (Int(Double(height) * part) * width + 4) * 4
+        return Array(bytes[start..<start + 3])
     }
 
     /// The color at the left edge in the middle of the page, and how wide everything in another color is there.
@@ -314,6 +323,27 @@ struct ScreenPictures {
         try stage.save("activity-home-\(look)-\(size)")
     }
 
+    /// What the app remembers looks like what the core lists.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func pastTransfers(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look)
+        stage.services.transfers.received(
+            .fake([
+                .fake("1", .completed, title: "Night Owls", isAlbum: true, ending: .inLibrary, items: (0..<9).map { .fake("1-\($0)", .inLibrary) }),
+                .fake("2", .failed, title: "Kestrel", notes: [.problem(problem: .badFile)]),
+                .fake("3", .completed, title: "Under Glass", ending: .inLibrary),
+            ]))
+        let navigator = Navigator()
+        navigator.select(.activity)
+        try await stage.show(MainScreen(account: stage.account, navigator: navigator), size: size)
+        // The core knows none of them any more.
+        await stage.services.transfers.refresh()
+        try await stage.settle()
+        #expect(stage.services.transfers.snapshot?.groups.isEmpty == true && stage.services.transfers.badge == 0)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("activity-past-\(look)-\(size)")
+    }
+
     /// The tab counts what comes to this iPhone and what the server does, and opens where something happens.
     @Test(arguments: Look.allCases)
     func phoneDownloadsOnTheTab(look: Look) async throws {
@@ -371,6 +401,74 @@ struct ScreenPictures {
         }
     }
 
+    /// What was added to the queue is said on the pages only, and everything else in the player too.
+    @Test(arguments: [true, false])
+    func addingSaysNothingInThePlayer(asNext: Bool) async throws {
+        let stage = try await Stage(look: .glass)
+        stage.load(song: 1)
+        let services = stage.services
+        let song = try #require(services.shown.currentSong)
+        let text = asNext ? "Plays next." : "Added to the queue."
+        services.add([song], asNext: asNext)
+        #expect(services.notice(inPlayer: false) == text && services.notice(inPlayer: true) == nil)
+        services.player.tell(nil)
+        try await stage.show(NowPlayingScreen(tint: nil) { _ in })
+        let before = try stage.pixels().bytes
+        services.add([song], asNext: asNext)
+        try await stage.settle()
+        #expect(try stage.pixels().bytes == before)
+        services.player.tell("Your server cannot be reached.")
+        #expect(services.notice(inPlayer: true) == "Your server cannot be reached." && services.notice(inPlayer: false) != nil)
+        services.add([song], asNext: asNext)
+        #expect(services.notice(inPlayer: true) == nil)
+    }
+
+    /// The page and everything that opens above it.
+    @Test(arguments: Look.allCases, Theme.allCases)
+    func themes(look: Look, theme: Theme) async throws {
+        let stage = try await Stage(look: look)
+        stage.services.connection.settings.theme = theme
+        stage.load(song: 1)
+        await stage.services.edits.refresh()
+        let canvas: [UInt8] = theme == .pureBlack ? [0, 0, 0] : [0x0F, 0x05, 0x18]
+        let navigator = Navigator()
+        navigator.open(.section(.songs))
+        let pages: [(String, AnyView)] = [
+            ("songs", AnyView(MainScreen(account: stage.account, navigator: navigator))),
+            ("home", AnyView(MainScreen(account: stage.account))),
+            ("settings", AnyView(SettingsScreen(account: stage.account))),
+            ("player", AnyView(NowPlayingScreen(tint: RGB(0x30B0C7)) { _ in })),
+            ("question", AnyView(MainScreen(account: stage.account).question("Delete Playlist?", isPresented: .constant(true)) {
+                Button("Cancel", role: .cancel) {}
+                Button("Delete", role: .destructive) {}
+            } message: { Text("This cannot be undone.") })),
+        ]
+        for (name, page) in pages {
+            try await stage.show(page)
+            // The cover colors the player in Midnight, and a question darkens the page.
+            if name != "question", name != "player" || theme == .pureBlack {
+                #expect(zip(try stage.middle().edge, canvas).allSatisfy { abs(Int($0) - Int($1)) <= 1 }, "\(name)")
+            }
+            // The player above the tabs of Classic.
+            if name == "songs", look == .classic {
+                #expect((try stage.edge(at: 0.88) == [0, 0, 0]) == (theme == .pureBlack))
+            }
+            if name == "settings" { _ = try stage.coveredAtTheEnd(); try await stage.settle() }
+            try stage.save("theme-\(name)-\(theme)-\(look)")
+        }
+    }
+
+    /// Every new song has its buttons, also with large text.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func waitingSongs(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look)
+        await stage.services.edits.refresh()
+        try await stage.show(NavigationStack { SectionList(section: .discovery).pageTop("Library") }, size: size)
+        #expect(stage.services.edits.deck.count == 3)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("waiting-\(look)-\(size)")
+    }
+
     /// Under the bars, there must be room for the last row of a page.
     @Test(arguments: Look.allCases, [Route.section(.songs), .album(id: "album1")])
     func theLastRowCanBeReached(look: Look, route: Route) async throws {
@@ -382,6 +480,16 @@ struct ScreenPictures {
         let covered = try stage.coveredAtTheEnd()
         #expect(covered >= (look == .classic ? 150 : 130))
         try stage.save("end-\(look)-\(route == .section(.songs) ? "songs" : "album")")
+    }
+
+    /// The page needs the room more. Buttons and tabs stay large enough for a finger.
+    @Test func theBarOfClassicIsLow() async throws {
+        let stage = try await Stage(look: .classic)
+        stage.load(song: 1)
+        let host = UIHostingController(rootView: BottomPanel(tint: nil) {}.environment(stage.services).environment(Navigator()))
+        host.safeAreaRegions = []
+        let height = host.sizeThatFits(in: CGSize(width: 402, height: 900)).height
+        #expect((122...132).contains(height), "\(height)")
     }
 
     /// Every state of the page, and the player while another device plays.
@@ -416,6 +524,30 @@ struct ScreenPictures {
         try await page("none")
         try await hear([kitchen, long])
         try await page("list")
+
+        let shared = FfiMemberPlayer(
+            grantId: "grant", session: "music", owner: "Sam", deviceName: "Living room", title: "Kestrel",
+            artist: "Paper Harbor", playing: true, positionMs: 73_000, durationMs: 198_000, volume: 0.4)
+        let grant = FfiMemberGrant(grantId: "offline", deviceId: "tv", deviceName: "Upstairs TV", username: "Alex")
+        core.members.state.withLock {
+            $0.players = [shared]
+            $0.access.grants = [grant]
+        }
+        try await page("shared")
+        try await page("member-controls", ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                DeviceText(name: shared.deviceName, line: shared.owner)
+                MemberPlayerControls(player: shared) { _ in Issue.record("Opening Devices sent a command") }
+                MemberAccessEditor(member: MemberRemote(), grants: [grant])
+            }
+            .padding(16).card().padding(16)
+        })
+        #expect(core.members.state.withLock { $0.commands.isEmpty && $0.edits.isEmpty })
+        core.members.state.withLock {
+            $0.players = []
+            $0.access.grants = []
+        }
+
         // Asked while the page is open. Closing the page takes the question back.
         try await stage.show(DevicesScreen(), size: size, most: 8)
         services.mover.move(to: "kitchen")
@@ -765,10 +897,161 @@ struct SheetPictures {
         try stage.save("player-\(song)-\(size)-playing")
     }
 
+    /// The cover and the lyrics need the room more.
+    @Test func thePlayerWastesNoRoom() async throws {
+        let stage = try await Stage()
+        stage.load(song: 1)
+        try await stage.show(NowPlayingScreen(tint: nil) { _ in }, most: 10)
+        let (bytes, width, height) = try stage.pixels()
+        // The song's name moves, so only what is below it counts.
+        func color(_ x: Int, _ y: Int) -> [Int] { (0..<3).map { Int(bytes[(y * width + x) * 4 + $0]) } }
+        let canvas = color(4, height - 4)
+        func hasSomething(_ y: Int) -> Bool { (24..<width - 24).contains { x in zip(color(x, y), canvas).contains { abs($0 - $1) > 60 } } }
+        let line = try #require((height / 2..<height).first { let c = color(30, $0); return c[1] > 180 && c[0] < 120 })
+        let artist = try #require((0..<line - 2).last(where: hasSomething))
+        let last = try #require((0..<height).last(where: hasSomething))
+        #expect(line - artist <= 30, "\(line - artist)")
+        #expect((30...40).contains(height - last), "\(height - last)")
+    }
+
+    /// The line that is sung, between the cover and the title. Song 7 waits for a decision and needs more room.
+    @Test(arguments: [1, 7], [DynamicTypeSize.large, .accessibility5])
+    func lyricsInThePlayer(song: Int, size: DynamicTypeSize) async throws {
+        let lines = [(0, "The first words"), (50_000, "Paper boats along the harbor wall, waiting for the evening tide"), (70_000, "Short one"), (80_000, "")]
+        let answer = lines.map { #"{"start_ms":\#($0.0),"text":"\#($0.1)"}"# }.joined(separator: ",")
+        let stage = try await Stage(pages: ["/api/client/lyrics": #"[{"synced":true,"lines":[\#(answer)]}]"#])
+        await stage.services.edits.refresh()
+        stage.load(song: song)
+        let settings = stage.services.connection.settings
+        try await stage.show(NowPlayingScreen(tint: RGB(0x30B0C7)) { _ in }.padding(.top, 12), size: size, most: 10)
+        let id = try #require(stage.services.shown.currentSong?.id)
+        #expect(stage.services.lyrics.timed(for: id) != nil)
+        let without = try stage.pixels().bytes
+        settings.showsLyricsInPlayer = true
+        for (name, place) in [("long", 60.0), ("short", 71), ("music", 81)] {
+            stage.services.player.seek(to: place)
+            // The new line slides in.
+            try await Task.sleep(for: .milliseconds(700))
+            try await stage.settle(most: 6)
+            #expect(try stage.pixels().bytes != without)
+            let overflow = try stage.overflow()
+            #expect(overflow.width <= 0.5)
+            if size == .large { #expect(overflow.height <= 0.5, "It must fit without scrolling.") }
+            try stage.save("player-lyrics-\(song)-\(name)-\(size)")
+        }
+    }
+
+    /// Only the cover makes room for the line. Song 7 waits for a decision.
+    @Test(arguments: [0, 7], [DynamicTypeSize.large, .accessibility2])
+    func turningLyricsOnMovesNothing(song: Int, size: DynamicTypeSize) async throws {
+        let answer = #"[{"synced":true,"lines":[{"start_ms":0,"text":"Paper boats along the harbor wall, waiting for the evening tide"}]}]"#
+        let stage = try await Stage(pages: ["/api/client/lyrics": answer]) { $0.songs[song].title = "Short" }
+        await stage.services.edits.refresh()
+        stage.load(song: song)
+        try await stage.show(NowPlayingScreen(tint: nil) { _ in }, size: size, most: 10)
+        let off = try stage.pixels()
+        stage.services.connection.settings.showsLyricsInPlayer = true
+        try await Task.sleep(for: .milliseconds(700))
+        try await stage.settle(most: 6)
+        let on = try stage.pixels()
+        // From the title to the last button. The green line of the song's progress is the landmark.
+        func color(_ x: Int, _ y: Int) -> [Int] { (0..<3).map { Int(off.bytes[(y * off.width + x) * 4 + $0]) } }
+        let line = try #require((off.height / 4..<off.height).first { let c = color(30, $0); return c[1] > 180 && c[0] < 120 && c[2] < 200 })
+        let title = (line - (size == .large ? 60 : 80)) * off.width * 4
+        #expect(on.bytes[title...] == off.bytes[title...], "Something moved.")
+        #expect(on.bytes[..<title] != off.bytes[..<title])
+    }
+
+    /// The name stands at the top, on the button and in Devices, like that of a Cast speaker.
+    @Test(arguments: [(AVAudioSession.Port.airPlay, "Living Room HomePod"), (.bluetoothA2DP, "Alice’s AirPods Pro")])
+    func thePlayerNamesTheSpeaker(type: AVAudioSession.Port, name: String) async throws {
+        let stage = try await Stage()
+        let services = stage.services
+        stage.load(song: 1)
+        try await stage.show(NowPlayingScreen(tint: RGB(0x30B0C7)) { _ in }.padding(.top, 12), most: 10)
+        #expect(services.place.alone == nil && services.otherDeviceName == nil)
+        stage.outputs.now = [(type, name)]
+        NotificationCenter.default.post(name: AVAudioSession.routeChangeNotification, object: nil)
+        for _ in 0..<100 where services.route.speaker == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(services.otherDeviceName == name && services.place.alone == "Paused on \(name)")
+        services.player.resume()
+        try await stage.settle(most: 6)
+        #expect(services.place.alone == "Playing on \(name)")
+        try stage.save("speaker-\(type == .airPlay ? "airplay" : "bluetooth")-player")
+        try await stage.show(DevicesScreen(), most: 10)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("speaker-\(type == .airPlay ? "airplay" : "bluetooth")-devices")
+    }
+
+    /// Two rows at the usual size. The words that do not fit are left out, without dots.
+    @Test func aLongLineEndsAfterTwoRows() async throws {
+        let words = "Paper boats along the harbor wall, waiting for the evening tide and all the"
+        var pictures: [[UInt8]] = []
+        for text in [words, words + " lanterns on the water that nobody ever counted before the morning came"] {
+            let stage = try await Stage()
+            stage.load(song: 1)
+            let lyrics = try #require(Lyrics(text: "[00:00.00]\(text)"))
+            try await stage.show(PlayerLyricsLine(lyrics: lyrics) {}.padding(.horizontal, 24))
+            let (bytes, width, height) = try stage.pixels()
+            let rows = (0..<height).filter { y in (24..<width - 24).contains { bytes[(y * width + $0) * 4 + 1] > 160 } }
+            let (first, last) = (try #require(rows.first), try #require(rows.last))
+            #expect((30...50).contains(last - first), "\(last - first)")
+            pictures.append(bytes)
+            try stage.save("player-lyrics-cut-\(pictures.count)")
+        }
+        #expect(pictures[0] == pictures[1])
+    }
+
+    /// The player tells its place only now and then. The line does not wait for that.
+    @Test func theLineMovesOnWhileMusicPlays() async throws {
+        let stage = try await Stage()
+        stage.load(song: 1)
+        let lyrics = try #require(Lyrics(text: "[00:00.00]One\n[01:05.00]Two\n[01:10.00]Three"))
+        // Outside of an app, a view is in the background.
+        try await stage.show(PlayerLyricsLine(lyrics: lyrics) {}.environment(\.scenePhase, .active))
+        let first = try stage.pixels().bytes
+        stage.services.player.resume()
+        try await stage.settle()
+        #expect(try stage.services.player.isActive && stage.pixels().bytes == first)
+        stage.engine.position = 66
+        try await Task.sleep(for: .milliseconds(600))
+        try await stage.settle()
+        let second = try stage.pixels().bytes
+        #expect(stage.services.player.state == .playing && stage.services.player.position < 65)
+        #expect(second != first)
+        stage.engine.position = 71
+        try await Task.sleep(for: .milliseconds(600))
+        try await stage.settle()
+        #expect(try ![first, second].contains(stage.pixels().bytes))
+    }
+
+    /// Only for songs that have times.
+    @Test(arguments: [true, false])
+    func theMenuOffersTimedLyrics(isTimed: Bool) async throws {
+        let line = isTimed ? #"{"start_ms":0,"text":"Hello"}"# : #"{"text":"Hello"}"#
+        let stage = try await Stage(look: .classic, pages: ["/api/client/lyrics": #"[{"synced":\#(isTimed),"lines":[\#(line)]}]"#])
+        let song = stage.core.answers.songs[1]
+        func height(isInPlayer: Bool = true) async throws -> CGFloat {
+            try await stage.show(
+                FloatingMenu(button: CGRect(x: 340, y: 620, width: 44, height: 44)) { SongMenu(song: song, isInPlayer: isInPlayer) { _ in } })
+            func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+            let window = try #require(stage.window)
+            return try #require(all(window).compactMap { $0 as? UIScrollView }.first).contentSize.height
+        }
+        let (before, elsewhere) = (try await height(), try await height(isInPlayer: false))
+        await stage.services.lyrics.show(song)
+        #expect((try await height() - before > 30) == isTimed)
+        #expect(try await height(isInPlayer: false) == elsewhere)
+        try stage.save("menu-lyrics-\(isTimed)")
+    }
+
     /// Without playlists, the forms, and a new playlist without songs.
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
     func playlists(look: Look, size: DynamicTypeSize) async throws {
-        let stage = try await Stage(look: look) {
+        let access = #"{"navidrome":{"username":"alice","subsonic_salt":"a","subsonic_token":"b","api_version":"1","client_name":"c"}}"#
+        let known = #"{"subsonic-response":{"playlists":{"playlist":[{"id":"Late Drive","public":true}]}}}"#
+        let pages = ["/api/client/bootstrap": access, "/api/navidrome-proxy/rest/getPlaylists": known]
+        let stage = try await Stage(look: look, pages: pages) {
             $0.playlists = [.own("Late Drive", songs: 0)]
             $0.members[.playlist(id: "Late Drive")] = []
         }
@@ -782,6 +1065,7 @@ struct SheetPictures {
         try await page("no-songs", NavigationStack { PlaylistScreen(id: playlist.id, name: playlist.name) })
         try await page("create", PlaylistDetails(playlist: nil) { _ in })
         try await page("change", PlaylistDetails(playlist: playlist) { _ in })
+        #expect(stage.services.playlists.isPublic(playlist) == true)
         stage.core.answers.playlists = []
         try await page("none", NavigationStack { PlaylistsList().pageTop("Playlists") })
     }
@@ -869,6 +1153,50 @@ struct SheetPictures {
         let song = stage.core.answers.songs[0]
         try await page("picker", PlaylistPicker(adding: SongsToAdd(songs: [song], name: song.title)))
         try await page("songs", NavigationStack { PlaylistScreen(id: "Road Trip", name: "Road Trip") })
+    }
+
+    /// The page with all imports, one of them, a song's details, and a new one.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func imports(look: Look, size: DynamicTypeSize) async throws {
+        typealias Example = ImportExamples
+        let songs = Example.detail(
+            [
+                Example.item("a", "failed", "01 Kestrel.flac", failure: Example.failure("import_target_unwritable", "import", "Permission denied")),
+                Example.item("b", "needs_decision", "02 Echo.flac"),
+            ], mode: "tag_in_place")
+        let stage = try await Stage(
+            look: look,
+            pages: [
+                "/api/library-import/batches": "[\(Example.batch(mode: "tag_in_place")),\(Example.batch("i2", status: "running", failed: 0, open: 0))]",
+                "/api/playlists/import/jobs": Example.jobs, "/api/library-import/batches/i1": songs, "/api/library-import/scan": Example.scan,
+            ]
+        ) {
+            $0.diagnoses["j3"] = FfiDiagnosis(
+                failure: .init(stage: .sourceSearch, code: "x", said: "No results", advice: .otherQuery, action: nil, actionPlace: nil),
+                attempts: [.init(attempt: 1, source: "peer", service: "Soulseek", seconds: 4, outcome: "failed", said: "Timed out")],
+                search: .init(query: "Static Harbor Echo", responses: 3, files: 12, locked: 0, belowFloor: 0, notAudio: 0, rejected: [], closest: []),
+                timeline: [])
+        }
+        func page(_ name: String, _ view: some View) async throws {
+            try await stage.show(view, size: size, most: 12)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("imports-\(name)-\(look)-\(size)")
+        }
+        let services = stage.services
+        await services.activity.load(.imports)
+        try await page("list", NavigationStack { ImportsList().pageTop("Activity", .first) })
+        let rows = try #require(services.activity.imports.rows)
+        await services.imports.loadSongs(of: rows[0])
+        try await page("one", ImportScreen(opened: rows[0]))
+        try await page("running", ImportScreen(opened: rows[1]))
+        try await page("details", PlaylistSongScreen(song: try #require(services.activity.playlistSongs?.first { $0.id == "j3" })))
+        let new = services.imports.newImport(userID: "u1")
+        await new.scan()
+        new.mode = .tagAndOrganize
+        try await page("new", NewImportScreen(new: new))
+        let other = services.imports.newImport(userID: "u1")
+        other.usesOtherFolder = true
+        try await page("other", NewImportScreen(new: other))
     }
 
     /// Every step of an import.
@@ -1126,6 +1454,22 @@ struct SheetPictures {
         }
     }
 
+    /// The button stands left of Close, only for lyrics without times. Without lyrics, the page itself has one.
+    @Test(arguments: Look.allCases)
+    func lyricsCanBeReplaced(look: Look) async throws {
+        func corner(_ answer: String) async throws -> [UInt8] {
+            let stage = try await Stage(look: look, pages: ["/api/client/lyrics": answer])
+            stage.load(song: 0)
+            await stage.services.lyrics.show(stage.core.answers.songs[0])
+            try await stage.show(LyricsScreen())
+            let (bytes, width, _) = try stage.pixels()
+            return (56..<112).flatMap { row in bytes[(row * width + width - 104) * 4..<(row * width + width - 64) * 4] }
+        }
+        let none = try await corner("[]")
+        #expect(try await corner(#"[{"synced":false,"lines":[{"text":"Hello"}]}]"#) != none)
+        #expect(try await corner(#"[{"synced":true,"lines":[{"start_ms":0,"text":"Hello"}]}]"#) == none)
+    }
+
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
     func lyricsSearch(look: Look, size: DynamicTypeSize) async throws {
         func entry(_ id: Int, _ title: String, _ album: String, _ seconds: Int, _ text: String) -> String {
@@ -1183,13 +1527,18 @@ struct SheetPictures {
         let stage = try await Stage(look: look)
         stage.load(song: 1)
         let signIn = stage.services.signIn
+        let lost = SignInModel(session: stage.services.session) {
+            SignInClient(server: $0, configuration: StubServer.configuration)
+        }
+        await lost.choose(typed: "nobody.example.com")
+        #expect(lost.error != nil && lost.server == nil)
         let changes = [
             WaitingChange(id: 1, songID: "s1", text: "Added to favorites", hasFailed: true),
             WaitingChange(id: 2, songID: "s2", text: "Rated 4 stars", hasFailed: false),
         ]
         let pages: [(String, AnyView)] = [
             ("queue", AnyView(QueueScreen())), ("settings", AnyView(SettingsScreen(account: stage.account))),
-            ("signin", AnyView(SignInScreen(model: signIn))),
+            ("signin", AnyView(SignInScreen(model: signIn))), ("signin-error", AnyView(SignInScreen(model: lost))),
             ("who", AnyView(NavigationStack { SignInForm(model: signIn) })),
             ("scanner", AnyView(CodeScannerSheet { _ in })), ("broken", AnyView(CannotOpenScreen(text: "The file is damaged."))),
             ("changes", AnyView(NavigationStack { WaitingChangesScreen(changes: changes) {} })),
@@ -1282,6 +1631,48 @@ struct SheetPictures {
             try await stage.show(menu, size: size)
             try stage.save("menu-\(name)-\(size)")
         }
+    }
+
+    /// Play Next, Add to Queue, Favorite and Rate make no sense there, or have their own buttons.
+    @Test func thePlayersMenuIsShorter() async throws {
+        let stage = try await Stage(look: .classic)
+        let song = stage.core.answers.songs[7]
+        func height(_ name: String, @ViewBuilder _ entries: () -> some View) async throws -> CGFloat {
+            try await stage.show(FloatingMenu(button: CGRect(x: 340, y: 620, width: 44, height: 44)) { entries() })
+            func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+            try stage.save("menu-\(name)")
+            let window = try #require(stage.window)
+            let menu = try #require(all(window).compactMap { $0 as? UIScrollView }.first)
+            return menu.contentSize.height
+        }
+        let everywhere = try await height("of-a-song") { SongMenu(song: song) { _ in } }
+        let inPlayer = try await height("in-the-player") { SongMenu(song: song, isInPlayer: true) { _ in } }
+        let one = try await height("one") { Button("One", systemImage: "star") {} }
+        let five = try await height("five") { ForEach(0..<5) { _ in Button("One", systemImage: "star") {} } }
+        #expect(abs(everywhere - inPlayer - (five - one)) < 1, "\(everywhere) \(inPlayer) \(five) \(one)")
+    }
+
+    /// iOS lets a scrolling view near the top of the screen draw beyond its edge.
+    @Test func aScrolledMenuStaysInItsCard() async throws {
+        let stage = try await Stage(look: .classic)
+        let song = stage.core.answers.songs[7]
+        try await stage.show(FloatingMenu(button: CGRect(x: 340, y: 520, width: 44, height: 44)) { SongMenu(song: song) { _ in } })
+        func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
+        let window = try #require(stage.window)
+        let menu = try #require(all(window).compactMap { $0 as? UIScrollView }.first)
+        #expect(menu.contentSize.height > menu.bounds.height + 20)
+        menu.contentOffset.y = 26
+        try await stage.settle()
+        try stage.save("menu-scrolled")
+        // Next to the bar at the top, iOS makes the view itself reach under it.
+        let card = menu.convert(menu.bounds.inset(by: menu.adjustedContentInset), to: window)
+        try #require(card.minY > 20, "\(card)")
+        let (bytes, width, _) = try stage.pixels()
+        // The shadow is darker than the page, never brighter.
+        let bright = (0..<Int(card.minY) - 2).reduce(0) { sum, y in
+            sum + (Int(card.minX)..<Int(card.maxX)).count { x in bytes[(y * width + x) * 4] > 90 }
+        }
+        #expect(bright == 0, "\(card)")
     }
 
     /// One that iOS draws would be an alert.

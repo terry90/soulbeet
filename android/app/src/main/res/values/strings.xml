@@ -1288,6 +1288,19 @@
     <string name="library_tab_discovery">Discovery</string>
     <string name="library_tab_stats">Stats</string>
     <string name="library_title">Library</string>
+    <string name="member_access_error">Couldn’t refresh access. Try again.</string>
+    <string name="member_allow">Allow control</string>
+    <string name="member_device">Choose a device</string>
+    <string name="member_failed">Couldn’t update access. Check the username and try again.</string>
+    <string name="member_help">This member can see your username, device name and current song, even when paused. They can control playback and, where supported, media volume. They can’t see or edit your queue.</string>
+    <string name="member_manage">Who can control your devices</string>
+    <string name="member_remote">Remote control</string>
+    <string name="member_remove">Remove access</string>
+    <string name="member_share">Share controls</string>
+    <string name="member_shared">Shared with you</string>
+    <string name="member_unavailable">Shared player unavailable</string>
+    <string name="member_username">Member username</string>
+    <string name="member_web">For this browser tab only</string>
     <string name="mix_detail_actions_menu_aria">Mix actions</string>
     <string name="mix_detail_refresh_failed_toast">Refresh failed: %1$s</string>
     <string name="mix_detail_refresh_mix">Refresh Mix</string>
@@ -1499,6 +1512,7 @@
     <string name="player_remove_from_queue">Remove from queue</string>
     <string name="player_remove_track_from_queue_aria">Remove %1$s from queue</string>
     <string name="player_removed_song">Removed %1$s</string>
+    <string name="player_seek_aria">Seek playback position</string>
     <string name="player_shuffle">Shuffle</string>
     <plurals name="player_song_count">
         <item quantity="one">%1$d song</item>
@@ -1507,6 +1521,7 @@
     <string name="player_song_place">%1$s, %2$s of %3$d</string>
     <string name="player_unfavorite_track">Remove from favorites</string>
     <string name="player_up_next">Up next</string>
+    <string name="player_volume_aria">Volume</string>
     <string name="playlists_checking_library">Checking library...</string>
     <string name="playlists_enter_name">Enter a name for the playlist.</string>
     <string name="playlists_folder_missing_banner">Choose a music folder in Settings &gt; My Library before importing.</string>

@@ -48,6 +48,16 @@ struct LyricsStoreTests {
         #expect(store.state(of: "a") == store.state && store.state(of: "b") == .loading)
     }
 
+    /// Without times, nothing can follow the song.
+    @Test func knowsWhichSongsHaveTimes() async throws {
+        let (bench, store) = try await start()
+        await store.show(.fake("a"))
+        #expect(words(store) == ["Hello"] && store.timed(for: "a") == nil)
+        bench.replies["/api/client/lyrics"] = #"[{"synced":true,"lines":[{"start_ms":1000,"text":"One"}]}]"#
+        await store.show(.fake("b"))
+        #expect(store.timed(for: "b")?.lines.map(\.text) == ["One"] && store.timed(for: "a") == nil && store.timed(for: nil) == nil)
+    }
+
     @Test func asksOnceForASong() async throws {
         let (bench, store) = try await start()
         await store.show(.fake("a"))
@@ -122,6 +132,20 @@ struct LyricsStoreTests {
         try store.use("low water", for: .fake("a"))
         #expect(words(store) == ["low water"])
         bench.replies["/api/client/lyrics"] = Self.text("Hello")
+        await store.removePicked()
+        #expect(words(store) == ["Hello"] && !store.isPicked)
+    }
+
+    /// Lyrics without times can make place for some with times, and come back.
+    @Test func replacesThoseOfTheServer() async throws {
+        let (_, store) = try await start()
+        await store.show(.fake("a"))
+        #expect(words(store) == ["Hello"] && store.timed(for: "a") == nil)
+        try store.use("[00:01.00] low water", for: .fake("a"))
+        #expect(store.timed(for: "a")?.lines.map(\.text) == ["low water"] && store.isPicked)
+        await store.show(.fake("b"))
+        await store.show(.fake("a"))
+        #expect(words(store) == ["low water"])
         await store.removePicked()
         #expect(words(store) == ["Hello"] && !store.isPicked)
     }

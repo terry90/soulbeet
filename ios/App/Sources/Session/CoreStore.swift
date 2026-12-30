@@ -30,7 +30,8 @@ protocol SessionCore: AnyObject, Sendable {
     func setEventListener(listener: any CoreEventListener)
     func connectWs(heartbeatIntervalSecs: UInt64) async throws
     func disconnectWs() async throws
-    func connectUpdateState(snapshot: FfiPlaybackSnapshot) async throws
+    func connectUpdateStateForMember(snapshot: FfiPlaybackSnapshot, volume: Bool?) async throws
+    var memberService: any MemberRemoteCore { get }
     func connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) async throws
     func connectClaimActive() async throws
     func connectRenameDevice(name: String) async throws
@@ -126,6 +127,8 @@ protocol SessionCore: AnyObject, Sendable {
     func waitingSources(jobId: String) async throws -> FfiPickFound?
     func dismissWaiting(jobId: String) async throws
     func fetchImportChoices(item: String) async throws -> FfiMatchChoices
+    /// What the server recorded about a download.
+    func jobDiagnosis(jobId: String) async throws -> FfiDiagnosis
     func resolveImportChoice(item: String, choice: FfiImportChoice, job: String?) async throws
 
     func listDiscoveryTriage(pendingOnly: Bool) async throws -> [FfiDiscoveryTrack]
@@ -138,7 +141,9 @@ protocol SessionCore: AnyObject, Sendable {
     func takeRefusedDecisions() async throws -> [FfiRefusedDecision]
 }
 
-extension SoulbeetCoreHandle: SessionCore {
+extension SoulbeetCoreHandle: SessionCore, MemberRemoteCore {
+    var memberService: any MemberRemoteCore { self }
+
     func sourcePick(
         for target: FfiPickTarget, found: FfiPickFound?, listener: any SourcePickListener
     ) -> any SourcePickHandleProtocol {
@@ -171,6 +176,9 @@ struct CoreStore: CoreOpening {
 
     /// Lyrics the user picked. In `data`, so that signing out deletes them, too.
     var lyrics: URL { data.appending(path: "lyrics.json", directoryHint: .notDirectory) }
+
+    /// Downloads of the server that are over. Deleted with the rest, too.
+    var transfers: URL { data.appending(path: "transfers.json", directoryHint: .notDirectory) }
 
     var storage: DownloadStorage {
         DownloadStorage(folder: data.appending(path: "Audio", directoryHint: .isDirectory), songs: songs)

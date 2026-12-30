@@ -60,7 +60,7 @@ private struct PlaylistForms: ViewModifier {
     }
 }
 
-/// Makes a playlist, or changes the name and the description of one.
+/// Makes a playlist, or changes the name and the description of one and who sees it.
 struct PlaylistDetails: View {
     let playlist: FfiPlaylist?
     /// They go into the new playlist.
@@ -74,6 +74,9 @@ struct PlaylistDetails: View {
     @State private var name: String
     @State private var comment: String
     @State private var isPublic = false
+    /// What the server says of the playlist. Nil until it answers.
+    @State private var wasPublic: Bool?
+    @State private var hasNoAnswer = false
     @FocusState private var isNaming: Bool
 
     init(
@@ -110,12 +113,18 @@ struct PlaylistDetails: View {
             } footer: {
                 if let problem { ListNote(problem) }
             }
-            if playlist == nil {
-                Section {
-                    Switch("Public Playlist", isOn: $isPublic).tint(Palette.greenSolid)
-                } footer: {
-                    ListNote("Visible to other listeners on your music server.")
+            Section {
+                if isUnknown, hasNoAnswer {
+                    LabeledContent("Public Playlist") {
+                        Button("Try Again") { Task { await look() } }.buttonStyle(.plain).foregroundStyle(Palette.green)
+                    }
+                } else {
+                    Switch("Public Playlist", isOn: $isPublic).tint(Palette.greenSolid).disabled(isUnknown)
                 }
+            } footer: {
+                ListNote(
+                    isUnknown && hasNoAnswer
+                        ? "Could not check whether this playlist is public." : "Visible to other listeners on your music server.")
             }
             Section {
                 Button(action: save) {
@@ -136,7 +145,26 @@ struct PlaylistDetails: View {
         .onAppear {
             playlists.failure = nil
             isNaming = playlist == nil
+            show()
         }
+        .task { await look() }
+    }
+
+    private var isUnknown: Bool { playlist != nil && wasPublic == nil }
+
+    /// Shows what is known at once. The answer corrects it, but not what the user chose meanwhile.
+    private func look() async {
+        guard playlist != nil else { return }
+        hasNoAnswer = false
+        let answered = await services.playlists.lookUpVisibility()
+        show()
+        hasNoAnswer = !answered || isUnknown
+    }
+
+    private func show() {
+        guard let playlist, let known = services.playlists.isPublic(playlist) else { return }
+        if isPublic == wasPublic ?? isPublic { isPublic = known }
+        wasPublic = known
     }
 
     private var problem: String? {
@@ -150,7 +178,9 @@ struct PlaylistDetails: View {
         isNaming = false
         Task {
             if let playlist {
-                if await services.playlists.change(playlist, name: name, comment: comment) { dismiss() }
+                if await services.playlists.change(
+                    playlist, name: name, comment: comment, isPublic: wasPublic == nil || wasPublic == isPublic ? nil : isPublic)
+                { dismiss() }
             } else if let made = await services.playlists.create(
                 name: name, comment: comment, isPublic: isPublic, songIDs: adding?.ids ?? [])
             {

@@ -12,8 +12,7 @@ struct SortOptions: View {
                 let isChosen = key == order.key
                 // Choosing the same one again turns the order around.
                 MenuChoice(
-                    title: key.title, detail: isChosen ? order.isReversed ? "Reversed" : "Choose again to reverse" : nil,
-                    isChosen: isChosen
+                    title: key.title, mark: order.isAscending ? .ascending : .descending, isChosen: isChosen
                 ) { services.choices.choose(key, for: list) }
             }
         }

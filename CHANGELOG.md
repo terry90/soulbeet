@@ -2,13 +2,15 @@
 
 ## Unreleased
 
-### Google Cast on Android
+### Share playback controls and cast from Android
 
-Update your server and Android app to play music on a Cast speaker, TV or speaker group.
+Choose who can control a player, or send music from your Android phone to a Cast speaker, TV or speaker group.
 
-- **Devices**: Open Google Cast in the player’s Devices menu to choose a speaker.
-- **Playback**: Keep your queue on your phone and control the speaker’s volume from Now Playing.
-- **Returning to your phone**: Stop casting to leave the song paused at the speaker’s last position.
+- **Share controls**: In Devices, pick a player and enter the member’s username to let them see the current song, even when paused.
+- **Shared with you**: Open a shared player to pause, resume, skip, seek or adjust the volume where supported, without moving the music or changing your own queue.
+- **Your privacy**: Sharing starts off for every device, and you can remove access even when the player is offline.
+- **Google Cast**: Update your server and Android app, then open Google Cast in Devices. Your phone keeps the queue and controls the speaker’s volume.
+- **Stop casting**: Open Google Cast again to disconnect. Your phone waits at the speaker’s last position until you press Play.
 
 ## 1.0.1 - 2026-12-29
 

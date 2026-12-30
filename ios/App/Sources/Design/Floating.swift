@@ -37,14 +37,14 @@ private struct FloatingAnchor<Content: View>: UIViewRepresentable {
     func updateUIView(_ anchor: Anchor, context: Context) {
         let host = context.coordinator
         let (services, navigator) = (context.environment[AppServices.self], context.environment[Navigator.self])
-        let size = context.environment.dynamicTypeSize
+        let (size, theme) = (context.environment.dynamicTypeSize, context.environment.theme)
         host.isPresented = $isPresented
         host.content = { [weak host] place in
             AnyView(
                 content(place)
                     .environment(services).environment(navigator)
                     .environment(\.closeFloating, CloseFloating { host?.close(then: $0) })
-                    .environment(\.dynamicTypeSize, size)
+                    .environment(\.dynamicTypeSize, size).environment(\.theme, theme)
                     .role(.body).foregroundStyle(Palette.text).tint(Palette.green).preferredColorScheme(.dark))
         }
         host.update()

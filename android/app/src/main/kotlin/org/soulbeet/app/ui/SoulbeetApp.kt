@@ -105,6 +105,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.StateFlow
 import org.soulbeet.app.AppTab
@@ -184,6 +185,7 @@ import org.soulbeet.app.ui.screens.KeepsTypedLink
 import org.soulbeet.app.ui.screens.LibraryScreen
 import org.soulbeet.app.ui.screens.LinkDeviceSheet
 import org.soulbeet.app.ui.screens.LiveShareCard
+import org.soulbeet.app.ui.screens.MemberActions
 import org.soulbeet.app.ui.screens.MixDetailSheet
 import org.soulbeet.app.ui.screens.MoodBar
 import org.soulbeet.app.ui.screens.NotificationActions
@@ -541,11 +543,9 @@ private fun MainStudioShell(
     StudioScaffold(
         sessionPrompt = { SessionPrompt(state, viewModel::signInAgain) },
         topBar = {
-            val hasSiblingConnectDevices = !state.config.offlineOnly &&
-                (state.connectState?.devices?.count { it.deviceId != state.config.deviceId } ?: 0) > 0
+            // Devices also opens the member remote on a phone with no queue or other devices.
+            val showConnectAction = !state.config.offlineOnly
             val playingElsewhere = state.isRemoteControlling || state.playback.castName != null
-            val showConnectAction = !state.config.offlineOnly &&
-                (playingElsewhere || hasSiblingConnectDevices || state.playback.castAvailable)
             if (isDirect) {
                 // The page has its own head.
                 Spacer(Modifier.statusBarsPadding())
@@ -926,7 +926,10 @@ private fun MainStudioShell(
 
     if (state.showConnectSheet) {
         val question by viewModel.moveQuestion.collectAsStateWithLifecycle()
+        // Observe the reset too. The view model stops polling and clears the music in the background.
+        val members by viewModel.memberRemote.state.collectAsStateWithLifecycle(minActiveState = Lifecycle.State.CREATED)
         DevicesSheet(
+            members = members,
             state = state,
             move = deviceMove,
             question = question,
@@ -941,6 +944,9 @@ private fun MainStudioShell(
                     rename = viewModel::renameConnectDevice,
                     reconnect = { viewModel.reconnectConnect(force = true) },
                     goOnline = { viewModel.setOfflineOnly(false) },
+                    members = with(viewModel.memberRemote) {
+                        MemberActions(::grant, ::revoke, ::control, ::refresh)
+                    },
                 )
             },
             onDismiss = { viewModel.setShowConnectSheet(false) },

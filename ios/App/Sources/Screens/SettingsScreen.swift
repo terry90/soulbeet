@@ -112,20 +112,16 @@ struct SettingsScreen: View {
             options: StreamQuality.allCases.map { ($0, $0.name) })
     }
 
-    /// Older phones have only one look.
-    @ViewBuilder private var appearance: some View {
-        if Look.supportsGlass {
-            Section {
-                ChoiceRow(
-                    title: "Look",
-                    selection: Binding { services.connection.settings.lookChoice } set: {
-                        services.connection.settings.lookChoice = $0
-                    }, options: Look.allCases.map { ($0, $0.name) })
-            } header: {
-                ListHeading("Appearance")
-            } footer: {
-                ListNote("Classic looks like Soulbeet on Android.")
+    private var appearance: some View {
+        @Bindable var settings = services.connection.settings
+        return Section {
+            // Older phones have only one look.
+            if Look.supportsGlass {
+                ChoiceRow(title: "Look", selection: $settings.lookChoice, options: Look.allCases.map { ($0, $0.name) })
             }
+            ChoiceRow(title: "Theme", selection: $settings.theme, options: Theme.allCases.map { ($0, $0.name) })
+        } header: {
+            ListHeading("Appearance")
         }
     }
 

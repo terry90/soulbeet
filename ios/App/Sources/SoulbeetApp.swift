@@ -36,7 +36,7 @@ struct SoulbeetApp: App {
                 CannotOpenScreen(text: text)
             }
         }
-        .appStyle()
+        .modifier(AppStyle())
         .environment(services)
         .task {
             services.connection.start()
@@ -65,17 +65,5 @@ struct CannotOpenScreen: View {
         } message: {
             Text("This deletes the library, downloads and unsent changes on this iPhone. Your music on the server stays.")
         }
-    }
-}
-
-extension View {
-    /// What every page starts from.
-    func appStyle() -> some View {
-        frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Palette.canvas)
-            .role(.body)
-            .foregroundStyle(Palette.text)
-            .tint(Palette.green)
-            .preferredColorScheme(.dark)
     }
 }

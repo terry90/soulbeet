@@ -8,8 +8,10 @@ struct MusicPlace: Equatable {
         var id = ""
         var name: String
         var isAway = false
-        /// Over Google Cast. Then `id` is empty.
+        /// A speaker, for example over Google Cast. Then `id` is empty.
         var isSpeaker = false
+        /// How the music gets to a speaker.
+        var way = "Google Cast"
     }
 
     enum Tone { case quiet, playing, warning }
@@ -23,6 +25,14 @@ struct MusicPlace: Equatable {
     var isMoving = false
     /// For the player, when the music is not simply here.
     var alone: String?
+}
+
+extension MusicPlace.There {
+    /// What the iPhone is connected to. Headphones with a cable belong to the iPhone.
+    init?(_ speaker: Speaker?) {
+        guard let speaker, speaker.kind != .cable else { return nil }
+        self.init(name: speaker.name, isSpeaker: true, way: speaker.kind.words)
+    }
 }
 
 func musicPlace(
@@ -42,7 +52,7 @@ func musicPlace(
     }
     let line = "\(!hasMusic ? "Nothing playing" : isPlaying ? "Playing" : "Paused") on \(name)"
     return MusicPlace(
-        line: line, detail: there.isSpeaker ? "Over Google Cast" : "You control it from here",
+        line: line, detail: there.isSpeaker ? "Over \(there.way)" : "You control it from here",
         tone: hasMusic && isPlaying ? .playing : .quiet, device: there.id, isSpeaker: there.isSpeaker, alone: line)
 }
 
@@ -128,7 +138,7 @@ extension AppServices {
         if case .connecting(let speaker) = cast.state, mover.open == nil { return connecting(to: speaker.name) }
         return musicPlace(
             move: mover.open,
-            there: remote.device.map { .init(id: $0.deviceId, name: $0.name, isAway: remote.isAway) } ?? castPlace,
+            there: remote.device.map { .init(id: $0.deviceId, name: $0.name, isAway: remote.isAway) } ?? castPlace ?? .init(route.speaker),
             ownName: devices.ownName, hasMusic: shown.queue.current != nil, isPlaying: shown.isActive)
     }
 
@@ -152,6 +162,7 @@ extension AppServices {
     var otherDeviceName: String? {
         if let device = remote.device { return shortName(device.name) }
         if let speaker = cast.speaker { return shortName(speaker.name) }
+        if shown.queue.current != nil, let speaker = MusicPlace.There(route.speaker) { return shortName(speaker.name) }
         return playingElsewhere.map { shortName(devices.name(of: $0.deviceId)) }
     }
 }

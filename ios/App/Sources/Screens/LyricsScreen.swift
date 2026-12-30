@@ -7,11 +7,6 @@ struct LyricsScreen: View {
     @Environment(\.dismiss) private var dismiss
     @State private var search: LyricsSearch?
 
-    private struct Request: Equatable {
-        let songID: String?
-        let isOnline: Bool
-    }
-
     var body: some View {
         let song = services.shown.currentSong
         NavigationStack {
@@ -43,15 +38,18 @@ struct LyricsScreen: View {
                 if services.lyrics.isPicked {
                     ActionMenu("Lyrics Options", systemImage: "ellipsis") {
                         Button("Choose Other Lyrics", systemImage: "magnifyingglass", action: openSearch)
-                        Button("Remove Lyrics", systemImage: "trash", role: .destructive) {
+                        // Those of the song's file come back, if it has some.
+                        Button("Undo My Choice", systemImage: "arrow.uturn.backward") {
                             Task { await services.lyrics.removePicked() }
                         }
                     }
+                } else if case .found(let lyrics) = services.lyrics.state(of: song?.id), !lyrics.isTimed {
+                    Button("Replace Lyrics", systemImage: "magnifyingglass", action: openSearch)
                 }
                 Button("Close", systemImage: "xmark") { dismiss() }
             }
         }
-        .task(id: Request(songID: song?.id, isOnline: services.connection.isOnline)) { await services.lyrics.show(song) }
+        .loadsLyrics()
         .onChange(of: song == nil) { if song == nil { dismiss() } }
         .sheet(item: $search) { LyricsSearchScreen(search: $0) }
     }
@@ -93,15 +91,9 @@ private struct TimedLyrics: View {
     let lyrics: Lyrics
     @Environment(AppServices.self) private var services
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
-    @Environment(\.scenePhase) private var scene
     @State private var current: Int?
     @State private var isFollowing = true
     @State private var scrolling = ScrollPhase.idle
-
-    private struct Clock: Equatable {
-        let isRunning: Bool
-        let position: Double
-    }
 
     private struct Target: Equatable {
         let line: Int?
@@ -138,14 +130,7 @@ private struct TimedLyrics: View {
             do { try await Task.sleep(for: .seconds(4)) } catch { return }
             isFollowing = true
         }
-        // The player tells its place only twice a second, and at once after a jump.
-        .task(id: Clock(isRunning: player.state == .playing && scene != .background, position: player.position)) {
-            repeat {
-                let line = lyrics.current(at: player.exactPosition)
-                if line != current { current = line }
-                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
-            } while player.state == .playing && scene != .background
-        }
+        .followsLyrics(lyrics, current: $current)
     }
 
     private func line(_ index: Int) -> some View {

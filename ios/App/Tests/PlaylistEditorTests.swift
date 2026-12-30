@@ -20,8 +20,14 @@ private final class FakePlaylists: PlaylistAsking {
         try await ask("create \(name)|\(comment)|\(isPublic)|\(songIDs.joined(separator: ","))")
         return SavedPlaylist(id: "new", name: name, songCount: songIDs.count)
     }
-    func update(id: String, name: String?, comment: String?) async throws {
-        try await ask("update \(id) \(name ?? "nil")|\(comment ?? "nil")")
+    func update(id: String, name: String?, comment: String?, isPublic: Bool?) async throws {
+        try await ask("update \(id) \(name ?? "nil")|\(comment ?? "nil")\(isPublic.map { "|\($0)" } ?? "")")
+    }
+    var visible = ["Late Drive": true]
+    func visibility() async throws -> [String: Bool] {
+        let answer = visible
+        try await ask("visibility")
+        return answer
     }
     func delete(id: String) async throws { try await ask("delete \(id)") }
     func add(songIDs: [String], to id: String) async throws { try await ask("add \(songIDs.count) \(songIDs[0]) to \(id)") }
@@ -108,6 +114,43 @@ struct PlaylistEditorTests {
         #expect(await editor.change(playlist, name: "Early Drive", comment: "Old"))
         #expect(await editor.change(playlist, name: "Late Drive", comment: ""))
         #expect(server.asked == ["update Late Drive Early Drive|nil", "update Late Drive nil|"])
+    }
+
+    @Test func aPlaylistBecomesPublicAfterwards() async {
+        var syncs = 0
+        let editor = editor { syncs += 1 }
+        #expect(editor.isPublic(Self.playlist()) == nil)
+        #expect(await editor.lookUpVisibility() && editor.isPublic(Self.playlist()) == true)
+        // The library on this phone does not know it, so there is nothing to read again.
+        #expect(await editor.change(Self.playlist(), name: "Late Drive", comment: "", isPublic: false))
+        #expect(server.asked == ["visibility", "update Late Drive nil|nil|false"] && syncs == 0)
+        #expect(editor.isPublic(Self.playlist()) == false)
+        #expect(await editor.change(Self.playlist(), name: "Early Drive", comment: "", isPublic: true) && syncs == 1)
+        // What is known stays while the server cannot be reached.
+        server.error = URLError(.notConnectedToInternet)
+        #expect(await editor.lookUpVisibility() == false && editor.isPublic(Self.playlist()) == true && editor.failure == nil)
+        #expect(await editor.change(Self.playlist(), name: "Late Drive", comment: "", isPublic: false) == false)
+        #expect(editor.isPublic(Self.playlist()) == true)
+        editor.close()
+        #expect(editor.isPublic(Self.playlist()) == nil)
+    }
+
+    @Test func aLateAnswerDoesNotUndoAChange() async {
+        let editor = editor()
+        server.isSlow = true
+        async let look = editor.lookUpVisibility()
+        while server.asked.isEmpty { await Task.yield() }
+        #expect(await editor.change(Self.playlist(), name: "Late Drive", comment: "", isPublic: false))
+        _ = await look
+        #expect(editor.isPublic(Self.playlist()) == false)
+    }
+
+    @Test func aNewPlaylistIsKnownAtOnce() async {
+        let editor = editor()
+        _ = await editor.create(name: "New", comment: "", isPublic: true)
+        var made = Self.playlist()
+        made.id = "new"
+        #expect(editor.isPublic(made) == true)
     }
 
     @Test func aDeletedPlaylistIsGoneAtOnce() async {

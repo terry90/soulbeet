@@ -20,6 +20,7 @@ Update the server and players in place. Keep your database and app data. Existin
 
 ## Updating the players and server
 
+- **Sharing playback controls.** All devices stay private on upgrade. Update the server, the player and the member’s app before [sharing controls](clients.md#share-controls-with-another-member). Sharing a song grants no access to playback controls.
 - **Sign-in and playback.** Update the server and your native players together. Leave `NAVIDROME_PUBLIC_URL` unset to use Soulbeet’s built-in proxy. If you use a direct address, check that it is the final address your devices can reach. Accounts that use a trusted user header still stream through Soulbeet. See [client connections](clients.md#navidrome-url-built-in-proxy-and-cors).
 - **Desktop accounts.** Before changing accounts, reconnect and let offline edits finish syncing. On shared computers, use a separate operating system account for each listener. Older pending edits have no account identifier.
 - **Discovery.** On startup the server adds a field for the source profile. New drops record that profile. A past drop only affects artist preferences when its history identifies a rolling profile unambiguously. You do not need to rebuild your library.
