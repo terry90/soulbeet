@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use catalog_builder::build;
-use catalog_builder::fixture::{build_snapshot, listeners, options, GENERATION};
+use catalog_builder::fixture::{
+    build_additions, build_snapshot, listeners, options, ADDITIONS_GENERATION, GENERATION,
+};
 use shared::catalog_key::CatalogKey;
 use shared::metadata::{CatalogProvider, CatalogTrack};
 use shared::search_norm::TrackVariantKind;
@@ -984,6 +986,36 @@ async fn a_file_that_is_no_catalog_of_this_schema_is_refused() {
             Err(other) => panic!("{other}"),
             Ok(_) => panic!("schema {schema} was opened"),
         }
+    }
+}
+
+#[tokio::test]
+async fn additions_open_only_together_with_the_catalog_that_they_belong_to() {
+    let folder = tempfile::tempdir().unwrap();
+    let [full, additions] = ["full", "additions"].map(|name| folder.path().join(name));
+    build_snapshot(&full).unwrap();
+    build_additions(&additions).unwrap();
+    let both = LocalCatalog::open_with(&full, &additions).await.unwrap();
+    assert_eq!(both.generation(), Some(GENERATION));
+    assert_eq!(both.additions(), Some(ADDITIONS_GENERATION));
+    let alone = LocalCatalog::open(&full).await.unwrap();
+    assert_eq!(alone.additions(), None);
+
+    let refused = LocalCatalog::open(&additions).await;
+    assert!(matches!(refused, Err(OpenError::OnlyAdditions)));
+    let refused = LocalCatalog::open_with(&full, &full).await;
+    assert!(matches!(refused, Err(OpenError::NoAdditions)));
+    let missing = LocalCatalog::open_with(&full, &folder.path().join("missing")).await;
+    assert!(matches!(missing, Err(OpenError::NotACatalog(_))));
+
+    let other = "20270401-000000-1";
+    let sql = format!("UPDATE meta SET value = '{other}' WHERE key = 'generation'");
+    change(&full, &sql).await;
+    match LocalCatalog::open_with(&full, &additions).await {
+        Err(OpenError::OtherBase { base, found }) => {
+            assert_eq!((base.as_str(), found.as_str()), (GENERATION, other));
+        }
+        _ => panic!("the additions belong to another catalog"),
     }
 }
 
