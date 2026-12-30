@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SoulbeetCore
 import Testing
 
@@ -270,6 +271,27 @@ final class ClipsTests {
         #expect(!bench.core.journal.all.contains { $0.hasPrefix("clips") })
     }
 
+    @Test func theMusicGoesOnWhenTheServerStopsOfferingPreviewsAndWaitsForAnotherDevice() async throws {
+        let (session, world) = (bench.session, ClipWorld())
+        let clips = Clips(
+            player: player, connection: bench.connection, output: output, offers: { world.offers }, isElsewhere: { world.isElsewhere },
+            clock: { [time] in time.now }, wait: { [time] in try await time.wait($0) }
+        ) { session.core }
+        try await startMusic()
+        clips.press("a", FakeClip())
+        output.onReport(1, .ready)
+        #expect(player.state == .paused)
+        world.offers = false
+        try await bench.eventually { clips.live == nil && player.state == .playing }
+        world.offers = true
+        try await quiet()
+        clips.press("a", FakeClip())
+        output.onReport(2, .ready)
+        world.isElsewhere = true
+        try await bench.eventually { clips.live == nil }
+        #expect(player.state == .paused)
+    }
+
     @Test func theOutputIsLeftToWhoeverNeedsIt() async throws {
         let session = bench.session
         let clips = Clips(
@@ -285,6 +307,13 @@ final class ClipsTests {
 }
 
 @MainActor
+@Observable
+private final class ClipWorld {
+    var offers = true
+    var isElsewhere = false
+}
+
+@MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct ClipOfferTests {
     @Test func musicOnAnotherDeviceTakesTheButtonsAway() async throws {
@@ -293,7 +322,7 @@ struct ClipOfferTests {
         let session = all.bench.session
         let clips = Clips(
             player: player, connection: all.bench.connection, output: output,
-            offers: { remote.device == nil && !player.isElsewhere }
+            offers: { true }, isElsewhere: { remote.device != nil || player.isElsewhere }
         ) { session.core }
         #expect(clips.isOffered)
         clips.press("a", FakeClip())

@@ -160,7 +160,7 @@ final class AppServices {
         follow({ remote.device != nil }) { isThere in if isThere { cast.release() } }
         clips = Clips(
             player: player, connection: connection, output: clipOutput,
-            offers: { [player] in session.offersClips && remote.device == nil && !player.isElsewhere },
+            offers: { session.offersClips }, isElsewhere: { [player] in remote.device != nil || player.isElsewhere },
             isOutputTaken: { silent.ownsSession }
         ) { session.core }
         let outside = OutsidePress(player: player, cast: cast, devices: devices, remote: remote, silent: silent)

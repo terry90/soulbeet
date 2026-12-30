@@ -13,7 +13,7 @@ final class Clips {
     }
     private(set) var live: Live?
     /// False when there is no button at all.
-    var isOffered: Bool { offers() }
+    var isOffered: Bool { offers() && !isElsewhere() }
 
     /// The attempt that was started last.
     private struct Attempt {
@@ -31,6 +31,8 @@ final class Clips {
     private let connection: Connection
     private let output: any ClipOutput
     private let offers: () -> Bool
+    /// Another device or speaker plays, and this iPhone controls it.
+    private let isElsewhere: () -> Bool
     /// Something else needs the sound of this iPhone, although its player is still.
     private let isOutputTaken: () -> Bool
     private let clock: () -> UInt64
@@ -40,7 +42,8 @@ final class Clips {
 
     init(
         player: PlayerService, connection: Connection, output: any ClipOutput, offers: @escaping () -> Bool,
-        isOutputTaken: @escaping () -> Bool = { false }, clock: @escaping () -> UInt64 = runningMilliseconds,
+        isElsewhere: @escaping () -> Bool = { false }, isOutputTaken: @escaping () -> Bool = { false },
+        clock: @escaping () -> UInt64 = runningMilliseconds,
         wait: @escaping (UInt64) async throws -> Void = { try await Task.sleep(for: .milliseconds($0)) },
         core: @escaping () -> (any SessionCore)?
     ) {
@@ -48,13 +51,17 @@ final class Clips {
         self.connection = connection
         self.output = output
         self.offers = offers
+        self.isElsewhere = isElsewhere
         self.isOutputTaken = isOutputTaken
         self.clock = clock
         self.wait = wait
         self.core = core
         output.onReport = { [weak self] in self?.received($0, $1) }
         player.onTouched = { [weak self] in self?.cut() }
-        follow({ [weak self] in self?.isOffered }) { [weak self] in if !$0 { self?.cut() } }
+        follow({ [weak self] in self?.isOffered }) { [weak self] in
+            guard let self, !$0 else { return }
+            if self.isElsewhere() { cut() } else { leave() }
+        }
         follow({ connection.isOnline }) { [weak self] in if !$0 { self?.leave() } }
     }
 
