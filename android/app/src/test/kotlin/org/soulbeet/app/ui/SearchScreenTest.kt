@@ -53,6 +53,7 @@ import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.CatalogAsk
 import org.soulbeet.app.CatalogSearch
+import org.soulbeet.app.MUSICBRAINZ
 import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.TrackAcquireState
 import org.soulbeet.app.acquireTrackKey
@@ -176,7 +177,7 @@ class SearchScreenTest {
         query = "tidal", offlineOnly = false, elapsedMs = 4uL,
         localTracks = local, localAlbums = emptyList(), localArtists = emptyList(),
         onlineTracks = songs, onlineAlbums = listOf(catalogAlbum("Driftwood Codes")),
-        onlineArtists = listOf(catalogArtist("Static Harbor")), remoteProvider = "deezer", remoteFallbackUsed = false,
+        onlineArtists = listOf(catalogArtist("Static Harbor")), remoteProvider = MUSICBRAINZ, remoteFallbackUsed = false,
     )
 
     private fun SemanticsNodeInteraction.box(): Rect = fetchSemanticsNode().boundsInRoot

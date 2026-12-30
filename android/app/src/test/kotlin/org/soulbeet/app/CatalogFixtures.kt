@@ -18,18 +18,18 @@ internal fun catalogSong(title: String, artist: String = "Static Harbor", album:
     FfiOnlineTrackMatch(
         id = title, mbid = "", releaseMbid = null, title = title, artist = artist, artistId = "artist",
         album = album, albumId = "album", durationSecs = 214u, year = 2019u, coverUrl = null,
-        variantLabel = null, provider = "deezer", nameKey = nameKey(artist, title),
+        variantLabel = null, provider = MUSICBRAINZ, nameKey = nameKey(artist, title),
     )
 
 internal fun catalogAlbum(title: String, artist: String = "Static Harbor") = FfiOnlineAlbumMatch(
     id = "album", title = title, artist = artist, artistId = "artist", releaseDate = "2019-05-10",
-    coverUrl = null, mbid = null, releaseTypes = listOf("Album"), trackCount = 3u, provider = "deezer",
+    coverUrl = null, mbid = null, releaseTypes = listOf("Album"), trackCount = 3u, provider = MUSICBRAINZ,
     nameKey = nameKey(artist, title), libraryKey = nameKey(artist, title),
 )
 
 internal fun catalogArtist(name: String) = FfiOnlineArtistMatch(
-    id = "artist", name = name, disambiguation = null, pictureUrl = null, fanCount = 42_500uL,
-    mbid = null, provider = "deezer",
+    id = "artist", name = name, disambiguation = null, pictureUrl = null, fanCount = null,
+    mbid = null, provider = MUSICBRAINZ,
 )
 
 /** The core makes these. Only that two of them are the same matters here. */

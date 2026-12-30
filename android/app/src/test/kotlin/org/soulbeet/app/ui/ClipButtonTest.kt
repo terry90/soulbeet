@@ -49,6 +49,7 @@ import org.soulbeet.app.CatalogSearch
 import org.soulbeet.app.Clips
 import org.soulbeet.app.ConnectRemoteControlTest
 import org.soulbeet.app.FakeClipPhone
+import org.soulbeet.app.MUSICBRAINZ
 import org.soulbeet.app.MUSIC_RESULTS
 import org.soulbeet.app.R
 import org.soulbeet.app.RemoteAlbumDetailUi
@@ -110,7 +111,7 @@ class ClipButtonTest {
                 query = "tidal", offlineOnly = false, elapsedMs = 4uL,
                 localTracks = emptyList(), localAlbums = emptyList(), localArtists = emptyList(),
                 onlineTracks = songs, onlineAlbums = listOf(catalogAlbum("Driftwood Codes")),
-                onlineArtists = emptyList(), remoteProvider = "deezer", remoteFallbackUsed = false,
+                onlineArtists = emptyList(), remoteProvider = MUSICBRAINZ, remoteFallbackUsed = false,
             ),
             catalog = CatalogSearch().begin(CatalogAsk("tidal"))
                 .answered(catalogRows(tracks = songs, albums = listOf(catalogAlbum("Driftwood Codes")))),
@@ -145,7 +146,7 @@ class ClipButtonTest {
         val artist = catalogArtist("Static Harbor")
         RemoteArtistDetailSheet(
             RemoteArtistDetailUi(
-                artist, FfiRemoteArtistDetail(artist, "deezer", emptyList(), songs, listOf(catalogAlbum("Driftwood Codes")), true),
+                artist, FfiRemoteArtistDetail(artist, MUSICBRAINZ, emptyList(), songs, listOf(catalogAlbum("Driftwood Codes")), true),
                 isLoading = false, turn = 3L,
             ),
             state, actions, onDismiss = {}, onRetry = {}, onSettings = {},
