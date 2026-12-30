@@ -835,7 +835,7 @@ class MediaControllerBridge(
     internal fun controlByMember(pb: MediaPlaybackUiState, action: FfiMemberAction, volume: (Float) -> Unit): Boolean {
         val active = controller ?: return false
         if (released || !active.isConnected || active.playbackState != Player.STATE_READY ||
-            active.deviceInfo.playbackType != DeviceInfo.PLAYBACK_TYPE_LOCAL ||
+            pb.castName == null && active.deviceInfo.playbackType != DeviceInfo.PLAYBACK_TYPE_LOCAL ||
             active.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
             currentTrackIdOf(active) != pb.currentTrackId || active.currentMediaItemIndex != pb.currentIndex ||
             active.isPlaying != pb.isPlaying || active.playWhenReady != pb.isPlaying ||
