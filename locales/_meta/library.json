@@ -1905,6 +1905,19 @@
     "context": "Spoken name of the cross in the field",
     "android": "app"
   },
+  "search.in_aria": {
+    "context": "Spoken name of the choice between Music and Sources beside the search field"
+  },
+  "search.in_music": {
+    "slot": "button",
+    "max_chars": 12,
+    "context": "Left half of that choice: the library and the catalog"
+  },
+  "search.in_sources": {
+    "slot": "button",
+    "max_chars": 12,
+    "context": "Right half of that choice: the services that music is downloaded from"
+  },
   "search.direct_scope_aria": {
     "context": "Spoken name of the choice between folders and files",
     "android": "app"
@@ -1935,6 +1948,12 @@
   "search.direct_empty_body": {
     "context": "Under it",
     "android": "app"
+  },
+  "search.sources_offline": {
+    "context": "Title in Sources while there is no connection"
+  },
+  "search.sources_no_server": {
+    "context": "Under that title when the server cannot be reached"
   },
   "search.select_one_source": {
     "slot": "status",
@@ -1993,6 +2012,10 @@
   "search.choose_a_source": {
     "context": "Link: opens Direct search with what was typed",
     "android": "app"
+  },
+  "search.try_sources": {
+    "slot": "button",
+    "context": "Link under a search that found nothing: opens Sources with the same words"
   },
   "search.direct_failed": {
     "context": "Title of the card in Download options and Direct search: no service answered",

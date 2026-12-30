@@ -2023,7 +2023,7 @@
     <string name="search_sort_recommended">Рекомендуемые</string>
     <string name="search_source_no_answer">Не отвечает</string>
     <string name="search_source_page">Страница источника</string>
-    <string name="search_sources_btn">Искать источники</string>
+    <string name="search_sources_btn">Искать в источниках</string>
     <string name="search_sources_prefix">Источники: %1$s</string>
     <string name="search_state_already_downloading">Уже загружается</string>
     <string name="search_state_busy">Источник занят</string>

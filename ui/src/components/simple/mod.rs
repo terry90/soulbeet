@@ -2,6 +2,7 @@ mod button;
 mod changing_words;
 mod checkbox;
 mod chevron;
+mod choice_row;
 mod disclosure;
 mod list_message;
 mod moved;
@@ -20,6 +21,7 @@ pub use button::{button_classes, Button, ButtonShape, ButtonSize, ButtonVariant}
 pub use changing_words::ChangingWords;
 pub use checkbox::Checkbox;
 pub use chevron::Chevron;
+pub use choice_row::{Choice, ChoiceRow};
 #[cfg(test)]
 pub(crate) use disclosure::ToggleDriver;
 pub use disclosure::{use_open_handler, Disclosure, DisclosureLook};
@@ -36,7 +38,7 @@ pub use show_whole::show_whole;
 #[cfg(test)]
 pub(crate) use testing::{
     change, click, click_and_find, click_later, element_with, elements_with, focus_in, focus_into,
-    focus_out, give_focus, listeners, listening_to, mount, opening_tag, press, press_escape, resize,
+    focus_out, give_focus, key_down, listeners, listening_to, mount, opening_tag, press, press_escape, resize,
     seen, settle, settle_and_find, settle_to_vec, submit_form, type_text, type_words, Buttons,
 };
 pub use text_input::{submitted_text, Autofill, FieldKind, FieldLook, TextInput, FIELD_CLASS};

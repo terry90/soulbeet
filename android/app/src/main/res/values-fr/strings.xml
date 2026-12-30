@@ -1837,7 +1837,7 @@
     <string name="search_sort_recommended">Recommandé</string>
     <string name="search_source_no_answer">N\'a pas répondu</string>
     <string name="search_source_page">Page source</string>
-    <string name="search_sources_btn">Chercher des sources</string>
+    <string name="search_sources_btn">Chercher dans les sources</string>
     <string name="search_sources_prefix">Sources : %1$s</string>
     <string name="search_state_already_downloading">Déjà en cours</string>
     <string name="search_state_busy">Source occupée</string>

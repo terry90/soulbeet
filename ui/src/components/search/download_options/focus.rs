@@ -13,7 +13,8 @@ fn script(find: &str, else_on: &str) -> String {
     format!(
         "let tries = 30; \
         const go = () => {{ \
-            const found = {find}; \
+            const there = {find}; \
+            const found = there?.checkVisibility() ? there : null; \
             if (!found && tries-- > 0) return requestAnimationFrame(go); \
             const at = found ?? {else_on}; \
             const types = !found && at?.tagName === 'INPUT'; \

@@ -21,6 +21,7 @@ struct Page {
     /// How many of the songs the library has.
     owned: Signal<usize>,
     library_missed: Signal<bool>,
+    library_has_more: Signal<bool>,
 }
 
 thread_local! {
@@ -42,10 +43,11 @@ fn page() -> Element {
         waiting: use_signal(|| false),
         owned: use_signal(|| 0),
         library_missed: use_signal(|| false),
+        library_has_more: use_signal(|| false),
     };
     use_hook(|| PAGE.set(Some(page)));
-    let songs = (search.state().read().answer())
-        .map(|answer| answer.found.tracks.clone())
+    let (songs, albums) = (search.state().read().answer())
+        .map(|answer| (answer.found.tracks.clone(), answer.found.albums.clone()))
         .unwrap_or_default();
     rsx! {
         CatalogResults {
@@ -53,9 +55,10 @@ fn page() -> Element {
             search,
             waiting: (page.waiting)(),
             library_missed: (page.library_missed)(),
+            library_has_more: (page.library_has_more)(),
             songs: songs.into_iter().skip((page.owned)()).collect::<Vec<_>>(),
-            albums: vec![],
-            on_choose_source: |()| {},
+            albums,
+            on_try_sources: |()| {},
             on_settings: |()| {},
             on_show_all: |()| {},
         }
@@ -139,6 +142,27 @@ fn found(songs: &[&str], unanswered: &[CatalogSection]) -> Answer {
         stage: 0,
     };
     Ok(found.into())
+}
+
+/// The first part of an answer, with `pending` still looked up.
+fn partly(songs: &[&str], pending: &[CatalogSection]) -> Answer {
+    found(songs, &[]).map(|mut answer| {
+        answer.found.pending = pending.to_vec();
+        answer.found.stage = 1;
+        answer
+    })
+}
+
+fn artist() -> CatalogArtist {
+    CatalogArtist {
+        id: "deezer:artist:2".into(),
+        name: "Low Tide".into(),
+        disambiguation: None,
+        picture_url: None,
+        fan_count: None,
+        mbid: None,
+        provider: CatalogProvider::Deezer,
+    }
 }
 
 fn missed(trouble: CatalogTrouble) -> Answer {
@@ -322,15 +346,7 @@ async fn a_tab_with_only_owned_songs_leads_to_the_rest() {
     let Ok(mut answer) = found(&["Tidal Memory"], &[]) else {
         unreachable!()
     };
-    answer.found.artists = vec![CatalogArtist {
-        id: "deezer:artist:2".into(),
-        name: "Low Tide".into(),
-        disambiguation: None,
-        picture_url: None,
-        fan_count: None,
-        mbid: None,
-        provider: CatalogProvider::Deezer,
-    }];
+    answer.found.artists = vec![artist()];
     let heard = reader.answers(Ok(answer)).unwrap();
     assert_eq!(heard, ["Already in your library"]);
     let html = reader.html();
@@ -338,18 +354,32 @@ async fn a_tab_with_only_owned_songs_leads_to_the_rest() {
     assert!(!html.contains("nothing else"), "{html}");
 }
 
+/// The headings of the kinds and what stands under each, in the order of the page.
+fn kinds(reader: &Reader) -> Vec<(String, String)> {
+    let html = reader.html();
+    let parts = html.split("<h3").skip(1).map(|part| {
+        let (heading, rest) = part.split_once("</h3>").unwrap();
+        let heading = heading.split_once('>').unwrap().1.to_string();
+        (heading, rest.to_string())
+    });
+    parts.collect()
+}
+
+fn names(kinds: &[(String, String)]) -> Vec<&str> {
+    kinds.iter().map(|(name, _)| name.as_str()).collect()
+}
+
 #[tokio::test]
-async fn a_part_that_could_not_be_asked_is_named_below_the_rows_until_it_answers() {
+async fn a_kind_that_could_not_be_asked_says_so_in_its_place_until_it_answers() {
     let mut reader = Reader::new();
     reader.types("tidal");
-    let gap = [CatalogSection::Albums];
-    reader.answers(found(&["Tidal Memory"], &gap));
+    reader.answers(found(&["Tidal Memory"], &[CatalogSection::Artists]));
     let line = |reader: &Reader| {
-        let html = reader.html();
-        let row = html.find(GET).expect("the song stays");
-        let line = html.rfind("id=\"catalog-missed\"");
-        assert!(line.is_none_or(|line| row < line), "{html}");
-        line.map(|line| html[line..].contains("aria-busy=true"))
+        let kinds = kinds(reader);
+        let (name, artists) = &kinds[0];
+        assert!(kinds.last().unwrap().1.contains(GET), "the song stays");
+        let is_missed = name == "Artists" && artists.contains("Artists couldn’t be loaded.");
+        is_missed.then(|| artists.contains("aria-busy=true"))
     };
     assert_eq!(line(&reader), Some(false));
     reader.after(|page| page.search.try_again());
@@ -359,6 +389,68 @@ async fn a_part_that_could_not_be_asked_is_named_below_the_rows_until_it_answers
     assert_eq!(asked, 1, "a second press asks nobody");
     reader.answers(found(&["Tidal Memory"], &[]));
     assert_eq!(line(&reader), None);
+}
+
+#[tokio::test]
+async fn a_kind_that_is_still_looked_up_keeps_its_place_whatever_comes_of_it() {
+    use CatalogSection::{Albums, Artists};
+    let ends: [(&str, fn(&mut CatalogAnswer)); 3] = [
+        ("Low Tide", |answer| answer.found.artists = vec![artist()]),
+        ("Artists couldn’t be loaded.", |answer| answer.found.unanswered = vec![Artists]),
+        ("No artists in the catalog", |_| {}),
+    ];
+    for (words, end) in ends {
+        let mut reader = Reader::new();
+        reader.types("tidal");
+        assert_eq!(reader.answers(partly(&["Tidal Memory"], &[Artists, Albums])).unwrap(), [""; 0]);
+        let first = kinds(&reader);
+        assert_eq!(names(&first), ["Artists", "Tracks", "Albums"], "{words}");
+        assert!(first[0].1.contains("animate-pulse") && first[1].1.contains(GET));
+
+        let mut answer = found(&["Tidal Memory"], &[]).unwrap();
+        answer.found.albums = vec![album("Driftwood Codes")];
+        answer.found.stage = 2;
+        end(&mut answer);
+        assert_eq!(reader.answers(Ok(answer)).unwrap().len(), 1, "it is heard once, at the end");
+        let last = kinds(&reader);
+        assert_eq!(names(&last), ["Artists", "Tracks", "Albums"], "{words}");
+        assert!(last[0].1.contains(words), "{words}: {}", last[0].1);
+        assert!(last[2].1.contains("Driftwood Codes") && !reader.html().contains("animate-pulse"));
+        // Another search has only what it found.
+        reader.types("salt");
+        reader.answers(found(&["Rust and Salt"], &[]));
+        assert_eq!(names(&kinds(&reader)), ["Tracks"], "{words}");
+    }
+}
+
+#[tokio::test]
+async fn a_tab_whose_kind_is_still_looked_up_waits_for_it() {
+    let mut reader = Reader::new();
+    reader.after(|mut page| page.tab.set(SearchFilter::Artists));
+    reader.types("tidal");
+    assert!(reader.html().contains("animate-pulse"), "before the first answer too");
+    reader.answers(partly(&["Tidal Memory"], &[CatalogSection::Artists]));
+    let html = reader.html();
+    assert!(html.contains("animate-pulse") && !html.contains("data-notice-card"), "{html}");
+    let heard = reader.answers(found(&["Tidal Memory"], &[])).unwrap();
+    assert!(heard[0].starts_with("No artists in the catalog"), "{heard:?}");
+    assert!(reader.html().contains("Show all") && reader.html().contains("Try sources"));
+}
+
+#[tokio::test]
+async fn an_empty_tab_leads_to_what_the_library_shows_under_another() {
+    for end in [found(&[], &[]), missed(CatalogTrouble::Failed)] {
+        for (tab, offers) in [(SearchFilter::Albums, true), (SearchFilter::All, false)] {
+            let mut reader = Reader::new();
+            reader.after(|mut page| {
+                page.tab.set(tab);
+                page.library_has_more.set(true);
+            });
+            reader.types("tidal");
+            reader.answers(end.clone());
+            assert_eq!(reader.html().contains("Show all"), offers);
+        }
+    }
 }
 
 #[tokio::test]

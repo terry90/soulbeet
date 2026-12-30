@@ -92,11 +92,11 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
     });
     let session = use_pick_session(server, notice, on_queued);
     let pick = use_source_pick(session, false);
-    let direct = use_direct_search(use_source_pick(session, true), server.services);
     let held = use_pick_held(
         move || player.offline_only(),
         move || studio.list_freshness(player).holds_requests(),
     );
+    let direct = use_direct_search(use_source_pick(session, true), server.services, held.into());
     let show = use_callback(
         move |(query, found): (DownloadQuery, Option<FoundSources>)| {
             match found {

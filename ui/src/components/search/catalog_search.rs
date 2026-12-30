@@ -15,6 +15,13 @@ use shared::metadata::CatalogProvider;
 use super::Pending;
 use crate::sleep_ms;
 
+/// Call it before rows come above others that are in view. Those keep their place, so that no finger
+/// lands on another row. When the first of them goes away the next one is held, and with all of them
+/// gone their list. After a scroll or a touch the place is the listener's.
+pub async fn hold_rows() {
+    let _ = document::eval(include_str!("hold.js")).await;
+}
+
 type AskCatalog<A> = Callback<(CatalogAsk, u32), Pending<Result<A, CatalogMiss>>>;
 
 async fn within<A>(
@@ -107,7 +114,16 @@ impl<A: Staged + Clone + 'static> CatalogSearcher<A> {
                 sleep_ms(wait_ms).await;
             }
             let result = in_stages(
-                |seen| within(CATALOG_WAIT_SECS, self.ask.call((ask.clone(), seen))),
+                |seen| {
+                    let answer = within(CATALOG_WAIT_SECS, self.ask.call((ask.clone(), seen)));
+                    async move {
+                        let answer = answer.await;
+                        if seen > 0 {
+                            hold_rows().await;
+                        }
+                        answer
+                    }
+                },
                 |part: &A| {
                     state.write().show(round, part.clone());
                 },

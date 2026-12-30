@@ -1,20 +1,22 @@
-//! The head of Search: one field, and on a phone one menu for everything that leads away from it.
+//! The head of Search: one field, where it looks, and on a phone one menu for everything that leads
+//! away from it.
 
 use std::rc::Rc;
 
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
+use super::direct_search::{DirectSearch, SEARCH_BUTTON_ID};
+use super::download_options::focus;
 use crate::components::simple::{use_own_text, OwnText};
 use crate::{
-    IconActivity, IconBell, IconCloudOff, IconCommand, IconLoader, IconSearch, IconSettings,
-    IconSlidersHorizontal, IconX, OfflineShown, StudioMenuButton, StudioMenuDivider, StudioMenuItem,
+    ChoiceRow, IconActivity, IconBell, IconCloudOff, IconCommand, IconLoader, IconSearch,
+    IconSettings, IconX, OfflineShown, StudioMenuButton, StudioMenuDivider, StudioMenuItem,
 };
 
 /// What the page of Search does for the menu in the header, which belongs to the shell.
 #[derive(Clone, Copy, PartialEq)]
 pub struct SearchCommandSet {
-    pub direct: Callback<()>,
     /// None while nothing is written.
     pub musicbrainz: Option<Callback<()>>,
 }
@@ -61,7 +63,7 @@ pub fn focus_search_field() {
 /// The only field of the page. On a phone it lies in the header between the logo and the dots, and
 /// it is the same field after the phone was turned.
 #[component]
-pub fn SearchField(
+fn SearchField(
     text: ReadSignal<String>,
     #[props(into)] label: String,
     #[props(into)] placeholder: String,
@@ -141,29 +143,81 @@ pub fn SearchField(
     }
 }
 
-/// Field and, where there is room for it, Direct search.
+/// Where Search looks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SearchIn {
+    /// The library and the catalog.
+    #[default]
+    Music,
+    /// The services files come from, see [`DirectSearch`].
+    Sources,
+}
+
+/// The field and where it looks. It is one field for both, so the keyboard stays in it, but each
+/// place has its own words.
 #[component]
 pub fn SearchHead(
-    /// Direct search needs the server, so it waits while only what is on this device counts.
+    looks_in: SearchIn,
+    on_look_in: EventHandler<SearchIn>,
+    direct: DirectSearch,
     offline_only: bool,
-    on_direct: EventHandler<()>,
-    children: Element,
+    /// The words of Music, and what is done with them.
+    text: ReadSignal<String>,
+    busy: bool,
+    on_input: EventHandler<String>,
+    on_submit: EventHandler<()>,
+    on_clear: EventHandler<()>,
 ) -> Element {
+    const PLACES: [SearchIn; 2] = [SearchIn::Music, SearchIn::Sources];
     let t = use_i18n();
+    let in_sources = looks_in == SearchIn::Sources;
+    let words = use_memo(use_reactive(&in_sources, move |in_sources| {
+        if in_sources { direct.words()() } else { text() }
+    }));
+    let (label, placeholder) = match (in_sources, offline_only) {
+        (true, _) => (t.search_direct_input_aria(), t.search_placeholder_direct()),
+        (false, true) => (t.search_bar_aria(), t.search_placeholder_offline()),
+        (false, false) => (t.search_bar_aria(), t.search_bar_aria()),
+    };
     rsx! {
-        div { class: "sm:flex sm:items-center sm:gap-[24px]",
-            {children}
-            button {
-                r#type: "button",
-                disabled: offline_only,
-                title: offline_only.then_some(t.modal_offline_refused()),
-                class: "hidden sm:inline-flex shrink-0 items-center gap-[8px] h-[44px] text-[14px] font-semibold text-beet-text-secondary hover:text-beet-text-primary transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
-                onclick: move |_| on_direct.call(()),
-                IconSlidersHorizontal { size: 18 }
-                "{t.search_direct_search()}"
+        div { class: "sm:flex sm:items-center sm:gap-[16px]",
+            SearchField {
+                text: words,
+                busy: if in_sources { direct.pick().is_searching() } else { busy },
+                label,
+                placeholder,
+                on_input: move |text| if in_sources { direct.type_words(text) } else { on_input.call(text) },
+                on_submit: move |()| if in_sources { direct.search() } else { on_submit.call(()) },
+                on_clear: move |()| if in_sources { direct.clear() } else { on_clear.call(()) },
+            }
+            ChoiceRow {
+                label: t.search_in_aria(),
+                choices: vec![t.search_in_music().into(), t.search_in_sources().into()],
+                selected: PLACES.iter().position(|place| *place == looks_in).unwrap_or(0),
+                on_select: move |at: usize| on_look_in.call(PLACES[at]),
+                class: "max-sm:mt-[8px] sm:shrink-0",
             }
         }
     }
+}
+
+/// Puts the focus on the button that asks the sources, once Try sources has led there.
+pub fn focus_sources_button() {
+    focus::on_id(SEARCH_BUTTON_ID);
+}
+
+/// The id of what is around the parts of Search.
+pub const SEARCH_PARTS_ID: &str = "search-parts";
+
+/// Keeps the place in the page of each part of Search while another one is shown. The parts are the
+/// children of [`SEARCH_PARTS_ID`] with a `data-part`, and one of them is not hidden.
+pub fn use_search_places() {
+    use_effect(|| {
+        document::eval(&format!(
+            "const id = \"{SEARCH_PARTS_ID}\";\n{}",
+            include_str!("places.js")
+        ));
+    });
 }
 
 /// The dots at the end of the header on a phone.
@@ -205,12 +259,6 @@ pub(crate) fn SearchMore(
                 class: "w-[44px] h-[44px] pl-[2px] text-beet-text-secondary hover:text-beet-text-primary",
                 on_mounted: move |mounted| dots.set(Some(mounted)),
                 if let Some(commands) = commands {
-                    StudioMenuItem {
-                        icon: rsx! { IconSlidersHorizontal { size: 18 } },
-                        label: t.search_direct_search(),
-                        disabled: offline_only,
-                        on_pick: move |()| commands.direct.call(()),
-                    }
                     StudioMenuItem {
                         icon: rsx! { IconSearch { size: 18 } },
                         label: t.search_musicbrainz(),
@@ -413,10 +461,8 @@ mod tests {
 
     #[component]
     fn Page() -> Element {
-        let direct = use_callback(|()| done("direct"));
         let musicbrainz = use_callback(|()| done("musicbrainz"));
         use_search_commands(Some(SearchCommandSet {
-            direct,
             musicbrainz: Some(musicbrainz),
         }));
         rsx! {}
@@ -444,7 +490,7 @@ mod tests {
 
     #[test]
     fn the_dots_lead_to_what_the_page_lends_and_to_what_the_header_had() {
-        let wanted = ["direct", "musicbrainz", "transfers", "notifications", "palette", "settings"];
+        let wanted = ["musicbrainz", "transfers", "notifications", "palette", "settings"];
         for (at, what) in wanted.into_iter().enumerate() {
             let mut dom = VirtualDom::new(dots);
             let dots = listeners(&mut dom, "click")[0];
@@ -484,7 +530,7 @@ mod tests {
             }
             let done = DONE.take();
             assert_eq!(done.contains(&"online"), online, "{done:?}");
-            assert!(!done.contains(&"direct") && !done.contains(&"musicbrainz"), "{done:?}");
+            assert!(!done.contains(&"musicbrainz"), "{done:?}");
         }
     }
 }
