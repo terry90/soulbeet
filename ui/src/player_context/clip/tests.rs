@@ -199,7 +199,8 @@ async fn the_music_stays_quiet_from_one_row_to_the_next() {
 #[tokio::test(start_paused = true)]
 async fn whatever_the_listener_does_with_the_music_wins() {
     let track = || PlayerTrack { id: "n".into(), ..Default::default() };
-    let touches: [(&str, fn(PlayerContext, PlayerTrack)); 7] = [
+    type Touch = fn(PlayerContext, PlayerTrack);
+    let touches: [(&str, Touch); 7] = [
         ("music", |player, _| player.toggle_play_pause()),
         ("Next", |player, _| player.next()),
         ("Previous", |player, _| player.previous()),

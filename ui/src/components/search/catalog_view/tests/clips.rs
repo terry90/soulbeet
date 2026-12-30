@@ -109,7 +109,8 @@ fn album_page() -> Element {
 
 #[tokio::test(start_paused = true)]
 async fn every_list_of_songs_has_the_button_and_albums_have_none() {
-    let pages: [(fn() -> Element, Option<&str>); 3] =
+    type Page = fn() -> Element;
+    let pages: [(Page, Option<&str>); 3] =
         [(results, Some("tidal")), (artist_page, None), (album_page, None)];
     for (page, words) in pages {
         SOUGHT.take();

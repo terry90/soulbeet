@@ -80,7 +80,8 @@ struct App {
 impl App {
     fn new() -> Self {
         monotonic_ms();
-        (ASKED.take(), TOLD.take());
+        ASKED.take();
+        TOLD.take();
         let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();
         settle(&mut dom);
