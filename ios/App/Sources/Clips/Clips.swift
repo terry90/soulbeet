@@ -10,8 +10,11 @@ final class Clips {
     struct Live: Equatable {
         let key: String
         let phase: FfiClipPhase
+        /// When it is from another one than the row shows. The page can forget it before the end.
+        let edition: String?
     }
     private(set) var live: Live?
+    var isHeard: Bool { live?.phase == .playing }
     /// False when there is no button at all.
     var isOffered: Bool { offers() && !isElsewhere() }
 
@@ -21,6 +24,7 @@ final class Clips {
         let key: String
         let address: URL
         let length: UInt64
+        let edition: String?
         var heardSince: UInt64?
     }
     @ObservationIgnored private var last: Attempt?
@@ -76,6 +80,9 @@ final class Clips {
         return live.phase
     }
 
+    /// The listener is told from the tap to the end.
+    func edition(of key: String?) -> String? { live?.key == key ? live?.edition : nil }
+
     /// How much of it was heard, up to 1.
     var part: Double {
         guard let last, let since = last.heardSince, last.length > 0 else { return 0 }
@@ -92,7 +99,7 @@ final class Clips {
         let seconds = clip.seconds()
         let isActive = player.isActive
         let steps = attempts.tap(key: key, seconds: seconds, musicPlays: isActive, nowMs: clock())
-        last = Attempt(key: key, address: address, length: UInt64(seconds) * 1000)
+        last = Attempt(key: key, address: address, length: UInt64(seconds) * 1000, edition: clip.otherEdition())
         run(steps)
     }
 
@@ -112,6 +119,7 @@ final class Clips {
     private func received(_ attempt: UInt64, _ report: FfiClipReport) {
         if attempt == last?.number, report == .ready || report == .sounding, giveUpIfLate() { return }
         run(attempts.report(attempt: attempt, report: report, nowMs: clock()))
+        if report == .interrupted, live == nil { player.holdInterrupted() }
         if report == .sounding, attempt == last?.number, live?.phase == .playing { last?.heardSince = clock() }
     }
 
@@ -150,7 +158,7 @@ final class Clips {
         waking?.cancel()
         let now = clock()
         let phase = last.map { attempts.phase(key: $0.key, nowMs: now) } ?? .idle
-        let new = phase == .idle ? nil : last.map { Live(key: $0.key, phase: phase) }
+        let new = phase == .idle ? nil : last.map { Live(key: $0.key, phase: phase, edition: $0.edition) }
         if new != live { live = new }
         guard let time = attempts.wakeIn(nowMs: now) else { return last = nil }
         waking = Task { [weak self, wait] in

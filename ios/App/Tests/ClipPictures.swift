@@ -32,13 +32,13 @@ struct ClipPictures {
 
     private func asked(_ stage: Stage) -> [String] { stage.core.journal.all.filter { $0.hasPrefix("clips ") } }
 
-    private func hear(_ stage: Stage) throws {
+    private func hear(_ stage: Stage, _ key: String = "mb:track:r1:one", _ clip: FakeClip = FakeClip()) throws {
         let clips = stage.services.clips
-        clips.press("mb:track:r1:one", FakeClip())
+        clips.press(key, clip)
         let attempt = try #require(stage.clipOutput.told.last { $0.hasPrefix("load ") }.flatMap { UInt64($0.dropFirst(5)) })
         stage.clipOutput.onReport(attempt, .ready)
         stage.clipOutput.onReport(attempt, .sounding)
-        #expect(clips.phase(of: "mb:track:r1:one") == .playing)
+        #expect(clips.phase(of: key) == .playing)
     }
 
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
@@ -74,6 +74,58 @@ struct ClipPictures {
         try stage.save("clips-offline-\(look)-\(size)")
     }
 
+    /// The numbers on the left with the dots on the right of every row, and the text between them.
+    private func parts(_ stage: Stage) throws -> (sides: [UInt8], middle: [UInt8]) {
+        let (bytes, width, height) = try stage.pixels()
+        var (sides, middle): ([UInt8], [UInt8]) = ([], [])
+        for y in 0..<height {
+            let row = bytes[y * width * 4..<(y + 1) * width * 4]
+            sides += row.prefix(40 * 4) + row.suffix(60 * 4)
+            middle += row.dropFirst(60 * 4).dropLast(160 * 4)
+        }
+        return (sides, middle)
+    }
+
+    /// With the longest names and names in other letters, in one line of a row and in several.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .xxxLarge, .accessibility5])
+    func theNoticeForAnotherEditionMovesNothing(look: Look, size: DynamicTypeSize) async throws {
+        let artists = ["Artist", "An Artist with a Very Long Name and the Whole Orchestra of a Very Large City", "Artist"]
+        let tracks = artists.enumerated().map { index, artist in
+            var song = FfiOnlineTrackMatch.fake("Song \(index)")
+            (song.key, song.disc, song.position, song.artist) = ("mb:track:r1:other\(index)", 1, UInt32(index + 1), artist)
+            return song
+        }
+        let server = try await ClipServer()
+        let stage = try await Stage(look: look) {
+            $0.bootstrap = .success(.with(navidrome: .fake, clips: true))
+            $0.remoteAlbums["r1"] = FfiRemoteAlbumDetail(album: .fake("Morning Light", id: "r1"), tracks: tracks)
+            $0.clips = server
+        }
+        let clips = stage.services.clips
+        try await eventually { clips.isOffered }
+        try await stage.show(OnlineAlbumScreen(album: .fake("Morning Light", id: "r1")), size: size, most: 8)
+        _ = try? stage.coveredAtTheEnd()
+        try await eventually { !asked(stage).isEmpty }
+        try await Task.sleep(for: .milliseconds(500))
+        try await stage.settle(most: 8)
+        let (before, height) = (try parts(stage), try stage.overflow().height)
+        try stage.save("clips-exact-\(look)-\(size)")
+        for index in 1...2 {
+            for name in ["Live", "Morning Light (Deluxe Anniversary Edition with Everything That Was Ever Recorded)", "朝の光 デラックス"] {
+                try hear(stage, "mb:track:r1:other\(index)", FakeClip(from: name))
+                try await Task.sleep(for: .milliseconds(300))
+                let now = try parts(stage)
+                #expect(now.sides == before.sides && now.middle != before.middle, "\(index) \(name)")
+                #expect(try stage.overflow().height == height && stage.overflow().width <= 0.5, "\(index) \(name)")
+                try stage.save("clips-other-\(look)-\(size)-\(index)-\(name.count)")
+                clips.leave()
+            }
+        }
+        try await stage.settle(most: 8)
+        let after = try parts(stage)
+        #expect(after.sides == before.sides && after.middle == before.middle)
+    }
+
     @Test func thereIsNoButtonAndNoQuestionWithoutTheServer() async throws {
         var song = FfiOnlineTrackMatch.fake("Song")
         song.key = Self.keys[0]
@@ -97,6 +149,7 @@ struct ClipPictures {
             ("the app is put away", { services.screenChanged(isOnScreen: false) }),
         ] as [(String, () -> Void)] {
             try hear(stage)
+            #expect(services.devices.isPreviewHeard())
             act()
             try await eventually { services.clips.live == nil }
             #expect(services.clips.live == nil, "\(name)")

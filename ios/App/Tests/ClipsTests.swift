@@ -139,6 +139,23 @@ final class ClipsTests {
         #expect(clips.part == 0)
     }
 
+    /// The page can forget it meanwhile.
+    @Test func namesTheOtherEditionFromTheTapToTheEnd() {
+        clips.press("a", FakeClip(from: "Tide (Deluxe)"))
+        #expect(clips.edition(of: "a") == "Tide (Deluxe)" && clips.edition(of: "b") == nil && clips.edition(of: nil) == nil)
+        output.onReport(1, .ready)
+        output.onReport(1, .sounding)
+        #expect(clips.edition(of: "a") == "Tide (Deluxe)")
+        output.onReport(1, .ended)
+        #expect(clips.edition(of: "a") == nil)
+        hear("a", attempt: 2)
+        #expect(clips.edition(of: "a") == nil)
+        clips.press("b", FakeClip(from: "Tide (Live)"))
+        #expect(clips.edition(of: "a") == nil && clips.edition(of: "b") == "Tide (Live)")
+        clips.press("b", FakeClip(from: "Tide (Live)"))
+        #expect(clips.edition(of: "b") == nil)
+    }
+
     @Test func onlySafeAddressesAreOpened() {
         for address in ["http://clips.invalid/a", "file:///a", "", "nonsense"] { clips.press("a", FakeClip(address)) }
         clips.press("a", nil)
@@ -224,6 +241,53 @@ final class ClipsTests {
         #expect(clips.live == nil && player.state == .paused)
         player.resume()
         #expect(player.state == .playing)
+    }
+
+    @Test func nothingHoldsTheMusicOnceTheClipWasInterrupted() async throws {
+        try await startMusic()
+        hear("a")
+        output.onReport(1, .interrupted)
+        #expect(!player.isHeld && !player.canShareSong)
+        // Another device wants silence, and it is silent already.
+        player.pause()
+        #expect(!player.canShareSong)
+    }
+
+    @Test func aSongThatCannotPlayMeanwhileDoesNotKeepTheMusicPaused() async throws {
+        try await startMusic()
+        hear("a")
+        bench.engine.fail()
+        try await bench.eventually { bench.engine.loaded.count == 2 }
+        bench.engine.fail()
+        try await bench.eventually { bench.engine.loaded.last == "c/original" }
+        #expect(clips.phase(of: "a") == .playing && player.state == .paused && !bench.engine.isPlaying)
+        output.onReport(1, .ended)
+        #expect(player.state == .playing && player.currentSong?.id == "c")
+    }
+
+    @Test func aSongThatEndsAsTheClipStartsLetsTheNextOneWait() async throws {
+        try await startMusic()
+        try await bench.eventually { bench.engine.next != nil }
+        hear("a")
+        bench.engine.pass(1)
+        #expect(player.state == .paused && player.currentSong?.id == "c" && clips.live != nil)
+        clips.leave()
+        #expect(player.state == .playing)
+    }
+
+    @Test func musicThatIsFoundMeanwhileIsNotHeardOverTheClip() async throws {
+        let (songs, player) = (bench.songs, player)
+        await player.play([songs[0]], at: 0, shuffled: false)
+        player.askForMore = {
+            Task {
+                player.addEndless([(songs[1], "")])
+                return true
+            }
+        }
+        hear("a")
+        bench.engine.finish()
+        #expect(clips.live == nil && output.told.contains("stop 1"))
+        try await bench.eventually { player.state == .playing && player.currentSong?.id == "b" }
     }
 
     @Test func leavesHistoryScrobblesAndSavedPlacesAlone() async throws {

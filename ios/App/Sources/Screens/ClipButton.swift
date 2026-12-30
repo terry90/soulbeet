@@ -13,6 +13,7 @@ struct ClipButton: View {
         let clips = services.clips
         let (state, phase) = (page.state(of: key), clips.phase(of: key))
         let isUseless = phase == .idle && state != .ready
+        let edition = phase == .idle ? key.flatMap { page.clip($0)?.otherEdition() } : clips.edition(of: key)
         Button {
             if let key { clips.press(key, page.clip(key)) }
         } label: {
@@ -22,6 +23,7 @@ struct ClipButton: View {
         .opacity(isUseless ? 0.4 : 1)
         .disabled(isUseless)
         .accessibilityLabel(clipLabel(state, phase, title: title))
+        .accessibilityValue(edition.map(clipNotice) ?? "")
     }
 }
 

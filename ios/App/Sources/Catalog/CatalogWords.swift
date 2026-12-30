@@ -46,6 +46,9 @@ func clipLabel(_ state: FfiRowClip, _ phase: FfiClipPhase, title: String) -> Str
     return state == .none ? "No preview for \(title)" : "Preview \(title)"
 }
 
+/// Stands in the place of the artist while such a preview is heard.
+func clipNotice(_ edition: String) -> String { "Preview from another edition: \(edition)" }
+
 /// Play can come under the finger that pressed a second time.
 func isTooSoonToPress(changedAt: Date, now: Date) -> Bool { now.timeIntervalSince(changedAt) < 0.3 }
 

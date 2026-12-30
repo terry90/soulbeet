@@ -3,7 +3,8 @@ import Network
 import SoulbeetCore
 
 /// A Soulbeet server on this Mac that knows previews, and a real core that asks it: only the core can make an answer.
-/// A key with "none" in it has no preview, and one with "later" has one the second time. The addresses lead nowhere.
+/// A key with "none" in it has no preview, one with "later" has one the second time, and that of one with "other" is from
+/// another edition. The addresses lead nowhere.
 final class ClipServer: @unchecked Sendable {
     private let queue = DispatchQueue(label: "ClipServer")
     private let listener: NWListener
@@ -66,7 +67,9 @@ func clipAnswer(to request: Data, asked: inout Set<String>) -> Data? {
         let isNew = asked.insert(key).inserted
         if key.contains("none") { return ["key": key, "state": "none"] }
         if key.contains("later"), isNew { return ["key": key, "state": ["later": ["retry_secs": 5]]] }
-        return ["key": key, "state": ["ready": ["address": "https://clips.invalid/\(key)", "seconds": 30]]]
+        var ready: [String: Any] = ["address": "https://clips.invalid/\(key)", "seconds": 30]
+        if key.contains("other") { ready["other_edition"] = "Morning Light (Deluxe)" }
+        return ["key": key, "state": ["ready": ready]]
     }
     guard let body = try? JSONSerialization.data(withJSONObject: ["clips": clips]) else { return nil }
     let head = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: \(body.count)\r\nConnection: close\r\n\r\n"
