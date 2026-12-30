@@ -112,6 +112,7 @@ final class Clips {
     private func received(_ attempt: UInt64, _ report: FfiClipReport) {
         if attempt == last?.number, report == .ready || report == .sounding, giveUpIfLate() { return }
         run(attempts.report(attempt: attempt, report: report, nowMs: clock()))
+        if report == .interrupted, live == nil { player.holdInterrupted() }
         if report == .sounding, attempt == last?.number, live?.phase == .playing { last?.heardSince = clock() }
     }
 

@@ -159,7 +159,6 @@ final class PlayerService {
 
     /// The next song, or the same one again. A second try to play a song is not a new play.
     private func newPlay() {
-        if isHeld { touched() }
         position = 0
         notify(.song)
     }
@@ -239,7 +238,7 @@ final class PlayerService {
         wasStoppedBySystem = false
         guard isActive || wasHeld else { return }
         pausedByChoice = wasHeld || state == .playing ? current?.id : nil
-        if isActive { fallSilent() }
+        if isActive { fallSilent() } else { notify(.state) }
     }
 
     private func fallSilent() {
@@ -261,6 +260,14 @@ final class PlayerService {
         guard isHeld else { return }
         goOn()
         isHeld = false
+    }
+
+    /// iOS ended the preview, for example for a call. Without it, that would have paused the music.
+    func holdInterrupted() {
+        guard isHeld else { return }
+        isHeld = false
+        wasStoppedBySystem = true
+        notify(.state)
     }
 
     func pauseForSystem() {
@@ -868,6 +875,8 @@ final class PlayerService {
     /// Nothing follows, but more songs may be on their way.
     private func runOut(isAutomatic: Bool) {
         guard let more = askForMore() else { return end(isAutomatic: isAutomatic) }
+        // What is found plays at once.
+        if isHeld { touched() }
         turn += 1
         upcomingTurn += 1
         let turn = turn
@@ -888,6 +897,7 @@ final class PlayerService {
 
     /// Back to the first song, paused. When only the connection is missing, it waits at the next one.
     private func end(isAutomatic: Bool) {
+        isHeld = false
         let isShown = { [library] (id: String) in !library.hidden.contains(id) }
         if needsFiles, queue.advance(isAutomatic: isAutomatic, where: isShown) != nil {
             newPlay()

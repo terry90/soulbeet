@@ -226,6 +226,53 @@ final class ClipsTests {
         #expect(player.state == .playing)
     }
 
+    @Test func nothingHoldsTheMusicOnceTheClipWasInterrupted() async throws {
+        try await startMusic()
+        hear("a")
+        output.onReport(1, .interrupted)
+        #expect(!player.isHeld && !player.canShareSong)
+        // Another device wants silence, and it is silent already.
+        player.pause()
+        #expect(!player.canShareSong)
+    }
+
+    @Test func aSongThatCannotPlayMeanwhileDoesNotKeepTheMusicPaused() async throws {
+        try await startMusic()
+        hear("a")
+        bench.engine.fail()
+        try await bench.eventually { bench.engine.loaded.count == 2 }
+        bench.engine.fail()
+        try await bench.eventually { bench.engine.loaded.last == "c/original" }
+        #expect(clips.phase(of: "a") == .playing && player.state == .paused && !bench.engine.isPlaying)
+        output.onReport(1, .ended)
+        #expect(player.state == .playing && player.currentSong?.id == "c")
+    }
+
+    @Test func aSongThatEndsAsTheClipStartsLetsTheNextOneWait() async throws {
+        try await startMusic()
+        try await bench.eventually { bench.engine.next != nil }
+        hear("a")
+        bench.engine.pass(1)
+        #expect(player.state == .paused && player.currentSong?.id == "c" && clips.live != nil)
+        clips.leave()
+        #expect(player.state == .playing)
+    }
+
+    @Test func musicThatIsFoundMeanwhileIsNotHeardOverTheClip() async throws {
+        let (songs, player) = (bench.songs, player)
+        await player.play([songs[0]], at: 0, shuffled: false)
+        player.askForMore = {
+            Task {
+                player.addEndless([(songs[1], "")])
+                return true
+            }
+        }
+        hear("a")
+        bench.engine.finish()
+        #expect(clips.live == nil && output.told.contains("stop 1"))
+        try await bench.eventually { player.state == .playing && player.currentSong?.id == "b" }
+    }
+
     @Test func leavesHistoryScrobblesAndSavedPlacesAlone() async throws {
         try await startMusic()
         bench.time += 5
