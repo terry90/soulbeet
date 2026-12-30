@@ -81,6 +81,7 @@ impl Catalog {
         if matches!(trouble, Trouble::Broken(_)) {
             let refused = generation.to_string();
             saved = saved.and(AppConfig::set_in(&self.db, keys::CATALOG_REFUSED, &refused).await);
+            saved = saved.and(AppConfig::delete_in(&self.db, keys::CATALOG_DUE).await);
         }
         if let Err(e) = saved {
             warn!("Could not record that the music catalog was not installed: {e}");

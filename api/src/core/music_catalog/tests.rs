@@ -1576,3 +1576,26 @@ async fn parts_that_are_here_are_kept_when_the_same_catalog_gets_another_manifes
     assert_eq!(active_of(&catalog).as_deref(), Some(V3));
     assert_eq!(world.site.parts_asked(), [2, 3]);
 }
+
+#[tokio::test]
+async fn a_catalog_asked_for_again_after_it_failed_its_checks_goes_on_after_a_cut() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1]).await;
+    lock(&world.unreadable).push(V2.into());
+    let manifest = world.publish(V2).await;
+    update_due(&catalog).await;
+    // Once more by hand, and then not again every day.
+    install(&catalog).await.unwrap();
+    world.site.asked();
+    update_due(&catalog).await;
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+    lock(&world.unreadable).clear();
+
+    let name = &manifest.parts[2].name;
+    let whole = world.site.bytes(name);
+    world.site.set(name, Answer::Stalls);
+    install(&catalog).await.unwrap();
+    world.site.set(name, Answer::Bytes(whole));
+    catalog.update().await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+}

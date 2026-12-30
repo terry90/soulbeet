@@ -116,9 +116,11 @@ impl Catalog {
         }
     }
 
+    /// Whether it failed before or was gone back from, and nobody asked for it since.
     pub(super) async fn is_refused(&self, generation: Generation) -> bool {
         let refused = self.setting(keys::CATALOG_REFUSED).await.ok().flatten();
-        refused == Some(generation.to_string())
+        let asked_for = |due: Due| due.by_hand && due.generation == generation;
+        refused == Some(generation.to_string()) && !self.due().await.is_some_and(asked_for)
     }
 
     /// Chooses when `generation` is downloaded, once.
