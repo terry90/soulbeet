@@ -2425,4 +2425,68 @@ mod tests {
         assert!(de.contains(">Liste<"), "{de}");
         assert!(de.contains(">Geräte<"), "{de}");
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_opens_over_the_page_ends_a_clip_and_the_music_goes_on() {
+        use shared::clips::{Clip, ClipAddress, ClipPhase, ClipReport};
+
+        type Handles = Rc<RefCell<Option<(Signal<crate::PlayerState>, crate::ClipHost)>>>;
+        for name in ["Expand Now Playing", "Devices"] {
+            crate::monotonic_ms();
+            let handles = Handles::default();
+            let mut dom = VirtualDom::new_with_props(
+                |handles: Handles| {
+                    let mut state = use_signal(|| {
+                        let mut state = crate::PlayerState::default();
+                        state.current_track = Some(pick("a"));
+                        state.status = crate::PlaybackStatus::Playing;
+                        state
+                    });
+                    let (pos, dur) = (use_signal(|| 0.0), use_signal(|| 0.0));
+                    let offline = crate::use_offline_only_memo(state);
+                    crate::use_undo_host();
+                    let toggle = use_callback(move |_| {
+                        let is_loud = state.peek().status.is_active();
+                        state.write().status =
+                            if is_loud { crate::PlaybackStatus::Paused } else { crate::PlaybackStatus::Playing };
+                    });
+                    let player = use_context_provider(|| crate::PlayerContext::new(state, pos, dur, offline, toggle));
+                    let silent = crate::ClipPlayer {
+                        start: use_callback(|_| {}),
+                        sound: use_callback(|_| {}),
+                        stop: use_callback(|_| {}),
+                    };
+                    let nobody = use_callback(|_| Box::pin(async { None }) as crate::Pending<_>);
+                    let host = crate::use_clip_host(player, silent, || true, None, nobody);
+                    use_hook(|| *handles.borrow_mut() = Some((state, host)));
+                    rsx! {
+                        StudioPlayerBar {
+                            active_drawer_tab: None,
+                            on_toggle_drawer: |_| {},
+                            on_decide: |_| {},
+                            on_rate: |_| {},
+                        }
+                    }
+                },
+                handles.clone(),
+            );
+            let opens = testing::element_with(&mut dom, "aria-label", name);
+            let (state, host) = handles.take().unwrap();
+            dom.in_scope(ScopeId::ROOT, || {
+                let address = ClipAddress::new("https://clips.example.test/1".into());
+                host.tap("x", Clip { address, seconds: 30, other_edition: None });
+                host.report(1, ClipReport::Ready);
+                host.report(1, ClipReport::Sounding);
+                assert_eq!(host.phase("x"), ClipPhase::Playing);
+                assert_eq!(state.peek().status, crate::PlaybackStatus::Paused);
+            });
+            testing::settle(&mut dom);
+            testing::click(&mut dom, opens);
+            testing::settle(&mut dom);
+            dom.in_scope(ScopeId::ROOT, || {
+                assert_eq!(host.phase("x"), ClipPhase::Idle, "{name}");
+                assert_eq!(state.peek().status, crate::PlaybackStatus::Playing, "{name}");
+            });
+        }
+    }
 }
