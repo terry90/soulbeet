@@ -15,21 +15,25 @@ use shared::search_norm::{
 use super::asked::{Asked, Left, Typed};
 use crate::release_rules::PrimaryType;
 
-const TITLE_AND_ARTIST: f64 = 9.0;
-const TITLE_AND_PART_OF_ARTIST: f64 = 7.0;
+const TITLE_AND_ARTIST: f64 = 10.0;
+const TITLE_AND_PART_OF_ARTIST: f64 = 8.0;
 /// One of them is all that was typed.
-const JUST_ONE: f64 = 7.0;
+const JUST_ONE: f64 = 8.0;
 const TITLE: f64 = 5.0;
 const ARTIST: f64 = 5.0;
 const ARTIST_AND_PART_OF_TITLE: f64 = 3.0;
-/// Words that only the name of the album has.
-const ALBUM_WORDS: f64 = -2.5;
+/// For each word that only the name of the album has.
+const ALBUM_WORD: f64 = -2.0;
 /// For each word that neither of them has: one of an alias, of another album, or of nothing.
 const OTHER_WORD: f64 = -3.0;
 /// A "radio edit" or a "rough mix" that nobody asked for.
 const OTHER_MIX: f64 = -1.0;
+/// "One Day" when "day one" was typed.
+const OTHER_ORDER: f64 = -3.0;
 /// The last word was taken for the start of a longer one.
 const UNFINISHED: f64 = -3.0;
+/// Nothing starts with the letter or two that were typed last. Such rows are found without them.
+const NOT_STARTED: f64 = -6.0;
 /// Puts the version that was asked for before better known ones.
 const VERSION: f64 = 14.0;
 const UNOFFICIAL: f64 = -2.0;
@@ -199,6 +203,18 @@ fn best_reading<'a>(
     }
 }
 
+/// What the last word and the order of the title count for.
+fn typing_points(asked: &Asked, title: &Title, of_title: Typed, left: &Left) -> f64 {
+    let is_reordered = of_title == Typed::Whole && !asked.has_in_order(&title.main);
+    let of_order = if is_reordered { OTHER_ORDER } else { 0.0 };
+    let of_last_word = match (left.is_completed, left.has_short_open()) {
+        (true, _) => UNFINISHED,
+        (false, true) => NOT_STARTED,
+        _ => 0.0,
+    };
+    of_order + of_last_word
+}
+
 fn is_exact(left: &Left, title: Typed, artist: Typed) -> bool {
     let is_whole = title == Typed::Whole || artist == Typed::Whole && title == Typed::None;
     left.count() == 0 && is_whole
@@ -261,12 +277,11 @@ pub fn fit_song(asked: &Asked, song: &Song) -> Option<Fit> {
                 after_album.take(album);
             });
             let others = after_album.count();
-            let is_of_album = others < left.count();
             let score = word_points(of_title, of_artist, is_exact)
-                + if is_of_album { ALBUM_WORDS } else { 0.0 }
+                + ALBUM_WORD * (left.count() - others) as f64
                 + OTHER_WORD * others as f64
                 + if is_other_mix { OTHER_MIX } else { 0.0 }
-                + if left.is_completed { UNFINISHED } else { 0.0 }
+                + typing_points(asked, &title, of_title, &after_album)
                 + if song.is_official { 0.0 } else { UNOFFICIAL }
                 + prominence(song.id);
             Some(Fit {
@@ -308,7 +323,7 @@ pub fn fit_album(asked: &Asked, album: &Album) -> Option<Fit> {
             let is_exact = is_exact(&left, of_title, of_artist);
             let score = word_points(of_title, of_artist, is_exact)
                 + OTHER_WORD * left.count() as f64
-                + if left.is_completed { UNFINISHED } else { 0.0 }
+                + typing_points(asked, &title, of_title, &left)
                 + if album.is_official { 0.0 } else { UNOFFICIAL }
                 + prominence(album.id);
             Some(Fit {
@@ -611,6 +626,31 @@ mod tests {
         ];
         assert_eq!(order("hell", &songs), [2_000, 200]);
         assert_eq!(order("hel", &songs), [200, 2_000]);
+    }
+
+    #[test]
+    fn a_title_in_the_typed_order_comes_before_the_same_words_in_another() {
+        let songs = [
+            song(1_000, "Björk", "One Day", "Debut"),
+            song(3_000, "Hans Zimmer", "Day One", "Interstellar"),
+        ];
+        assert_eq!(order("day one", &songs), [3_000, 1_000]);
+        assert_eq!(order("day one hans zimmer", &songs)[0], 3_000);
+        let songs = [
+            song(5, "You & Me", "You & I", "One"),
+            song(50, "Me", "You", "Two"),
+        ];
+        assert_eq!(order("you and i", &songs)[0], 5);
+    }
+
+    #[test]
+    fn letters_that_start_nothing_in_a_row_count_against_it() {
+        let songs = [
+            song(300, "Can", "Vitamin C", "Ege Bamyası"),
+            song(200_000, "Somebody", "Can Go", "Album"),
+        ];
+        assert_eq!(order("can go", &songs)[0], 200_000);
+        assert_eq!(order("can vi", &songs)[0], 300);
     }
 
     #[test]

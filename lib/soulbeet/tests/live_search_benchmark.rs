@@ -601,6 +601,7 @@ async fn catalog_on_disk_search_benchmark() {
 
     let catalog = LocalCatalog::open(file).await.expect("the catalog opens");
     let mut warm = Vec::new();
+    let mut pages = Vec::new();
     let mut broken = Vec::new();
     let [mut first, mut first_five, mut version, mut edition, mut opened] =
         std::array::from_fn::<_, 5, _>(|_| Score::default());
@@ -632,7 +633,9 @@ async fn catalog_on_disk_search_benchmark() {
             });
             edition.add(is_first && has_it);
         }
+        let started = Instant::now();
         let trouble = broken_page(&catalog, search, &rows).await;
+        pages.push(started.elapsed());
         opened.add(trouble.is_none() && !is_right.is_empty());
         broken.extend(trouble.map(|trouble| format!("{:?}: {trouble}", search.query)));
 
@@ -675,5 +678,6 @@ async fn catalog_on_disk_search_benchmark() {
     }
     report_times("cold", cold);
     report_times("warm", warm);
+    report_times("pages", pages);
     assert!(broken.is_empty(), "broken pages: {broken:#?}");
 }
