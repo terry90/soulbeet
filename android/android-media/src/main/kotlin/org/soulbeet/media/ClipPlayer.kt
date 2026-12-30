@@ -10,6 +10,7 @@ import android.media.AudioRouting
 import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.AudioAttributes
@@ -85,7 +86,9 @@ class ClipPlayer(
         player.addAnalyticsListener(object : AnalyticsListener {
             // The first moment in which the output takes the samples. Until then nothing can be heard.
             override fun onAudioPositionAdvancing(eventTime: AnalyticsListener.EventTime, playoutStartSystemTimeMs: Long) {
-                if (report(FfiClipReport.SOUNDING)) player.volume = 1f
+                if (!report(FfiClipReport.SOUNDING)) return
+                player.volume = 1f
+                live?.takeIf { it.player === player }?.let(::watch)
             }
         })
         player.setMediaItem(MediaItem.fromUri(address))
@@ -102,6 +105,24 @@ class ClipPlayer(
         live = null
         clip.player.release()
         if (!another) output.letGo()
+    }
+
+    /** Reports a clip that comes no further, so that the music does not wait for it. */
+    private fun watch(clip: Live) {
+        var place = C.TIME_UNSET
+        var sinceMs = 0L
+        object : Runnable {
+            override fun run() {
+                if (live !== clip) return
+                val now = SystemClock.elapsedRealtime()
+                if (clip.player.currentPosition != place) {
+                    place = clip.player.currentPosition
+                    sinceMs = now
+                }
+                val leftMs = sinceMs + STILL_MS - now
+                if (leftMs <= 0) clip.report(FfiClipReport.FAILED) else main.postDelayed(this, minOf(leftMs, LOOK_MS))
+            }
+        }.run()
     }
 
     private fun newPlayer(): ExoPlayer {
@@ -124,6 +145,8 @@ class ClipPlayer(
         const val CLIP_MS = 30_000
         /** The start may not wait for more. */
         const val ENOUGH_MS = 500
+        const val STILL_MS = 1_500L
+        const val LOOK_MS = 100L
     }
 }
 

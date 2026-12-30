@@ -5,8 +5,10 @@ import android.content.Intent
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Looper
+import android.os.SystemClock
 import androidx.media3.common.Player
 import androidx.test.core.app.ApplicationProvider
+import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Duration
@@ -15,7 +17,12 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import okio.ForwardingSource
+import okio.buffer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,11 +51,12 @@ class ClipPlayerTest {
     private val audio = shadowOf(app.getSystemService(AudioManager::class.java))
     private val asked = mutableListOf<Request>()
     private var code = 200
+    private var body: () -> ResponseBody = { silence(seconds = 2).toResponseBody("audio/wav".toMediaType()) }
     private val clips = ClipPlayer(app) {
         OkHttpClient.Builder().addInterceptor { chain ->
             synchronized(asked) { asked += chain.request() }
             Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(code).message("X")
-                .body(silence(seconds = 2).toResponseBody("audio/wav".toMediaType())).build()
+                .body(body()).build()
         }.build()
     }
     private val said = mutableListOf<FfiClipReport>()
@@ -130,6 +138,64 @@ class ClipPlayerTest {
         assertEquals("nobody asks again", 1, asked.size)
         val logged = ShadowLog.getLogs().joinToString("\n") { "${it.msg} ${it.throwable?.stackTraceToString()}" }
         assertFalse(logged, "example.invalid" in logged)
+    }
+
+    /** A connection that gives a second of the clip and then nothing until [goesOn]. */
+    private fun stallsAfterASecond(goesOn: () -> Boolean) {
+        val clip = silence(seconds = 2)
+        val sent = 44 + 16_000L
+        body = {
+            object : ForwardingSource(Buffer().write(clip)) {
+                private var given = 0L
+                @Volatile private var isClosed = false
+
+                override fun read(sink: Buffer, byteCount: Long): Long {
+                    while (given == sent && !goesOn()) {
+                        if (isClosed) throw IOException("closed")
+                        Thread.sleep(1)
+                    }
+                    val most = if (given < sent) sent - given else byteCount
+                    return super.read(sink, minOf(byteCount, most)).also { given += it }
+                }
+
+                override fun close() {
+                    isClosed = true
+                    super.close()
+                }
+            }.buffer().asResponseBody("audio/wav".toMediaType(), clip.size.toLong())
+        }
+    }
+
+    /** When the sound of a clip that sounds stops. */
+    private fun silentSince(): Long {
+        start(1)
+        hear(READY)
+        sound(1)
+        hear(SOUNDING)
+        until("a clip that waits") { clips.playing!!.playbackState == Player.STATE_BUFFERING }
+        return SystemClock.elapsedRealtime()
+    }
+
+    @Test
+    fun aClipThatStandsStillForASecondAndAHalfIsOver() {
+        stallsAfterASecond { false }
+        val since = silentSince()
+        hear(FAILED)
+        assertEquals(1_500.0, (SystemClock.elapsedRealtime() - since).toDouble(), 100.0)
+        stop(1)
+        repeat(400) { pass() }
+        assertEquals(listOf(READY, SOUNDING, FAILED), said)
+    }
+
+    @Test
+    fun aClipThatStandsStillForAMomentGoesOn() {
+        var goesOn = false
+        stallsAfterASecond { goesOn }
+        val since = silentSince()
+        until("a moment") { SystemClock.elapsedRealtime() - since >= 1_300 }
+        goesOn = true
+        hear(ENDED)
+        assertFalse(FAILED in said)
     }
 
     @Test
