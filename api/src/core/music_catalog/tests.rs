@@ -1197,6 +1197,16 @@ async fn a_restarted_server_still_knows_what_it_found() {
 }
 
 #[tokio::test]
+async fn a_look_at_the_size_plans_no_installation() {
+    let world = World::new().await;
+    world.publish(V1).await;
+    let catalog = world.started().await;
+    let status = catalog.control(CatalogControl::Check).await.unwrap();
+    assert!(status.offer.is_some());
+    assert_eq!(status.starts_at, None);
+}
+
+#[tokio::test]
 async fn an_update_starts_at_a_moment_of_the_week_that_a_restart_does_not_change() {
     let world = World::new().await;
     let catalog = world.with_installed(&[V1]).await;

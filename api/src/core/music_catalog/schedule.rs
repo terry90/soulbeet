@@ -162,7 +162,8 @@ impl Catalog {
     pub(super) async fn starts_at(&self) -> Option<i64> {
         let offered = lock(&self.offered).as_ref()?.manifest.generation;
         let due = (self.due().await).filter(|due| due.generation == offered)?;
-        let is_on = due.by_hand || self.updates_itself().await.unwrap_or(false);
+        let is_on =
+            (due.by_hand || self.updates_itself().await.unwrap_or(false)) && self.is_wanted().await;
         (is_on && !self.is_refused(offered).await).then_some(due.at)
     }
 
