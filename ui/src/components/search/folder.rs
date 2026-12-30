@@ -25,7 +25,7 @@ impl FolderCheck {
     }
 }
 
-/// Belongs to the shell, so Search, its details, Direct search and Download options know the same.
+/// Belongs to the shell, so Search, its details, Sources and Download options know the same.
 #[derive(Clone, Copy, PartialEq)]
 pub struct FolderAnswer {
     known: Signal<FolderCheck>,

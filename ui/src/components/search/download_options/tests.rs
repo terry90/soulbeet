@@ -241,7 +241,7 @@ fn with_pick<T>(dom: &mut VirtualDom, act: impl FnOnce(PickHandle) -> T) -> T {
     with(pick, dom, act)
 }
 
-/// Looks for `words` in Direct search, which stands beside the page of the album.
+/// Looks for `words` in Sources, which stands beside the page of the album.
 fn search_directly(dom: &mut VirtualDom, words: &str) -> PickHandle {
     let direct = BESIDE.with(|beside| beside.borrow().unwrap());
     dom.in_scope(ScopeId::ROOT, || {

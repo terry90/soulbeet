@@ -520,7 +520,7 @@ mod tests {
     async fn it_opens_with_the_words_and_asks_only_when_told() {
         let mut dom = opened(Some(&[SOULSEEK, YOUTUBE, ARCHIVE]), "static harbor");
         assert!(html(&dom).contains(r#"value="static harbor""#));
-        assert!(html(&dom).contains("Search your sources directly"));
+        assert!(html(&dom).contains("Look in your sources"));
         assert_eq!(asked(), []);
         assert_eq!(
             html(&dom).matches(r#"role="checkbox""#).count(),
@@ -637,9 +637,9 @@ mod tests {
             direct.set_scope(Folders);
         });
         assert_eq!(enter(&mut dom, "static harbor", Some(Files)), ("low tide".into(), Folders));
-        assert!(!html(&dom).contains("Search your sources directly"), "what was found stays");
+        assert!(!html(&dom).contains("Look in your sources"), "what was found stays");
         assert_eq!(enter(&mut dom, "mira vale", None), ("mira vale".into(), Folders));
-        assert!(html(&dom).contains("Search your sources directly"));
+        assert!(html(&dom).contains("Look in your sources"));
         assert_eq!(enter(&mut dom, "", None), ("mira vale".into(), Folders));
         assert_eq!(asked().len(), 1, "only the search itself asked");
     }
@@ -647,7 +647,7 @@ mod tests {
     #[tokio::test]
     async fn no_words_and_clear_take_the_results_away() {
         let mut dom = opened(Some(&[SOULSEEK]), "static harbor");
-        let empty = "Search your sources directly";
+        let empty = "Look in your sources";
         search(&mut dom);
         assert!(!html(&dom).contains(empty));
         act(&mut dom, |direct| direct.close());

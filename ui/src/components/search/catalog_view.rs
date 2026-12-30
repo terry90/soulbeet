@@ -6,7 +6,7 @@ use dioxus::prelude::*;
 use shared::catalog_cover::catalog_cover_path;
 use shared::catalog_search::{CatalogAnswer, CatalogAsk, CatalogRows, CatalogSection};
 use shared::download::{DirectSearchScope, DownloadQuery};
-use shared::metadata::{ArtistCatalog, CatalogAlbum, CatalogArtist, CatalogProvider, CatalogTrack};
+use shared::metadata::{AlbumEdition, ArtistCatalog, CatalogAlbum, CatalogArtist, CatalogProvider, CatalogTrack};
 use shared::search_norm::fold_search_text;
 use shared::standing::{Asked, Left, OnItsWay, Standing};
 use soulbeet_i18n::{use_i18n, Translator};
@@ -188,6 +188,20 @@ pub fn bare_album(
     }
 }
 
+/// The album that was picked among its editions.
+pub fn edition_album(edition: AlbumEdition, artist: String) -> CatalogAlbum {
+    CatalogAlbum {
+        mbid: Some(edition.id.clone()),
+        release_date: edition.date.or(edition.year),
+        track_count: Some(edition.track_count),
+        release_group_mbid: edition.release_group_id,
+        country: edition.country,
+        format: edition.format,
+        edition: edition.disambiguation,
+        ..bare_album(edition.id, edition.title, artist, CatalogProvider::Musicbrainz)
+    }
+}
+
 /// The album of a song, as far as the song knows it.
 fn album_of(track: &CatalogTrack) -> Option<CatalogAlbum> {
     let id = track.album_id.clone().filter(|id| !id.trim().is_empty())?;
@@ -281,11 +295,34 @@ pub fn song_state(
     }
 }
 
+fn year_of(date: Option<&str>) -> Option<String> {
+    let year: String = date?.trim().chars().take(4).collect();
+    (year.len() == 4 && year.chars().all(|c| c.is_ascii_digit())).then_some(year)
+}
+
 fn album_year(album: &CatalogAlbum) -> Option<String> {
-    (album.first_release_date.as_deref())
-        .or(album.release_date.as_deref())
-        .map(|date| date.trim().chars().take(4).collect::<String>())
-        .filter(|year| year.len() == 4 && year.chars().all(|c| c.is_ascii_digit()))
+    year_of(album.first_release_date.as_deref().or(album.release_date.as_deref()))
+}
+
+/// Where an edition came out. The common ones that are no country have a word.
+pub(crate) fn country_name(code: &str, t: Translator) -> String {
+    match code {
+        "XW" => t.search_released_worldwide().to_string(),
+        "XE" => t.search_released_in_europe().to_string(),
+        _ => code.to_string(),
+    }
+}
+
+/// What tells this edition from the others: its year if the album is older, country, format, name.
+fn edition_facts(album: &CatalogAlbum, t: Translator) -> Option<String> {
+    let said = |fact: &Option<String>| {
+        fact.as_deref().map(str::trim).filter(|fact| !fact.is_empty()).map(str::to_string)
+    };
+    let year = year_of(album.release_date.as_deref()).filter(|year| album_year(album).as_ref() != Some(year));
+    let country = said(&album.country).map(|code| country_name(&code, t));
+    let facts: Vec<String> =
+        [year, country, said(&album.format), said(&album.edition)].into_iter().flatten().collect();
+    (!facts.is_empty()).then(|| facts.join(" · "))
 }
 
 fn release_kinds(album: &CatalogAlbum) -> impl Iterator<Item = &str> {
@@ -1262,6 +1299,43 @@ fn Discography(
     }
 }
 
+/// The songs with the numbers they have on their disc, and a heading per disc when there are more.
+#[component]
+fn AlbumTracks(tracks: Vec<CatalogTrack>, with_album: bool) -> Element {
+    let t = use_i18n();
+    let discs: Vec<&[CatalogTrack]> = tracks.chunk_by(|a, b| a.disc == b.disc).collect();
+    let has_more = discs.len() > 1;
+    rsx! {
+        for (at, songs) in discs.into_iter().enumerate() {
+            {
+                let title = match songs[0].disc.filter(|_| has_more) {
+                    Some(disc) => t.search_disc(disc),
+                    None => t.library_tracks().to_string(),
+                };
+                rsx! {
+                    div { key: "{at}",
+                        CatalogSubheading { title: title.clone(),
+                            if at == 0 {
+                                FolderLegend {}
+                            }
+                        }
+                        div { class: SONG_ROWS, role: "list", aria_label: title,
+                            for (place, track) in songs.iter().cloned().enumerate() {
+                                CatalogSong {
+                                    key: "{place}-{track.id}",
+                                    number: track.position.unwrap_or(place as u32 + 1),
+                                    track,
+                                    with_album,
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// An album of the catalog. `tracks` is none while they load.
 #[component]
 pub fn CatalogAlbumPage(
@@ -1297,6 +1371,13 @@ pub fn CatalogAlbumPage(
     let cover_url = use_album_cover(&album);
     let artist = (album.artist_id.clone().unwrap_or_default(), album.artist.clone());
     let pressed = album.clone();
+    // This edition may be gone, so they are looked for by the album or its names.
+    let sought = CatalogAlbum { mbid: album.release_group_mbid.clone(), ..album.clone() };
+    let other_editions = use_callback(move |()| {
+        if let Some(editions) = actions.editions {
+            editions.call(sought.clone());
+        }
+    });
 
     rsx! {
         section { class: "space-y-[20px] sm:space-y-[24px]",
@@ -1310,6 +1391,7 @@ pub fn CatalogAlbumPage(
                 artist: album.artist.clone(),
                 cover_url,
                 facts,
+                edition: edition_facts(&album, t),
                 slot: slot.clone(),
                 reason,
                 can_download: use_can_download(),
@@ -1321,23 +1403,26 @@ pub fn CatalogAlbumPage(
                 },
                 AlbumEntries { album: album.clone(), slot, in_transfers, on_page: true }
             }
-            CatalogPageNotice { miss, name: album.title.clone(), on_try_again: on_retry, on_settings }
+            CatalogPageNotice {
+                miss,
+                name: album.title.clone(),
+                on_try_again: on_retry,
+                on_settings,
+                on_editions: actions.editions.map(|_| other_editions),
+            }
             if miss.is_none() {
-                div {
-                    CatalogSubheading { title: t.library_tracks(), FolderLegend {} }
-                    match tracks {
-                        None => rsx! { SongRowsLoading { label: t.search_loading_title(&album.title) } },
-                        Some(tracks) if tracks.is_empty() => rsx! {
-                            p { class: "text-[13px] text-beet-text-tertiary", "{t.search_no_tracklist()}" }
-                        },
-                        Some(tracks) => rsx! {
-                            div { class: SONG_ROWS, role: "list", aria_label: t.library_tracks(),
-                                for (at, track) in tracks.into_iter().enumerate() {
-                                    CatalogSong { key: "{at}-{track.id}", track, number: at as u32 + 1, with_album }
-                                }
+                match tracks {
+                    Some(tracks) if !tracks.is_empty() => rsx! { AlbumTracks { tracks, with_album } },
+                    tracks => rsx! {
+                        div {
+                            CatalogSubheading { title: t.library_tracks(), FolderLegend {} }
+                            if tracks.is_none() {
+                                SongRowsLoading { label: t.search_loading_title(&album.title), numbered: true }
+                            } else {
+                                p { class: "text-[13px] text-beet-text-tertiary", "{t.search_no_tracklist()}" }
                             }
-                        },
-                    }
+                        }
+                    },
                 }
             }
         }
@@ -1396,6 +1481,7 @@ mod tests {
 
     use super::*;
     use crate::components::search::{use_folder_answer_provider, Pending};
+    use shared::catalog_search::CatalogTrouble;
     use shared::download::DownloadProgress;
     use crate::components::simple::{click, click_and_find, settle, Buttons};
     use dioxus::core::ElementId;
@@ -1662,6 +1748,93 @@ mod tests {
         assert_eq!(ASKED.take(), ["get Driftwood Codes"]);
         let html = dioxus_ssr::render(&dom);
         assert_eq!(html.matches("aria-busy=true").count(), 3, "its song is on its way too: {html}");
+    }
+
+    #[test]
+    fn songs_stand_under_their_disc_with_the_numbers_they_have_on_it() {
+        thread_local! {
+            static PLACES: RefCell<Vec<(Option<u32>, Option<u32>)>> = const { RefCell::new(Vec::new()) };
+        }
+        fn app() -> Element {
+            use_app();
+            let tracks: Vec<_> = PLACES
+                .take()
+                .into_iter()
+                .map(|(disc, position)| CatalogTrack { disc, position, ..track("Tidal Memory", None) })
+                .collect();
+            rsx! { CatalogAlbumPage { album: album("Driftwood Codes"), tracks } }
+        }
+        let page = |places: &[(Option<u32>, Option<u32>)]| {
+            PLACES.set(places.to_vec());
+            let mut dom = VirtualDom::new(app);
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            let inside = |part: &str| part.split_once('>').unwrap().1.split('<').next().unwrap().to_string();
+            let headings: Vec<_> = html.split("<h3").skip(1).map(inside).collect();
+            let numbers: Vec<_> = html.split("min-w-[max(24px").skip(1).map(inside).collect();
+            (headings, numbers)
+        };
+        let (headings, numbers) = page(&[(Some(1), Some(1)), (Some(1), Some(3)), (Some(2), Some(1))]);
+        assert_eq!(headings, ["Disc 1", "Disc 2"]);
+        assert_eq!(numbers, ["1", "3", "1"]);
+        assert_eq!(page(&[(Some(1), Some(4))]), (vec!["Tracks".into()], vec!["4".into()]));
+        assert_eq!(page(&[(None, None), (None, None)]).1, ["1", "2"]);
+    }
+
+    #[test]
+    fn an_edition_says_quietly_what_it_is() {
+        let en = Translator(soulbeet_i18n::Locale::En);
+        let edition = AlbumEdition {
+            id: RELEASE.into(),
+            title: "Salt Lines".into(),
+            year: Some("2009".into()),
+            country: Some("XW".into()),
+            disambiguation: Some("Remaster".into()),
+            track_count: 12,
+            format: Some("2xCD".into()),
+            release_group_id: Some(GROUP.into()),
+            date: Some("2009-09-09".into()),
+            barcode: None,
+        };
+        let picked = edition_album(edition, "Static Harbor".into());
+        assert_eq!(album_facts(&picked, en).as_deref(), Some("2009 · 12 tracks"));
+        assert_eq!(edition_facts(&picked, en).as_deref(), Some("Worldwide · 2xCD · Remaster"));
+        let older = CatalogAlbum { first_release_date: Some("1997".into()), ..picked };
+        assert_eq!(edition_facts(&older, en).as_deref(), Some("2009 · Worldwide · 2xCD · Remaster"));
+        assert_eq!(edition_facts(&album("Discovery"), en), None);
+    }
+
+    #[test]
+    fn an_edition_that_is_gone_keeps_its_name_and_leads_to_the_others() {
+        fn app() -> Element {
+            use_app();
+            let actions = use_context::<CatalogActions>();
+            let editions = use_callback(|album: CatalogAlbum| {
+                asked(format!("editions of {} by {:?}", album.title, album.mbid));
+            });
+            use_context_provider(|| CatalogActions { editions: Some(editions), ..actions });
+            rsx! {
+                CatalogAlbumPage {
+                    album: CatalogAlbum {
+                        mbid: Some(RELEASE.into()),
+                        release_group_mbid: Some(GROUP.into()),
+                        ..album("Driftwood Codes")
+                    },
+                    miss: PageMiss { trouble: CatalogTrouble::NotThere, asking: false },
+                }
+            }
+        }
+        let mut dom = VirtualDom::new(app);
+        let buttons = Buttons::of(&mut dom);
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("Driftwood Codes") && html.contains("Static Harbor"));
+        assert!(html.contains("Other editions"), "{html}");
+        ASKED.take();
+        for button in buttons.every() {
+            click(&mut dom, button);
+        }
+        let sought = format!("editions of Driftwood Codes by {:?}", Some(GROUP));
+        assert!(ASKED.take().contains(&sought));
     }
 
     #[test]

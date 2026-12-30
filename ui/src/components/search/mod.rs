@@ -20,8 +20,9 @@ mod catalog_search;
 pub use catalog_search::{catalog_page, hold_rows, use_catalog_search, CatalogSearcher};
 
 mod catalog_view;
+pub(crate) use catalog_view::country_name;
 pub use catalog_view::{
-    bare_album, song_state, ArtistAvatar, AskedSong, CatalogActions, CatalogAlbumPage,
+    bare_album, edition_album, song_state, ArtistAvatar, AskedSong, CatalogActions, CatalogAlbumPage,
     CatalogArtistPage, CatalogResults, CatalogSongPage, CatalogState, NoLibraryRows, ReleaseKind, SearchFilter,
     SearchTabs, ServerKeepsCovers,
 };

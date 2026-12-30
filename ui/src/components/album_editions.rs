@@ -2,9 +2,26 @@
 
 use dioxus::prelude::*;
 use shared::metadata::AlbumEdition;
-use soulbeet_i18n::use_i18n;
+use soulbeet_i18n::{format::format_short_iso_date, use_i18n};
 
+use crate::components::search::country_name;
 use crate::{IconCheck, IconLoader, IconX};
+
+/// The date and the barcode of `edition`, where another one shows the same without them.
+fn told_apart_by(edition: &AlbumEdition, all: &[AlbumEdition]) -> (Option<String>, Option<String>) {
+    let shown = |it: &AlbumEdition| AlbumEdition {
+        id: String::new(),
+        release_group_id: None,
+        date: None,
+        barcode: None,
+        ..it.clone()
+    };
+    let twins = || all.iter().filter(|it| it.id != edition.id && shown(it) == shown(edition));
+    let date = edition.date.clone().filter(|_| twins().any(|twin| twin.date != edition.date));
+    let is_same_day = twins().any(|twin| twin.date == edition.date);
+    let barcode = edition.barcode.clone().filter(|_| is_same_day);
+    (date, barcode)
+}
 
 #[derive(Props, PartialEq, Clone)]
 pub struct AlbumEditionsPickerPanelProps {
@@ -91,6 +108,10 @@ pub fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> Element
                                     .as_deref()
                                     .is_some_and(|aid| aid == edition.id);
                                 let ed_click = edition.clone();
+                                let (date, barcode) = told_apart_by(edition, &props.editions);
+                                let year = date
+                                    .map(|date| format_short_iso_date(t.0, &date))
+                                    .or(edition.year.clone());
                                 let track_label = t.player_track_count(u64::from(edition.track_count));
                                 let card_cls = if is_selected {
                                     "bg-beet-leaf-surface/55 border-beet-leaf-solid/50"
@@ -129,19 +150,24 @@ pub fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> Element
                                             }
                                         }
                                         div { class: "flex flex-wrap items-center gap-1.5 mt-2.5",
-                                            if let Some(ref yr) = edition.year {
+                                            if let Some(yr) = year {
                                                 span { class: "px-2 py-0.5 rounded-[6px] bg-beet-surface border border-beet-border-subtle tabular-nums-mono text-[11px] text-beet-text-secondary",
                                                     "{yr}"
                                                 }
                                             }
                                             if let Some(ref country) = edition.country {
                                                 span { class: "px-2 py-0.5 rounded-[6px] bg-beet-surface border border-beet-border-subtle tabular-nums-mono text-[11px] text-beet-text-secondary",
-                                                    "{country}"
+                                                    "{country_name(country, t)}"
                                                 }
                                             }
                                             if let Some(ref fmt) = edition.format {
                                                 span { class: "px-2 py-0.5 rounded-[6px] bg-beet-surface border border-beet-border-subtle tabular-nums-mono text-[11px] text-beet-text-tertiary",
                                                     "{fmt}"
+                                                }
+                                            }
+                                            if let Some(barcode) = barcode {
+                                                span { class: "px-2 py-0.5 rounded-[6px] bg-beet-surface border border-beet-border-subtle tabular-nums-mono text-[11px] text-beet-text-tertiary",
+                                                    "{t.search_edition_barcode(&barcode)}"
                                                 }
                                             }
                                         }
@@ -240,5 +266,38 @@ pub fn AlbumEditionsPickerModal(props: AlbumEditionsPickerModalProps) -> Element
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pressings_that_look_the_same_are_told_apart_by_date_and_barcode() {
+        let pressing = |id: &str, date: &str, barcode: Option<&str>| AlbumEdition {
+            id: id.into(),
+            title: "Salt Lines".into(),
+            year: Some("1997".into()),
+            country: Some("GB".into()),
+            disambiguation: None,
+            track_count: 12,
+            format: Some("CD".into()),
+            release_group_id: None,
+            date: Some(date.into()),
+            barcode: barcode.map(str::to_string),
+        };
+        let other = AlbumEdition { format: Some("Cassette".into()), ..pressing("4", "1997-05-21", Some("9")) };
+        let all = [
+            pressing("1", "1997-05-21", Some("0724")),
+            pressing("2", "1997-05-21", None),
+            pressing("3", "1997-06-16", Some("0731")),
+            other,
+        ];
+        let told = |at: usize| told_apart_by(&all[at], &all);
+        assert_eq!(told(0), (Some("1997-05-21".into()), Some("0724".into())));
+        assert_eq!(told(1), (Some("1997-05-21".into()), None));
+        assert_eq!(told(2), (Some("1997-06-16".into()), None), "the day is enough");
+        assert_eq!(told(3), (None, None), "the format says it already");
     }
 }

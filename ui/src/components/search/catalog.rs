@@ -426,6 +426,9 @@ pub fn CatalogDetailHead(
     /// Year, kind of release and number of songs.
     #[props(default)]
     facts: Option<String>,
+    /// What tells this edition of the album from the others.
+    #[props(default)]
+    edition: Option<String>,
     #[props(default)] slot: CatalogSlot,
     /// Why it went wrong.
     #[props(default)]
@@ -475,6 +478,11 @@ pub fn CatalogDetailHead(
                     }
                 } else if let Some(facts) = facts {
                     p { class: "text-[13px] leading-[18px] text-beet-text-tertiary", "{facts}" }
+                }
+                if let Some(edition) = edition {
+                    p { class: "text-[13px] leading-[18px] text-beet-text-tertiary [overflow-wrap:anywhere]",
+                        "{edition}"
+                    }
                 }
             }
             div { class: "shrink-0 flex items-center -ml-[4px] sm:ml-0",

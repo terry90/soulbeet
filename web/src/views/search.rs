@@ -25,7 +25,7 @@ use shared::search_norm::{
 use shared::standing::{has_whole_album, OnItsWay};
 use soulbeet_i18n::use_i18n;
 use ui::{
-    bare_album, catalog_page, focus_sources_button, friendly_error, hold_rows, search_for_album, use_album_asks, use_catalog_search,
+    catalog_page, edition_album, focus_sources_button, friendly_error, hold_rows, search_for_album, use_album_asks, use_catalog_search,
     use_focus_after_press, use_folder_answer, use_player, use_search_commands, use_search_places,
     AlbumEditionsPickerModal, AskedSong, CatalogActions, CatalogAlbumPage, CatalogArtistPage,
     CatalogResults, CatalogSlot, CatalogSongPage, DownloadOptions, FolderCheck, MissedLine,
@@ -1362,13 +1362,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     on_select: move |edition: AlbumEdition| {
                         close_editions();
                         pressed.set(Some(modal.album.id.clone()));
-                        let album = bare_album(
-                            edition.id,
-                            edition.title,
-                            modal.album.artist.clone(),
-                            CatalogProvider::Musicbrainz,
-                        );
-                        open_catalog_album.call(album);
+                        open_catalog_album.call(edition_album(edition, modal.album.artist.clone()));
                     },
                     on_close: move |_| close_editions(),
                 }

@@ -2205,11 +2205,7 @@
   "search.no_editions_title": {
     "android": "app"
   },
-  "search.no_editions_body": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
+  "search.no_editions_body": {},
   "activity.new_import": {
     "slot": "button",
     "max_chars": 24,
@@ -3126,6 +3122,23 @@
   "search.choose_edition_aria": {
     "context": "Entry of the menu of an album of the catalog",
     "android": "app"
+  },
+  "search.other_editions": {
+    "max_length": 32
+  },
+  "search.disc": {
+    "max_length": 24
+  },
+  "search.released_worldwide": {
+    "context": "Where an edition of an album came out",
+    "max_length": 24
+  },
+  "search.released_in_europe": {
+    "context": "Where an edition of an album came out",
+    "max_length": 24
+  },
+  "search.edition_barcode": {
+    "max_length": 40
   },
   "search.desktop_eps": {
     "context": "Tab over the releases of an artist",

@@ -1666,13 +1666,13 @@
     <string name="search_desktop_return_default">Zum Standardkatalog zurückkehren</string>
     <string name="search_desktop_singles">Singles</string>
     <string name="search_direct_empty_body">Gib oben einen Künstler, ein Album, einen Titel oder Dateinamen ein und wähle dann, was du suchst.</string>
-    <string name="search_direct_empty_title">Deine Quellen direkt durchsuchen</string>
+    <string name="search_direct_empty_title">In deinen Quellen suchen</string>
     <string name="search_direct_failed">Quellen nicht erreichbar</string>
-    <string name="search_direct_input_aria">Quellen direkt nach Künstler, Album, Titel oder Dateiname durchsuchen</string>
+    <string name="search_direct_input_aria">Quellen nach Künstler, Album, Titel oder Dateiname durchsuchen</string>
     <string name="search_direct_retry">Versuche es erneut oder später noch einmal.</string>
-    <string name="search_direct_scope_aria">Bereich der Direktsuche</string>
+    <string name="search_direct_scope_aria">Wonach gesucht wird</string>
     <string name="search_direct_search">Direktsuche</string>
-    <string name="search_direct_sources_aria">Quellen für Direktsuche</string>
+    <string name="search_direct_sources_aria">Quellen für die Suche</string>
     <string name="search_direct_too_long">Die Quellen brauchen zu lange</string>
     <string name="search_dismiss_notice">Hinweis schließen</string>
     <string name="search_download_aria">Herunterladen</string>
@@ -1712,7 +1712,7 @@
     <string name="search_held_connecting">Die Verbindung zu deiner Bibliothek wird noch aufgebaut. Versuche es gleich noch einmal.</string>
     <string name="search_held_no_connection">Keine Verbindung zum Server. Du kannst herunterladen, sobald sie wieder da ist.</string>
     <string name="search_in_your_library">In deiner Mediathek</string>
-    <string name="search_loading_editions">Offizielle Audioausgaben werden geladen...</string>
+    <string name="search_loading_editions">Ausgaben werden geladen…</string>
     <string name="search_lossy_from">Verlustbehaftet, von %1$s</string>
     <string name="search_lossy_hidden_note">Die unter Einstellungen &gt; Meine Mediathek gewählte Downloadqualität blendet Quellen aus, die nur Standardqualität anbieten.</string>
     <string name="search_musicbrainz">MusicBrainz durchsuchen</string>
@@ -1720,8 +1720,8 @@
         <item quantity="one">%1$d Quelle</item>
         <item quantity="other">%1$d Quellen</item>
     </plurals>
-    <string name="search_no_direct_source">Keine aktive Download-Quelle unterstützt die Direktsuche.</string>
-    <string name="search_no_editions_title">Keine alternativen Audioausgaben gefunden</string>
+    <string name="search_no_direct_source">Keine deiner Quellen lässt sich hier durchsuchen.</string>
+    <string name="search_no_editions_title">Keine anderen Ausgaben gefunden</string>
     <string name="search_no_folder_download">Wähle vor dem Download unter Einstellungen &gt; Meine Mediathek einen Musikordner aus.</string>
     <string name="search_no_other_source_song">Keine andere Quelle hat diesen Titel</string>
     <string name="search_no_other_source_songs">Keine andere Quelle hat diese Titel</string>

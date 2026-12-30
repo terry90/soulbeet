@@ -1666,13 +1666,13 @@
     <string name="search_desktop_return_default">Revenir au catalogue par défaut</string>
     <string name="search_desktop_singles">Singles</string>
     <string name="search_direct_empty_body">Saisissez ci-dessus un artiste, un album, un titre ou un fichier, puis choisissez quoi chercher.</string>
-    <string name="search_direct_empty_title">Cherchez directement dans vos sources</string>
+    <string name="search_direct_empty_title">Cherchez dans vos sources</string>
     <string name="search_direct_failed">Impossible de joindre les sources</string>
     <string name="search_direct_input_aria">Rechercher dans les sources par artiste, album, titre ou fichier</string>
     <string name="search_direct_retry">Réessayez maintenant ou plus tard.</string>
-    <string name="search_direct_scope_aria">Portée de la recherche directe</string>
+    <string name="search_direct_scope_aria">Que chercher</string>
     <string name="search_direct_search">Recherche directe</string>
-    <string name="search_direct_sources_aria">Sources de recherche directe</string>
+    <string name="search_direct_sources_aria">Sources à explorer</string>
     <string name="search_direct_too_long">Les sources ont mis trop de temps</string>
     <string name="search_dismiss_notice">Fermer l\'avis</string>
     <string name="search_download_aria">Télécharger</string>
@@ -1712,7 +1712,7 @@
     <string name="search_held_connecting">Connexion à votre bibliothèque en cours. Réessayez dans un instant.</string>
     <string name="search_held_no_connection">Pas de connexion au serveur. Vous pourrez télécharger dès son retour.</string>
     <string name="search_in_your_library">Dans votre bibliothèque</string>
-    <string name="search_loading_editions">Chargement des éditions audio officielles...</string>
+    <string name="search_loading_editions">Chargement des éditions…</string>
     <string name="search_lossy_from">Avec perte, de %1$s</string>
     <string name="search_lossy_hidden_note">La qualité de téléchargement choisie dans Paramètres &gt; Ma bibliothèque masque les sources qui proposent uniquement la qualité standard.</string>
     <string name="search_musicbrainz">Chercher dans MusicBrainz</string>
@@ -1720,8 +1720,8 @@
         <item quantity="one">%1$d source</item>
         <item quantity="other">%1$d sources</item>
     </plurals>
-    <string name="search_no_direct_source">Aucune source de téléchargement activée ne prend en charge la recherche directe.</string>
-    <string name="search_no_editions_title">Aucune autre édition audio trouvée</string>
+    <string name="search_no_direct_source">Aucune de vos sources ne permet cette recherche.</string>
+    <string name="search_no_editions_title">Aucune autre édition trouvée</string>
     <string name="search_no_folder_download">Avant de télécharger, choisissez un dossier de musique dans Paramètres &gt; Ma bibliothèque.</string>
     <string name="search_no_other_source_song">Aucune autre source ne propose ce titre</string>
     <string name="search_no_other_source_songs">Aucune autre source ne propose ces titres</string>

@@ -18,6 +18,7 @@ use crate::{
 pub enum NoticeButton {
     TryAgain { working: bool, onclick: Callback },
     OpenSettings(Callback),
+    OtherEditions(Callback),
 }
 
 /// Another way to go on.
@@ -126,12 +127,16 @@ pub fn NoticeCard(
                             "{t.downloads_try_again()}"
                         }
                     },
-                    Some(NoticeButton::OpenSettings(onclick)) => rsx! {
+                    Some(NoticeButton::OpenSettings(onclick) | NoticeButton::OtherEditions(onclick)) => rsx! {
                         button {
                             r#type: "button",
                             class: "{button_class}",
                             onclick: move |_| onclick.call(()),
-                            "{t.search_open_settings()}"
+                            if matches!(button, Some(NoticeButton::OtherEditions(_))) {
+                                "{t.search_other_editions()}"
+                            } else {
+                                "{t.search_open_settings()}"
+                            }
                         }
                     },
                     None => rsx! {},
@@ -359,6 +364,9 @@ pub fn CatalogPageNotice(
     name: String,
     on_try_again: Callback,
     on_settings: Callback,
+    /// Leads to the other editions of an album that is not there any more.
+    #[props(default)]
+    on_editions: Option<Callback>,
 ) -> Element {
     let t = use_i18n();
     let words = miss.map(|miss| catalog_page_words(miss.trouble, &name, t));
@@ -373,7 +381,7 @@ pub fn CatalogPageNotice(
         on_try_again.call(());
     });
     let button = miss.and_then(|miss| match miss.trouble {
-        CatalogTrouble::NotThere => None,
+        CatalogTrouble::NotThere => on_editions.map(NoticeButton::OtherEditions),
         CatalogTrouble::NotConnected | CatalogTrouble::SignedOut => {
             Some(NoticeButton::OpenSettings(on_settings))
         }
