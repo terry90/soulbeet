@@ -100,6 +100,20 @@ struct DirectSearchTests {
         #expect(direct.words == "harbor" && direct.picks.view == nil && searches.count == 1)
     }
 
+    @Test func whatWasChangedHereIsStillThereAfterALookAtTheMusic() {
+        direct.open(with: "tide", tab: .albums)
+        direct.words = "tide flac"
+        direct.scope = .files
+        direct.search()
+        for (words, tab) in [("tide", SearchTab.albums), ("", .all)] {
+            direct.leave()
+            direct.open(with: words, tab: tab)
+            #expect(direct.words == "tide flac" && direct.scope == .files && direct.picks.view != nil)
+        }
+        direct.open(with: "harbor", tab: .albums)
+        #expect(direct.words == "harbor" && direct.scope == .folders && direct.picks.view == nil)
+    }
+
     @Test func anotherAccountStartsWithMusic() async {
         await direct.lookForServices()
         direct.open(with: "tide", tab: .tracks)
