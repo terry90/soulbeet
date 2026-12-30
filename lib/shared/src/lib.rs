@@ -3,6 +3,7 @@ pub mod archive;
 pub mod backends;
 pub mod bpm;
 pub mod catalog_admin;
+pub mod catalog_cover;
 pub mod catalog_key;
 pub mod catalog_search;
 pub mod changelog;
