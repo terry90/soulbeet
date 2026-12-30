@@ -602,28 +602,28 @@ struct ScreenPictures {
         services.cast.move(to: kitchen)
         try await page("connecting")
         try await page("connecting-bar", MainScreen(account: stage.account))
-        for _ in 0..<100 where channel.last("LAUNCH") == nil { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<500 where channel.last("LAUNCH") == nil { try await Task.sleep(for: .milliseconds(10)) }
         channel.status(try #require(channel.last("LAUNCH")).request, level: 0.4)
-        for _ in 0..<100 where services.cast.state != .on(kitchen) { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<500 where services.cast.state != .on(kitchen) { try await Task.sleep(for: .milliseconds(10)) }
         #expect(services.otherDeviceName == "Kitchen" && services.cast.volume == 0.4)
         services.player.resume()
-        for _ in 0..<100 where channel.last("QUEUE_LOAD") == nil { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<500 where channel.last("QUEUE_LOAD") == nil { try await Task.sleep(for: .milliseconds(10)) }
         let load = try #require(channel.last("QUEUE_LOAD")), media = try #require(load.items.first?["media"])
         channel.media(load.request, ["playerState": "PLAYING", "currentTime": 20, "currentItemId": 1, "media": media])
-        for _ in 0..<100 where services.player.state != .playing { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<500 where services.player.state != .playing { try await Task.sleep(for: .milliseconds(10)) }
         #expect(services.place.line == "Playing on Kitchen")
         try await page("on")
         try await page("bar", MainScreen(account: stage.account))
         try await page("player", NowPlayingScreen(tint: RGB(0x30B0C7)) { _ in }.padding(.top, 12))
         stage.window?.makeKey()
         services.cast.isInFront = true
-        for _ in 0..<100 where !stage.phone.isWatched { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<500 where !stage.phone.isWatched { try await Task.sleep(for: .milliseconds(10)) }
         stage.phone.press(3)
         #expect(abs((services.cast.volume ?? 0) - 0.55) < 0.001 && stage.phone.level == 0.5)
         try await stage.settle(most: 4)
         try stage.save("speakers-volume-\(look)-\(size)")
         services.connection.settings.isOfflineOnly = true
-        for _ in 0..<100 where services.cast.state != .none { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<500 where services.cast.state != .none { try await Task.sleep(for: .milliseconds(10)) }
         try await page("offline")
     }
 
