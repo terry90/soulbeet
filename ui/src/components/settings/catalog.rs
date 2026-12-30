@@ -1,13 +1,16 @@
 //! The optional music catalog of the server, under Settings > System for administrators.
 
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use dioxus::prelude::*;
 use shared::catalog_admin::{
     CatalogControl, CatalogOffer, CatalogRun, CatalogSnapshot, CatalogStatus, CatalogStep,
     CATALOG_RESERVE_BYTES,
 };
 use shared::failure::FailureCode;
-use soulbeet_i18n::format::{format_disk_space, format_short_iso_date};
-use soulbeet_i18n::{use_i18n, Translator};
+use soulbeet_i18n::format::{
+    format_disk_space, format_relative_days, format_relative_months, format_short_iso_date,
+};
+use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use super::folder_manager::{DETAIL, TITLE};
 use super::panel::{
@@ -18,6 +21,8 @@ use crate::auth::use_auth;
 use crate::{failure_code, failure_reason, friendly_error, sleep_ms, ConfirmModal, Toggle};
 
 const POLL_MS: u32 = 2000;
+/// About six months. New catalogs come every three.
+const OLD_AFTER_DAYS: u64 = 183;
 
 #[component]
 pub fn CatalogPanel() -> Element {
@@ -94,6 +99,7 @@ pub fn CatalogPanel() -> Element {
                         status: status.clone(),
                         asked: asked(),
                         refused: refused(),
+                        today: Utc::now().date_naive(),
                         on_control: control,
                     }
                 },
@@ -109,6 +115,7 @@ fn CatalogView(
     asked: Option<CatalogControl>,
     /// Why it did not do the last thing.
     refused: Option<String>,
+    today: NaiveDate,
     on_control: EventHandler<CatalogControl>,
 ) -> Element {
     let t = use_i18n();
@@ -132,9 +139,33 @@ fn CatalogView(
     // It still takes its space.
     let has_unusable =
         (status.last_failure.as_ref()).is_some_and(|f| f.code == FailureCode::MetadataUnavailable);
+    let is_old = |of: &&CatalogSnapshot| age_in_days(of, today) > OLD_AFTER_DAYS;
+    let newest = match &status.offer {
+        Some(offer) => Some(&offer.snapshot),
+        None => status.active.as_ref().filter(|_| {
+            status.run.is_none() && is_newest && status.checked_at.is_some() && failure.is_none()
+        }),
+    };
+    let old = newest.filter(is_old).map(&date);
+    let withdrawn = (status.withdrawn.as_ref()).map(|withdrawn| match &status.active {
+        Some(active) => t.settings_catalog_withdrawn_back(date(withdrawn), date(active)),
+        None => t.settings_catalog_withdrawn_none(date(withdrawn)),
+    });
+    // The server starts at its next look, which can be a day after the moment it chose.
+    let starts_by = (status.starts_at)
+        .and_then(|at| DateTime::from_timestamp(at, 0))
+        .and_then(|at| at.date_naive().max(today).checked_add_days(Days::new(1)))
+        .map(|day| format_short_iso_date(t.0, &day.to_string()));
+    let lacks_two_copies = status.offer.as_ref().is_some_and(|offer| {
+        offer.replaces_first
+            || match has_catalog {
+                true => shortfall.is_some(),
+                false => shortfall.is_none() && offer.update_shortfall().is_some(),
+            }
+    });
     let check_label = if asked == Some(CatalogControl::Check) {
         t.settings_catalog_checking()
-    } else if status.offer.is_some() || (has_unusable && !has_catalog) {
+    } else if status.offer.is_some() || (!has_catalog && (has_unusable || withdrawn.is_some())) {
         t.settings_catalog_check_again()
     } else if has_catalog {
         t.settings_catalog_check_updates()
@@ -150,7 +181,7 @@ fn CatalogView(
                 div { aria_live: "polite", class: "flex flex-col gap-3",
                     div { class: "space-y-1",
                         if let Some(active) = &status.active {
-                            p { class: TITLE, "{t.settings_catalog_installed(date(active))}" }
+                            p { class: TITLE, "{t.settings_catalog_installed_ago(date(active), ago(t.0, age_in_days(active, today)))}" }
                             p { class: DETAIL,
                                 match &status.previous {
                                     Some(previous) => t.settings_catalog_used_with_previous(&used, date(previous)),
@@ -160,6 +191,10 @@ fn CatalogView(
                         } else {
                             p { class: DETAIL, "{t.settings_catalog_intro()}" }
                         }
+                    }
+
+                    if let Some(withdrawn) = &withdrawn {
+                        p { class: "text-[13px] leading-normal text-beet-gold", "{withdrawn}" }
                     }
 
                     if let Some(why) = &refused {
@@ -177,16 +212,23 @@ fn CatalogView(
                         if has_catalog {
                             p { class: TITLE, "{t.settings_catalog_new_version(date(&offer.snapshot))}" }
                         }
-                        OfferFigures { offer: offer.clone() }
-                    } else if status.run.is_none() && is_newest && status.checked_at.is_some()
-                        && failure.is_none() && refused.is_none()
-                    {
+                        OfferFigures { offer: offer.clone(), has_catalog }
+                        if let Some(day) = &starts_by {
+                            p { class: DETAIL, "{t.settings_catalog_starts_by(day)}" }
+                        }
+                    } else if newest.is_some() && old.is_none() && withdrawn.is_none() && refused.is_none() {
                         p { class: "text-[13px] leading-normal text-beet-leaf-text", "{t.settings_catalog_up_to_date()}" }
+                    }
+                    if let Some(old) = &old {
+                        p { class: "text-[13px] leading-normal text-beet-gold", "{t.settings_catalog_old(old)}" }
                     }
                 }
 
                 if let Some(run) = &status.run {
                     RunProgress { run: run.clone() }
+                    if !has_catalog {
+                        p { class: DETAIL, "{t.settings_catalog_meanwhile()}" }
+                    }
                 }
 
                 div { class: "flex flex-wrap items-center gap-2",
@@ -216,7 +258,9 @@ fn CatalogView(
                                 "{check_label}"
                             }
                         }
-                        if status.last_failure.is_some() && !has_unusable {
+                        if (status.last_failure.is_some() && !has_unusable)
+                            || (withdrawn.is_some() && has_catalog)
+                        {
                             button {
                                 r#type: "button",
                                 class: SECONDARY_BUTTON_CLASS,
@@ -246,19 +290,22 @@ fn CatalogView(
                     }
                 }
             }
-            if has_catalog || status.offer.is_some() || status.run.is_some() {
-                div { class: "flex items-center justify-between gap-4 px-4 sm:px-5 py-4",
-                    div { class: "min-w-0 space-y-1",
-                        p { class: TITLE, "{t.settings_catalog_auto_title()}" }
-                        p { class: DETAIL, "{t.settings_catalog_auto_detail()}" }
-                    }
-                    Toggle {
-                        on: status.updates_itself,
-                        on_class: "bg-beet-leaf-solid",
-                        aria_label: t.settings_catalog_auto_title(),
-                        held: is_busy,
-                        onclick: move |_| on_control.call(CatalogControl::UpdateItself(!status.updates_itself)),
-                    }
+            if has_catalog || status.offer.is_some() || status.run.is_some() || withdrawn.is_some() {
+                SwitchRow {
+                    title: t.settings_catalog_auto_title(),
+                    detail: t.settings_catalog_auto_detail(),
+                    on: status.updates_itself,
+                    held: is_busy,
+                    on_change: move |on| on_control.call(CatalogControl::UpdateItself(on)),
+                }
+            }
+            if lacks_two_copies || status.may_replace_first {
+                SwitchRow {
+                    title: t.settings_catalog_replace_title(),
+                    detail: t.settings_catalog_replace_detail(),
+                    on: status.may_replace_first,
+                    held: is_busy,
+                    on_change: move |on| on_control.call(CatalogControl::ReplaceFirst(on)),
                 }
             }
         }
@@ -279,7 +326,32 @@ fn CatalogView(
 }
 
 #[component]
-fn OfferFigures(offer: CatalogOffer) -> Element {
+fn SwitchRow(
+    title: &'static str,
+    detail: &'static str,
+    on: bool,
+    held: bool,
+    on_change: EventHandler<bool>,
+) -> Element {
+    rsx! {
+        div { class: "flex items-center justify-between gap-4 px-4 sm:px-5 py-4",
+            div { class: "min-w-0 space-y-1",
+                p { class: TITLE, "{title}" }
+                p { class: DETAIL, "{detail}" }
+            }
+            Toggle {
+                on,
+                on_class: "bg-beet-leaf-solid",
+                aria_label: title,
+                held,
+                onclick: move |_| on_change.call(!on),
+            }
+        }
+    }
+}
+
+#[component]
+fn OfferFigures(offer: CatalogOffer, has_catalog: bool) -> Element {
     let t = use_i18n();
     let space = |bytes| format_disk_space(t.0, bytes);
     let shortfall = offer.shortfall();
@@ -304,6 +376,17 @@ fn OfferFigures(offer: CatalogOffer) -> Element {
             match shortfall {
                 Some(short) => t.settings_catalog_make_room(space(short)),
                 None => t.settings_catalog_reserve(space(CATALOG_RESERVE_BYTES)),
+            }
+        }
+        if shortfall.is_none() && offer.replaces_first {
+            p { class: DETAIL, "{t.settings_catalog_replaces()}" }
+        }
+        if shortfall.is_none() && !has_catalog {
+            p { class: DETAIL,
+                match offer.update_shortfall() {
+                    Some(short) => t.settings_catalog_later_updates_missing(space(offer.snapshot.installed_bytes), space(short)),
+                    None => t.settings_catalog_later_updates(space(offer.snapshot.installed_bytes)),
+                }
             }
         }
     }
@@ -340,6 +423,19 @@ fn RunProgress(run: CatalogRun) -> Element {
                 }
             }
         }
+    }
+}
+
+fn age_in_days(of: &CatalogSnapshot, today: NaiveDate) -> u64 {
+    let from: Option<NaiveDate> = of.source_date.parse().ok();
+    let days = from.map_or(0, |from| (today - from).num_days());
+    u64::try_from(days).unwrap_or(0)
+}
+
+fn ago(locale: Locale, days: u64) -> String {
+    match days {
+        0..=60 => format_relative_days(locale, days),
+        _ => format_relative_months(locale, days / 30),
     }
 }
 
@@ -382,6 +478,7 @@ mod tests {
             transfer_bytes: 2_900_000_000,
             needed_bytes: 8 * GB,
             free_bytes,
+            replaces_first: false,
         })
     }
 
@@ -394,6 +491,9 @@ mod tests {
             last_failure: None,
             checked_at: None,
             updates_itself: true,
+            starts_at: None,
+            may_replace_first: false,
+            withdrawn: None,
         }
     }
 
@@ -411,13 +511,17 @@ mod tests {
     }
 
     fn render(status: CatalogStatus) -> String {
+        render_on("2027-01-10", status)
+    }
+
+    fn render_on(today: &str, status: CatalogStatus) -> String {
         let mut dom = VirtualDom::new_with_props(
-            |status: CatalogStatus| {
+            |(status, today): (CatalogStatus, NaiveDate)| {
                 rsx! {
-                    CatalogView { status, asked: None, refused: None, on_control: |_| {} }
+                    CatalogView { status, asked: None, refused: None, today, on_control: |_| {} }
                 }
             },
-            status,
+            (status, today.parse().unwrap()),
         );
         dom.rebuild_in_place();
         dioxus_ssr::render(&dom)
@@ -450,7 +554,11 @@ mod tests {
             assert!(html.contains(figure), "{figure}: {html}");
         }
         assert!(!html.contains("Missing"), "{html}");
-        assert!(html.contains("room for a second copy"), "{html}");
+        assert!(
+            html.contains("another 6.0 GB") && html.contains("There is room"),
+            "{html}"
+        );
+        assert!(!html.contains("Remove the old catalog"), "{html}");
         assert_eq!(buttons(&html), ["Install"]);
     }
 
@@ -498,7 +606,7 @@ mod tests {
             ..installed()
         });
         assert!(
-            html.contains("12.0 GB") && html.contains("Up to date"),
+            html.contains("12.0 GB") && html.contains("the newest catalog"),
             "{html}"
         );
         let buttons = buttons(&html);
@@ -518,7 +626,7 @@ mod tests {
             region.split_once("<button").unwrap().0.contains(words)
         };
         let html = render(installed());
-        assert!(is_told(&html, "Up to date"), "{html}");
+        assert!(is_told(&html, "the newest catalog"), "{html}");
         let html = render(CatalogStatus {
             offer: offer(200 * GB),
             ..nothing()
@@ -532,7 +640,7 @@ mod tests {
             previous: Some(snapshot("2027-01-30")),
             ..installed()
         });
-        assert!(!html.contains("Up to date"), "{html}");
+        assert!(!html.contains("the newest catalog"), "{html}");
     }
 
     #[test]
@@ -554,8 +662,97 @@ mod tests {
         assert!(html.contains("could not be downloaded"), "{html}");
         assert!(html.contains("keep using the installed catalog"), "{html}");
         assert!(
-            !html.contains("raw words") && !html.contains("Up to date"),
+            !html.contains("raw words") && !html.contains("the newest catalog"),
             "{html}"
         );
+    }
+
+    #[test]
+    fn an_installed_catalog_tells_its_age_and_when_nothing_newer_comes() {
+        let html = render(installed());
+        assert!(html.contains("(11 days ago)"), "{html}");
+        assert!(!html.contains("may be missing"), "{html}");
+        let html = render_on("2027-07-20", installed());
+        assert!(html.contains("(6 months ago)"), "{html}");
+        assert!(html.contains("No newer catalog"), "{html}");
+        assert!(!html.contains("the newest catalog"), "{html}");
+        // Nobody looked, so nobody knows.
+        let unseen = CatalogStatus {
+            checked_at: None,
+            ..installed()
+        };
+        assert!(!render_on("2027-07-20", unseen).contains("No newer catalog"));
+        let old_offer = CatalogStatus {
+            offer: offer(200 * GB),
+            ..nothing()
+        };
+        assert!(render_on("2027-12-01", old_offer).contains("No newer catalog"));
+    }
+
+    #[test]
+    fn a_disk_for_one_copy_is_told_before_the_install_and_can_be_allowed_for() {
+        let html = render(CatalogStatus {
+            offer: offer(9 * GB),
+            ..nothing()
+        });
+        assert!(html.contains("5.0 GB are missing"), "{html}");
+        assert!(
+            html.contains("Remove the old catalog before an update"),
+            "{html}"
+        );
+        assert_eq!(buttons(&html), ["Install"]);
+
+        let html = render(CatalogStatus {
+            offer: offer(5 * GB),
+            ..installed()
+        });
+        assert!(
+            html.contains("Remove the old catalog before an update"),
+            "{html}"
+        );
+
+        let mut replacing = offer(5 * GB).unwrap();
+        (replacing.needed_bytes, replacing.replaces_first) = (2 * GB, true);
+        let html = render(CatalogStatus {
+            offer: Some(replacing),
+            may_replace_first: true,
+            ..installed()
+        });
+        assert!(html.contains("is removed first"), "{html}");
+        assert_eq!(buttons(&html), ["Update", "Remove"]);
+    }
+
+    #[test]
+    fn an_offer_says_by_when_it_is_installed_without_being_asked_for() {
+        let html = render(CatalogStatus {
+            offer: offer(200 * GB),
+            // 14 January 2027.
+            starts_at: Some(1_799_900_000),
+            ..installed()
+        });
+        assert!(html.contains("by itself by Jan 15, 2027"), "{html}");
+    }
+
+    #[test]
+    fn a_withdrawn_catalog_is_told_in_plain_words() {
+        let back = CatalogStatus {
+            withdrawn: Some(snapshot("2027-01-05")),
+            ..installed()
+        };
+        let html = render(back);
+        assert!(html.contains("Jan 5, 2027 had mistakes"), "{html}");
+        assert!(html.contains("one from Dec 30, 2026 again"), "{html}");
+        assert_eq!(buttons(&html), ["Check for updates", "Dismiss", "Remove"]);
+
+        let html = render(CatalogStatus {
+            withdrawn: Some(snapshot("2027-01-05")),
+            ..nothing()
+        });
+        assert!(
+            html.contains("until a corrected one is installed"),
+            "{html}"
+        );
+        assert_eq!(buttons(&html), ["Check again"]);
+        assert!(html.contains("role=\"switch\""), "{html}");
     }
 }

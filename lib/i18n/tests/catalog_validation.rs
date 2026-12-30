@@ -466,4 +466,16 @@ fn locale_aware_formatters() {
     assert_eq!(format::format_relative_days(Locale::Ru, 2), "2 дня назад");
     assert_eq!(format::format_relative_days(Locale::Ru, 5), "5 дней назад");
     assert_eq!(format::format_relative_days(Locale::Ru, 21), "21 день назад");
+    for (locale, months, text) in [
+        (Locale::En, 1, "1 month ago"),
+        (Locale::Fr, 2, "il y a 2 mois"),
+        (Locale::De, 1, "vor 1 Monat"),
+        (Locale::De, 7, "vor 7 Monaten"),
+        (Locale::Es, 1, "hace 1 mes"),
+        (Locale::Ru, 1, "1 месяц назад"),
+        (Locale::Ru, 3, "3 месяца назад"),
+        (Locale::Ru, 11, "11 месяцев назад"),
+    ] {
+        assert_eq!(format::format_relative_months(locale, months), text);
+    }
 }

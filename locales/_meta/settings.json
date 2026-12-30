@@ -1280,10 +1280,25 @@
     "max_chars": 140,
     "context": "Explains the space needed. {size} is a disk size"
   },
+  "settings.catalog.later_updates": {
+    "slot": "setting_description",
+    "max_chars": 200,
+    "context": "Shown before the first install when the disk also has room for later updates. {size} is a disk size"
+  },
+  "settings.catalog.later_updates_missing": {
+    "slot": "setting_description",
+    "max_chars": 260,
+    "context": "Shown before the first install when the disk has no room for later updates. {size} and {missing} are disk sizes"
+  },
   "settings.catalog.make_room": {
     "slot": "setting_description",
     "max_chars": 140,
     "context": "Shown when the music catalog does not fit. {size} is a disk size"
+  },
+  "settings.catalog.replaces": {
+    "slot": "setting_description",
+    "max_chars": 200,
+    "context": "Shown with an update that removes the installed catalog first because there is no room for both"
   },
   "settings.catalog.install": {
     "slot": "button",
@@ -1300,10 +1315,20 @@
     "max_chars": 120,
     "context": "A newer music catalog can be installed. {date} is a short date"
   },
+  "settings.catalog.starts_by": {
+    "slot": "setting_description",
+    "max_chars": 140,
+    "context": "When an update starts without being asked for. {date} is a day"
+  },
   "settings.catalog.downloading": {
     "slot": "setting_description",
     "max_chars": 120,
     "context": "Progress of the download. {done} and {total} are disk sizes"
+  },
+  "settings.catalog.meanwhile": {
+    "slot": "setting_description",
+    "max_chars": 140,
+    "context": "Shown while a catalog downloads and none is installed"
   },
   "settings.catalog.checking_file": {
     "slot": "setting_description",
@@ -1325,10 +1350,10 @@
     "max_chars": 24,
     "context": "Button label while the installation stops"
   },
-  "settings.catalog.installed": {
-    "slot": "setting_description",
+  "settings.catalog.installed_ago": {
+    "slot": "setting_label",
     "max_chars": 120,
-    "context": "Which music catalog is installed. {date} is a short date"
+    "context": "Title of the installed music catalog. {date} is a day, {ago} how long ago that was, like 3 days ago"
   },
   "settings.catalog.used": {
     "slot": "setting_description",
@@ -1344,6 +1369,21 @@
     "slot": "setting_description",
     "max_chars": 60,
     "context": "The newest music catalog is installed"
+  },
+  "settings.catalog.old": {
+    "slot": "setting_description",
+    "max_chars": 160,
+    "context": "Shown when no newer music catalog than one of more than six months ago was published. {date} is a day"
+  },
+  "settings.catalog.withdrawn_back": {
+    "slot": "setting_description",
+    "max_chars": 220,
+    "context": "The catalog in use was taken back by its publisher and the version before it is used. {date} and {older} are days"
+  },
+  "settings.catalog.withdrawn_none": {
+    "slot": "setting_description",
+    "max_chars": 240,
+    "context": "The catalog in use was taken back by its publisher and there is no other copy. {date} is a day"
   },
   "settings.catalog.use_version": {
     "slot": "button",
@@ -1375,6 +1415,16 @@
     "max_chars": 200,
     "context": "Explains the switch for automatic updates of the music catalog"
   },
+  "settings.catalog.replace_title": {
+    "slot": "setting_label",
+    "max_chars": 60,
+    "context": "Switch that lets an update remove the installed catalog before it downloads the new one"
+  },
+  "settings.catalog.replace_detail": {
+    "slot": "setting_description",
+    "max_chars": 260,
+    "context": "Explains the switch that lets an update remove the installed catalog first"
+  },
   "settings.catalog.still_works": {
     "slot": "setting_description",
     "max_chars": 120,
@@ -1398,7 +1448,7 @@
   "settings.catalog.problem_newer": {
     "slot": "setting_description",
     "max_chars": 160,
-    "context": "The published music catalog needs a newer Soulbeet"
+    "context": "The published music catalog was made for or signed with something a later Soulbeet knows"
   },
   "settings.catalog.problem_space": {
     "slot": "setting_description",
