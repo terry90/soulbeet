@@ -432,18 +432,17 @@ impl LocalCatalog {
     ) -> sqlx::Result<Option<ArtistCatalog>> {
         let mut lookup = self.lookup().await?;
         let files = &mut lookup.files;
-        let (mbid, key) = match artist {
+        let mbid = match artist {
             ArtistRef::Name(name) => {
-                let key = search_text(name);
-                let named = files.artists_named(&key).await?;
+                let named = files.artists_named(&search_text(name)).await?;
                 let first: Vec<Id> = named.iter().map(|(id, _)| *id).take(1).collect();
                 let first = files.artists(&first).await?.into_iter().next();
                 let Some(first) = first else {
                     return Ok(None);
                 };
-                (first.id, Some(key))
+                first.id
             }
-            ArtistRef::Mbid(mbid) => (mbid.to_string(), None),
+            ArtistRef::Mbid(mbid) => mbid.to_string(),
         };
         let own = files.ids_of(Kind::Artist, &mbid).await?;
         // The later file knows his later name.
@@ -451,10 +450,12 @@ impl LocalCatalog {
         let Some(artist) = files.artists(&latest).await?.pop() else {
             return Ok(None);
         };
-        let key = key.unwrap_or_else(|| search_text(&artist.name));
-        let named = files.artists_named(&key).await?;
-        let others = named.iter().map(|(other, _)| *other);
-        let others: Vec<Id> = others.filter(|other| !own.contains(other)).collect();
+        let named = files.artists_named(&search_text(&artist.name)).await?;
+        // An alias is no name of his own.
+        let others = named
+            .iter()
+            .filter(|(other, is_own)| *is_own && !own.contains(other));
+        let others: Vec<Id> = others.map(|(other, _)| *other).collect();
 
         let best_known = files.recordings_of(&own, TOP_TRACK_CANDIDATES).await?;
         let mut songs = files.songs(&NamesOfFiles::new(), &best_known).await?;

@@ -583,6 +583,28 @@ async fn an_artist_page_tells_namesakes_apart() {
 }
 
 #[tokio::test]
+async fn an_alias_makes_nobody_another_artist_of_that_name() {
+    let ringo = artist(20, "Sheena Ringo");
+    let song = recording(900, "Something Else", 20);
+    let mut more: Vec<_> = ringo
+        .iter()
+        .map(|(table, row)| (*table, row.as_str()))
+        .collect();
+    more.push(("recording", &song));
+    let catalog = snapshot_with_rows(&more, &[]).await;
+    let (called_so, by_alias) = (mbid('a', 20), mbid('a', 7));
+    for artist in [ArtistRef::Name("Sheena Ringo"), ArtistRef::Mbid(&called_so)] {
+        let page = catalog.artist_catalog(artist, 50).await.unwrap();
+        assert_eq!((page.artist.id, page.others), (called_so.clone(), vec![]));
+    }
+    let page = catalog
+        .artist_catalog(ArtistRef::Mbid(&by_alias), 50)
+        .await
+        .unwrap();
+    assert_eq!((page.artist.id, page.others), (by_alias, vec![]));
+}
+
+#[tokio::test]
 async fn the_known_albums_of_an_artist_are_told_unless_there_are_too_many() {
     let catalog = snapshot().await;
     let id = mbid('a', 5);

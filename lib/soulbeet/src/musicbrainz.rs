@@ -1146,12 +1146,15 @@ fn catalog_artist_from_summary(a: ArtistSummary) -> CatalogArtist {
 
 fn discography_to_catalog(d: Discography) -> ArtistCatalog {
     let artist_mbid = d.artist.mbid.clone();
+    let name = search_fold(&d.artist.name);
     ArtistCatalog {
         artist: catalog_artist_from_summary(d.artist),
         provider: CatalogProvider::Musicbrainz,
         others: d
             .others
             .into_iter()
+            // An alias is no name of their own.
+            .filter(|other| search_fold(&other.name) == name)
             .map(catalog_artist_from_summary)
             .collect(),
         top_tracks: Vec::new(),
@@ -4114,7 +4117,9 @@ mod tests {
                 body: artists_page(serde_json::json!([
                     {"id": CHEVELLE, "name": "Chevelle", "sort-name": "Chevelle"},
                     {"id": "a0000009-2222-4222-8222-222222222222", "name": "Chevelle", "sort-name": "Chevelle"},
-                    {"id": "a0000008-2222-4222-8222-222222222222", "name": "The Chevelles", "sort-name": "Chevelles, The"}
+                    {"id": "a0000008-2222-4222-8222-222222222222", "name": "The Chevelles", "sort-name": "Chevelles, The"},
+                    {"id": "a0000007-2222-4222-8222-222222222222", "name": "Sonny", "sort-name": "Sonny",
+                     "aliases": [{"name": "Chevelle", "sort-name": "Chevelle"}]}
                 ])),
             },
             Reply {
