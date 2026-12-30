@@ -2178,6 +2178,31 @@ async fn additions_withdrawn_while_others_download_do_not_end_that() {
 }
 
 #[tokio::test]
+async fn additions_whose_full_catalog_is_withdrawn_meanwhile_are_not_called_damaged() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1, V2]).await;
+    let additions = world.publish_additions(A1).await;
+    let whole = world.site.bytes(&additions[2].name);
+    world.site.set(&additions[2].name, Answer::Stalls);
+    catalog.control(CatalogControl::Install).await.unwrap();
+    until("the third part is asked for", || {
+        lock(&world.site.asked).contains(&additions[2].name)
+    })
+    .await;
+    world.withdraw(2000, &[V2]);
+    world.site.set(&additions[2].name, Answer::Bytes(whole));
+    ended(&catalog).await;
+    let status = catalog.status().await.unwrap();
+    assert_eq!(active_of(&catalog).as_deref(), Some(V1));
+    assert_eq!(last_code(&status), Some(FailureCode::TransferDisappeared));
+    assert_eq!(world.setting(keys::CATALOG_REFUSED).await, None);
+    assert_eq!(additions_kept(&world), 0);
+    catalog.update().await;
+    let status = catalog.status().await.unwrap();
+    assert_eq!((status.offer, status.last_failure), (None, None));
+}
+
+#[tokio::test]
 async fn additions_that_do_not_fit_on_the_disk_cost_nothing_that_is_there() {
     let world = World::new().await;
     let catalog = world.with_installed(&[V1, V2]).await;

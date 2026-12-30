@@ -76,14 +76,15 @@ impl Catalog {
             Err(trouble) => warn!("Could not ask for withdrawn music catalogs: {trouble:?}"),
             Ok(_) => {}
         }
-        self.is_good(wanted.id())?;
+        self.is_good(wanted.id(), Some(wanted.signed.manifest.generation))?;
         self.promote(wanted.id()).await?;
         self.switch_to(wanted.id()).await
     }
 
-    fn is_good(&self, id: Id) -> Result<(), Trouble> {
-        // Without its full catalog a small one is of no use.
-        let has_base = id.kind == Kind::Full || self.active().is_some();
+    /// `of` is the full catalog that additions belong to. Without it they are of no use.
+    fn is_good(&self, id: Id, of: Option<Generation>) -> Result<(), Trouble> {
+        let active = self.active().map(|active| active.generation());
+        let has_base = id.kind == Kind::Full || active.is_some() && active == of;
         if !has_base || self.withdrawn().contains(&id.generation) {
             return Err(Trouble::Withdrawn);
         }
@@ -720,7 +721,8 @@ impl Catalog {
         let ids = Kind::ALL.map(|kind| Id { kind, generation });
         if let Some(id) = ids.into_iter().find(|id| self.store.folder(*id).exists()) {
             // It was checked before it was moved there.
-            let switched = match self.is_good(id) {
+            let of = self.store.installed(id).ok().and_then(|entry| entry.base);
+            let switched = match self.is_good(id, of) {
                 Ok(()) => self.switch_to(id).await,
                 withdrawn => withdrawn,
             };
