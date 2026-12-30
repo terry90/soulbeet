@@ -150,7 +150,9 @@ private fun Idle(
     )
     direct.isSettled -> NoticeCard(
         title = stringResource(R.string.search_direct_empty_title),
-        detail = stringResource(R.string.search_direct_empty_body),
+        detail = stringResource(
+            if (direct.words.isBlank()) R.string.search_direct_empty_body else R.string.search_sources_ready_body,
+        ),
         focus = focus,
         held = held?.let { stringResource(it) },
     )

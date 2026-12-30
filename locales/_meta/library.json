@@ -1948,6 +1948,10 @@
     "context": "Under it",
     "android": "app"
   },
+  "search.sources_ready_body": {
+    "context": "Under that title once there are words in the field",
+    "android": "app"
+  },
   "search.sources_offline": {
     "context": "Title in Sources while there is no connection"
   },
