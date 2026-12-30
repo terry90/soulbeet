@@ -306,6 +306,17 @@ Build the usual APK with the ABI of the test device. For the Android TV x86_64 e
 3. Start playback elsewhere on the same account. Verify that the TV waits for **Play on this TV** and picks up the queue and position. From **Devices**, control the TV, load an individual track and change the queue. Disconnect and reconnect the controller.
 4. Leave the app during playback, then while paused. Check that playback continues in the first case and the idle TV drops out of Devices in the second. Reopen, select the device name, cancel sign-out, then confirm sign-out on a disposable account.
 
+### Checking Google Cast on Android
+
+Run the Android media and app tests, the server library tests and the session renewal HTTP test above. The release bundle check verifies that the Cast SDK can find its options provider after shrinking. Use a phone with Google Play services, a Cast receiver and a speaker group for the following checks.
+
+1. With the phone and speakers on the same network, open **Devices > Google Cast** during playback. Pick the group. Confirm that the phone goes silent and the song continues at its current position. Try a paused transfer too. Verify that Soulbeet Connect still lists the other signed-in players.
+2. Count requests without logging query strings or cookies. The receiver should fetch audio from Soulbeet, including for a downloaded song. Check seeking and a format that needs conversion. Try a server under a path prefix and a server unreachable from the receiver.
+3. Check Now Playing, speaker volume, the lock screen, duplicate queue entries, shuffle, repeat and automatic advance with the screen off. Check Navidrome for one live announcement and one qualifying play. Repeat with a Discovery preview and check that it stays out of normal history.
+4. Interrupt Wi-Fi, pause or seek, then reconnect. Stop casting and resume on the phone. Try taking over the receiver from another sender, going offline and signing out. Confirm that no unexpected playback starts. On a device without Play services, check local playback and Soulbeet Connect.
+
+The stream endpoint uses a short-lived ticket scoped to one track and the requesting session. Keep query strings out of proxy logs. The ticket store lives in the server process, so route the phone and receiver to the same instance.
+
 ### Verifying Android seeks
 
 The Android CI job runs `SameOriginHttpDataSourceTest` against a loopback HTTP server. The tests count requests and check the returned audio bytes, offsets, session changes and Offline only behavior. Run them from `android/` with `./gradlew :android-media:testDebugUnitTest --tests '*SameOriginHttpDataSourceTest'`.

@@ -25,7 +25,7 @@ pub(crate) async fn prune_receipts(db: &SqlitePool) -> Result<(), sqlx::Error> {
     Ok(())
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_graphic())
 }
 

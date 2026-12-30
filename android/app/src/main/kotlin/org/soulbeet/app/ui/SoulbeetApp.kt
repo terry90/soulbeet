@@ -558,6 +558,7 @@ private fun MainStudioShell(
         topBar = {
             // Devices also opens the member remote on a phone with no queue or other devices.
             val showConnectAction = !state.config.offlineOnly
+            val playingElsewhere = state.isRemoteControlling || state.playback.castName != null
             if (state.selectedTab == AppTab.SEARCH) {
                 SearchTopBar(
                     query = if (isDirect) direct.words else state.searchQuery,
@@ -575,7 +576,7 @@ private fun MainStudioShell(
                         activeTransfers = state.activeTransfersCount,
                         needsAttentionTransfers = state.needsAttentionTransfersCount,
                         showConnectAction = showConnectAction,
-                        isRemoteControlling = state.isRemoteControlling,
+                        isRemoteControlling = playingElsewhere,
                         onOpenConnect = { viewModel.setShowConnectSheet(true) },
                         onOpenNotifications = viewModel.shareInbox::open,
                         onOpenTransfers = { viewModel.setShowTransfersSheet(true) },
@@ -592,7 +593,7 @@ private fun MainStudioShell(
                 activeTransfers = state.activeTransfersCount,
                 needsAttentionTransfers = state.needsAttentionTransfersCount,
                 showConnectAction = showConnectAction,
-                isRemoteControlling = state.isRemoteControlling,
+                isRemoteControlling = playingElsewhere,
                 onOpenConnect = { viewModel.setShowConnectSheet(true) },
                 onOpenNotifications = viewModel.shareInbox::open,
                 onOpenTransfers = { viewModel.setShowTransfersSheet(true) },
@@ -1958,10 +1959,10 @@ internal fun MiniPlayer(
                         modifier = Modifier.focusRequester(opener.button).leavesItsPlaceEmpty(connectGivesWay),
                     ) {
                         Icon(
-                            imageVector = if (isRemote) Icons.Filled.CastConnected else Icons.Filled.Cast,
+                            imageVector = if (isRemote || pb.castName != null) Icons.Filled.CastConnected else Icons.Filled.Cast,
                             contentDescription = stringResource(R.string.player_devices_title),
                             tint = when {
-                                isRemote -> colors.leafText
+                                isRemote || pb.castName != null -> colors.leafText
                                 hasConnectOnline && hasSiblingDevices -> colors.leafText.copy(alpha = 0.85f)
                                 else -> MiniPlayerSecondary
                             },

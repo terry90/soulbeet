@@ -1464,6 +1464,7 @@
     <string name="player_favorite_track">Add to favorites</string>
     <string name="player_favorited">Favorited</string>
     <string name="player_favorited_and_added">Added to favorites and your library</string>
+    <string name="player_google_cast">Google Cast</string>
     <string name="player_heart_add_failed">Couldn’t add “%1$s” to favorites. %2$s</string>
     <string name="player_heart_reason_gone">It is no longer in your library.</string>
     <string name="player_heart_reason_refused">Your server didn’t accept the change.</string>

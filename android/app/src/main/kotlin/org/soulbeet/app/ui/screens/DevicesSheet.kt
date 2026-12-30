@@ -35,6 +35,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.outlined.Cast
+import androidx.compose.material.icons.outlined.CastConnected
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.CloudOff
@@ -154,6 +156,7 @@ import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiMusicThere as MusicThere
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.musicThere
+import org.soulbeet.media.SoulbeetMediaRepository
 
 /** Title, card and close button start and end here. */
 private val Outer = 16.dp
@@ -184,6 +187,7 @@ internal class DeviceActions(
     val reconnect: () -> Unit,
     val goOnline: () -> Unit,
     val members: MemberActions? = null,
+    val cast: (android.content.Context) -> Unit = SoulbeetMediaRepository.shared::openCast,
 )
 
 /** A device in the list. A row keeps its place until Devices closes. */
@@ -289,8 +293,13 @@ internal fun DevicesContent(
     members: MemberRemoteState,
 ) {
     val colors = LocalSoulbeetColors.current
-    val res = LocalContext.current.resources
+    val context = LocalContext.current
+    val res = context.resources
     val config = state.config
+    val canCast = !config.offlineOnly && state.controlledDeviceId == null && move == null && question == null
+    LaunchedEffect(canCast) {
+        if (canCast) SoulbeetMediaRepository.shared.prepareCast(context)
+    }
     // An empty list only means that the connection is new.
     val connect = state.connectState?.takeIf { it.connected && it.devices.isNotEmpty() && !config.offlineOnly }
     val places = remember { DevicePlaces() }
@@ -555,7 +564,12 @@ internal fun DevicesContent(
         }
     }
     Column(Modifier.fillMaxWidth().remembersPresses(press).then(focus.untilMoved).padding(horizontal = Outer)) {
-        Header(onDismiss)
+        Header(
+            onDismiss,
+            showCast = state.playback.castAvailable && (canCast || state.playback.castName != null),
+            connected = state.playback.castName != null,
+            onCast = { actions.cast(context) },
+        )
         Spacer(Modifier.height(8.dp))
         if (beside) {
             Row(Modifier.weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -631,7 +645,14 @@ private fun text(size: Number, line: Number, weight: FontWeight = FontWeight.Nor
     )
 
 @Composable
-private fun Header(onDismiss: () -> Unit, title: Int = R.string.player_devices_title, back: (() -> Unit)? = null) {
+private fun Header(
+    onDismiss: () -> Unit,
+    title: Int = R.string.player_devices_title,
+    back: (() -> Unit)? = null,
+    showCast: Boolean = false,
+    connected: Boolean = false,
+    onCast: () -> Unit = {},
+) {
     val colors = LocalSoulbeetColors.current
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
         if (back != null) {
@@ -658,6 +679,24 @@ private fun Header(onDismiss: () -> Unit, title: Int = R.string.player_devices_t
                 color = colors.textPrimary,
                 modifier = Modifier.semantics { heading() },
             )
+        }
+        if (showCast) {
+            val label = stringResource(R.string.player_google_cast)
+            val window = LocalConfiguration.current
+            val short = window.screenWidthDp < 324 * window.fontScale
+            val tint = if (connected) colors.leafText else colors.textPrimary
+            Row(
+                Modifier.heightIn(min = 48.dp).clip(SoulbeetShapes.md)
+                    .clickable(role = Role.Button, onClick = onCast).padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    if (connected) Icons.Outlined.CastConnected else Icons.Outlined.Cast,
+                    contentDescription = label.takeIf { short }, tint = tint, modifier = Modifier.size(24.dp),
+                )
+                if (!short) Text(label, color = tint, style = text(14, 20, FontWeight.SemiBold))
+            }
         }
         // The cross ends on the outer line, its button reaches over it.
         IconButton(onClick = onDismiss, modifier = Modifier.offset(x = 17.dp).size(48.dp)) {
@@ -755,7 +794,7 @@ private fun PlaceRow(
         ) {
             DeviceTile(
                 icon = when (mark) {
-                    is PlaceMark.Device -> devicePlatformIcon(mark.platform)
+                    is PlaceMark.Device -> if (mark.cast) Icons.Outlined.CastConnected else devicePlatformIcon(mark.platform)
                     PlaceMark.Warning -> Icons.Outlined.WarningAmber
                     PlaceMark.Quiet -> devicePlatformIcon(FfiDevicePlatform.ANDROID)
                 },

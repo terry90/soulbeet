@@ -1246,6 +1246,8 @@ class SoulbeetConnectController internal constructor(
     // =========================================================================
 
     fun readSystemVolume(): Pair<Float, Boolean> {
+        val playback = mediaRepository.playbackState.value
+        if (playback.castName != null) return playback.castVolume to playback.castMuted
         val am = audioManager ?: return 1.0f to false
         return runCatching {
             val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -1438,11 +1440,11 @@ class SoulbeetConnectController internal constructor(
                     scheduleSnapshotPublish()
                 }
                 is FfiConnectCommand.SetVolume -> {
-                    applyRemoteVolume(cmd.volume)
+                    withContext(mainDispatcher) { applyRemoteVolume(cmd.volume) }
                     scheduleSnapshotPublish(immediate = true)
                 }
                 is FfiConnectCommand.SetMute -> {
-                    applyRemoteMute(cmd.muted)
+                    withContext(mainDispatcher) { applyRemoteMute(cmd.muted) }
                     scheduleSnapshotPublish(immediate = true)
                 }
                 is FfiConnectCommand.SetShuffle -> {
@@ -1536,6 +1538,7 @@ class SoulbeetConnectController internal constructor(
     }
 
     private fun applyRemoteVolume(volume: Float) {
+        if (mediaRepository.playbackState.value.castName != null) return mediaRepository.castVolume(volume)
         val am = audioManager ?: return
         val clamped = volume.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1.0f
         runCatching {
@@ -1553,6 +1556,7 @@ class SoulbeetConnectController internal constructor(
     }
 
     private fun applyRemoteMute(muted: Boolean) {
+        if (mediaRepository.playbackState.value.castName != null) return mediaRepository.castMute(muted)
         val am = audioManager ?: return
         runCatching {
             val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)

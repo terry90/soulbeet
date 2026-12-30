@@ -9,7 +9,7 @@
 
 For the iPhone app, see [Soulbeet for iPhone privacy policy](ios/PRIVACY.md).
 
-Soulbeet is an open-source, self-hosted music client for Android and Android Auto. It connects exclusively to the Soulbeet and Navidrome servers that you host and configure yourself.
+Soulbeet is an open-source, self-hosted music client for Android and Android Auto. It connects to the Soulbeet and Navidrome servers that you host and configure yourself. You can also choose to play music on a Google Cast receiver.
 
 The developer does **not** operate any central backend for the app, does **not** run analytics or advertising SDKs, and does **not** collect, store, sell, or share any personal data.
 
@@ -68,6 +68,12 @@ The Android app itself does not embed third-party analytics, crash-reporting ser
 - **Public ListenBrainz feedback** is separate from preview history and starts off. If enabled under **Settings > Discovery**, favorites, ratings and drops can publish public likes or dislikes for matched recordings.
 - **Playlist links:** When you import a playlist or open a shared link from Spotify, YouTube Music, Deezer or ListenBrainz, your server reads that link from the service it belongs to.
 - **Recommendations from Deezer** are off by default. If enabled under **Settings > Discovery**, your server sends artist names to Deezer to find related artists and caches results locally for 30 days. Search and album pages never ask Deezer.
+
+### Google Cast on Android (optional)
+
+When you open Devices on a compatible phone, Soulbeet uses the Google Cast SDK and Google Play services to find receivers. When you select a receiver, it gets the song title, artist, album, duration, playback instructions and a link to your server for the current song. Other people with access to the receiver may see what’s playing. Google’s [privacy policy](https://policies.google.com/privacy) applies to its services.
+
+The link lets anyone who has it request that song for up to 30 minutes while your session remains valid. The receiver streams directly from your server. It does not get your sign-in token or Navidrome password. The server keeps the link’s permission in memory. Signing out online revokes the session and prevents further requests with that link.
 
 ### Web / PWA Browser Push Notifications (opt-in)
 

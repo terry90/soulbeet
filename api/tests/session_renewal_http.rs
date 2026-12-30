@@ -69,6 +69,29 @@ async fn renewal_http() {
         &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
     )
     .unwrap();
+    let cast = |token: &str| {
+        app.clone().oneshot(
+            Request::post("/api/client/cast")
+                .header("host", "music.example.test")
+                .header("cookie", format!("auth_token={token}"))
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"song_id":"a","raw":false}"#))
+                .unwrap(),
+        )
+    };
+    assert_eq!(
+        cast(&expired).await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let response = cast(&access).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let (parts, body) = response.into_parts();
+    let bytes = axum::body::to_bytes(body, 4096).await.unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(value.as_object().unwrap().len(), 1);
+    assert_eq!(value["ticket"].as_str().unwrap().len(), 43);
+    assert_eq!(parts.headers["cache-control"], "no-store");
+
     let rejected = get(&expired).await.unwrap();
     assert_eq!(rejected.status(), StatusCode::UNAUTHORIZED);
     let body = axum::body::to_bytes(rejected.into_body(), 4096)

@@ -62,6 +62,7 @@
   "player.connect_not_reached": "Impossible de joindre {device}. Rien n’a changé.",
   "player.connect_lost": "{device} s’est déconnecté. Retour à cet appareil.",
   "player.connect_back_here": "Retour à cet appareil.",
+  "player.google_cast": "Google Cast",
   "player.devices_title": "Appareils",
   "player.devices_move_to": "Déplacer la musique vers",
   "player.devices_control_another": "Contrôler un autre appareil",
