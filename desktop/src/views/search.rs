@@ -635,6 +635,7 @@ pub fn SearchView() -> Element {
         None => Default::default(),
     };
     let page = pages.read().last().cloned();
+    let shown_page = page.as_ref().map_or(0, |page| page.request);
     let from = pages.read().iter().rev().nth(1).map(|page| page.shows.name(t));
     let back = match from {
         Some(name) => t.search_back_to_name(&name),
@@ -690,7 +691,11 @@ pub fn SearchView() -> Element {
                     SourcesPart { direct, on_view_transfers: move |_| picks.view_transfers() }
                 }
             }
-            div { "data-part": "music", hidden: !shows_music,
+            div {
+                "data-part": "music",
+                "data-page": "{shown_page}",
+                "data-back": returned.peek().is_some().then_some(""),
+                hidden: !shows_music,
                 SearchTabs {
                     selected: filter(),
                     on_select: move |tab| {
