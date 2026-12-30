@@ -2,7 +2,7 @@
 # stamp.sh <folder> <withdrawn> <public keys>
 # Readies <folder>/manifest.json for its signature: it gets the list of withdrawn catalogs and a
 # number above that of the published one. Without a manifest there, the published one is taken, so
-# that a withdrawal needs no new catalog.
+# that a withdrawal needs no new catalog: that of the layout $LAYOUT, or of the one in this tree.
 set -euo pipefail
 
 here=$(dirname "$0")

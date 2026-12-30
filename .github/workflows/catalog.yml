@@ -26,6 +26,10 @@ on:
         description: Build nothing, publish the list in scripts/catalog/withdrawn after approval
         type: boolean
         default: false
+      layout:
+        description: Layout to withdraw from, the number of its release (empty for the newest)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -254,6 +258,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          LAYOUT: ${{ inputs.layout }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/catalog"

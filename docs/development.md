@@ -144,7 +144,7 @@ To withdraw a published catalog:
 2. Run the workflow with **withdraw** on and approve it. It builds nothing. It signs the published manifest again with the list and a higher number. A run that still waits for approval does not hold it up.
 3. Build a corrected catalog. Every publication includes the list as it is on `master` at that moment.
 
-Raise `SCHEMA_VERSION` in `lib/soulbeet/src/local_catalog/schema.rs` with every change that an older reader cannot read, also one of `FORMAT` in `manifest.rs`. The server's address and the release both follow it. Keep the reader able to read the layout before, since servers have that one installed when they update Soulbeet. Entries that are new in the manifest are ignored by older servers and need no new layout.
+Raise `SCHEMA_VERSION` in `lib/soulbeet/src/local_catalog/schema.rs` with every change that an older reader cannot read, also one of `FORMAT` in `manifest.rs`. The server's address and the release both follow it. Keep the reader able to read the layout before, since servers have that one installed when they update Soulbeet. A withdrawal reaches the release of one layout: for a catalog of an older one, give its number as **layout**. Entries that are new in the manifest are ignored by older servers and need no new layout.
 
 After changing the builder, the packing or these scripts, run `cargo test --locked -p catalog-builder` and `python3 -m unittest scripts/catalog/test_publishing.py`.
 

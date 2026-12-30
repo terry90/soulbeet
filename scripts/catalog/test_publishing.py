@@ -593,6 +593,17 @@ class Upload(unittest.TestCase):
         self.assertNotEqual(ran.returncode, 0)
         self.assertIn("withdrawn", ran.stderr)
 
+    def test_a_catalog_of_another_layout_can_be_withdrawn(self):
+        self.upload("20261230-002619-1")
+        self.upload("20270330-002619-1", schema=2)
+        before = self.manifest()
+        ran = self.withdraw("20270330-002619-1", LAYOUT="2")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(self.manifest(), before)
+        other = json.loads((self.release.parent / "catalog-2" / "manifest.json").read_text())
+        self.assertEqual(other["withdrawn"], ["20270330-002619-1"])
+        self.assertNotEqual(self.withdraw(LAYOUT="2/../x").returncode, 0)
+
     def published_in(self, folder, **env):
         return subprocess.run(
             ["bash", str(HERE / "published.sh"), "catalog-1", str(folder)],
