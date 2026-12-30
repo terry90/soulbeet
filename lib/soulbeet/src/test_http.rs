@@ -1,9 +1,12 @@
 //! An in-process HTTP server that answers with scripted replies, for the
 //! crate's client tests.
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex};
+
+use rustls::pki_types::PrivatePkcs8KeyDer;
+use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
 /// One scripted answer.
 pub(crate) struct Reply {
@@ -26,6 +29,8 @@ pub(crate) struct Seen {
     pub body: String,
     /// When its request line arrived.
     pub at: std::time::Instant,
+    /// Whether it came over TLS, which only `WebHost` speaks.
+    pub is_encrypted: bool,
 }
 
 /// Answers the n-th connection with replies[n] (`Connection: close`, JSON
@@ -83,25 +88,100 @@ pub(crate) fn serve_fn(
         for stream in listener.incoming() {
             let Ok(stream) = stream else { continue };
             let (answer, recorded) = (answer.clone(), recorded.clone());
-            std::thread::spawn(move || {
-                let mut reader = BufReader::new(stream);
-                let request = read_request(&mut reader);
-                let reply = answer(&request);
-                recorded.lock().unwrap().push(request);
-                let response = format!(
-                    "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\n\
-                     Content-Length: {}\r\nConnection: close\r\n\r\n{}",
-                    reply.status,
-                    reason(reply.status),
-                    reply.body.len(),
-                    reply.body
-                );
-                // The client may hang up first, as on a timeout.
-                let _ = reader.get_mut().write_all(response.as_bytes());
-            });
+            std::thread::spawn(move || answer_one(stream, false, &*answer, &recorded));
         }
     });
     (url, seen)
+}
+
+/// A host on the web, played by this computer. It answers as `serve_fn` does, over TLS and
+/// unencrypted at one port, so that `seen` tells which of the two a client chose.
+pub(crate) struct WebHost {
+    name: &'static str,
+    address: SocketAddr,
+    certificate: reqwest::Certificate,
+    pub seen: Arc<Mutex<Vec<Seen>>>,
+}
+
+impl WebHost {
+    pub(crate) fn serve(
+        name: &'static str,
+        answer: impl Fn(&Seen) -> Reply + Send + Sync + 'static,
+    ) -> Self {
+        let identity = rcgen::generate_simple_self_signed([name.to_string()]).unwrap();
+        let certificate = identity.cert.der().clone();
+        let key = PrivatePkcs8KeyDer::from(identity.signing_key.serialize_der());
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(vec![certificate.clone()], key.into())
+            .unwrap();
+        let (tls, answer) = (Arc::new(tls), Arc::new(answer));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let recorded = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let (tls, answer, recorded) = (tls.clone(), answer.clone(), recorded.clone());
+                std::thread::spawn(move || {
+                    if starts_tls(&stream) {
+                        let session = ServerConnection::new(tls).unwrap();
+                        let stream = StreamOwned::new(session, stream);
+                        answer_one(stream, true, &*answer, &recorded);
+                    } else {
+                        answer_one(stream, false, &*answer, &recorded);
+                    }
+                });
+            }
+        });
+        Self {
+            name,
+            address,
+            certificate: reqwest::Certificate::from_der(&certificate).unwrap(),
+            seen,
+        }
+    }
+
+    /// A client that finds the host here.
+    pub(crate) fn client(&self) -> reqwest::ClientBuilder {
+        reqwest::Client::builder()
+            .no_proxy()
+            .resolve(self.name, self.address)
+            .add_root_certificate(self.certificate.clone())
+    }
+}
+
+/// A TLS handshake starts with this byte, a method name does not.
+fn starts_tls(stream: &TcpStream) -> bool {
+    let mut first = [0];
+    stream.peek(&mut first).is_ok_and(|read| read == 1) && first == [0x16]
+}
+
+fn answer_one(
+    stream: impl Read + Write,
+    is_encrypted: bool,
+    answer: &impl Fn(&Seen) -> Reply,
+    seen: &Mutex<Vec<Seen>>,
+) {
+    let mut reader = BufReader::new(stream);
+    let mut request = read_request(&mut reader);
+    request.is_encrypted = is_encrypted;
+    let reply = answer(&request);
+    seen.lock().unwrap().push(request);
+    let response = format!(
+        "HTTP/1.1 {} {}\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{}",
+        reply.status,
+        reason(reply.status),
+        reply.body.len(),
+        reply.body
+    );
+    // The client may hang up first, as on a timeout.
+    let _ = reader.get_mut().write_all(response.as_bytes());
 }
 
 /// The request line, the headers and `Content-Length` bytes of body.
@@ -161,6 +241,7 @@ fn read_request(reader: &mut impl BufRead) -> Seen {
         if_range,
         body: String::from_utf8(body).unwrap(),
         at,
+        is_encrypted: false,
     }
 }
 
