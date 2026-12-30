@@ -2740,6 +2740,7 @@ pub(super) fn take_command(
         if player.status().is_active() {
             player.toggle_play_pause();
         } else {
+            player.stay_silent();
             // An idle device may still be resolving an incoming autoplay request.
             route_hydrating_command(studio, &PlayerCommand::TogglePlayPause);
         }

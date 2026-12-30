@@ -240,6 +240,13 @@ pub(super) fn leave_clip() {
 }
 
 impl PlayerContext {
+    /// Another device wants silence here. Music that waits for the end of a clip does not go on.
+    pub fn stay_silent(&self) {
+        if let Some(host) = *HOST.peek() {
+            host.cut();
+        }
+    }
+
     fn clip_mark(&self) -> Mark {
         let state = self.state.peek();
         Mark {

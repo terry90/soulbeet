@@ -256,6 +256,15 @@ async fn a_clip_is_silent_whatever_is_asked_right_after_a_touch() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn music_that_another_device_wants_silent_does_not_come_back() {
+    let mut app = App::with_music();
+    app.hear("x", 1);
+    assert_eq!(app.told(|on| on.player.stay_silent()), "stop 1");
+    assert_eq!(app.wait(60_000).await, "");
+    assert_eq!(app.state().status, PlaybackStatus::Paused);
+}
+
+#[tokio::test(start_paused = true)]
 async fn offline_only_ends_a_clip_and_the_music_goes_on() {
     let mut app = App::with_music();
     app.hear("x", 1);

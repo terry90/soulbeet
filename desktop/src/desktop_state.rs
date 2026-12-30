@@ -10226,6 +10226,8 @@ fn apply_connect_command(
         } else if player.state_signal().peek().status.is_active() {
             player.music_chosen();
             studio.apply_local_player_command(player, PlayerCommand::TogglePlayPause);
+        } else {
+            player.stay_silent();
         }
         return;
     }
