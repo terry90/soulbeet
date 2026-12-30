@@ -331,13 +331,13 @@ async fn linked(
     resource: &str,
 ) -> Result<Vec<Relation>, MetadataError> {
     let resource: String = url::form_urlencoded::byte_serialize(resource.as_bytes()).collect();
-    // musicbrainz_rs has no lookup by resource. It builds its own requests with this scheme.
+    // musicbrainz_rs has no lookup by resource. `get` changes the scheme where it has to.
     let url = format!(
         "http://{}/url?resource={resource}&inc=artist-rels+release-rels+recording-rels&fmt=json",
         client.api_root()
     );
     let found: Linked = with_retry("MusicBrainz link lookup", || {
-        ApiRequest::new(url.clone()).get(client)
+        request::get(client, ApiRequest::new(url.clone()))
     })
     .await?;
     Ok(found.relations)

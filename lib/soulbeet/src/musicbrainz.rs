@@ -40,11 +40,13 @@ use crate::release_rules::{
     country_preference_rank, format_preference_rank, format_summary, is_audio_recording,
     is_non_audio_medium_format, DiscographyPlace, PrimaryType, ReleaseStanding,
 };
+use self::request::Ask;
 use crate::traits::KnowledgeCache;
 use crate::MetadataError;
 
 mod late_albums;
 mod reader;
+mod request;
 
 /// Part of REQUEST_TIMEOUT_SECS.
 const CONNECT_TIMEOUT_SECS: u64 = 5;
@@ -77,7 +79,8 @@ fn bound_query(query: &str) -> &str {
 
 /// A MusicBrainz client for `host` (host[:port], no scheme), else for
 /// musicbrainz.org. Each request it sends, a 503 sent again included, waits
-/// on `http::mb_limiter` and gets REQUEST_TIMEOUT_SECS to be answered.
+/// on `http::mb_limiter` and gets REQUEST_TIMEOUT_SECS to be answered. `Ask`
+/// sends its queries.
 fn new_client(host: Option<&str>) -> MusicBrainzClient {
     let version = env!("CARGO_PKG_VERSION");
     let reqwest_client = reqwest::Client::builder()
@@ -1059,7 +1062,7 @@ async fn search_albums_with(
             ReleaseGroup::search(search_query)
                 .limit(fetch_limit)
                 .with_releases()
-                .execute_with_client(client)
+                .ask(client)
                 .await
         }
     })
@@ -1226,7 +1229,7 @@ async fn fetch_artist(
     mbid: &str,
 ) -> Result<ArtistMatch, MetadataError> {
     let artist = with_retry("MusicBrainz artist fetch", || async {
-        Artist::fetch().id(mbid).execute_with_client(client).await
+        Artist::fetch().id(mbid).ask(client).await
     })
     .await?;
     // musicbrainz_rs deserializes MusicbrainzResult<Artist> as #[serde(untagged)] with
@@ -1367,7 +1370,7 @@ async fn tier_groups(
                     .limit(limit)
                     .offset(offset)
                     .with_releases()
-                    .execute_with_client(client)
+                    .ask(client)
                     .await
             }
         })
@@ -1553,7 +1556,7 @@ async fn fetch_release(
             .with_artist_credits()
             .with_release_groups()
             .with_isrcs()
-            .execute_with_client(client)
+            .ask(client)
             .await
     })
     .await
@@ -1567,7 +1570,7 @@ async fn fetch_recording(
         Recording::fetch()
             .id(mbid)
             .with_artists()
-            .execute_with_client(client)
+            .ask(client)
             .await
     })
     .await
@@ -1825,7 +1828,7 @@ async fn browse_releases(
                 query
                     .limit(100)
                     .offset(offset)
-                    .execute_with_client(client)
+                    .ask(client)
                     .await
             }
         })
@@ -1855,7 +1858,7 @@ async fn find_album_editions_with(
             Release::fetch()
                 .id(&rid)
                 .with_release_groups()
-                .execute_with_client(client)
+                .ask(client)
                 .await
         }
     })
@@ -1978,7 +1981,7 @@ async fn find_album_editions_by_artist_title_with(
             ReleaseGroup::search(search_query)
                 .limit(15)
                 .with_releases()
-                .execute_with_client(client)
+                .ask(client)
                 .await
         }
     })
@@ -2142,7 +2145,7 @@ async fn search_artists_with(
         async move {
             Artist::search(search_query)
                 .limit(limit)
-                .execute_with_client(client)
+                .ask(client)
                 .await
         }
     })
@@ -2246,7 +2249,7 @@ pub async fn recording_releases(
             .with_release_groups()
             .limit(limit)
             .offset(offset)
-            .execute_with_client(client)
+            .ask(client)
             .await
     })
     .await?;
