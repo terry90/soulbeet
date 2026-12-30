@@ -221,8 +221,9 @@ impl Title {
         let short = before_brackets(split.map_or(title, |(_, main)| main));
         let short = short.map(|short| search_text(&base(short)));
         let parted = short.map(|short| (beyond(&main, &short), short));
-        // "(long version)" is no part of the name.
-        let is_name = |text: &str| !text.is_empty() && !text.split(' ').any(is_version_word);
+        // "(long version)" and "(remixes)" are no part of the name.
+        let is_version = |word: &str| is_version_word(word) || word.starts_with("remix");
+        let is_name = |text: &str| !text.is_empty() && !text.split(' ').any(is_version);
         let parted = parted.filter(|(addition, short)| is_name(addition) && !short.is_empty());
         let (addition, main) = parted.unwrap_or_else(|| (String::new(), main));
         Self {
@@ -805,6 +806,17 @@ mod tests {
             album(1_000, "Two", "Fire", PrimaryType::Album),
         ];
         assert_eq!(album_order("fire", &albums), [100, 1_000]);
+        // Remixes are no part of the name either.
+        let albums = [
+            album(
+                100,
+                "OMI",
+                "Cheerleader (Felix Jaehn remix)",
+                PrimaryType::SingleOrEp,
+            ),
+            album(200, "OMI", "Cheerleader (Remixes)", PrimaryType::SingleOrEp),
+        ];
+        assert_eq!(album_order("omi cheerleader", &albums), [100, 200]);
     }
 
     #[test]
