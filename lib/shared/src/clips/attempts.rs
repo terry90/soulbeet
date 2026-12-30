@@ -8,6 +8,8 @@
 pub const CLIP_DEADLINE_MS: u64 = 1_500;
 /// From then on the button shows that something is on its way.
 pub const CLIP_BUSY_MS: u64 = 180;
+/// A clip that can be heard and stands still for this long is over.
+pub const CLIP_STALL_MS: u64 = 1_500;
 const MAX_CLIP_SECS: u32 = 30;
 
 /// What the player says of an attempt.

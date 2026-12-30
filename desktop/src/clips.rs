@@ -4,9 +4,12 @@
 use std::time::{Duration, Instant};
 
 use dioxus::prelude::*;
-use shared::clips::{region_of_languages, ClipAddress, ClipAnswer, ClipAsk, ClipReport, CLIP_DEADLINE_MS};
+use shared::clips::{
+    region_of_languages, ClipAddress, ClipAnswer, ClipAsk, ClipReport, CLIP_DEADLINE_MS, CLIP_STALL_MS,
+};
 use tokio::sync::mpsc;
 use tokio::task::spawn_blocking;
+use tokio::time::sleep_until;
 use ui::{ClipHost, ClipPlayer, Pending, PlayerContext};
 
 use crate::audio_mpv::{
@@ -57,6 +60,10 @@ async fn play(
     });
     let is_late = || tapped.elapsed() >= Duration::from_millis(CLIP_DEADLINE_MS - OUTPUT_MS);
     let mut is_released = false;
+    // How far it was heard, and when it is stuck there.
+    let mut heard_secs = 0.0;
+    let mut stuck_at = None::<Instant>;
+    let later = || Some(Instant::now() + Duration::from_millis(CLIP_STALL_MS));
     loop {
         tokio::select! {
             order = orders.recv() => match order {
@@ -78,12 +85,23 @@ async fn play(
                 // Before the music is paused for nothing.
                 Some(MpvEvent::Ready(_)) if !is_released && is_late() => report(ClipReport::Failed),
                 Some(MpvEvent::Ready(_)) if !is_released => report(ClipReport::Ready),
-                Some(MpvEvent::StateChanged(MpvPlaybackState::Playing, _)) => report(ClipReport::Sounding),
+                Some(MpvEvent::StateChanged(MpvPlaybackState::Playing, _)) => {
+                    stuck_at = later();
+                    report(ClipReport::Sounding);
+                }
+                Some(MpvEvent::Progress { position_secs, .. }) if position_secs > heard_secs => {
+                    heard_secs = position_secs;
+                    stuck_at = stuck_at.and_then(|_| later());
+                }
                 Some(MpvEvent::OutputsChanged) => report(ClipReport::Interrupted),
                 Some(MpvEvent::Failed { .. }) => report(ClipReport::Failed),
                 Some(MpvEvent::TrackEnded { .. }) => report(ClipReport::Ended),
                 Some(_) => {}
             },
+            () = sleep_until(stuck_at.unwrap_or(tapped).into()), if stuck_at.is_some() => {
+                stuck_at = None;
+                report(ClipReport::Failed);
+            }
         }
     }
     // It waits for its thread.

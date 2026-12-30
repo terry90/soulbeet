@@ -353,7 +353,7 @@
 
     // A clip of a song that is not in the library sounds on an element of its own, beside the decks.
     // The queue, scrobbles and MediaSession never learn of it.
-    let clip = null; // null | { attempt, el, untilMs, isReady, sounds }
+    let clip = null; // null | { attempt, el, untilMs, stallMs, stall, isReady, sounds }
 
     function reportClip(attempt, state) {
       // The caller can be Rust, which must not be called back in the middle of that.
@@ -363,12 +363,19 @@
     // Without a state whoever ends it knows already.
     function endClip(state) {
       if (!clip) return;
-      const { attempt, el } = clip;
+      const { attempt, el, stall } = clip;
       clip = null;
+      clearTimeout(stall);
       el.pause();
       el.removeAttribute("src");
       el.load();
       if (state) reportClip(attempt, state);
+    }
+
+    // Starts over with every bit that is heard.
+    function watchClip() {
+      clearTimeout(clip.stall);
+      clip.stall = setTimeout(() => endClip("failed"), clip.stallMs);
     }
 
     function applyClipVolume() {
@@ -2437,11 +2444,14 @@
 
       // Runs inside the tap, or the browser refuses to play. It stays muted until `soundClip`, so
       // that one that comes too late is never heard.
-      startClip(attempt, url, deadlineMs) {
+      startClip(attempt, url, deadlineMs, stallMs) {
         if (destroyed) return;
         endClip();
         const el = document.createElement("audio");
-        const mine = { attempt, el, untilMs: perfNow() + deadlineMs, isReady: false, sounds: false };
+        const mine = {
+          attempt, el, untilMs: perfNow() + deadlineMs, stallMs, stall: null, isReady: false, sounds: false,
+        };
+        let heardSecs = 0;
         const isMine = () => clip === mine;
         const fail = () => {
           if (isMine()) endClip("failed");
@@ -2454,6 +2464,11 @@
           if (!isMine() || mine.isReady) return;
           mine.isReady = true;
           reportClip(attempt, "ready");
+        });
+        el.addEventListener("timeupdate", () => {
+          if (!isMine() || !mine.sounds || el.currentTime <= heardSecs) return;
+          heardSecs = el.currentTime;
+          watchClip();
         });
         el.addEventListener("pause", () => {
           if (isMine() && !el.ended) endClip("interrupted");
@@ -2475,6 +2490,7 @@
         if (!clip || clip.attempt !== attempt || clip.sounds || perfNow() > clip.untilMs) return;
         clip.sounds = true;
         applyClipVolume();
+        watchClip();
         reportClip(attempt, "sounding");
       },
 

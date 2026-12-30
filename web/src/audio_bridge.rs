@@ -680,12 +680,14 @@ impl JsAudioBridge {
             .unwrap_or(0)
     }
 
-    pub fn start_clip(&self, attempt: u64, url: &str, deadline_ms: u64) {
+    pub fn start_clip(&self, attempt: u64, url: &str) {
+        use shared::clips::{CLIP_DEADLINE_MS, CLIP_STALL_MS};
         use wasm_bindgen::JsValue;
-        let args = js_sys::Array::of3(
+        let args = js_sys::Array::of4(
             &JsValue::from_f64(attempt as f64),
             &JsValue::from_str(url),
-            &JsValue::from_f64(deadline_ms as f64),
+            &JsValue::from_f64(CLIP_DEADLINE_MS as f64),
+            &JsValue::from_f64(CLIP_STALL_MS as f64),
         );
         if let Some(start) = self.method("startClip") {
             let _ = start.apply(&self.engine, &args);

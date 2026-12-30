@@ -34,7 +34,7 @@ pub(super) fn use_clips(
         start: use_callback(move |(_attempt, _address): (u64, ClipAddress)| {
             #[cfg(feature = "web")]
             if let Some(bridge) = &starts {
-                bridge.start_clip(_attempt, _address.reveal(), shared::clips::CLIP_DEADLINE_MS);
+                bridge.start_clip(_attempt, _address.reveal());
             }
         }),
         sound: use_callback(move |_attempt| {

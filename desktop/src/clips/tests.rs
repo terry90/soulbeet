@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 use std::future::Future;
-use std::path::PathBuf;
+use std::path::Path;
 use std::rc::Rc;
 
 use super::*;
@@ -33,10 +33,14 @@ async fn with_clip<F: Future<Output = ()>>(seconds: u32, test: impl FnOnce(Clip)
 
 async fn with_clip_tapped<F: Future<Output = ()>>(at: Instant, seconds: u32, test: impl FnOnce(Clip) -> F) {
     let folder = tempfile::tempdir().unwrap();
-    let path: PathBuf = folder.path().join("clip.wav");
+    let path = folder.path().join("clip.wav");
     if seconds > 0 {
         write_silent_wav(&path, seconds);
     }
+    with_clip_at(&path, at, test).await;
+}
+
+async fn with_clip_at<F: Future<Output = ()>>(path: &Path, at: Instant, test: impl FnOnce(Clip) -> F) {
     let source = MpvPlaybackSource::LocalFile { path: path.display().to_string() };
     let options = MpvInitOptions { audio_output: Some("null".into()), ..Default::default() };
     let (orders, inbox) = mpsc::unbounded_channel();
@@ -98,4 +102,36 @@ async fn a_source_that_is_not_there_fails() {
         assert_eq!(clip.says().await, Some(ClipReport::Failed));
     })
     .await;
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clip_that_gets_stuck_in_the_middle_ends_soon() {
+    use std::io::Write;
+
+    /// One second.
+    const SOUND: &[u8] = include_bytes!("../../../lib/soulbeet/src/gdstudio/fixtures/silence-40.mp3");
+    let folder = tempfile::tempdir().unwrap();
+    let pipe = folder.path().join("clip.mp3");
+    assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    // Two seconds come, and then nothing for as long as the test takes.
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let to = pipe.clone();
+    let sender = std::thread::spawn(move || {
+        let mut pipe = std::fs::File::options().write(true).open(to).unwrap();
+        pipe.write_all(&SOUND.repeat(2)).unwrap();
+        let _ = wait.recv();
+    });
+    with_clip_at(&pipe, Instant::now(), |mut clip| async move {
+        assert_eq!(clip.says().await, Some(ClipReport::Ready));
+        clip.sound();
+        assert_eq!(clip.says().await, Some(ClipReport::Sounding));
+        let heard = Instant::now();
+        assert_eq!(clip.says().await, Some(ClipReport::Failed));
+        let after = heard.elapsed().as_millis();
+        assert!((3_000..4_500).contains(&after), "{after}");
+        drop(done);
+    })
+    .await;
+    sender.join().unwrap();
 }
