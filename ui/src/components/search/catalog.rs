@@ -302,6 +302,9 @@ pub fn CatalogRow(
     reason: Option<String>,
     /// There is a folder to download to.
     can_download: bool,
+    /// Plays a piece of it, beside the slot.
+    #[props(default)]
+    clip: Option<Element>,
     /// The listener comes back from what this row had opened, so the page is where it was.
     #[props(default)]
     returned: bool,
@@ -394,6 +397,7 @@ pub fn CatalogRow(
                 }
             }
             div { class: "shrink-0 flex items-center -ml-[4px] sm:ml-0",
+                {clip}
                 CatalogSlotButton { kind, title: title.clone(), slot: slot.clone(), can_download, on_press: on_slot }
                 CatalogMenu { title: title.clone(), artist: artist.clone(), reason, {children} }
             }

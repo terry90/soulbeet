@@ -1,0 +1,276 @@
+//! The button that plays a clip of a song the listener does not own. It has its place in the row
+//! from the start, so nothing moves when the server has answered.
+
+use std::pin::pin;
+
+use dioxus::core::{current_scope_id, Task};
+use dioxus::prelude::*;
+use futures::future::{select, Either};
+use shared::clips::{Clip, ClipNext, ClipPhase, ClipRows, RowClip, CLIP_WAIT_SECS};
+use shared::freshness::Freshness;
+use soulbeet_i18n::use_i18n;
+
+use crate::{monotonic_ms, sleep_ms, use_freshness, ClipHost, IconPlay, FOCUS_RING};
+
+/// The clips of the rows on one page.
+#[derive(Clone, Copy)]
+struct ClipView {
+    rows: CopyValue<ClipRows>,
+    /// Changes when a row can have another state.
+    answers: Signal<u64>,
+    seen: CopyValue<Vec<(ScopeId, String)>>,
+    drive: Callback<()>,
+}
+
+impl ClipView {
+    fn state(&self, key: Option<&str>) -> RowClip {
+        self.answers.read();
+        self.rows.peek().state(key)
+    }
+
+    fn clip(&self, key: &str) -> Option<Clip> {
+        self.rows.peek().clip(key).cloned()
+    }
+
+    /// `row` shows `key`, or is out of sight.
+    fn see(mut self, row: ScopeId, key: Option<String>) {
+        let keys = {
+            let mut seen = self.seen.write();
+            let at = seen.iter().position(|(id, _)| *id == row);
+            match (at, key) {
+                (Some(at), Some(key)) => seen[at].1 = key,
+                (Some(at), None) => drop(seen.remove(at)),
+                (None, Some(key)) => seen.push((row, key)),
+                (None, None) => return,
+            }
+            seen.iter().map(|(_, key)| key.clone()).collect()
+        };
+        self.rows.write().see(keys, monotonic_ms());
+        self.drive.call(());
+    }
+}
+
+/// Asks for the clips of the rows below that can be seen. `words` are those of a search, once
+/// `is_settled` says that the rows are theirs.
+pub(super) fn use_clips(is_settled: bool, words: Option<String>) {
+    let host = try_use_context::<ClipHost>();
+    let mut rows = use_hook(|| {
+        CopyValue::new(host.map_or_else(|| ClipRows::new(None), |host| host.new_rows()))
+    });
+    let mut answers = use_signal(|| 0u64);
+    let mut waiting = use_hook(|| CopyValue::new(None::<Task>));
+    let mut again = use_hook(|| CopyValue::new(None::<Callback<()>>));
+    let drive = use_callback(move |()| {
+        let Some(host) = host else {
+            return;
+        };
+        if let Some(task) = waiting.take() {
+            task.cancel();
+        }
+        let next = rows.write().next(monotonic_ms());
+        let go_on = move || {
+            if let Some(drive) = *again.peek() {
+                drive.call(());
+            }
+        };
+        match next {
+            ClipNext::Rest => {}
+            ClipNext::Wait { ms } => waiting.set(Some(spawn(async move {
+                sleep_ms(ms as u32).await;
+                // It is this task that the next call would cancel.
+                waiting.set(None);
+                go_on();
+            }))),
+            ClipNext::Ask { number, ask } => {
+                spawn(async move {
+                    let late = pin!(sleep_ms(CLIP_WAIT_SECS as u32 * 1_000));
+                    let answer = match select(host.find(ask), late).await {
+                        Either::Left((answer, _)) => answer,
+                        Either::Right(_) => None,
+                    };
+                    rows.write().answered(number, answer, monotonic_ms());
+                    answers += 1;
+                    go_on();
+                });
+            }
+        }
+    });
+    use_hook(|| again.set(Some(drive)));
+
+    use_effect(use_reactive!(|(is_settled, words)| {
+        match is_settled {
+            true => rows.write().settle(words.as_deref(), monotonic_ms()),
+            false => rows.write().unsettle(),
+        }
+        answers += 1;
+        drive.call(());
+    }));
+    let is_stale = use_freshness() == Freshness::Stale;
+    use_effect(use_reactive!(|(is_stale,)| {
+        rows.write().set_offline(is_stale || host.is_some_and(|host| host.is_offline()));
+        answers += 1;
+        drive.call(());
+    }));
+
+    use_context_provider(|| ClipView {
+        rows,
+        answers,
+        seen: CopyValue::new(Vec::new()),
+        drive,
+    });
+}
+
+/// For a page that keeps its songs and only hides them while something else is shown.
+pub fn use_clips_end_without(is_shown: bool) {
+    let host = try_use_context::<ClipHost>();
+    use_effect(use_reactive!(|(is_shown,)| {
+        if let Some(host) = host.filter(|_| !is_shown) {
+            host.leave();
+        }
+    }));
+}
+
+/// The place of the button in the row of a song. Songs of the library keep it empty, so the rows of
+/// an album stay in line, and without clips there is none.
+#[component]
+pub(super) fn ClipPlace(clip_key: Option<String>, title: String, owned: bool) -> Element {
+    let host = try_use_context::<ClipHost>();
+    let view = try_use_context::<ClipView>();
+    let Some((host, view)) = host.zip(view).filter(|(host, _)| host.is_offered()) else {
+        return rsx! {};
+    };
+    if owned {
+        return rsx! { div { class: "shrink-0 w-[44px]" } };
+    }
+    rsx! { ClipButton { host: Lent(host), view: Lent(view), clip_key, title } }
+}
+
+/// A part of the app that stays the same for as long as the row is there.
+#[derive(Clone, Copy)]
+struct Lent<T>(T);
+
+impl<T> PartialEq for Lent<T> {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+#[component]
+fn ClipButton(
+    host: Lent<ClipHost>,
+    view: Lent<ClipView>,
+    clip_key: ReadSignal<Option<String>>,
+    title: String,
+) -> Element {
+    let (Lent(host), Lent(view)) = (host, view);
+    let t = use_i18n();
+    let row = current_scope_id();
+    let mut in_sight = use_signal(|| false);
+    let mut shown = use_hook(|| CopyValue::new(None::<String>));
+    let mut show = move |key: Option<String>| {
+        if let Some(gone) = shown.replace(key.clone()).filter(|gone| key.as_ref() != Some(gone)) {
+            host.stop(&gone);
+        }
+    };
+    use_effect(move || {
+        let key = clip_key();
+        view.see(row, key.clone().filter(|_| in_sight()));
+        show(key);
+    });
+    use_drop(move || {
+        view.see(row, None);
+        show(None);
+    });
+
+    let state = use_memo(move || view.state(clip_key.read().as_deref()));
+    let phase = use_memo(move || clip_key.read().as_deref().map_or(ClipPhase::Idle, |key| host.phase(key)));
+    let (state, phase) = (state(), phase());
+    let is_on = phase != ClipPhase::Idle;
+    let label = match state {
+        _ if is_on => t.clip_stop(&title),
+        RowClip::None => t.clip_none(&title),
+        RowClip::Waiting | RowClip::Ready => t.clip_play(&title),
+    };
+    let is_held = !is_on && state != RowClip::Ready;
+
+    rsx! {
+        button {
+            r#type: "button",
+            aria_label: "{label}",
+            title: "{label}",
+            aria_disabled: is_held,
+            aria_busy: phase == ClipPhase::Busy,
+            class: "group/clip shrink-0 w-[44px] h-[44px] rounded-[8px] inline-flex items-center justify-center transition-[color,opacity] duration-150 {FOCUS_RING}",
+            class: if is_held { "opacity-40 cursor-default" } else { "cursor-pointer hover:text-beet-text-primary" },
+            class: if is_on { "text-beet-text-primary" } else { "text-beet-text-secondary" },
+            onvisible: move |evt| {
+                if let Ok(visible) = evt.is_intersecting() {
+                    in_sight.set(visible);
+                }
+            },
+            onclick: move |_| {
+                let key = clip_key.peek().clone().unwrap_or_default();
+                if is_on {
+                    host.stop(&key);
+                } else if let Some(clip) = view.clip(&key) {
+                    host.tap(&key, clip);
+                }
+            },
+            span { class: "relative w-[32px] h-[32px] inline-flex items-center justify-center",
+                ClipRing { phase, seconds: clip_key.peek().as_deref().and_then(|key| view.clip(key)).map_or(30, |clip| clip.seconds) }
+                if is_on {
+                    span { aria_hidden: "true", class: "w-[10px] h-[10px] rounded-[2px] bg-current" }
+                } else {
+                    IconPlay { size: 12, filled: true, class: "ml-[2px]" }
+                }
+            }
+        }
+    }
+}
+
+/// The line around the button: the time that has passed, or a piece on its way around.
+#[component]
+fn ClipRing(phase: ClipPhase, seconds: u32) -> Element {
+    rsx! {
+        svg {
+            width: "32",
+            height: "32",
+            view_box: "0 0 32 32",
+            fill: "none",
+            stroke_width: "1.75",
+            "aria-hidden": "true",
+            class: "absolute inset-0 -rotate-90",
+            circle {
+                class: "stroke-beet-border-strong transition-[stroke] duration-150",
+                class: if phase == ClipPhase::Idle { "group-hover/clip:stroke-current group-aria-disabled/clip:stroke-beet-border-strong" },
+                cx: "16",
+                cy: "16",
+                r: "14",
+            }
+            if phase == ClipPhase::Playing {
+                circle {
+                    class: "beet-clip-ring stroke-beet-accent-text",
+                    style: "--beet-clip-duration: {seconds}s",
+                    cx: "16",
+                    cy: "16",
+                    r: "14",
+                    path_length: "100",
+                }
+            }
+            if phase == ClipPhase::Busy {
+                circle {
+                    class: "origin-center animate-spin motion-reduce:animate-none stroke-current",
+                    cx: "16",
+                    cy: "16",
+                    r: "14",
+                    path_length: "100",
+                    stroke_dasharray: "25 75",
+                    stroke_linecap: "round",
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

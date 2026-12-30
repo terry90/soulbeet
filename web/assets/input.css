@@ -387,6 +387,12 @@
         animation: beet-countdown-edge var(--beet-countdown-duration, 5000ms) linear forwards;
     }
 
+    /* How much of a preview was heard. In steps, because it is redrawn for half a minute. */
+    .beet-clip-ring {
+        stroke-dasharray: 100;
+        animation: beet-clip-ring var(--beet-clip-duration, 30s) steps(120) forwards;
+    }
+
     .beet-undo-out {
         animation: beet-undo-out 150ms ease-out forwards;
     }
@@ -557,6 +563,12 @@ input[type="search"]::-webkit-search-results-decoration {
 
 @keyframes beet-countdown-edge {
     to {
+        stroke-dashoffset: 100;
+    }
+}
+
+@keyframes beet-clip-ring {
+    from {
         stroke-dashoffset: 100;
     }
 }
@@ -811,7 +823,8 @@ input[type="search"]::-webkit-search-results-decoration {
     }
 
     .beet-countdown-rail,
-    .beet-countdown-edge {
+    .beet-countdown-edge,
+    .beet-clip-ring {
         animation: none;
     }
 

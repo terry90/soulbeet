@@ -2176,6 +2176,9 @@
   .basis-full {
     flex-basis: 100%;
   }
+  .origin-center {
+    transform-origin: center;
+  }
   .origin-left {
     transform-origin: 0;
   }
@@ -3478,6 +3481,9 @@
       background-color: color-mix(in oklab, var(--color-black) 65%, transparent);
     }
   }
+  .bg-current {
+    background-color: currentcolor;
+  }
   .bg-transparent {
     background-color: transparent;
   }
@@ -3579,6 +3585,9 @@
   }
   .stroke-beet-text-tertiary {
     stroke: var(--color-beet-text-tertiary);
+  }
+  .stroke-current {
+    stroke: currentcolor;
   }
   .\[stroke-width\:2\.5\] {
     stroke-width: 2.5;
@@ -4938,6 +4947,11 @@
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
     transition-duration: var(--tw-duration, var(--default-transition-duration));
   }
+  .transition-\[color\,opacity\] {
+    transition-property: color,opacity;
+    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+    transition-duration: var(--tw-duration, var(--default-transition-duration));
+  }
   .transition-\[color\,transform\] {
     transition-property: color,transform;
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
@@ -4995,6 +5009,11 @@
   }
   .transition-\[stroke-dasharray\] {
     transition-property: stroke-dasharray;
+    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+    transition-duration: var(--tw-duration, var(--default-transition-duration));
+  }
+  .transition-\[stroke\] {
+    transition-property: stroke;
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
     transition-duration: var(--tw-duration, var(--default-transition-duration));
   }
@@ -5315,6 +5334,9 @@
     :is(:where(.group):hover .group-hover\:opacity-100) {
       opacity: 100%;
     }
+    :is(:where(.group\/clip):hover .group-hover\/clip\:stroke-current) {
+      stroke: currentcolor;
+    }
     :is(:where(.group\/close):hover .group-hover\/close\:bg-beet-surface-high) {
       background-color: var(--color-beet-surface-high);
     }
@@ -5380,6 +5402,9 @@
   }
   :is(:where(.group\/box)[aria-disabled="true"] .group-aria-disabled\/box\:opacity-45) {
     opacity: 45%;
+  }
+  :is(:where(.group\/clip)[aria-disabled="true"] .group-aria-disabled\/clip\:stroke-beet-border-strong) {
+    stroke: var(--color-beet-border-strong);
   }
   :is(:where(.group\/item)[aria-disabled="true"] .group-aria-disabled\/item\:opacity-50) {
     opacity: 50%;
@@ -8656,6 +8681,10 @@
     stroke-dasharray: 100;
     animation: beet-countdown-edge var(--beet-countdown-duration, 5000ms) linear forwards;
   }
+  .beet-clip-ring {
+    stroke-dasharray: 100;
+    animation: beet-clip-ring var(--beet-clip-duration, 30s) steps(120) forwards;
+  }
   .beet-undo-out {
     animation: beet-undo-out 150ms ease-out forwards;
   }
@@ -8779,6 +8808,11 @@ input[type="search"]::-webkit-search-decoration, input[type="search"]::-webkit-s
 }
 @keyframes beet-countdown-edge {
   to {
+    stroke-dashoffset: 100;
+  }
+}
+@keyframes beet-clip-ring {
+  from {
     stroke-dashoffset: 100;
   }
 }
@@ -8981,7 +9015,7 @@ input[type="search"]::-webkit-search-decoration, input[type="search"]::-webkit-s
     animation: none;
     background-size: 100% 100%;
   }
-  .beet-countdown-rail, .beet-countdown-edge {
+  .beet-countdown-rail, .beet-countdown-edge, .beet-clip-ring {
     animation: none;
   }
   .beet-undo-out {
