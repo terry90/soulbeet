@@ -736,33 +736,70 @@ fn shuffled(rows: String) -> String {
     rows.concat()
 }
 
-#[tokio::test]
-async fn a_little_known_title_of_common_words_is_found_below_hundreds_that_hold_them() {
-    let catalog = snapshot_of(|file| {
-        let row = |nth: u32, title: &str, credit: u32| {
-            let mbid = mbid('d', nth);
-            format!("{nth}\t{mbid}\t{title}\t{credit}\t\\N\t\t0\t2026-01-01 00:00:00+00\tf\n")
-        };
-        let known = 1000..1600;
+/// A row of the `recording` table with the fixture's credit `credit`.
+fn recording(nth: u32, title: &str, credit: u32) -> String {
+    let mbid = mbid('d', nth);
+    format!("{nth}\t{mbid}\t{title}\t{credit}\t\\N\t\t0\t2026-01-01 00:00:00+00\tf\n")
+}
+
+/// The fixture with more recordings, and with listeners for some of all.
+async fn snapshot_with(recordings: &str, heard: &[(u32, u32)]) -> Snapshot {
+    snapshot_of(|file| {
         let export = changed_export(file, |table, rows| match table {
-            "recording" => {
-                let longer = |nth: u32| row(nth, &format!("The Day of the Night {nth}"), 2);
-                rows + &row(900, "The Night", 4) + &known.clone().map(longer).collect::<String>()
-            }
+            "recording" => rows + recordings,
             _ => rows,
         });
         let counts = file.with_file_name("listeners.tsv");
-        let lines = known
-            .clone()
-            .map(|nth| format!("{}\t500\n", mbid('d', nth)));
+        let lines = heard.iter();
+        let lines = lines.map(|(nth, count)| format!("{}\t{count}\n", mbid('d', *nth)));
         std::fs::write(&counts, lines.collect::<String>()).unwrap();
         let mut options = options(file);
         options.export = export;
         options.listeners = Some(counts);
         build(&options).unwrap();
     })
-    .await;
+    .await
+}
+
+#[tokio::test]
+async fn a_little_known_title_of_common_words_is_found_below_hundreds_that_hold_them() {
+    let known = 1000..1600;
+    let longer = |nth: u32| recording(nth, &format!("The Day of the Night {nth}"), 2);
+    let rows = recording(900, "The Night", 4) + &known.clone().map(longer).collect::<String>();
+    let heard: Vec<_> = known.map(|nth| (nth, 500)).collect();
+    let catalog = snapshot_with(&rows, &heard).await;
     assert_eq!(catalog.songs("the night").await[0], "The Night / Tavares");
+}
+
+/// Thousands of songs better known than any that nobody has heard.
+fn filler() -> (String, Vec<(u32, u32)>) {
+    let known = 10_000..16_000;
+    let rows = known
+        .clone()
+        .map(|nth| recording(nth, &format!("Filler {nth}"), 2));
+    (rows.collect(), known.map(|nth| (nth, 500)).collect())
+}
+
+#[tokio::test]
+async fn the_plain_song_comes_first_and_the_version_everybody_knows_right_after() {
+    let (mut rows, mut heard) = filler();
+    rows += &recording(900, "Come as You Are (Vig remix / radio edit)", 5);
+    rows += &recording(901, "Come as You Are (Butch remix)", 5);
+    rows += &recording(902, "Come as You Are", 4);
+    heard.extend([(900, 1_000_000), (901, 100)]);
+    let catalog = snapshot_with(&rows, &heard).await;
+    let plain = "Come as You Are / Nirvana";
+    let remix = "Come as You Are (Vig remix / radio edit) / Nirvana / Remix";
+    let other = "Come as You Are (Butch remix) / Nirvana / Remix";
+    for (query, first) in [
+        ("nirvana come as you are", vec![plain, remix]),
+        ("come as you are", vec![plain, remix]),
+        ("come as you are remix", vec![remix, other]),
+        ("come as you are vig", vec![remix]),
+    ] {
+        let songs = catalog.songs(query).await;
+        assert_eq!(songs[..first.len()], first, "{query}: {songs:?}");
+    }
 }
 
 #[tokio::test]

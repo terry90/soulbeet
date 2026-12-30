@@ -12,7 +12,7 @@ use shared::search_norm::{
     TrackVariantKind,
 };
 
-use super::asked::{Asked, Left, Typed};
+use super::asked::{names_version, Asked, Left, Typed};
 use crate::release_rules::PrimaryType;
 
 const TITLE_AND_ARTIST: f64 = 10.0;
@@ -57,6 +57,26 @@ pub struct Song {
     /// The album it is shown with.
     pub album: Option<String>,
     pub edition: Option<String>,
+}
+
+impl Song {
+    /// The standard studio recording, remastered or not, which is no "radio edit" and is on a
+    /// release that is no bootleg.
+    fn is_plain(&self) -> bool {
+        self.variant == TrackVariantKind::Studio
+            && self.is_official
+            && self.album.is_some()
+            && !Title::of_song(&self.title).has_other_mix()
+    }
+
+    /// Nobody plays on it who does not on `other`.
+    fn has_only_artists_of(&self, other: &Song) -> bool {
+        let is_on_other = |name: &Name| {
+            let mut names = other.names.iter();
+            names.any(|known| known.0.first() == name.0.first())
+        };
+        self.names.iter().all(is_on_other)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -133,6 +153,11 @@ impl Title {
 
     pub fn of_album(title: &str) -> Self {
         Self::new(title, canonical_title_key)
+    }
+
+    /// "(radio edit)" or "(original mix)".
+    fn has_other_mix(&self) -> bool {
+        self.qualifier.split(' ').any(names_version)
     }
 
     pub fn take(&self, left: &mut Left) -> Typed {
@@ -250,8 +275,7 @@ pub fn fit_song(asked: &Asked, song: &Song) -> Option<Fit> {
     let albums = [&song.album, &song.edition].map(|title| title.as_deref().map(search_text));
     let is_studio = song.variant == TrackVariantKind::Studio;
     let is_karaoke = song.variant == TrackVariantKind::Karaoke;
-    let is_other_mix =
-        is_studio && canonical_title_key(&song.title) != base_song_title_key(&song.title);
+    let is_other_mix = is_studio && title.has_other_mix();
 
     best_reading(
         asked,
@@ -280,7 +304,11 @@ pub fn fit_song(asked: &Asked, song: &Song) -> Option<Fit> {
             let score = word_points(of_title, of_artist, is_exact)
                 + ALBUM_WORD * (left.count() - others) as f64
                 + OTHER_WORD * others as f64
-                + if is_other_mix { OTHER_MIX } else { 0.0 }
+                + if is_other_mix && !asks {
+                    OTHER_MIX
+                } else {
+                    0.0
+                }
                 + typing_points(asked, &title, of_title, &after_album)
                 + if song.is_official { 0.0 } else { UNOFFICIAL }
                 + prominence(song.id);
@@ -435,48 +463,76 @@ pub fn select_songs(asked: &Asked, songs: &[Song], limit: usize) -> Vec<Pick> {
     let mut picks: Vec<Pick> = fits.collect();
     weigh_versions(&mut picks, |id| unasked(by_id[&id].variant));
 
-    // However well known, a concert or a demo stays below its own studio version.
-    let mut studio: HashMap<_, f64> = HashMap::new();
-    for pick in &picks {
-        let song = by_id[&pick.id];
-        if song.variant == TrackVariantKind::Studio {
-            studio.entry(song_key(song)).or_insert(pick.fit.score);
-        }
-    }
-    for pick in &mut picks {
-        let song = by_id[&pick.id];
-        let may_lead = matches!(
-            song.variant,
-            TrackVariantKind::Studio | TrackVariantKind::Remix
-        ) || pick.fit.version == Version::Found;
-        if let Some(best) = studio.get(&song_key(song)).filter(|_| !may_lead) {
-            pick.fit.score = pick.fit.score.min(best - 0.1);
-        }
-    }
-    best_first(&mut picks);
+    let overtaken = plain_first(&mut picks, &by_id);
     let rows = picks.into_iter().map(|pick| {
-        let is_asked_for = pick.fit.version == Version::Found;
-        (by_id[&pick.id], is_asked_for, pick)
+        let due = match pick.fit.version {
+            _ if overtaken.contains(&pick.id) => Due::Always,
+            Version::Found => Due::EachVersion,
+            _ => Due::OnePerSong,
+        };
+        (by_id[&pick.id], due, pick)
     });
     fold(rows, limit)
 }
 
-/// The best known songs, for a list that nobody typed words for.
-pub fn top_songs(songs: &[Song], limit: usize) -> Vec<i64> {
-    fold(songs.iter().map(|song| (song, false, song.id)), limit)
+/// Puts the plain recording of a song right before the version that would lead, however much
+/// better known that is, unless it was asked for or has more of the typed words. Returns the
+/// versions that were overtaken.
+fn plain_first(picks: &mut [Pick], by_id: &HashMap<i64, &Song>) -> HashSet<i64> {
+    // `picks` are best first, so that is the first of each song. None once its place is settled.
+    let mut leaders: HashMap<_, Option<Pick>> = HashMap::new();
+    let mut overtaken = HashSet::new();
+    for pick in picks.iter_mut() {
+        let song = by_id[&pick.id];
+        let is_plain = song.is_plain();
+        let leader = leaders
+            .entry((song.artist, base_song_title_key(&song.title)))
+            .or_insert_with(|| {
+                let may_be_overtaken = !is_plain && pick.fit.version != Version::Found;
+                may_be_overtaken.then(|| pick.clone())
+            });
+        let first = leader.take_if(|leader| {
+            is_plain
+                && song.has_only_artists_of(by_id[&leader.id])
+                && pick.fit.left.len() <= leader.fit.left.len()
+        });
+        if let Some(first) = first {
+            pick.fit.score = first.fit.score.next_up();
+            overtaken.insert(first.id);
+        }
+    }
+    best_first(picks);
+    overtaken
 }
 
-/// `rows` come best first, each with whether its version was asked for.
-fn fold<'a, T>(rows: impl Iterator<Item = (&'a Song, bool, T)>, limit: usize) -> Vec<T> {
+/// The best known songs, for a list that nobody typed words for.
+pub fn top_songs(songs: &[Song], limit: usize) -> Vec<i64> {
+    let rows = songs.iter().map(|song| (song, Due::OnePerSong, song.id));
+    fold(rows, limit)
+}
+
+/// Whether a row is shown when better ones of the same song are.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Due {
+    /// After all the songs, if it is another version.
+    OnePerSong,
+    /// Where it stands, if it is another version.
+    EachVersion,
+    Always,
+}
+
+/// `rows` come best first.
+fn fold<'a, T>(rows: impl Iterator<Item = (&'a Song, Due, T)>, limit: usize) -> Vec<T> {
     let mut seen_songs = HashSet::new();
     let mut seen_versions = HashSet::new();
     let (mut first, mut further) = (Vec::new(), Vec::new());
-    for (song, is_asked_for, row) in rows {
+    for (song, due, row) in rows {
         let key = song_key(song);
-        if !seen_versions.insert((key.clone(), version_key(song))) {
+        let is_other = seen_versions.insert((key.clone(), version_key(song)));
+        if !is_other && due != Due::Always {
             continue;
         }
-        if seen_songs.insert(key) || is_asked_for {
+        if seen_songs.insert(key) || due != Due::OnePerSong {
             first.push(row);
         } else {
             further.push(row);
@@ -599,6 +655,42 @@ mod tests {
         assert_eq!(order("enter sandman", &songs), [1_500, 1_000, 400]);
         assert_eq!(order("enter sandman live", &songs)[0], 400);
         assert_eq!(order("metallica enter sandman rough mix", &songs)[0], 1_000);
+    }
+
+    #[test]
+    fn the_plain_recording_leads_and_the_version_everybody_knows_comes_right_after() {
+        let songs = [
+            song(2, "Imany", "Don’t Be So Shy (Filatov remix)", "Megahits"),
+            song(3, "Imany", "Don’t Be So Shy (Other remix)", "Megahits"),
+            song(9_000, "Somebody", "Don’t Be So Shy", "Album"),
+            song(90_000, "Imany", "Don’t Be So Shy", "The Wrong Kind of War"),
+        ];
+        assert_eq!(order("dont be so shy", &songs), [90_000, 2, 9_000, 3]);
+        assert_eq!(order("imany dont be so shy remix", &songs)[..2], [2, 3]);
+        assert_eq!(order("dont be so shy filatov", &songs)[0], 2);
+        let songs = [
+            song(10, "Faithless", "Insomnia (radio edit)", "Insomnia"),
+            song(4_000, "Faithless", "Insomnia", "Reverence"),
+        ];
+        assert_eq!(order("insomnia", &songs), [4_000, 10]);
+        assert_eq!(order("insomnia radio edit", &songs)[0], 10);
+        let mut with_guest = song(400, "Mike", "Ibiza", "Ibiza (The Remixes)");
+        with_guest.names.extend(names("Bonnie"));
+        let songs = [
+            song(5, "Mike", "Ibiza (SeeB remix)", "At Night, Alone."),
+            with_guest,
+            song(500, "Mike", "Ibiza (radio edit)", "Ibiza (The Remixes)"),
+            song(600, "Mike", "Ibiza", "Chillax"),
+        ];
+        assert_eq!(order("mike ibiza", &songs)[..2], [600, 5]);
+    }
+
+    #[test]
+    fn a_bootleg_that_does_not_say_so_is_not_the_plain_recording() {
+        let mut bootleg = song(700_000, "Nirvana", "Hurt", "Paradiso");
+        bootleg.is_official = false;
+        let songs = [song(50, "Nirvana", "Hurt (live)", "Unplugged"), bootleg];
+        assert_eq!(order("hurt", &songs), [50, 700_000]);
     }
 
     #[test]

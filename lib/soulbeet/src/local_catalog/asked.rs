@@ -36,7 +36,7 @@ fn is_glue(word: &str) -> bool {
 }
 
 /// A word like "live" or "remix".
-fn names_version(word: &str) -> bool {
+pub fn names_version(word: &str) -> bool {
     QueryVariantIntent::from_query(word) != QueryVariantIntent::default()
 }
 
