@@ -163,7 +163,7 @@ impl Credits {
     }
 }
 
-/// The recordings `ids` as they are ranked.
+/// The recordings `ids` as they are ranked, their albums still unread.
 pub async fn songs(
     db: &mut SqliteConnection,
     typed: &TypedNames,
@@ -177,14 +177,9 @@ pub async fn songs(
         flags: i64,
         credit: i64,
         home: Option<i64>,
-        album: Option<String>,
-        edition: Option<String>,
     }
-    let sql = "SELECT r.id, r.title, r.note, r.flags, r.credit, r.home, a.title AS album,
-                      e.title AS edition
-                 FROM json_each(?) j CROSS JOIN recording r ON r.id = j.value
-                 LEFT JOIN edition e ON e.id = (SELECT max(id) FROM edition WHERE id <= r.home)
-                 LEFT JOIN album a ON a.id = e.album";
+    let sql = "SELECT r.id, r.title, r.note, r.flags, r.credit, r.home
+                 FROM json_each(?) j CROSS JOIN recording r ON r.id = j.value";
     let rows = sqlx::query_as::<_, Row>(sql).bind(json_list(ids));
     let rows = rows.fetch_all(&mut *db).await?;
     let credits = Credits::load(db, rows.iter().map(|row| row.credit)).await?;
@@ -200,14 +195,42 @@ pub async fn songs(
             variant: flags.variant,
             // One on no release at all is nobody's bootleg.
             is_official: flags.is_on_official_edition || row.home.is_none(),
-            album: row.album,
-            edition: row.edition,
+            home: row.home,
+            album: None,
+            edition: None,
         }
     };
     Ok(rows.into_iter().map(song).collect())
 }
 
-/// The albums `ids` as they are ranked.
+/// Looks up the albums of those of `songs` that are in `ids`.
+pub async fn read_albums(
+    db: &mut SqliteConnection,
+    songs: &mut [Song],
+    ids: &[i64],
+) -> sqlx::Result<()> {
+    let homes = songs.iter().filter(|song| ids.contains(&song.id));
+    let homes: Vec<i64> = homes.filter_map(|song| song.home).collect();
+    let sql = "SELECT j.value, a.title, e.title FROM json_each(?) j CROSS JOIN edition e
+                   ON e.id = (SELECT max(id) FROM edition WHERE id <= j.value)
+                 JOIN album a ON a.id = e.album";
+    let rows = sqlx::query_as::<_, (i64, String, Option<String>)>(sql).bind(json_list(&homes));
+    let rows = rows.fetch_all(db).await?.into_iter();
+    let titles: HashMap<i64, _> = rows
+        .map(|(home, album, own)| (home, (album, own)))
+        .collect();
+    for song in songs.iter_mut().filter(|song| ids.contains(&song.id)) {
+        // A home that is on no album is none.
+        let titles = song.home.and_then(|home| titles.get(&home)).cloned();
+        song.home = song.home.filter(|_| titles.is_some());
+        if let Some((album, edition)) = titles {
+            (song.album, song.edition) = (Some(album), edition);
+        }
+    }
+    Ok(())
+}
+
+/// The albums `ids` as they are ranked, without whether they are official.
 pub async fn albums(
     db: &mut SqliteConnection,
     codes: &Codes,
@@ -221,11 +244,10 @@ pub async fn albums(
         credit: i64,
         kind: Option<i64>,
         kinds: i64,
-        status: Option<i64>,
+        main_edition: i64,
     }
-    let sql = "SELECT a.id, a.title, a.credit, a.kind, a.kinds, e.status
-                 FROM json_each(?) j CROSS JOIN album a ON a.id = j.value
-                 JOIN edition e ON e.id = a.main_edition";
+    let sql = "SELECT a.id, a.title, a.credit, a.kind, a.kinds, a.main_edition
+                 FROM json_each(?) j CROSS JOIN album a ON a.id = j.value";
     let rows = sqlx::query_as::<_, Row>(sql).bind(json_list(ids));
     let rows = rows.fetch_all(&mut *db).await?;
     let credits = Credits::load(db, rows.iter().map(|row| row.credit)).await?;
@@ -236,9 +258,28 @@ pub async fn albums(
         title: row.title,
         primary: primary_type(codes.primary(row.kind)),
         kinds: codes.secondary(row.kinds),
-        is_official: row.status.is_none_or(|status| status == STATUS_OFFICIAL),
+        main_edition: row.main_edition,
+        is_official: None,
     };
     Ok(rows.into_iter().map(album).collect())
+}
+
+/// Looks up whether those of `albums` that are in `ids` are official.
+pub async fn read_statuses(
+    db: &mut SqliteConnection,
+    albums: &mut [Album],
+    ids: &[i64],
+) -> sqlx::Result<()> {
+    let editions = albums.iter().filter(|album| ids.contains(&album.id));
+    let editions: Vec<i64> = editions.map(|album| album.main_edition).collect();
+    let sql = "SELECT e.id FROM json_each(?) j CROSS JOIN edition e ON e.id = j.value
+                WHERE ifnull(e.status, ?2) = ?2";
+    let official = sqlx::query_scalar::<_, i64>(sql).bind(json_list(&editions));
+    let official = official.bind(STATUS_OFFICIAL).fetch_all(db).await?;
+    for album in albums.iter_mut().filter(|album| ids.contains(&album.id)) {
+        album.is_official = Some(official.contains(&album.main_edition));
+    }
+    Ok(())
 }
 
 /// The credits of the recordings `ids` in their order, each once.

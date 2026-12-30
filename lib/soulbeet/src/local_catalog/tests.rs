@@ -763,12 +763,13 @@ async fn snapshot_with(recordings: &str, heard: &[(u32, u32)]) -> Snapshot {
 
 #[tokio::test]
 async fn a_little_known_title_of_common_words_is_found_below_hundreds_that_hold_them() {
-    let known = 1000..1600;
-    let longer = |nth: u32| recording(nth, &format!("The Day of the Night {nth}"), 2);
-    let rows = recording(900, "The Night", 4) + &known.clone().map(longer).collect::<String>();
-    let heard: Vec<_> = known.map(|nth| (nth, 500)).collect();
-    let catalog = snapshot_with(&rows, &heard).await;
-    assert_eq!(catalog.songs("the night").await[0], "The Night / Tavares");
+    for known in [1000..1300, 1000..1600] {
+        let longer = |nth: u32| recording(nth, &format!("The Day of the Night {nth}"), 2);
+        let rows = recording(900, "The Night", 4) + &known.clone().map(longer).collect::<String>();
+        let heard: Vec<_> = known.map(|nth| (nth, 500)).collect();
+        let catalog = snapshot_with(&rows, &heard).await;
+        assert_eq!(catalog.songs("the night").await[0], "The Night / Tavares");
+    }
 }
 
 /// Thousands of songs better known than any that nobody has heard.
@@ -927,6 +928,18 @@ async fn a_file_that_is_no_catalog_of_this_schema_is_refused() {
             Ok(_) => panic!("schema {schema} was opened"),
         }
     }
+}
+
+#[tokio::test]
+async fn a_missing_album_does_not_keep_a_search_from_ending() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("catalog.sqlite");
+    build_snapshot(&file).unwrap();
+    change(&file, "DELETE FROM album").await;
+    let catalog = LocalCatalog::open(&file).await.unwrap();
+    let found = catalog.search_tracks("nirvana come as you are live", 5);
+    let found = tokio::time::timeout(Duration::from_secs(5), found).await;
+    assert!(found.is_ok(), "the search does not end");
 }
 
 #[tokio::test]
