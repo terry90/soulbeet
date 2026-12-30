@@ -99,6 +99,13 @@ impl Asked {
         (!core.is_empty() && core.len() < sought.len()).then_some(core)
     }
 
+    /// Whatever at the start or the end of the words can be the name of an artist.
+    pub fn possible_names(&self) -> Vec<String> {
+        let starts = (1..=self.words.len()).map(|end| &self.words[..end]);
+        let ends = (1..self.words.len()).map(|start| &self.words[start..]);
+        starts.chain(ends).map(|words| words.join(" ")).collect()
+    }
+
     /// The expression for the rows that have the last word or one that starts with it. A start
     /// too short to look up is left out, and None is for one that stands alone.
     pub fn unfinished(&self) -> Option<String> {
@@ -122,14 +129,22 @@ impl Asked {
     pub fn left(&self) -> Left<'_> {
         let words: Vec<&str> = self.words.iter().map(String::as_str).collect();
         let open = words.last().copied().filter(|_| self.is_open);
-        Left { words, open }
+        Left {
+            words,
+            open,
+            is_completed: false,
+        }
     }
 
     /// Those of the typed words that a row has not accounted for.
     pub fn left_of<'a>(&'a self, words: &'a [String]) -> Left<'a> {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
         let open = self.left().open.filter(|open| words.last() == Some(open));
-        Left { words, open }
+        Left {
+            words,
+            open,
+            is_completed: false,
+        }
     }
 }
 
@@ -139,6 +154,8 @@ pub struct Left<'a> {
     pub words: Vec<&'a str>,
     /// The last word of all while it is here and may go on.
     open: Option<&'a str>,
+    /// It was accounted for by a longer word.
+    pub is_completed: bool,
 }
 
 /// How much of a name or a title was typed.
@@ -155,10 +172,12 @@ impl Left<'_> {
         let (mut found, mut missing) = (0, 0);
         for word in text.split(' ').filter(|word| !word.is_empty()) {
             let same = (self.words.iter()).position(|left| edition_tokens_match(left, word));
-            let at = same.or_else(|| {
-                let open = self.open.filter(|open| word.starts_with(open))?;
-                self.words.iter().rposition(|left| *left == open)
-            });
+            let open = self.open.filter(|open| word.starts_with(open));
+            let longer = open
+                .map(|_| self.words.len() - 1)
+                .filter(|_| same.is_none());
+            self.is_completed |= longer.is_some();
+            let at = same.or(longer);
             match at {
                 Some(at) => {
                     if at + 1 == self.words.len() {
@@ -189,6 +208,7 @@ impl Left<'_> {
     /// Accounts for all words that name a version: "piano" and "acoustic" can mean the same one.
     pub fn take_version(&mut self) {
         self.words.retain(|word| !names_version(word));
+        self.open = self.open.filter(|open| !names_version(open));
     }
 
     /// Besides the words that only join others.

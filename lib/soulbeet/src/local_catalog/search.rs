@@ -10,7 +10,7 @@ use sqlx::{FromRow, SqliteConnection};
 
 use super::asked::{all_of, is_version_word, Asked, Left, Typed};
 use super::rank::{select_albums, select_songs, Pick, Title, Version};
-use super::rows::{self, json_list, Codes};
+use super::rows::{self, json_list, Codes, TypedNames};
 use super::schema::decode_date;
 use super::spelling;
 
@@ -25,8 +25,10 @@ const TITLE_SLACK: usize = 20;
 const SPELLINGS: usize = 12;
 /// Words that can be misspelled at the same time.
 const MISSPELLED: usize = 3;
+/// Up to so many words, rows with all but one of them are looked for.
+const LEFT_OUT_OF: usize = 8;
 /// No further way to find rows is tried after this long.
-const PATIENCE: Duration = Duration::from_millis(1500);
+const PATIENCE: Duration = Duration::from_millis(700);
 /// Releases of a song among which the one is looked for that was typed.
 const PLACES: i64 = 40;
 const EDITIONS: i64 = 300;
@@ -139,11 +141,14 @@ impl Search<'_> {
         let has_more = ids.len() == CANDIDATES;
         // "Live Forever" is no artist named "Forever".
         let core = asked.without_version().filter(|_| table != Table::Artists);
-        let core = core.map(all_of);
-        for expression in [asked.unfinished(), core].into_iter().flatten() {
-            if ids.len() < wanted {
+        // "come as you a" is in the words of few songs, and of others than are meant.
+        if ids.len() < wanted || asked.words.len() > 1 {
+            if let Some(expression) = asked.unfinished() {
                 ids.extend(self.matches(table, &expression).await?);
             }
+        }
+        if let Some(core) = core.filter(|_| ids.len() < wanted) {
+            ids.extend(self.matches(table, &all_of(core)).await?);
         }
         Ok((ids.into_iter().unique().collect(), has_more))
     }
@@ -175,7 +180,7 @@ impl Search<'_> {
             });
         }
         let core = asked.without_version().unwrap_or_else(|| asked.sought());
-        if core.len() > 2 && self.has_time() {
+        if (3..=LEFT_OUT_OF).contains(&core.len()) && self.has_time() {
             let without = |left_out| {
                 let kept = core
                     .iter()
@@ -292,24 +297,26 @@ impl Search<'_> {
     }
 
     async fn ranked_songs(&mut self, found: &Candidates, limit: usize) -> sqlx::Result<Vec<Pick>> {
-        let mut songs = rows::songs(self.db, &found.ids).await?;
+        let names = rows::typed_names(self.db, &found.asked.possible_names()).await?;
+        let mut songs = rows::songs(self.db, &names, &found.ids).await?;
         let picks = select_songs(&found.asked, &songs, limit);
         if self.is_settled(found, &picks) {
             return Ok(picks);
         }
         let deep = self.deep(Table::Songs, &found.asked).await?;
-        songs.extend(rows::songs(self.db, &deep).await?);
+        songs.extend(rows::songs(self.db, &names, &deep).await?);
         Ok(select_songs(&found.asked, &songs, limit))
     }
 
     async fn ranked_albums(&mut self, found: &Candidates, limit: usize) -> sqlx::Result<Vec<Pick>> {
-        let mut albums = rows::albums(self.db, self.codes, &found.ids).await?;
+        let names = rows::typed_names(self.db, &found.asked.possible_names()).await?;
+        let mut albums = rows::albums(self.db, self.codes, &names, &found.ids).await?;
         let picks = select_albums(&found.asked, &albums, limit);
         if self.is_settled(found, &picks) {
             return Ok(picks);
         }
         let deep = self.deep(Table::Albums, &found.asked).await?;
-        albums.extend(rows::albums(self.db, self.codes, &deep).await?);
+        albums.extend(rows::albums(self.db, self.codes, &names, &deep).await?);
         Ok(select_albums(&found.asked, &albums, limit))
     }
 
@@ -544,7 +551,7 @@ impl Search<'_> {
         let found = self
             .candidates(Table::Albums, asked, 1, Effort::Strict)
             .await?;
-        let albums = rows::albums(self.db, self.codes, &found.ids).await?;
+        let albums = rows::albums(self.db, self.codes, &TypedNames::new(), &found.ids).await?;
         let named = albums
             .iter()
             .filter_map(|album| Some((is_it(album)?, album.id)));

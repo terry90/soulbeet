@@ -27,7 +27,7 @@ pub fn mbid_text(mbid: &[u8]) -> String {
 }
 
 /// Artists of one name that are told apart. Some names have hundreds.
-const NAMESAKES: i64 = 100;
+const NAMESAKES: i64 = 200;
 
 /// The rows of `code`.
 pub struct Codes(HashMap<(i64, i64), String>);
@@ -90,6 +90,19 @@ impl CreditRow {
     }
 }
 
+/// The name or alias by which an artist was typed.
+pub type TypedNames = HashMap<i64, String>;
+
+/// The artists with one of `names`, the best known of them when there are many.
+pub async fn typed_names(db: &mut SqliteConnection, names: &[String]) -> sqlx::Result<TypedNames> {
+    let sql = "SELECT n.artist, n.key FROM json_each(?) j CROSS JOIN artist_name n
+                   ON n.key = j.value ORDER BY n.artist LIMIT ?";
+    let rows = sqlx::query_as::<_, (i64, String)>(sql).bind(json_list(names));
+    let rows = rows.bind(NAMESAKES).fetch_all(db).await?.into_iter();
+    // The longest that was typed.
+    Ok(rows.sorted_by_key(|(_, name)| name.len()).collect())
+}
+
 /// The credits of some rows by their ids.
 pub struct Credits(HashMap<i64, Vec<CreditRow>>);
 
@@ -134,11 +147,13 @@ impl Credits {
         .collect()
     }
 
-    fn names(&self, id: i64) -> Vec<Name> {
+    fn names(&self, id: i64, typed: &TypedNames) -> Vec<Name> {
         let rows = self.of(id).iter();
-        rows.map(|row| Name {
-            own: search_text(row.own.as_deref().unwrap_or_default()),
-            credited: search_text(row.name()),
+        rows.map(|row| {
+            let own = search_text(row.own.as_deref().unwrap_or_default());
+            let alias = row.artist.and_then(|artist| typed.get(&artist));
+            let forms = [Some(own), Some(search_text(row.name())), alias.cloned()];
+            Name(forms.into_iter().flatten().unique().collect())
         })
         .collect()
     }
@@ -149,7 +164,11 @@ impl Credits {
 }
 
 /// The recordings `ids` as they are ranked.
-pub async fn songs(db: &mut SqliteConnection, ids: &[i64]) -> sqlx::Result<Vec<Song>> {
+pub async fn songs(
+    db: &mut SqliteConnection,
+    typed: &TypedNames,
+    ids: &[i64],
+) -> sqlx::Result<Vec<Song>> {
     #[derive(FromRow)]
     struct Row {
         id: i64,
@@ -174,7 +193,7 @@ pub async fn songs(db: &mut SqliteConnection, ids: &[i64]) -> sqlx::Result<Vec<S
         Song {
             id: row.id,
             artist: credits.first_id(row.credit),
-            names: credits.names(row.credit),
+            names: credits.names(row.credit, typed),
             credit: credits.text(row.credit),
             title: row.title,
             note: row.note,
@@ -192,6 +211,7 @@ pub async fn songs(db: &mut SqliteConnection, ids: &[i64]) -> sqlx::Result<Vec<S
 pub async fn albums(
     db: &mut SqliteConnection,
     codes: &Codes,
+    typed: &TypedNames,
     ids: &[i64],
 ) -> sqlx::Result<Vec<Album>> {
     #[derive(FromRow)]
@@ -211,7 +231,7 @@ pub async fn albums(
     let credits = Credits::load(db, rows.iter().map(|row| row.credit)).await?;
     let album = |row: Row| Album {
         id: row.id,
-        names: credits.names(row.credit),
+        names: credits.names(row.credit, typed),
         credit: credits.text(row.credit),
         title: row.title,
         primary: primary_type(codes.primary(row.kind)),

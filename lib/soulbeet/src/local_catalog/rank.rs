@@ -28,16 +28,16 @@ const ALBUM_WORDS: f64 = -2.5;
 const OTHER_WORD: f64 = -3.0;
 /// A "radio edit" or a "rough mix" that nobody asked for.
 const OTHER_MIX: f64 = -1.0;
+/// The last word was taken for the start of a longer one.
+const UNFINISHED: f64 = -3.0;
 /// Puts the version that was asked for before better known ones.
 const VERSION: f64 = 14.0;
 const UNOFFICIAL: f64 = -2.0;
 
-/// A credited artist, prepared by `search_text`.
+/// What a credited artist can be typed as, prepared by `search_text`: his own name, the one in
+/// the credit, and an alias if that is what was typed.
 #[derive(Debug, Clone, Default)]
-pub struct Name {
-    pub own: String,
-    pub credited: String,
-}
+pub struct Name(pub Vec<String>);
 
 #[derive(Debug, Clone)]
 pub struct Song {
@@ -140,14 +140,16 @@ impl Title {
 
 fn take_names(left: &mut Left, names: &[Name]) -> Typed {
     let mut best = Typed::None;
-    for name in names {
-        let mut own = left.clone();
-        let of_own = own.take(&name.own);
-        let of_credited = left.take(&name.credited);
-        if of_own > of_credited {
-            *left = own;
+    for Name(forms) in names {
+        let taken = forms.iter().map(|form| {
+            let mut left = left.clone();
+            (left.take(form), left)
+        });
+        // The first of equals.
+        if let Some((typed, after)) = taken.rev().max_by_key(|(typed, _)| *typed) {
+            *left = after;
+            best = best.max(typed);
         }
-        best = best.max(of_own).max(of_credited);
     }
     best
 }
@@ -264,6 +266,7 @@ pub fn fit_song(asked: &Asked, song: &Song) -> Option<Fit> {
                 + if is_of_album { ALBUM_WORDS } else { 0.0 }
                 + OTHER_WORD * others as f64
                 + if is_other_mix { OTHER_MIX } else { 0.0 }
+                + if left.is_completed { UNFINISHED } else { 0.0 }
                 + if song.is_official { 0.0 } else { UNOFFICIAL }
                 + prominence(song.id);
             Some(Fit {
@@ -305,6 +308,7 @@ pub fn fit_album(asked: &Asked, album: &Album) -> Option<Fit> {
             let is_exact = is_exact(&left, of_title, of_artist);
             let score = word_points(of_title, of_artist, is_exact)
                 + OTHER_WORD * left.count() as f64
+                + if left.is_completed { UNFINISHED } else { 0.0 }
                 + if album.is_official { 0.0 } else { UNOFFICIAL }
                 + prominence(album.id);
             Some(Fit {
@@ -475,10 +479,7 @@ mod tests {
     use super::*;
 
     fn names(credit: &str) -> Vec<Name> {
-        let name = |name: &str| Name {
-            own: search_text(name),
-            credited: search_text(name),
-        };
+        let name = |name: &str| Name(vec![search_text(name)]);
         credit.split(" & ").map(name).collect()
     }
 
@@ -600,6 +601,24 @@ mod tests {
             namesake,
         ];
         assert_eq!(order("lithium", &songs), [10, 700, 800, 620, 630, 600, 610]);
+    }
+
+    #[test]
+    fn a_word_as_it_was_typed_comes_before_a_longer_one() {
+        let songs = [
+            song(200, "Adele", "Hello", "25"),
+            song(2_000, "The Haunted", "Hell", "Unseen"),
+        ];
+        assert_eq!(order("hell", &songs), [2_000, 200]);
+        assert_eq!(order("hel", &songs), [200, 2_000]);
+    }
+
+    #[test]
+    fn an_alias_counts_as_the_name_of_an_artist() {
+        let mut known_as = song(3_000, "P!nk", "So What", "Funhouse");
+        known_as.names[0].0.push("pink".to_string());
+        let songs = [song(700, "Pink Navel", "So What", "Track"), known_as];
+        assert_eq!(order("pink so what", &songs)[0], 3_000);
     }
 
     #[test]

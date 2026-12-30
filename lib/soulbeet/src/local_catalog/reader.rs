@@ -22,7 +22,7 @@ use thiserror::Error;
 
 use super::asked::Asked;
 use super::rank::top_songs;
-use super::rows::{self, duration, json_list, mbid_text, Codes, Credits};
+use super::rows::{self, duration, json_list, mbid_text, Codes, Credits, TypedNames};
 use super::schema::{
     decode_date, encode_mbid, Kind, RecordingFlags, SCHEMA_VERSION, STATUS_OFFICIAL,
 };
@@ -298,7 +298,10 @@ impl LocalCatalog {
         let best_known: Vec<i64> = (best_known.bind(TOP_TRACK_CANDIDATES))
             .fetch_all(&mut *db)
             .await?;
-        let top = top_songs(&rows::songs(db, &best_known).await?, TOP_TRACKS);
+        let top = top_songs(
+            &rows::songs(db, &TypedNames::new(), &best_known).await?,
+            TOP_TRACKS,
+        );
         let homes = sqlx::query_as(
             "SELECT r.id, r.home FROM json_each(?) j CROSS JOIN recording r ON r.id = j.value
               ORDER BY j.key",
