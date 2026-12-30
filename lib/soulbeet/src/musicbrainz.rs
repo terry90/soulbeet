@@ -33,8 +33,7 @@ use std::{
 use tokio::time::sleep;
 use tracing::{info, warn};
 
-use crate::deezer::client::search_cache_fragment;
-use crate::knowledge::{self, TTL_MUSICBRAINZ_SEARCH};
+use crate::knowledge::{self, search_cache_fragment, TTL_MUSICBRAINZ_SEARCH};
 use crate::traits::KnowledgeCache;
 use crate::MetadataError;
 
