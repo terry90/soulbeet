@@ -602,10 +602,11 @@ impl CatalogConfig {
         };
         let source = || {
             let manifest_url = get("CATALOG_MANIFEST_URL");
-            let manifest_url = url::Url::parse(manifest_url.as_deref().unwrap_or(CATALOG_MANIFEST_URL))
-                .ok()
-                .filter(|url| matches!(url.scheme(), "http" | "https"))
-                .ok_or("CATALOG_MANIFEST_URL is not a web address")?;
+            let manifest_url =
+                url::Url::parse(manifest_url.as_deref().unwrap_or(CATALOG_MANIFEST_URL))
+                    .ok()
+                    .filter(|url| matches!(url.scheme(), "http" | "https"))
+                    .ok_or("CATALOG_MANIFEST_URL is not a web address")?;
             let public_key = get("CATALOG_PUBLIC_KEY")
                 .map(|key| {
                     (base64::Engine::decode(&base64::engine::general_purpose::STANDARD, key).ok())

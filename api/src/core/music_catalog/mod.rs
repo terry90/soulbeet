@@ -264,6 +264,7 @@ impl Catalog {
             None => self.offer().await,
         };
         let checked_at = self.setting(keys::CATALOG_CHECKED_AT).await?;
+        let updates_itself = self.updates_itself().await?;
         let about = |snapshot: Option<Arc<Snapshot>>| snapshot.map(|s| s.about.clone());
         Ok(CatalogStatus {
             active: about(self.active()),
@@ -272,7 +273,7 @@ impl Catalog {
             run,
             last_failure: lock(&self.failure).clone(),
             checked_at: checked_at.and_then(|at| at.parse().ok()),
-            updates_itself: self.updates_itself().await?,
+            updates_itself,
         })
     }
 
