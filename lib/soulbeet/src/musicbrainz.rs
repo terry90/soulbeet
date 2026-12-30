@@ -44,6 +44,7 @@ use crate::traits::KnowledgeCache;
 use crate::MetadataError;
 
 mod late_albums;
+pub mod lookups;
 mod reader;
 
 /// Timeout for individual MusicBrainz requests (15 seconds)
@@ -72,12 +73,9 @@ fn bound_query(query: &str) -> &str {
     truncate_chars(query.trim(), MAX_QUERY_CHARS).trim()
 }
 
-/// A MusicBrainz client for `host` (host[:port], no scheme), else for
-/// musicbrainz.org. Each request it sends, a 503 sent again included, waits
-/// on `http::mb_limiter` and gets REQUEST_TIMEOUT_SECS to be answered.
-fn new_client(host: Option<&str>) -> MusicBrainzClient {
+fn http_client() -> reqwest::ClientBuilder {
     let version = env!("CARGO_PKG_VERSION");
-    let reqwest_client = reqwest::Client::builder()
+    reqwest::Client::builder()
         .user_agent(format!(
             "Soulbeet/{version} ( https://github.com/terry90/soulbeet )"
         ))
@@ -85,9 +83,16 @@ fn new_client(host: Option<&str>) -> MusicBrainzClient {
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         // As MusicBrainzClient::new sets it (hyperium/hyper#2136).
         .pool_max_idle_per_host(0)
+}
+
+/// A MusicBrainz client for `host` (host[:port], no scheme), else for
+/// musicbrainz.org. Each request it sends, a 503 sent again included, waits
+/// on `http::mb_limiter` and gets REQUEST_TIMEOUT_SECS to be answered.
+fn new_client(host: Option<&str>) -> MusicBrainzClient {
+    let http = http_client()
         .build()
         .expect("a client with a user agent and timeouts builds");
-    let mut client = MusicBrainzClient::new_with_reqwest_client(reqwest_client);
+    let mut client = MusicBrainzClient::new_with_reqwest_client(http);
     client.rate_limit = Some(crate::http::mb_limiter());
     if let Some(host) = host {
         client.musicbrainz_domain = host.to_string();
@@ -212,6 +217,8 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, musicbrainz_rs::Error>>,
 {
+    let turns = crate::http::mb_turns();
+    let _asking = turns.ask();
     let mut attempt = 0;
     loop {
         let e = match operation().await {
