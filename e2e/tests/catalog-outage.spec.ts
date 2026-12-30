@@ -96,17 +96,17 @@ const away = (question: Question) =>
 const forbid = (question: Question) =>
   question.route.fulfill({ status: 403, contentType: 'text/html', body: '<h1>403</h1>' });
 const answer = (question: Question, title?: string, unanswered: string[] = [], tracks: object[] = []) => {
-  const provider = question.provider ?? 'deezer';
-  const album = { id: `dz-${title}`, title, artist: 'Mira Vale', provider };
+  const provider = 'musicbrainz';
+  const album = { id: `mb-${title}`, title, artist: 'Mira Vale', provider };
   return question.route.fulfill({
     json: {
       query: question.query, provider, fallback_used: false, tracks, albums: title ? [album] : [],
-      artists: title ? [{ id: 'dz-mira', name: 'Mira Vale', provider }] : [], unanswered,
+      artists: title ? [{ id: 'mb-mira', name: 'Mira Vale', provider }] : [], unanswered,
     },
   });
 };
 /** The song of the music server, as the catalog has it. */
-const OWNED = { id: 'dz-kiln', title: 'Kiln Weather', artist: 'Marrow Choir', album_title: 'Copper Season', provider: 'deezer' };
+const OWNED = { id: 'mb-kiln', title: 'Kiln Weather', artist: 'Marrow Choir', album_title: 'Copper Season', provider: 'musicbrainz' };
 
 const field = (page: Page) => page.locator('#search-query');
 const button = (page: Page, name: string) => page.getByRole('main').getByRole('button', { name, exact: true });
@@ -375,10 +375,10 @@ test('an album and an artist that do not open say so, and Try again leads into t
     await expect.poll(() => pages.length).toBe(1);
     return pages.pop()!;
   };
-  const provider = 'deezer';
-  const album = { id: 'dz-Glasshouse', title: 'Glasshouse', artist: 'Mira Vale', provider };
-  const song = { id: 'dz-1', title: 'Tidal Memory', artist: 'Mira Vale', provider };
-  const artist = { id: 'dz-mira', name: 'Mira Vale', provider };
+  const provider = 'musicbrainz';
+  const album = { id: 'mb-Glasshouse', title: 'Glasshouse', artist: 'Mira Vale', provider };
+  const song = { id: 'mb-1', title: 'Tidal Memory', artist: 'Mira Vale', provider };
+  const artist = { id: 'mb-mira', name: 'Mira Vale', provider };
   await searchFor(page, 'glass');
   await answer(await next(), 'Glasshouse');
   for (const [name, detail] of [

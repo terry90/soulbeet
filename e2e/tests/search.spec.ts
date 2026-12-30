@@ -1,7 +1,5 @@
-// Unified single-box catalog search through the UI, exercising both the
-// primary Deezer stub (canonical ranking, compilation deduplication, karaoke
-// filtering, album tracklists, artist discographies, deep-catalog switch) and
-// automatic MusicBrainz fallback.
+// Unified single-box catalog search through the UI on the MusicBrainz stub: canonical ranking,
+// compilation deduplication, karaoke filtering, album tracklists and artist discographies.
 
 import type { BrowserContext, Locator, Page, WebSocketRoute } from '@playwright/test';
 import { expect, test } from '@playwright/test';
@@ -29,7 +27,7 @@ import {
   wirelessOrchards,
 } from '../fixtures/dataset.js';
 
-// The app spaces MusicBrainz requests out (1 req/s by design), so fallback
+// The app spaces MusicBrainz requests out (1 req/s by design), so its
 // results can queue up behind other workers' searches.
 const RESULT_TIMEOUT = 45_000;
 
@@ -47,17 +45,15 @@ const discography = [
   { album: pylonSong, facts: '2019 · Single' },
 ];
 
-test('collapses compilation duplicates and strips karaoke spam for a single-box Deezer query', async ({
+test('collapses compilation duplicates and strips karaoke versions for a single-box query', async ({
   context,
   page,
 }) => {
-  await freshSession(context, page, 'search-deezer-reaper');
+  await freshSession(context, page, 'search-reaper');
 
   await performSearch(page, 'Blue oyster the reaper', 'ALL');
 
   const catalog = catalogSection(page);
-  await expect(catalog.getByText('Deezer', { exact: true })).toBeVisible();
-
   // One canonical studio track on Agents of Fortune, zero compilation duplicates,
   // and zero karaoke/tribute spam.
   const trackRows = catalog.getByRole('list', { name: 'Tracks' }).getByRole('listitem');
@@ -67,31 +63,14 @@ test('collapses compilation duplicates and strips karaoke spam for a single-box 
   await expect(trackRows.first()).toContainText('Agents of Fortune');
 
   await expect(catalog.getByText('Greatest Hits')).toHaveCount(0);
-  await expect(catalog.getByText('The Essential Blue Öyster Cult')).toHaveCount(0);
   await expect(catalog.getByText(/Karaoke/i)).toHaveCount(0);
-
-  // The same words can be looked up at MusicBrainz.
-  const deepButton = catalog.getByRole('button', { name: 'Search MusicBrainz' });
-  await expect(deepButton).toBeVisible();
-  const deepDone = page.waitForResponse(
-    (response) =>
-      new URL(response.url()).pathname === '/api/metadata/search/unified' &&
-      response.request().method() === 'POST',
-    { timeout: RESULT_TIMEOUT },
-  );
-  await deepButton.click();
-  await deepDone;
-  const card = noticeCard(page);
-  await expect(card).toContainText('No catalog matches', { timeout: RESULT_TIMEOUT });
-  await card.getByRole('button', { name: 'Return to default catalog' }).click();
-  await expect(trackRows).toHaveCount(1, { timeout: RESULT_TIMEOUT });
 });
 
-test('filters by tab and opens Deezer album tracklists and artist discographies', async ({
+test('filters by tab and opens album tracklists and artist discographies', async ({
   context,
   page,
 }) => {
-  await freshSession(context, page, 'search-deezer-drilldown');
+  await freshSession(context, page, 'search-drilldown');
 
   await performSearch(page, 'Blue oyster', 'ALL');
 
@@ -107,7 +86,7 @@ test('filters by tab and opens Deezer album tracklists and artist discographies'
   await expect(catalog.getByRole('heading', { name: 'Albums', exact: true })).toHaveCount(0);
   await expect(catalog.getByRole('heading', { name: 'Artists', exact: true })).toHaveCount(0);
 
-  // The Albums tab shows albums and opens Agents of Fortune's tracklist from Deezer.
+  // The Albums tab shows albums and opens Agents of Fortune's tracklist.
   await page.getByRole('tab', { name: 'Albums', exact: true }).click();
   await expect(catalog.getByRole('heading', { name: 'Albums', exact: true })).toBeVisible();
   await expect(catalog.getByRole('heading', { name: 'Tracks', exact: true })).toHaveCount(0);
@@ -149,7 +128,7 @@ test('filters by tab and opens Deezer album tracklists and artist discographies'
   await expect(catalog).toBeVisible();
 });
 
-test('falls back automatically to MusicBrainz and shows track metadata', async ({
+test('finds a song with its artist and album', async ({
   context,
   page,
 }) => {
@@ -158,8 +137,6 @@ test('falls back automatically to MusicBrainz and shows track metadata', async (
   await performSearch(page, 'Northern Line', 'TRACK');
 
   const catalog = catalogSection(page);
-  await expect(catalog.getByText('MusicBrainz', { exact: true })).toBeVisible();
-  await expect(catalog.getByRole('button', { name: 'Search MusicBrainz' })).toHaveCount(0);
   await expect(catalog.getByText('Northern Line', { exact: true })).toBeVisible();
   await expect(catalog.getByText(glassAtlas.artist).first()).toBeVisible();
   await expect(catalog.getByText(glassAtlas.title).first()).toBeVisible();
@@ -194,7 +171,7 @@ test('finds a MusicBrainz album and opens its tracklist', async ({ context, page
   }
 });
 
-test('shows the empty state when nothing matches in either catalog', async ({ context, page }) => {
+test('shows the empty state when nothing matches', async ({ context, page }) => {
   await freshSession(context, page, 'search-empty');
 
   const missing = 'definitely not in the catalog';
@@ -333,18 +310,18 @@ test('Download only asks once and starts no music', async ({ context, page }) =>
 type Row = Record<string, unknown> & { item: string };
 
 const song = (title: string, over: Record<string, unknown> = {}) => ({
-  id: `deezer:track:${title}`, title, artist: 'Static Harbor', artist_id: 'deezer:artist:1',
-  album_id: 'deezer:album:1', album_title: 'Driftwood Codes', duration_secs: 245, provider: 'deezer', ...over,
+  id: `track-${title}`, title, artist: 'Static Harbor', artist_id: 'artist-1',
+  album_id: 'album-1', album_title: 'Driftwood Codes', duration_secs: 245, provider: 'musicbrainz', ...over,
 });
 const record = (title: string, over: Record<string, unknown> = {}) => ({
-  id: `deezer:album:${title}`, title, artist: 'Static Harbor', artist_id: 'deezer:artist:1',
-  release_date: '2019-05-10', release_types: ['Album'], track_count: 3, provider: 'deezer', ...over,
+  id: `album-${title}`, title, artist: 'Static Harbor', artist_id: 'artist-1',
+  release_date: '2019-05-10', release_types: ['Album'], track_count: 3, provider: 'musicbrainz', ...over,
 });
 
 /** The catalog answers with exactly this. */
 async function answerCatalog(page: Page, found: { tracks?: object[]; albums?: object[] }) {
   await page.route('**/api/metadata/search/unified', (route) =>
-    route.fulfill({ json: { query: 'tidal', provider: 'deezer', tracks: [], albums: [], artists: [], ...found } }));
+    route.fulfill({ json: { query: 'tidal', provider: 'musicbrainz', tracks: [], albums: [], artists: [], ...found } }));
 }
 
 /** The transfers are what a test says they are. `drop` ends the connection, and the app makes a new one, which brings no list
@@ -390,7 +367,7 @@ test('a download marks the song and the album with its whole name and no other',
   ];
   await answerCatalog(page, {
     tracks: [song('Northern Line'), song('Northern Line (Live)'), song('Glass Atlas')],
-    albums: [record('Greatest Hits'), record('Greatest Hits', { id: 'deezer:album:2', artist: 'Hollow Pines' })],
+    albums: [record('Greatest Hits'), record('Greatest Hits', { id: 'album-2', artist: 'Hollow Pines' })],
   });
   await freshSession(context, page, 'search-names');
   const asked = countDownloads(page);

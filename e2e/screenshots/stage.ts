@@ -947,7 +947,7 @@ export async function stageApp(page: Page): Promise<void> {
       response,
       json: {
         ...body,
-        provider: 'deezer',
+        provider: 'musicbrainz',
         fallback_used: false,
         tracks: [
           {
@@ -963,7 +963,7 @@ export async function stageApp(page: Page): Promise<void> {
             mbid: 'd4e5f6a7-b8c9-4d0e-1f2a-3b4c5d6e7f8a',
             release_mbid: '6a2b3c4d-0b5f-4c7a-9d2e-3f4a5b6c7d8e',
             cover_url: coverUrl,
-            provider: 'deezer',
+            provider: 'musicbrainz',
           },
           {
             id: 'e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b',
@@ -978,7 +978,7 @@ export async function stageApp(page: Page): Promise<void> {
             mbid: 'e5f6a7b8-c9d0-4e1f-2a3b-4c5d6e7f8a9b',
             release_mbid: '6a2b3c4d-0b5f-4c7a-9d2e-3f4a5b6c7d8e',
             cover_url: coverUrl,
-            provider: 'deezer',
+            provider: 'musicbrainz',
           },
           {
             id: 'f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c',
@@ -993,7 +993,7 @@ export async function stageApp(page: Page): Promise<void> {
             mbid: 'f6a7b8c9-d0e1-4f2a-3b4c-5d6e7f8a9b0c',
             release_mbid: '6a2b3c4d-0b5f-4c7a-9d2e-3f4a5b6c7d8e',
             cover_url: coverUrl,
-            provider: 'deezer',
+            provider: 'musicbrainz',
           },
         ],
       },
