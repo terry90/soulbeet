@@ -2724,6 +2724,10 @@ impl PlayerContext {
     }
 
     pub fn set_offline_only(&self, enabled: bool) {
+        // The switch counts as a choice of music, and that would leave it paused.
+        if enabled {
+            clip::leave_clip();
+        }
         self.dispatch(PlayerCommand::SetOfflineOnly(enabled));
     }
 

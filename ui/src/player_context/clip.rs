@@ -146,29 +146,30 @@ pub fn use_clip_host(
         if is_touched {
             steps = attempts.write().cut();
         }
-        let is_idle = attempts.peek().wake_in(at).is_none();
-        steps.extend(match turn {
-            Turn::Tap(key, clip) => {
-                if !*is_offered.peek() {
-                    return;
+        let concerns = match &turn {
+            Turn::Tap(..) => *is_offered.peek(),
+            Turn::Report(..) | Turn::Time => true,
+            Turn::Leave(Some(key)) => attempts.peek().phase(key, at) != ClipPhase::Idle,
+            Turn::Leave(None) | Turn::Cut => attempts.peek().wake_in(at).is_some(),
+        };
+        // The clip that a touch ended still has to be told.
+        if !concerns && !is_touched {
+            return;
+        }
+        if concerns {
+            steps.extend(match turn {
+                Turn::Tap(key, clip) => {
+                    // The next clip still waits for the end of the music that the last one paused.
+                    let plays = player.state.peek().status.is_active();
+                    address.set(Some(clip.address));
+                    attempts.write().tap(&key, clip.seconds, plays, at)
                 }
-                // The next clip still waits for the end of the music that the last one paused.
-                let plays = player.state.peek().status.is_active();
-                address.set(Some(clip.address));
-                attempts.write().tap(&key, clip.seconds, plays, at)
-            }
-            Turn::Report(attempt, report) => attempts.write().report(attempt, report, at),
-            Turn::Time => attempts.write().tick(at),
-            Turn::Leave(_) | Turn::Cut if is_idle && !is_touched => return,
-            Turn::Leave(None) => attempts.write().leave(),
-            Turn::Leave(Some(key)) => {
-                if attempts.peek().phase(&key, at) == ClipPhase::Idle {
-                    return;
-                }
-                attempts.write().leave()
-            }
-            Turn::Cut => attempts.write().cut(),
-        });
+                Turn::Report(attempt, report) => attempts.write().report(attempt, report, at),
+                Turn::Time => attempts.write().tick(at),
+                Turn::Leave(_) => attempts.write().leave(),
+                Turn::Cut => attempts.write().cut(),
+            });
+        }
         now.set(at);
         steps.into_iter().for_each(run);
         let wake = attempts.peek().wake_in(at);
@@ -196,16 +197,19 @@ pub fn use_clip_host(
     use_effect(move || {
         music_choices();
         let is_loud = player.state.read().status.is_active();
-        let is_elsewhere = !is_offered();
+        let is_offered = is_offered();
         let Some(before) = mark.peek().clone() else {
             return;
         };
-        if is_elsewhere || before != player.clip_mark() || (is_loud && *sounded.peek()) {
+        if before != player.clip_mark() || (is_loud && *sounded.peek()) {
             turn.call(Turn::Cut);
+        } else if !is_offered {
+            turn.call(Turn::Leave(None));
         }
     });
 
     use_drop(move || {
+        *HOST.write() = None;
         for step in attempts.write().cut() {
             if let ClipStep::Stop { attempt } = step {
                 backend.stop.call(attempt);
@@ -213,7 +217,7 @@ pub fn use_clip_host(
         }
     });
 
-    use_context_provider(|| ClipHost {
+    let host = use_context_provider(|| ClipHost {
         attempts,
         now,
         is_offered,
@@ -221,7 +225,18 @@ pub fn use_clip_host(
         player,
         find,
         turn,
-    })
+    });
+    use_hook(|| *HOST.write() = Some(host));
+    host
+}
+
+/// For what ends a clip from outside the pages.
+static HOST: GlobalSignal<Option<ClipHost>> = Signal::global(|| None);
+
+pub(super) fn leave_clip() {
+    if let Some(host) = *HOST.peek() {
+        host.leave();
+    }
 }
 
 impl PlayerContext {

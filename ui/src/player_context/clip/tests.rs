@@ -238,6 +238,32 @@ async fn whatever_the_listener_does_with_the_music_wins() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_clip_is_silent_whatever_is_asked_right_after_a_touch() {
+    let asks: [fn(Parts); 3] = [
+        |on| on.host.stop("x"),
+        |on| on.host.stop("y"),
+        |on| on.host.tap("y", Clip { address: ClipAddress::new(ADDRESS.into()), seconds: 30 }),
+    ];
+    for (nth, ask) in asks.into_iter().enumerate() {
+        let mut app = App::with_music();
+        app.hear("x", 1);
+        let told = app.told(|on| {
+            on.player.state_signal().write().remote_device_id = Some("kitchen".into());
+            ask(on);
+        });
+        assert!(told.starts_with("stop 1"), "{nth}: {told}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn offline_only_ends_a_clip_and_the_music_goes_on() {
+    let mut app = App::with_music();
+    app.hear("x", 1);
+    assert_eq!(app.told(|on| on.player.set_offline_only(true)), "stop 1, music, SetOfflineOnly");
+    assert_eq!(app.state().status, PlaybackStatus::Playing);
+}
+
+#[tokio::test(start_paused = true)]
 async fn music_that_comes_from_elsewhere_ends_a_clip() {
     let mut app = App::with_music();
     app.hear("x", 1);
@@ -286,7 +312,7 @@ async fn there_are_no_clips_while_another_device_plays() {
 
     let mut app = App::with_music();
     app.hear("x", 1);
-    assert_eq!(app.told(|mut on| on.on.set(false)), "stop 1");
+    assert_eq!(app.told(|mut on| on.on.set(false)), "stop 1, music");
     assert_eq!(app.tap("x"), "", "the server has none any more");
 }
 

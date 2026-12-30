@@ -279,6 +279,18 @@ async fn a_clip_ends_with_its_row() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_clip_ends_with_its_button_when_another_device_is_controlled() {
+    let mut app = App::answered().await;
+    app.tap(0);
+    app.act(|page| page.host.report(1, ClipReport::Ready));
+    app.act(|page| page.host.report(1, ClipReport::Sounding));
+    TOLD.take();
+    app.act(|page| page.player.state_signal().write().remote_device_id = Some("kitchen".into()));
+    assert!(app.shown().is_empty());
+    assert_eq!(TOLD.take(), ["stop 1"]);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_clip_ends_when_sources_are_shown_instead() {
     let mut app = App::answered().await;
     app.tap(0);
