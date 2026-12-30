@@ -433,10 +433,12 @@ fn age_in_days(of: &CatalogSnapshot, today: NaiveDate) -> u64 {
 }
 
 fn ago(locale: Locale, days: u64) -> String {
-    match days {
+    let ago = match days {
         0..=60 => format_relative_days(locale, days),
         _ => format_relative_months(locale, days / 30),
-    }
+    };
+    // Kept on one line.
+    ago.replace(' ', "\u{a0}")
 }
 
 /// None for a failure that says nothing about the catalog.
@@ -670,10 +672,10 @@ mod tests {
     #[test]
     fn an_installed_catalog_tells_its_age_and_when_nothing_newer_comes() {
         let html = render(installed());
-        assert!(html.contains("(11 days ago)"), "{html}");
+        assert!(html.contains("(11\u{a0}days\u{a0}ago)"), "{html}");
         assert!(!html.contains("may be missing"), "{html}");
         let html = render_on("2027-07-20", installed());
-        assert!(html.contains("(6 months ago)"), "{html}");
+        assert!(html.contains("(6\u{a0}months\u{a0}ago)"), "{html}");
         assert!(html.contains("No newer catalog"), "{html}");
         assert!(!html.contains("the newest catalog"), "{html}");
         // Nobody looked, so nobody knows.
