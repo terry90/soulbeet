@@ -14,6 +14,7 @@ use shared::standing::{Asked, Left, OnItsWay, Standing};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use super::catalog::focus_if;
+use super::download_options::focus;
 use super::{
     catalog_spoken, use_focus_after_press, use_folder_answer, use_said_once,
     CatalogDetailHead, CatalogKind, CatalogLegend, CatalogNotice, CatalogPageNotice, CatalogRow,
@@ -849,6 +850,11 @@ pub fn CatalogResults(
     };
     let pressed = use_focus_after_press(query.clone(), buttons, title);
 
+    let all_artists = use_callback(move |()| {
+        on_tab.call(SearchFilter::Artists);
+        focus::on_id_if_lost(&[CATALOG_HEADING_ID]);
+    });
+
     let words = query.clone();
     let ask = move |provider| search.search(&words, provider, 0);
     let (ask_musicbrainz, ask_default) = (ask.clone(), ask);
@@ -866,6 +872,7 @@ pub fn CatalogResults(
                     parts,
                     asking: state.is_waiting(),
                     on_try_again: move |()| search.try_again(),
+                    on_all_artists: tab.is_none().then_some(all_artists),
                 }
                 if offers_musicbrainz {
                     SearchMusicBrainz {
@@ -932,6 +939,20 @@ fn NoRowsLine(
     }
 }
 
+/// How many artists stand beside the other kinds, so that songs are in view on a phone. They fill
+/// their lines: of two or three on a narrow page, and of four on a wide one (`lg`).
+const SOME_ARTISTS: [usize; 2] = [6, 8];
+
+/// The class of what is there on a narrow page, on a wide one or on both. None when on neither.
+fn only_on([narrow, wide]: [bool; 2]) -> Option<&'static str> {
+    match (narrow, wide) {
+        (true, true) => Some(""),
+        (true, false) => Some("lg:hidden"),
+        (false, true) => Some("max-lg:hidden"),
+        (false, false) => None,
+    }
+}
+
 /// The parts of the answer that are there, from the top.
 #[component]
 fn CatalogMatches(
@@ -939,33 +960,49 @@ fn CatalogMatches(
     parts: Vec<CatalogPart>,
     asking: bool,
     on_try_again: Callback,
+    /// Leads to all artists. None where they are shown.
+    on_all_artists: Option<Callback>,
 ) -> Element {
     use CatalogSection::{Albums, Artists, Tracks};
     let t = use_i18n();
-    let has_rows = |part: &CatalogPart| matches!(part.shows, PartShows::Rows(_));
     let first = |kinds: &[CatalogSection]| {
-        parts.iter().position(|part| has_rows(part) && kinds.contains(&part.kind))
+        let mut parts = parts.iter();
+        parts.position(|part| matches!(part.shows, PartShows::Rows(_)) && kinds.contains(&part.kind))
     };
     // Songs that come below albums have their own, and that of the albums stays.
     let legends = [first(&[Tracks]), first(&[Tracks, Albums])];
-    let id_of = |at: usize| {
-        let kind = parts[at].kind;
+    let shown = parts.iter().enumerate().filter_map(|(at, part)| {
+        let kind = part.kind;
         let nth = parts[..at].iter().filter(|part| part.kind == kind).count();
-        format!("catalog-{kind:?}-{nth}").to_lowercase()
-    };
+        let id = format!("catalog-{kind:?}-{nth}").to_lowercase();
+        let (place, leads_to_all) = match &part.shows {
+            PartShows::Rows(rows) if kind == Artists && on_all_artists.is_some() => {
+                let (from, last) = (rows[0], rows[rows.len() - 1]);
+                let is_there = SOME_ARTISTS.map(|most| from <= most);
+                let has_more = SOME_ARTISTS.map(|most| from <= most && most <= last);
+                (only_on(is_there)?, only_on(has_more))
+            }
+            _ => ("", None),
+        };
+        Some((id, part.clone(), legends.contains(&Some(at)), place, leads_to_all.zip(on_all_artists)))
+    });
 
     rsx! {
-        for (at, CatalogPart { kind, shows, is_named }) in parts.iter().cloned().enumerate() {
-            div { key: "{id_of(at)}",
+        for (id, CatalogPart { kind, shows, is_named }, has_legend, place, show_all) in shown {
+            div { key: "{id}", class: place,
                 if is_named {
                     CatalogSubheading {
+                        id: id.clone(),
                         title: match kind {
                             Tracks => t.library_tracks(),
                             Albums => t.library_albums(),
                             Artists => t.library_artists(),
                         },
-                        if legends.contains(&Some(at)) {
+                        if has_legend {
                             FolderLegend { songs: kind == Tracks }
+                        }
+                        if let Some((class, on_press)) = show_all {
+                            ShowAll { class, of: id.clone(), on_press }
                         }
                     }
                 }
@@ -985,13 +1022,40 @@ fn CatalogMatches(
                         }
                     },
                     (PartShows::Rows(rows), Artists) => rsx! {
-                        CatalogArtists { artists: rows.into_iter().map(|at| found.artists[at].clone()).collect::<Vec<_>>() }
+                        CatalogArtists {
+                            artists: rows.into_iter().filter_map(|at| {
+                                let is_there = SOME_ARTISTS.map(|most| on_all_artists.is_none() || at < most);
+                                Some((found.artists[at].clone(), only_on(is_there)?))
+                            }).collect::<Vec<_>>(),
+                        }
                     },
                     (why, section) => rsx! {
                         NoRowsLine { section, why, asking, on_try_again }
                     },
                 }
             }
+        }
+    }
+}
+
+/// Leads to the tab with the rows that are left out here.
+#[component]
+fn ShowAll(
+    #[props(default)] class: &'static str,
+    /// The id of the heading that says what it shows.
+    #[props(default)]
+    of: Option<String>,
+    on_press: EventHandler<()>,
+) -> Element {
+    let t = use_i18n();
+    rsx! {
+        button {
+            r#type: "button",
+            class: "inline-flex items-center min-h-[44px] rounded-[4px] text-[14px] leading-[20px] font-semibold text-beet-leaf-text hover:underline cursor-pointer {FOCUS_RING}",
+            class: "{class}",
+            aria_describedby: of,
+            onclick: move |_| on_press.call(()),
+            "{t.search_catalog_show_all()}"
         }
     }
 }
@@ -1009,24 +1073,22 @@ pub fn NoLibraryRows(
             "{t.search_no_cached_matches()}"
         }
         if has_more {
-            button {
-                r#type: "button",
-                class: "inline-flex items-center min-h-[44px] rounded-[4px] text-[14px] leading-[20px] font-semibold text-beet-leaf-text hover:underline cursor-pointer {FOCUS_RING}",
-                onclick: move |_| on_show_all.call(()),
-                "{t.search_catalog_show_all()}"
-            }
+            ShowAll { on_press: on_show_all }
         }
     }
 }
 
 #[component]
-fn CatalogArtists(artists: Vec<CatalogArtist>) -> Element {
+fn CatalogArtists(
+    /// Each with its class of [`only_on`].
+    artists: Vec<(CatalogArtist, &'static str)>,
+) -> Element {
     let t = use_i18n();
     let actions = use_context::<CatalogActions>();
     rsx! {
         // Rows bring the same 9 px of air under them.
         div { class: "grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-[12px] sm:gap-[16px] mb-[9px]",
-            for artist in artists {
+            for (artist, place) in artists {
                 button {
                     key: "{artist.id}",
                     r#type: "button",
@@ -1035,6 +1097,7 @@ fn CatalogArtists(artists: Vec<CatalogArtist>) -> Element {
                         move |evt: MountedEvent| focus_if(returned, evt)
                     },
                     class: "flex items-center gap-3 p-2.5 rounded-[12px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors cursor-pointer min-w-0 group",
+                    class: "{place}",
                     onclick: {
                         let link = (artist.id.clone(), artist.name.clone());
                         move |_| actions.open_artist.call(link.clone())

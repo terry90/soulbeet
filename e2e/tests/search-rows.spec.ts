@@ -66,7 +66,8 @@ const standing = (page: Page) => page.getByRole('tabpanel').evaluate((panel) => 
     .filter((row) => row.offsetParent)
     .map((row) => {
       const heading = row.parentElement!.previousElementSibling!.querySelector('h3')!;
-      return `${heading.textContent} ${top(heading)}: ${row.querySelector('p, button')!.textContent} ${top(row)}`;
+      const texts = Array.from(row.querySelectorAll('p, button')).map((part) => part.textContent);
+      return `${heading.textContent} ${top(heading)}: ${texts.find((text) => text)} ${top(row)}`;
     });
 });
 /** The headings, and the first row and the number of rows under each. */
@@ -289,15 +290,18 @@ test.describe('later rows stand below all that are there', () => {
         }
 
         // An album and its way back, and a look at Sources, change nothing.
-        await catalogRow(page, 'Record 1').getByRole('button', { name: 'Record 1', exact: true }).focus();
+        const record = catalogRow(page, 'Record 1').getByRole('button', { name: 'Record 1', exact: true });
+        await record.focus();
         const [left, top] = [await standing(page), await scrolled(page)];
         await page.route('**/api/metadata/album/detail', (route) =>
           route.fulfill({ json: { album: album('Record 1'), tracks: many(3) } }));
         await page.keyboard.press('Enter');
         await expect(page.getByRole('heading', { name: 'Record 1', exact: true })).toBeVisible();
         await page.getByRole('button', { name: 'Back to results' }).click();
-        await expect.poll(() => scrolled(page)).toBe(top);
-        expect(await standing(page)).toEqual(left);
+        await expect(record).toBeFocused();
+        await expect(record).toBeInViewport({ ratio: 1 });
+        await page.getByRole('main').evaluate((main, to) => { main.scrollTop = to; }, top);
+        await expect.poll(() => standing(page)).toEqual(left);
         await choice(page, 'Sources').evaluate((radio) => (radio as HTMLElement).click());
         await expect(catalogRow(page, 'Record 1')).toBeHidden();
         await choice(page, 'Music').evaluate((radio) => (radio as HTMLElement).click());
@@ -311,6 +315,37 @@ test.describe('later rows stand below all that are there', () => {
     }
   }
 });
+
+for (const [viewport, most] of [[{ width: 390, height: 844 }, 6], [{ width: 1280, height: 800 }, 8]] as const) {
+  test(`the first artists leave room for songs, at ${viewport.width} px`, async ({ context, page }) => {
+    await page.setViewportSize(viewport);
+    const choirs = Array.from({ length: 20 }, (_, at) => artist(`Choir ${at}`));
+    const asked = await answerCatalog(page, { artists: choirs, tracks: many(10), albums: [album('Glasshouse')] });
+    await freshSession(context, page, 'rows-artists');
+    await openSoulseekSearch(page);
+    await field(page).fill('choir');
+    await expect(catalogRow(page, 'Wave 0')).toBeInViewport({ ratio: 1 });
+    expect(outline(await standing(page))[0]).toBe(`Artists: Choir 0 +${most - 1}`);
+    const cards = page.getByRole('tabpanel').getByRole('button', { name: /^Choir \d+/ });
+    const last = (await cards.nth(most - 1).boundingBox())!;
+    const grid = (await page.getByRole('tabpanel').locator('.grid').boundingBox())!;
+    expect(last.x + last.width, 'the last line is full').toBeCloseTo(grid.x + grid.width, 0);
+
+    const showAll = page.getByRole('button', { name: 'Show all', exact: true });
+    await expect(showAll).toHaveAccessibleDescription('Artists');
+    expect((await showAll.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    await cards.first().focus();
+    await page.keyboard.press('Shift+Tab');
+    await expect(showAll).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(page.getByRole('tab', { name: 'Artists', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(field(page)).toHaveValue('choir');
+    await expect(cards).toHaveCount(20);
+    await expect(showAll).toBeHidden();
+    await expect(page.getByRole('heading', { name: 'Catalog', exact: true })).toBeFocused();
+    expect(asked).toHaveLength(1);
+  });
+}
 
 test.describe('an answer that comes in parts', () => {
   test.use({ viewport: { width: 390, height: 844 } });

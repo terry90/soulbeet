@@ -289,7 +289,7 @@ Search looks in the [music catalog](configuration.md#music-catalog) on your serv
 - **Search MusicBrainz** appears only when the last search did not reach MusicBrainz.
 - Albums and artists that an earlier version saved from Deezer still open when it can tell for sure which one was meant. Otherwise the page says that the album can no longer be opened. Search for it by name to find it again.
 - **Try sources** switches the search page to **Sources** with your words.
-- **Show all** appears when only another tab has something.
+- **Show all** appears when only another tab has something. On the web and in the desktop app, **All** shows the first artists, and **Show all** beside them opens the **Artists** tab with the rest.
 
 ### Music and Sources
 

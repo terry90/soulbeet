@@ -1,5 +1,6 @@
 //! The catalog below the library: what stands there, and what a reader hears of it.
 
+use dioxus::core::Mutation;
 use dioxus_ssr::render;
 use futures::{channel::oneshot, FutureExt};
 use shared::catalog_search::{CatalogAsk, CatalogMiss, CatalogTrouble};
@@ -7,6 +8,7 @@ use shared::metadata::UnifiedCatalogSearch;
 
 use super::*;
 use crate::components::search::use_catalog_search;
+use crate::components::simple::testing::settle_to_vec;
 
 type Answer = Result<CatalogAnswer, CatalogMiss>;
 type Ending = fn(&mut CatalogAnswer);
@@ -488,6 +490,111 @@ async fn songs_that_come_late_stand_below_the_albums_under_a_heading_of_their_ow
     let left = [("Albums".to_string(), 1), ("Tracks".to_string(), 1)];
     let shown = rows_by_heading(&reader).into_iter().map(|(name, rows)| (name, rows.len()));
     assert_eq!(shown.collect::<Vec<_>>(), left);
+}
+
+fn choirs(count: usize) -> Vec<CatalogArtist> {
+    let choir = |at| CatalogArtist {
+        id: format!("deezer:artist:{at}"),
+        name: format!("Choir {at}."),
+        ..artist()
+    };
+    (0..count).map(choir).collect()
+}
+
+/// The artists below each heading of theirs on a narrow page or on a wide one, and whether Show
+/// all stands there.
+fn artists_on(reader: &Reader, is_wide: bool) -> Vec<(Vec<usize>, bool)> {
+    let hidden = if is_wide { "lg:hidden" } else { "max-lg:hidden" };
+    let is_there = |element: &str| {
+        let tag = element.split('>').next().unwrap();
+        !tag.split(['"', ' ']).any(|class| class == hidden)
+    };
+    let html = reader.html();
+    let parts: Vec<&str> = html.split("<h3 id=\"catalog-artists-").collect();
+    let mut shown = Vec::new();
+    for part in parts.windows(2) {
+        let [above, part] = part else { unreachable!() };
+        let around = above.rsplit("<div").nth(1).unwrap();
+        if !is_there(around) {
+            continue;
+        }
+        let part = part.split("<h3").next().unwrap();
+        let buttons = part.split("<button").skip(1).filter(|button| is_there(button));
+        let mut artists = Vec::new();
+        let mut leads_to_all = false;
+        for button in buttons {
+            match button.split_once("Choir ") {
+                Some((_, name)) => artists.push(name.split('.').next().unwrap().parse().unwrap()),
+                None => leads_to_all |= button.contains("Show all"),
+            }
+        }
+        shown.push((artists, leads_to_all));
+    }
+    shown
+}
+
+#[tokio::test]
+async fn beside_the_other_kinds_stand_the_first_artists_and_the_way_to_all() {
+    let first = |count: usize| (0..count).collect::<Vec<_>>();
+    for (count, narrow, wide) in [
+        (6, (6, false), (6, false)),
+        (7, (6, true), (7, false)),
+        (8, (6, true), (8, false)),
+        (20, (6, true), (8, true)),
+    ] {
+        let mut reader = Reader::new();
+        reader.types("tidal");
+        let mut answer = found(&["Tidal Memory"], &[]).unwrap();
+        answer.found.artists = choirs(count);
+        reader.answers(Ok(answer));
+        assert_eq!(artists_on(&reader, false), [(first(narrow.0), narrow.1)], "{count}");
+        assert_eq!(artists_on(&reader, true), [(first(wide.0), wide.1)], "{count}");
+
+        reader.after(|mut page| page.tab.set(SearchFilter::Artists));
+        for is_wide in [false, true] {
+            assert_eq!(artists_on(&reader, is_wide), [(first(count), false)], "{count}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn show_all_turns_to_the_artists_with_the_same_words() {
+    let mut reader = Reader::new();
+    reader.types("tidal");
+    let mut answer = found(&["Tidal Memory"], &[]).unwrap();
+    answer.found.artists = choirs(20);
+    let question = QUESTIONS.with_borrow_mut(|questions| questions.pop().unwrap());
+    question.send(Ok(answer)).unwrap();
+    let show_all = settle_to_vec(&mut reader.dom).into_iter().find_map(|edit| match edit {
+        Mutation::SetAttribute { name: "aria-describedby", id, .. } => Some(id),
+        _ => None,
+    });
+    click(&mut reader.dom, show_all.expect("it says what it shows"));
+    reader.listen();
+    assert_eq!(names(&kinds(&reader)), ["Artists"]);
+    assert_eq!(artists_on(&reader, false), [((0..20).collect(), false)]);
+    assert_eq!(QUESTIONS.with_borrow(Vec::len), 0, "nothing is asked again");
+}
+
+#[tokio::test]
+async fn artists_that_come_late_are_no_more_than_the_first_ones() {
+    use CatalogSection::Artists;
+    for (first, narrow, wide) in [
+        (2, vec![(vec![0, 1], false), (vec![2, 3, 4, 5], true)], vec![(vec![0, 1], false), (vec![2, 3, 4, 5, 6, 7], true)]),
+        (6, vec![((0..6).collect(), false), (vec![], true)], vec![((0..6).collect(), false), (vec![6, 7], true)]),
+        (7, vec![((0..6).collect(), true)], vec![((0..7).collect(), false), (vec![7], true)]),
+        (9, vec![((0..6).collect(), true)], vec![((0..8).collect(), true)]),
+    ] {
+        let mut reader = Reader::new();
+        reader.types("tidal");
+        for (count, pending) in [(first, &[Artists][..]), (20, &[])] {
+            let mut part = partly(&["Tidal Memory"], pending).unwrap();
+            part.found.artists = choirs(count);
+            reader.answers(Ok(part));
+        }
+        assert_eq!(artists_on(&reader, false), narrow, "{first}");
+        assert_eq!(artists_on(&reader, true), wide, "{first}");
+    }
 }
 
 #[tokio::test]
