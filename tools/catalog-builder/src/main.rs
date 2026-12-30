@@ -8,6 +8,7 @@ use soulbeet::local_catalog::manifest::Generation;
 const USAGE: &str = "usage: catalog-builder --export <folder> --out <file> --generation <name>
                        [--listeners <file>] [--report] [--remove-export]
        catalog-builder pack --file <catalog> --out <folder> --generation <name> --source-date <day>
+       catalog-builder withdraw --manifest <file> --generation <name>
        catalog-builder sign --manifest <file>
        catalog-builder keygen --out <file>
 
@@ -18,9 +19,10 @@ Without a command, a catalog is built from an export:
   --report      print the bytes of each table and index as JSON
   --remove-export  delete the tables once they are read, when the disk is small
 
-pack    cuts a catalog into compressed parts and lists them in manifest.json
-sign    writes manifest.json.sig with the key in CATALOG_SIGNING_KEY
-keygen  writes a new signing key to a file and prints the public key";
+pack      cuts a catalog into compressed parts and lists them in manifest.json
+withdraw  lists a catalog in manifest.json that servers must stop using. Sign it again after that
+sign      writes manifest.json.sig with the key in CATALOG_SIGNING_KEY
+keygen    writes a new signing key to a file and prints the public key";
 
 enum Asked {
     Build {
@@ -32,6 +34,10 @@ enum Asked {
         out: PathBuf,
         generation: Generation,
         source_date: NaiveDate,
+    },
+    Withdraw {
+        manifest: PathBuf,
+        generation: Generation,
     },
     Sign {
         manifest: PathBuf,
@@ -52,6 +58,13 @@ fn asked(mut args: impl Iterator<Item = String>) -> Option<Asked> {
                 out: out.into(),
                 generation: generation.parse().ok()?,
                 source_date: source_date.parse().ok()?,
+            }
+        }
+        "withdraw" => {
+            let [manifest, generation] = values(args, ["--manifest", "--generation"])?;
+            Asked::Withdraw {
+                manifest: manifest.into(),
+                generation: generation.parse().ok()?,
             }
         }
         "sign" => {
@@ -161,6 +174,10 @@ fn run(asked: Asked) -> Result<()> {
                 manifest.file_bytes
             );
         }
+        Asked::Withdraw {
+            manifest,
+            generation,
+        } => pack::withdraw(&manifest, generation)?,
         Asked::Sign { manifest } => {
             // Read here and nowhere printed.
             let key = std::env::var(pack::SIGNING_KEY).unwrap_or_default();

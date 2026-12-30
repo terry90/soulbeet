@@ -327,7 +327,7 @@ mod tests {
         build_snapshot(&file).unwrap();
         let bytes = std::fs::metadata(&file).unwrap().len();
         let manifest = serde_json::json!({
-            "format": 1, "schema": 1, "min_reader": 1, "generation": generation,
+            "format": 1, "schema": 1, "issue": 1, "generation": generation,
             "source_date": "2026-12-30", "counts": {}, "file_bytes": bytes,
             "file_sha256": "0".repeat(64),
             "parts": [{"name": "catalog-0000.zst", "bytes": 1, "sha256": "0".repeat(64),

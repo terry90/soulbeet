@@ -353,6 +353,32 @@ pub fn format_relative_days(locale: Locale, days: u64) -> String {
     }
 }
 
+/// Format a relative past duration in months, one or more.
+pub fn format_relative_months(locale: Locale, months: u64) -> String {
+    match locale {
+        Locale::Fr => format!("il y a {months} mois"),
+        Locale::De if months == 1 => "vor 1 Monat".to_string(),
+        Locale::De => format!("vor {months} Monaten"),
+        Locale::Es if months == 1 => "hace 1 mes".to_string(),
+        Locale::Es => format!("hace {months} meses"),
+        Locale::Ru => match plural_rule_slavic_ru(months) {
+            PluralCategory::One => format!("{months} месяц назад"),
+            PluralCategory::Few => format!("{months} месяца назад"),
+            _ => format!("{months} месяцев назад"),
+        },
+        Locale::En => format_relative_months_en(months),
+        #[cfg(any(debug_assertions, feature = "pseudo-locale"))]
+        Locale::Pseudo => format_relative_months_en(months),
+    }
+}
+
+fn format_relative_months_en(months: u64) -> String {
+    match months {
+        1 => "1 month ago".to_string(),
+        n => format!("{n} months ago"),
+    }
+}
+
 fn format_relative_days_en(days: u64) -> String {
     match days {
         0 => "today".to_string(),

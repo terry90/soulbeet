@@ -1,6 +1,7 @@
 //! What a published catalog consists of: one SQLite file, cut into parts that are compressed on
 //! their own, and a signed manifest that lists them. The builder packs it, a server unpacks it.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs::File;
@@ -15,18 +16,14 @@ pub use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
-/// Ed25519 public keys whose catalogs every server accepts. The key of a published catalog goes
-/// here. To replace one, add the new key, release, and drop the old one later.
+use super::schema::{reads, OtherLayout, SCHEMA_VERSION};
+
+/// Ed25519 public keys whose catalogs every server accepts: the one in use, then a spare whose
+/// private half stays offline. A server in the field knows only the ones it was released with.
 pub const TRUSTED_KEYS: &[[u8; 32]] = &[];
 
 /// How a catalog is cut, compressed and listed.
 pub const FORMAT: u32 = 1;
-/// The tables this version writes, and the newest ones it reads.
-pub const SCHEMA: u32 = 1;
-/// The oldest tables this version still reads.
-const OLDEST_SCHEMA: u32 = 1;
-/// The oldest `SCHEMA` that can read what this version writes.
-const MIN_READER: u32 = 1;
 
 pub const MANIFEST_FILE: &str = "manifest.json";
 /// Added to the manifest's name.
@@ -40,6 +37,9 @@ const MAX_FILE_BYTES: u64 = 64_000_000_000;
 const MAX_PART_BYTES: u64 = 1024 * 1024 * 1024;
 const MAX_PARTS: usize = 4096;
 const MAX_COUNTS: usize = 64;
+const MAX_WITHDRAWN: usize = 1000;
+/// Nothing could follow the highest number there is.
+const MAX_ISSUE: u64 = 1 << 40;
 const MAX_TEXT: usize = 200;
 
 /// Keeps a signature from being valid for anything but a catalog manifest.
@@ -105,12 +105,18 @@ pub struct Part {
     pub raw_bytes: u64,
 }
 
+/// Entries that are not listed here are ignored, so that a later version can add some.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     pub format: u32,
+    /// Its layout, see `schema::reads`.
     pub schema: u32,
-    /// The oldest `SCHEMA` a server must know to read it.
-    pub min_reader: u32,
+    /// Grows with every manifest that is published, also when the catalog stays the same: the
+    /// unix time it was made. A server never goes back to a lower one.
+    pub issue: u64,
+    /// Catalogs that nobody may use any more, maybe the one listed here too.
+    #[serde(default)]
+    pub withdrawn: Vec<Generation>,
     pub generation: Generation,
     pub source_date: NaiveDate,
     pub counts: BTreeMap<String, u64>,
@@ -123,8 +129,10 @@ pub struct Manifest {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ManifestError {
-    #[error("no trusted key signed the manifest")]
+    #[error("the signature does not fit the manifest")]
     Signature,
+    #[error("the manifest is signed with a key this Soulbeet does not know")]
+    UnknownKey,
     #[error("the catalog needs a newer Soulbeet")]
     NeedsNewerSoulbeet,
     #[error("the catalog is too old for this Soulbeet")]
@@ -137,7 +145,6 @@ pub enum ManifestError {
 struct Versions {
     format: u32,
     schema: u32,
-    min_reader: u32,
 }
 
 impl Manifest {
@@ -150,13 +157,17 @@ impl Manifest {
         if bytes.len() > MAX_MANIFEST_BYTES {
             return Err(ManifestError::Invalid("size"));
         }
-        let signature = (BASE64.decode(signature.trim()).ok())
-            .and_then(|raw| Signature::from_slice(&raw).ok())
+        let (public, signature) = (signature.trim().split_once(' '))
+            .and_then(|(public, signature)| {
+                let public = <[u8; 32]>::try_from(BASE64.decode(public).ok()?).ok()?;
+                let signature = Signature::from_slice(&BASE64.decode(signature).ok()?).ok()?;
+                Some((public, signature))
+            })
             .ok_or(ManifestError::Signature)?;
-        let signed = [DOMAIN, bytes].concat();
-        if !(keys.iter()).any(|key| key.verify_strict(&signed, &signature).is_ok()) {
-            return Err(ManifestError::Signature);
-        }
+        let key =
+            (keys.iter().find(|key| key.as_bytes() == &public)).ok_or(ManifestError::UnknownKey)?;
+        key.verify_strict(&[DOMAIN, bytes].concat(), &signature)
+            .map_err(|_| ManifestError::Signature)?;
         Self::parse(bytes)
     }
 
@@ -165,11 +176,14 @@ impl Manifest {
         // A later format can look different, so the versions are read on their own first.
         let versions: Versions =
             serde_json::from_slice(bytes).map_err(|_| ManifestError::Invalid("versions"))?;
-        if versions.format > FORMAT || versions.min_reader > SCHEMA {
-            return Err(ManifestError::NeedsNewerSoulbeet);
-        }
-        if versions.format < FORMAT || versions.schema < OLDEST_SCHEMA {
-            return Err(ManifestError::TooOld);
+        match (versions.format.cmp(&FORMAT), reads(versions.schema)) {
+            (Ordering::Greater, _) | (_, Err(OtherLayout::TooNew)) => {
+                return Err(ManifestError::NeedsNewerSoulbeet)
+            }
+            (Ordering::Less, _) | (_, Err(OtherLayout::TooOld)) => {
+                return Err(ManifestError::TooOld)
+            }
+            (Ordering::Equal, Ok(())) => {}
         }
         let manifest: Self =
             serde_json::from_slice(bytes).map_err(|_| ManifestError::Invalid("fields"))?;
@@ -184,6 +198,8 @@ impl Manifest {
             "file_bytes",
         )?;
         valid(is_sha256(&self.file_sha256), "file_sha256")?;
+        valid(self.withdrawn.len() <= MAX_WITHDRAWN, "withdrawn")?;
+        valid(self.issue <= MAX_ISSUE, "issue")?;
         valid(
             self.counts.len() <= MAX_COUNTS
                 && self.counts.keys().all(|name| name.len() <= MAX_TEXT),
@@ -214,6 +230,14 @@ impl Manifest {
         valid(offset == self.file_bytes, "sum of parts")
     }
 
+    /// Lists `generation` as withdrawn. `now` is the unix time.
+    pub fn withdraw(&mut self, generation: Generation, now: u64) {
+        if !self.withdrawn.contains(&generation) {
+            self.withdrawn.push(generation);
+        }
+        self.issue = now.max(self.issue + 1);
+    }
+
     /// What a server downloads.
     pub fn transfer_bytes(&self) -> u64 {
         self.parts.iter().map(|part| part.bytes).sum()
@@ -231,15 +255,19 @@ fn is_file_name(name: &str) -> bool {
         && (name.bytes()).all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
-/// The detached signature of a manifest, as text.
+/// The detached signature of a manifest, as text: the public key, which tells a server without it
+/// that it is too old, and the signature.
 pub fn sign(manifest: &[u8], key: &SigningKey) -> String {
-    BASE64.encode(key.sign(&[DOMAIN, manifest].concat()).to_bytes())
+    let public = BASE64.encode(key.verifying_key().to_bytes());
+    let signature = BASE64.encode(key.sign(&[DOMAIN, manifest].concat()).to_bytes());
+    format!("{public} {signature}\n")
 }
 
 /// What the file itself cannot tell `pack`.
 #[derive(Debug, Clone)]
 pub struct PackMeta {
     pub generation: Generation,
+    pub issue: u64,
     pub source_date: NaiveDate,
     pub counts: BTreeMap<String, u64>,
     /// Where listener counts came from, when the build had any.
@@ -294,8 +322,9 @@ pub fn pack_unsigned(file: &Path, out_dir: &Path, meta: PackMeta) -> io::Result<
 
     let manifest = Manifest {
         format: FORMAT,
-        schema: SCHEMA,
-        min_reader: MIN_READER,
+        schema: SCHEMA_VERSION,
+        issue: meta.issue,
+        withdrawn: Vec::new(),
         generation: meta.generation,
         source_date: meta.source_date,
         counts: meta.counts,
@@ -463,6 +492,7 @@ mod tests {
     fn meta(part_bytes: u64) -> PackMeta {
         PackMeta {
             generation: "20261230-002619-1".parse().unwrap(),
+            issue: 1_798_600_000,
             source_date: "2026-12-30".parse().unwrap(),
             counts: [("recordings".to_string(), 3)].into(),
             popularity: None,
@@ -531,31 +561,78 @@ mod tests {
         let other = SigningKey::from_bytes(&[8; 32]).verifying_key();
         let ours = key().verifying_key();
 
-        assert!(Manifest::verified(&bytes, &signature, &[other, ours]).is_ok());
-        assert!(Manifest::verified(&bytes, &format!("{signature}\n"), &[ours]).is_ok());
-        let refused = |bytes: &[u8], signature: &str, keys: &[VerifyingKey]| {
+        for keys in [[ours, other], [other, ours]] {
+            assert!(Manifest::verified(&bytes, &signature, &keys).is_ok());
+        }
+        assert!(Manifest::verified(&bytes, signature.trim(), &[ours]).is_ok());
+        let refused = |bytes: &[u8], signature: &str| {
             assert_eq!(
-                Manifest::verified(bytes, signature, keys),
+                Manifest::verified(bytes, signature, &[ours]),
                 Err(ManifestError::Signature)
             );
         };
-        refused(&bytes, &signature, &[other]);
-        refused(&bytes, &signature, &[]);
-        refused(&bytes, "", &[ours]);
-        refused(&bytes, "not base64!", &[ours]);
-        refused(&[&bytes[..], b" "].concat(), &signature, &[ours]);
+        let (public, bare) = signature.split_once(' ').unwrap();
+        refused(&bytes, "");
+        refused(&bytes, "not base64!");
+        refused(&bytes, bare);
+        refused(&bytes, &format!("{public} {public}"));
+        refused(&[&bytes[..], b" "].concat(), &signature);
         // The same key over the bare bytes, as another tool would sign them.
-        refused(
-            &bytes,
-            &BASE64.encode(key().sign(&bytes).to_bytes()),
-            &[ours],
+        let undomained = BASE64.encode(key().sign(&bytes).to_bytes());
+        refused(&bytes, &format!("{public} {undomained}"));
+        // A stranger who claims to be the trusted key.
+        let stranger = sign(&bytes, &SigningKey::from_bytes(&[8; 32]));
+        let (_, forged) = stranger.split_once(' ').unwrap();
+        refused(&bytes, &format!("{public} {forged}"));
+    }
+
+    #[test]
+    fn a_key_this_version_does_not_know_is_told_apart_from_a_damaged_manifest() {
+        let bytes = manifest_json().to_string().into_bytes();
+        let signature = sign(&bytes, &SigningKey::from_bytes(&[8; 32]));
+        for keys in [&[][..], &[key().verifying_key()]] {
+            assert_eq!(
+                Manifest::verified(&bytes, &signature, keys),
+                Err(ManifestError::UnknownKey)
+            );
+        }
+    }
+
+    #[test]
+    fn entries_of_a_later_version_are_ignored() {
+        let mut json = manifest_json();
+        json["extra"] = json!({"generation": "x", "parts": [{"name": "../a"}]});
+        json["parts"][0]["mirror"] = json!("https://example.org");
+        json["min_reader"] = json!(99);
+        assert_eq!(read(&json), read(&manifest_json()));
+        assert!(read(&json).is_ok());
+    }
+
+    #[test]
+    fn a_withdrawal_gets_a_higher_number_whatever_the_clock_says() {
+        let mut manifest = read(&manifest_json()).unwrap();
+        let (issue, generation) = (manifest.issue, manifest.generation);
+        assert_eq!(manifest.withdrawn, []);
+        manifest.withdraw(generation, 5);
+        assert_eq!(
+            (manifest.issue, &*manifest.withdrawn),
+            (issue + 1, &[generation][..])
+        );
+        manifest.withdraw(generation, issue + 100);
+        assert_eq!(
+            (manifest.issue, &*manifest.withdrawn),
+            (issue + 100, &[generation][..])
+        );
+        assert_eq!(
+            read(&serde_json::to_value(&manifest).unwrap()),
+            Ok(manifest)
         );
     }
 
     #[test]
     fn a_manifest_that_does_not_add_up_is_refused() {
         type Change = fn(&mut Value);
-        let changes: [(&str, Change); 16] = [
+        let changes: [(&str, Change); 19] = [
             ("part name", |m| {
                 m["parts"][0]["name"] = json!("../soulbeet.db")
             }),
@@ -578,6 +655,11 @@ mod tests {
             ("parts", |m| m["parts"] = json!([])),
             ("fields", |m| m["generation"] = json!("../../etc")),
             ("fields", |m| m["source_date"] = json!("yesterday")),
+            ("fields", |m| m["withdrawn"] = json!(["../.."])),
+            ("fields", |m| {
+                m.as_object_mut().unwrap().remove("issue");
+            }),
+            ("issue", |m| m["issue"] = json!(u64::MAX)),
         ];
         assert!(read(&manifest_json()).is_ok());
         for (what, change) in changes {
@@ -592,7 +674,11 @@ mod tests {
         let text = manifest_json().to_string();
         for (once, twice) in [
             ("\"format\":1", "\"format\":1,\"format\":1"),
-            ("\"min_reader\":1", "\"min_reader\":1,\"min_reader\":1"),
+            ("\"issue\":1798600000", "\"issue\":1,\"issue\":1798600000"),
+            (
+                "\"withdrawn\":[]",
+                "\"withdrawn\":[\"20261230-002619-1\"],\"withdrawn\":[]",
+            ),
             (
                 "\"file_bytes\":2500",
                 "\"file_bytes\":1,\"file_bytes\":2500",
@@ -617,18 +703,13 @@ mod tests {
             Err(ManifestError::NeedsNewerSoulbeet)
         );
         assert_eq!(
-            with("min_reader", SCHEMA + 1),
+            with("schema", SCHEMA_VERSION + 1),
             Err(ManifestError::NeedsNewerSoulbeet)
         );
         assert_eq!(with("schema", 0), Err(ManifestError::TooOld));
-        assert_eq!(
-            with("schema", SCHEMA + 1),
-            Ok(()),
-            "it says that this version can read it"
-        );
         // Whatever else a later format changes.
         assert_eq!(
-            read(&json!({"format": FORMAT + 1, "schema": 9, "min_reader": 9})),
+            read(&json!({"format": FORMAT + 1, "schema": 9})),
             Err(ManifestError::NeedsNewerSoulbeet)
         );
     }

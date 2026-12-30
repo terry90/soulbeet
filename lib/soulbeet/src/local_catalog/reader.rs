@@ -24,7 +24,8 @@ use super::asked::Asked;
 use super::rank::top_songs;
 use super::rows::{self, duration, json_list, mbid_text, Codes, Credits, TypedNames};
 use super::schema::{
-    decode_date, encode_mbid, Kind, RecordingFlags, SCHEMA_VERSION, STATUS_OFFICIAL,
+    decode_date, encode_mbid, reads, Kind, OtherLayout, RecordingFlags, SCHEMA_VERSION,
+    STATUS_OFFICIAL,
 };
 use super::search::{Found, Search};
 use super::spelling::Words;
@@ -37,8 +38,6 @@ use crate::traits::CatalogReader;
 use crate::MetadataError;
 
 const CONNECTIONS: u32 = 4;
-/// SQLite maps no more than this of a file and reads the rest.
-const MAPPED_BYTES: i64 = 0x7fff_0000;
 /// A lookup that is still running after this long is stopped.
 const TIME_LIMIT: Duration = Duration::from_secs(8);
 /// Steps of SQLite between two looks at whether to stop, well under a millisecond of them.
@@ -56,9 +55,11 @@ pub enum OpenError {
     #[error("this is not a music catalog: {0}")]
     NotACatalog(String),
     #[error("this catalog has schema {found}, and this Soulbeet reads up to {SCHEMA_VERSION}")]
-    TooNew { found: i64 },
-    #[error("this catalog has schema {found}, and this Soulbeet needs {SCHEMA_VERSION}")]
-    TooOld { found: i64 },
+    TooNew { found: u32 },
+    #[error(
+        "this catalog has schema {found}, too old for a Soulbeet that writes {SCHEMA_VERSION}"
+    )]
+    TooOld { found: u32 },
 }
 
 /// A snapshot that was opened. Nobody may change the file while it is: it is taken for
@@ -107,7 +108,8 @@ impl LocalCatalog {
             .immutable(true)
             .pragma("query_only", "ON")
             .pragma("temp_store", "MEMORY")
-            .pragma("mmap_size", MAPPED_BYTES.to_string());
+            // A disk that disappears under a mapping kills the process, a failed read does not.
+            .pragma("mmap_size", "0");
         let pool = SqlitePoolOptions::new()
             .max_connections(CONNECTIONS)
             .idle_timeout(None)
@@ -118,12 +120,11 @@ impl LocalCatalog {
         let mut db = pool.acquire().await.map_err(unreadable)?;
 
         let schema = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'schema'");
-        let found: i64 = schema.fetch_one(&mut *db).await.map_err(unreadable)?;
-        if found > SCHEMA_VERSION {
-            return Err(OpenError::TooNew { found });
-        } else if found < SCHEMA_VERSION {
-            return Err(OpenError::TooOld { found });
-        }
+        let found: u32 = schema.fetch_one(&mut *db).await.map_err(unreadable)?;
+        reads(found).map_err(|other| match other {
+            OtherLayout::TooNew => OpenError::TooNew { found },
+            OtherLayout::TooOld => OpenError::TooOld { found },
+        })?;
         let generation = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'generation'");
         let generation = generation.fetch_one(&mut *db).await.map_err(unreadable)?;
         let codes = Codes::load(&mut db).await.map_err(unreadable)?;

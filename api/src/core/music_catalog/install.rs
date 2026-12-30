@@ -12,20 +12,19 @@ use sha2::{Digest, Sha256};
 use shared::catalog_admin::CatalogStep;
 use shared::failure::{Failure, FailureCode};
 use soulbeet::local_catalog::manifest::{Generation, Manifest};
-use sqlx::sqlite::SqliteConnectOptions;
-use sqlx::{ConnectOptions, Connection};
 use tokio::time::Instant;
 use tracing::{info, warn};
 
 use super::download::{Halts, Signed};
+use super::schedule::Retries;
 use super::trouble::{Halt, Trouble};
-use super::{about, age, blocking, lock, Catalog, Claim, Snapshot, KEEP_PREVIOUS};
+use super::{about, age, blocking, lock, Catalog, Claim, Cost, Snapshot, KEEP_PREVIOUS};
 use crate::models::app_config::{keys, AppConfig};
 
 /// How long an installation waits for requests that still read an old catalog.
 const DRAIN_WAIT: Duration = Duration::from_secs(60);
-/// SQLite steps between two looks at whether to stop.
-const CHECK_STEPS: i32 = 100_000;
+/// btrfs and ZFS count the space of a deleted file as free only seconds later.
+const FREED_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 
 impl Claim {
     /// Installs `signed` and records how it ended.
@@ -45,8 +44,35 @@ impl Catalog {
         let done = self.stage(signed).await?;
         self.download(signed, done).await?;
         self.check(&signed.manifest).await?;
+        // The download can take days.
+        match self.ask().await {
+            Err(Trouble::Halted(halt)) => return Err(Trouble::Halted(halt)),
+            Err(trouble) => warn!("Could not ask for withdrawn music catalogs: {trouble:?}"),
+            Ok(_) => {}
+        }
+        self.is_good(generation)?;
         self.promote(generation).await?;
         self.switch_to(generation).await
+    }
+
+    fn is_good(&self, generation: Generation) -> Result<(), Trouble> {
+        if self.withdrawn().contains(&generation) {
+            return Err(Trouble::Withdrawn);
+        }
+        Ok(())
+    }
+
+    /// After a stop by the administrator, a server without a catalog looks for none any more, and
+    /// one with a catalog chooses another time for the update.
+    pub(super) async fn give_in(&self) -> Result<(), Trouble> {
+        self.forget(keys::CATALOG_DUE).await?;
+        let has_none = self.active().is_none()
+            && matches!(self.setting(keys::CATALOG_ACTIVE).await, Ok(None))
+            && matches!(self.setting(keys::CATALOG_WITHDRAWN).await, Ok(None));
+        if has_none {
+            self.forget(keys::CATALOG_WANTED).await?;
+        }
+        Ok(())
     }
 
     async fn give_up(&self, generation: Generation, trouble: Trouble) {
@@ -57,6 +83,7 @@ impl Catalog {
         if matches!(trouble, Trouble::Broken(_)) {
             let refused = generation.to_string();
             saved = saved.and(AppConfig::set_in(&self.db, keys::CATALOG_REFUSED, &refused).await);
+            saved = saved.and(AppConfig::delete_in(&self.db, keys::CATALOG_DUE).await);
         }
         if let Err(e) = saved {
             warn!("Could not record that the music catalog was not installed: {e}");
@@ -68,18 +95,27 @@ impl Catalog {
         }
         self.sweep().await;
         if matches!(trouble, Trouble::Halted(Halt::Cancel)) {
+            if let Err(e) = self.give_in().await {
+                warn!("Could not record that the music catalog was not wanted: {e:?}");
+            }
             info!("The installation of the music catalog was stopped");
         } else {
             self.record_failure(&trouble).await;
         }
     }
 
-    /// Retires every catalog but the active one, so that there are never three on the disk.
+    /// Retires every catalog but the active one, so that there are never three on the disk. The
+    /// active one goes too when that is the only way and the administrator allowed it.
     pub(super) async fn make_room(&self, signed: &Signed) -> Result<(), Trouble> {
         // Nothing is given up for a catalog that does not fit anyway.
-        self.has_room(signed).await?;
+        let cost = self.has_room(signed).await?;
 
-        let old = self.keep_only_active().await?;
+        let old = if cost.replaces_first {
+            self.is_served(signed).await?;
+            self.deactivate().await?
+        } else {
+            self.keep_only_active().await?
+        };
         let deadline = Instant::now() + DRAIN_WAIT;
         while old.iter().any(|old| old.strong_count() > 0) {
             if Instant::now() > deadline {
@@ -91,11 +127,46 @@ impl Catalog {
         let kept: Vec<_> = (self.active().iter().map(|active| active.generation)).collect();
         let store = self.store.clone();
         blocking(move || store.remove_others(&kept).map_err(Trouble::disk)).await?;
-        self.has_room(signed).await
+        let deadline = Instant::now() + FREED_WAIT;
+        while let Err(trouble) = self.has_room(signed).await {
+            if !matches!(trouble, Trouble::NoRoom) || Instant::now() > deadline {
+                return Err(trouble);
+            }
+            self.halts().check()?;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        Ok(())
+    }
+
+    /// Asks for the first byte of every part that is not here yet.
+    async fn is_served(&self, signed: &Signed) -> Result<(), Trouble> {
+        let (store, of) = (self.store.clone(), signed.clone());
+        let done = blocking(move || Ok(store.parts_done(&of))).await?;
+        let asking = self.source()?.are_served(&signed.manifest.parts[done..]);
+        self.halts().guard(asking).await
+    }
+
+    /// Uses no catalog any more, and returns those that somebody can still read.
+    pub(super) async fn deactivate(&self) -> Result<Vec<Weak<Snapshot>>, Trouble> {
+        let mut tx = self.db.begin().await.map_err(database)?;
+        for key in [
+            keys::CATALOG_ACTIVE,
+            keys::CATALOG_PREVIOUS,
+            keys::CATALOG_SWITCHED_AT,
+        ] {
+            AppConfig::delete_in(&mut *tx, key)
+                .await
+                .map_err(Trouble::Database)?;
+        }
+        tx.commit().await.map_err(database)?;
+
+        self.set_installed(None, None);
+        (self.reader.activated)(None).await;
+        Ok(self.retire_all_but(None))
     }
 
     /// Retires every catalog but the active one, and returns those that somebody can still read.
-    async fn keep_only_active(&self) -> Result<Vec<Weak<Snapshot>>, Trouble> {
+    pub(super) async fn keep_only_active(&self) -> Result<Vec<Weak<Snapshot>>, Trouble> {
         let active = self.active();
         let mut tx = self.db.begin().await.map_err(database)?;
         if let Some(active) = &active {
@@ -123,6 +194,14 @@ impl Catalog {
         };
         let since = self.setting(keys::CATALOG_SWITCHED_AT).await.ok().flatten();
         let since = since.and_then(|at| at.parse().ok());
+        let now = chrono::Utc::now().timestamp();
+        if since.is_some_and(|at: i64| at > now) {
+            // The clock was ahead at the switch, so the week starts again.
+            if let Err(e) = self.save(keys::CATALOG_SWITCHED_AT, &now.to_string()).await {
+                warn!("Could not correct when the music catalog was switched: {e:?}");
+            }
+            return;
+        }
         if since.is_none_or(|at| age(at) < KEEP_PREVIOUS) {
             return;
         }
@@ -144,12 +223,9 @@ impl Catalog {
         }
     }
 
-    async fn has_room(&self, signed: &Signed) -> Result<(), Trouble> {
-        let (needed, free) = self.cost(signed).await?;
-        if needed > free {
-            return Err(Trouble::NoRoom);
-        }
-        Ok(())
+    pub(super) async fn has_room(&self, signed: &Signed) -> Result<Cost, Trouble> {
+        let cost = self.cost(signed).await?;
+        cost.fits().then_some(cost).ok_or(Trouble::NoRoom)
     }
 
     /// Marks every other snapshot for deletion and returns them.
@@ -183,7 +259,10 @@ impl Catalog {
         let manifest = &signed.manifest;
         let total = manifest.transfer_bytes();
         // Other files grow while a slow line downloads for hours.
-        let fits = || async { !matches!(self.has_room(signed).await, Err(Trouble::NoRoom)) };
+        // The active one is not removed under way.
+        let fits = || async {
+            (self.cost(signed).await).is_ok_and(|cost| cost.fits() && !cost.replaces_first)
+        };
         let progress = |here| self.show_progress(CatalogStep::Downloading, here, total);
         self.source()?
             .parts(manifest, done, &self.store, &self.halts(), fits, progress)
@@ -216,13 +295,13 @@ impl Catalog {
             return Err(Trouble::Broken("the file is not the published one".into()));
         }
         progress(total);
-        quick_check(&file, &self.halts()).await?;
+        // SQLite's own check of the whole file ran when it was built.
         self.halts()
             .guard(async { self.probe(file).await.map_err(Trouble::Broken) })
             .await
     }
 
-    async fn probe(&self, file: PathBuf) -> Result<(), String> {
+    pub(super) async fn probe(&self, file: PathBuf) -> Result<(), String> {
         // On its own task, so that a panic in it is an answer too.
         (tokio::spawn((self.reader.probe)(file)).await).unwrap_or_else(|e| Err(e.to_string()))
     }
@@ -266,7 +345,7 @@ impl Catalog {
     }
 
     /// The active one becomes the one to go back to.
-    async fn activate(&self, new: Arc<Snapshot>) -> Result<(), Trouble> {
+    pub(super) async fn activate(&self, new: Arc<Snapshot>) -> Result<(), Trouble> {
         let old = self.active();
         let mut tx = self.db.begin().await.map_err(database)?;
         AppConfig::set_in(&mut *tx, keys::CATALOG_ACTIVE, &new.generation.to_string())
@@ -289,6 +368,8 @@ impl Catalog {
             keys::CATALOG_INSTALLING,
             keys::CATALOG_FAILURE,
             keys::CATALOG_REFUSED,
+            keys::CATALOG_DUE,
+            keys::CATALOG_WITHDRAWN,
         ] {
             AppConfig::delete_in(&mut *tx, done)
                 .await
@@ -299,6 +380,7 @@ impl Catalog {
         self.set_installed(Some(new.clone()), old);
         *lock(&self.offered) = None;
         *lock(&self.failure) = None;
+        *lock(&self.retries) = Retries::default();
         (self.reader.activated)(Some(new)).await;
         Ok(())
     }
@@ -312,27 +394,22 @@ impl Catalog {
     }
 
     pub(super) async fn remove(&self) -> Result<(), Trouble> {
-        let mut tx = self.db.begin().await.map_err(database)?;
+        // First what would bring one back.
         for key in [
-            keys::CATALOG_ACTIVE,
-            keys::CATALOG_PREVIOUS,
+            keys::CATALOG_WANTED,
             keys::CATALOG_INSTALLING,
+            keys::CATALOG_DUE,
+            keys::CATALOG_WITHDRAWN,
             keys::CATALOG_FAILURE,
             keys::CATALOG_REFUSED,
             keys::CATALOG_CHECKED_AT,
-            keys::CATALOG_SWITCHED_AT,
         ] {
-            AppConfig::delete_in(&mut *tx, key)
-                .await
-                .map_err(Trouble::Database)?;
+            self.forget(key).await?;
         }
-        tx.commit().await.map_err(database)?;
-
-        self.set_installed(None, None);
         *lock(&self.offered) = None;
         *lock(&self.failure) = None;
-        (self.reader.activated)(None).await;
-        self.retire_all_but(None);
+        *lock(&self.retries) = Retries::default();
+        self.deactivate().await?;
         self.sweep().await;
         self.discard_staged().await
     }
@@ -343,7 +420,7 @@ impl Catalog {
     }
 
     /// Removes catalogs that nothing refers to: not the settings, and nobody who reads one.
-    async fn sweep(&self) {
+    pub(super) async fn sweep(&self) {
         let mut kept: Vec<Generation> = (lock(&self.opened).iter())
             .filter_map(|opened| Some(opened.upgrade()?.generation))
             .collect();
@@ -373,6 +450,7 @@ impl Catalog {
         if let Err(e) = AppConfig::set_in(&self.db, keys::CATALOG_FAILURE, &saved).await {
             warn!("Could not save why the music catalog was not installed: {e}");
         }
+        self.retry_after(trouble);
     }
 
     /// An installed copy that does not open stays in view until it is replaced or removed.
@@ -382,9 +460,8 @@ impl Catalog {
 
     pub(super) async fn forget_download_failure(&self) -> Result<(), Trouble> {
         self.hide_download_failure();
-        AppConfig::delete_in(&self.db, keys::CATALOG_FAILURE)
-            .await
-            .map_err(Trouble::Database)
+        *lock(&self.retries) = Retries::default();
+        self.forget(keys::CATALOG_FAILURE).await
     }
 
     /// Makes the catalog active that the settings name, else the one before it. Leaves what is
@@ -437,6 +514,9 @@ impl Catalog {
         if is_new {
             (self.reader.activated)(active).await;
         }
+        if let Err(e) = self.leave_withdrawn().await {
+            warn!("Could not stop using a music catalog that was withdrawn: {e:?}");
+        }
     }
 
     /// The newest other catalog on the disk that opens. A database from a backup names one that
@@ -444,7 +524,8 @@ impl Catalog {
     async fn open_unnamed(&self, named: &[Option<Generation>]) -> Option<Arc<Snapshot>> {
         let installing = self.setting(keys::CATALOG_INSTALLING).await.ok()?;
         let installing = installing.and_then(|saved| saved.parse().ok());
-        let kept: Vec<_> = (named.iter().copied().chain([installing]).flatten()).collect();
+        let mut kept = self.withdrawn();
+        kept.extend(named.iter().copied().chain([installing]).flatten());
         let store = self.store.clone();
         let mut others = (blocking(move || Ok(store.others(&kept))).await).ok()?;
         others.sort_unstable();
@@ -464,10 +545,15 @@ impl Catalog {
         let last = self.setting(keys::CATALOG_FAILURE).await.ok().flatten();
         let last = last.and_then(|failure| serde_json::from_str::<Failure>(&failure).ok());
         let has_failed = last.is_some();
+        if let Some(last) = &last {
+            self.retry_after_restart(last.retry);
+        }
         *lock(&self.failure) = last;
 
+        self.remember_published().await;
         self.open_named().await;
         self.sweep().await;
+        self.offer_remembered().await;
         // Parts are kept for an installation that goes on, or that the administrator can retry.
         let ended = matches!(self.setting(keys::CATALOG_INSTALLING).await, Ok(None));
         if ended && !has_failed {
@@ -486,6 +572,9 @@ impl Catalog {
         let Ok(claim) = self.claim() else {
             return;
         };
+        if let Err(trouble) = self.is_good(generation) {
+            return self.give_up(generation, trouble).await;
+        }
         if self.store.snapshot(generation).exists() {
             // It was checked before it was moved there.
             if let Err(trouble) = self.switch_to(generation).await {
@@ -528,28 +617,5 @@ fn sha256(file: &PathBuf, halts: &Halts, progress: impl Fn(u64)) -> Result<Strin
         hash.update(&buf[..n]);
         done += n as u64;
         progress(done);
-    }
-}
-
-async fn quick_check(file: &PathBuf, halts: &Halts) -> Result<(), Trouble> {
-    let broken = |e: sqlx::Error| Trouble::Broken(e.to_string());
-    let mut db = SqliteConnectOptions::new()
-        .filename(file)
-        .read_only(true)
-        .immutable(true)
-        .connect()
-        .await
-        .map_err(broken)?;
-    let stops = halts.clone();
-    (db.lock_handle().await.map_err(broken)?)
-        .set_progress_handler(CHECK_STEPS, move || stops.check().is_ok());
-    let found: Result<Vec<String>, _> = sqlx::query_scalar("PRAGMA quick_check(1)")
-        .fetch_all(&mut db)
-        .await;
-    let _ = db.close().await;
-    halts.check()?;
-    match found.map_err(broken)?.as_slice() {
-        [ok] if ok == "ok" => Ok(()),
-        problems => Err(Trouble::Broken(problems.join("; "))),
     }
 }
