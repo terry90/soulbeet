@@ -350,7 +350,7 @@ async fn settings_in(db: &SqlitePool) -> Result<ClipSettings, Failure> {
         .await
         .map_err(failed)?;
     Ok(ClipSettings {
-        enabled: enabled.as_deref() == Some("true"),
+        enabled: enabled.as_deref() != Some("false"),
         region: region.as_deref().and_then(ClipRegion::parse),
     })
 }

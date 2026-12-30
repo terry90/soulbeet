@@ -303,12 +303,14 @@ async fn nothing_is_told_after_a_change_of_the_settings_or_the_catalog() {
 }
 
 #[tokio::test]
-async fn previews_are_off_until_an_administrator_turns_them_on() {
+async fn previews_are_on_until_an_administrator_turns_them_off() {
     let db = test_db::migrated().await;
-    assert_eq!(settings_in(&db).await.unwrap(), ClipSettings::default());
-    for chosen in [Some("CA"), None] {
+    let untouched = settings_in(&db).await.unwrap();
+    assert!(untouched.enabled);
+    assert_eq!(untouched, ClipSettings::default());
+    for (enabled, chosen) in [(true, Some("CA")), (false, Some("CA")), (true, None)] {
         let settings = ClipSettings {
-            enabled: true,
+            enabled,
             region: chosen.and_then(ClipRegion::parse),
         };
         change_settings_in(&db, settings.clone()).await.unwrap();

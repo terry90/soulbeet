@@ -140,7 +140,7 @@ A server can keep its own copy of the music listings, so that searches for new m
 
 #### Song previews
 
-With a music catalog installed, listeners can hear 30 seconds of a song before adding it. This is off until an administrator turns on **Song previews** below the catalog in **Settings > System**.
+With a music catalog installed, listeners can hear 30 seconds of a song before adding it. This is on from the moment a catalog is installed. An administrator can turn off **Song previews** below the catalog in **Settings > System**, and then nothing is sent to Apple.
 
 To find a preview, the server sends Apple the barcode of a release, the artist and title of a song or release, or the words typed in Search. The listener's device then streams the preview straight from Apple, which sees the address of that device. See the [privacy policy](../PRIVACY.md#third-party-services).
 
@@ -150,7 +150,7 @@ A song only gets a preview when its artist, title, version, place on the release
 
 | Setting (`app_config`) | Description | Default |
 | --- | --- | --- |
-| `clips_enabled` | Song previews are on | `false` |
+| `clips_enabled` | Song previews are on | `true` |
 | `clips_region` | Two-letter country code of the store, empty for the region of each device | empty |
 
 ### Audio Analysis admin controls (`:full` image)

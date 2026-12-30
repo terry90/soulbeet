@@ -136,18 +136,24 @@ mod tests {
     }
 
     #[test]
-    fn it_says_what_goes_to_apple_before_it_is_turned_on() {
-        let html = render(ClipSettings::default());
-        assert!(html.contains("aria-checked=\"false\""), "{html}");
-        for said in [
-            "Apple",
-            "artist, title and barcode",
-            "words typed",
-            "address",
-        ] {
-            assert!(html.contains(said), "{said}: {html}");
+    fn it_says_what_goes_to_apple_whether_it_is_on_or_off() {
+        for enabled in [true, false] {
+            let html = render(ClipSettings {
+                enabled,
+                region: None,
+            });
+            let checked = format!("aria-checked=\"{enabled}\"");
+            assert!(html.contains(&checked), "{html}");
+            for said in [
+                "Apple",
+                "artist, title and barcode",
+                "words typed",
+                "address",
+            ] {
+                assert!(html.contains(said), "{said}: {html}");
+            }
+            assert_eq!(html.contains("Country"), enabled, "{html}");
         }
-        assert!(!html.contains("Country"), "{html}");
     }
 
     #[test]

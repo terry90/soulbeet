@@ -30,6 +30,8 @@ The catalog is kept in `catalog` next to the database. To put it on another disk
 
 Every download is checked against a signature. A new catalog replaces the one in use only after all of it has arrived and passed its checks.
 
+With a catalog installed, listeners can also hear [previews of songs](configuration.md#song-previews) they do not have. For that the server asks Apple about the songs on screen. **Song previews** below the catalog turns it off.
+
 ## Updates and going back
 
 Soulbeet looks for a new catalog once a day and installs it. Each update downloads the whole catalog. Turn off **Update automatically** to decide yourself. If an update fails, searches keep using the installed catalog and the panel says why.

@@ -76,11 +76,20 @@ impl fmt::Display for ClipAddress {
 }
 
 /// What the administrator chose.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipSettings {
     pub enabled: bool,
     /// None: the region of each device.
     pub region: Option<ClipRegion>,
+}
+
+impl Default for ClipSettings {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            region: None,
+        }
+    }
 }
 
 /// A country where Apple sells music.
