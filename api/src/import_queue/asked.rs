@@ -7,6 +7,7 @@ use crate::ledger::store;
 use shared::catalog_key::canonical_mbid;
 use soulbeet::ImportMode;
 use sqlx::SqlitePool;
+use std::path::PathBuf;
 use tracing::warn;
 
 /// The recording of a song, or the release of an album, that `job` was asked for by id.
@@ -16,6 +17,21 @@ pub(super) async fn asked_for(db: &SqlitePool, job: &ImportJob) -> Option<String
         None
     });
     canonical_mbid(&asked?)
+}
+
+/// The library folder of the ledger job that `job` works for as it is now. None once it is gone.
+pub(super) async fn library_of(db: &SqlitePool, job: &ImportJob) -> Option<PathBuf> {
+    let rows = job.owner.iter().flat_map(|owner| &owner.rows);
+    let Some(slot) = rows.filter_map(|row| row.job.as_ref()).next() else {
+        return Some(job.target.clone());
+    };
+    match store::job_record_by_id(db, &slot.job).await {
+        Ok(record) => Some(PathBuf::from(record?.folder.path)),
+        Err(e) => {
+            warn!("Could not read where {:?} belongs: {e}", job.sources);
+            Some(job.target.clone())
+        }
+    }
 }
 
 async fn wanted_mbid(db: &SqlitePool, job: &ImportJob) -> Result<Option<String>, sqlx::Error> {
@@ -59,18 +75,21 @@ mod tests {
     use super::*;
     use crate::auth::UserId;
     use crate::core::jobs::runner::Acquire;
-    use crate::core::jobs::test_support::kept_track_job_with;
+    use crate::core::jobs::test_support::{kept_track_job_with, lookup_refused};
+    use crate::import_queue::again::Waits;
     use crate::import_queue::{ImportQueue, JobOwner};
     use crate::import_queue::test_support::{no_match, row, RecordingDeps, StubImporter};
     use crate::import_queue::tests::{finish, job};
     use crate::ledger::{store, JobKind, JobState, NewJob, NewSearch};
     use crate::server_fns::download::test_support::{item, track};
-    use shared::download::{DownloadQuery, DownloadableItem, ImportChoice};
+    use shared::download::{DownloadProgress, DownloadQuery, DownloadableItem, ImportChoice};
+    use shared::failure::FailureCode;
     use shared::metadata::{Album, Track};
     use shared::download::JobSlot;
     use soulbeet::DriverChoice;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
+    use std::time::Duration;
 
     const RELEASE: &str = "6a09041b-0f79-3278-88d9-0552dd28d37f";
     const WAKE_UP: &str = "0b0e7d61-93f1-3a6f-8f3f-4d2f1c6f1a11";
@@ -234,6 +253,57 @@ mod tests {
             mbid: WAKE_UP.into(),
         };
         assert_eq!(importer.choices(), [asked, DriverChoice::AsIs]);
+    }
+
+    /// Runs alice's refused import again by itself after `change` in the database. Answers into
+    /// which library, or how its row ended without a run.
+    async fn run_again_after(change: &str) -> Result<PathBuf, DownloadProgress> {
+        let (acq, effects) = Acquire::for_alice().await;
+        let id = kept_track_job_with(&acq, &effects, lookup_refused()).await;
+        let slot = store::tracks_of(&acq.db, &id).await.unwrap().remove(0);
+        let (kept, mut shown) = (slot.kept.unwrap(), slot.row.unwrap());
+        shown.tries_again_at = Some(1);
+        sqlx::query(change).execute(&acq.db).await.unwrap();
+
+        let importer = Arc::new(StubImporter::new());
+        let deps = RecordingDeps::into_ledger(importer.clone(), acq.ledger.clone());
+        let waits = Waits {
+            locked: vec![],
+            lookup: vec![Duration::from_millis(1)],
+        };
+        let queue = ImportQueue::with_waits(deps.clone(), waits);
+        let restored = ImportJob::from_stored(kept, alice());
+        queue.restore(restored, std::slice::from_ref(&shown)).await.unwrap();
+        let ended = async {
+            loop {
+                if let Some((_, target)) = importer.seen().pop() {
+                    return Ok(target);
+                }
+                let mut rows = deps.rows_for(&alice()).concat();
+                if let Some(row) = rows.pop().filter(|row| row.failure.is_some()) {
+                    assert!(queue.kept(&alice(), &shown.item).is_err());
+                    return Err(row);
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(5), ended).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn an_import_that_waited_goes_where_its_folder_is_now() {
+        let tmp = tempfile::tempdir().unwrap();
+        let moved = std::fs::canonicalize(tmp.path()).unwrap().join("moved");
+        let change = format!("UPDATE folders SET path = '{}'", moved.display());
+        assert_eq!(run_again_after(&change).await, Ok(moved));
+    }
+
+    /// Its path may be the folder of somebody else by now.
+    #[tokio::test]
+    async fn an_import_that_waited_ends_when_its_folder_is_no_longer_there() {
+        let row = run_again_after("DELETE FROM folders").await.unwrap_err();
+        assert_eq!(row.failure.unwrap().code, FailureCode::FolderRequired);
+        assert!(!row.retryable && row.tries_again_at.is_none());
     }
 
     async fn until_kept(queue: &ImportQueue, item: &str) {

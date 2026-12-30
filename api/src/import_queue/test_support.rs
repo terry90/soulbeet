@@ -816,6 +816,13 @@ impl QueueDeps for RecordingDeps {
         super::asked::asked_for(self.into.as_ref()?.db()?, job).await
     }
 
+    async fn library_of(&self, job: &ImportJob) -> Option<PathBuf> {
+        match self.into.as_ref().and_then(|ledger| ledger.db()) {
+            Some(db) => super::asked::library_of(db, job).await,
+            None => Some(job.target.clone()),
+        }
+    }
+
     fn guard(&self) -> Guard<'_> {
         let (db, fake) = self
             .guard

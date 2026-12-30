@@ -392,6 +392,10 @@ pub trait QueueDeps: Send + Sync {
     async fn asked_for(&self, _job: &ImportJob) -> Option<String> {
         None
     }
+    /// The library that `job` belongs in now, or None when its folder is gone.
+    async fn library_of(&self, job: &ImportJob) -> Option<PathBuf> {
+        Some(job.target.clone())
+    }
     /// The guard that decides the removals beets wants.
     fn guard(&self) -> Guard<'_>;
 }
@@ -2624,6 +2628,10 @@ impl QueueDeps for LiveDeps {
 
     async fn asked_for(&self, job: &ImportJob) -> Option<String> {
         asked::asked_for(&crate::db::DB, job).await
+    }
+
+    async fn library_of(&self, job: &ImportJob) -> Option<PathBuf> {
+        asked::library_of(&crate::db::DB, job).await
     }
 
     fn guard(&self) -> Guard<'_> {

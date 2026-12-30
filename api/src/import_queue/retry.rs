@@ -12,6 +12,7 @@ use super::{
 use crate::auth::UserId;
 use crate::core::acquire::discardable;
 use crate::core::discovery::Replace;
+use crate::core::folders::no_library_folder;
 use crate::ledger::{self, JobEvent};
 use sha2::{Digest, Sha256};
 use shared::download::{
@@ -470,29 +471,30 @@ impl ImportQueue {
         let Err(refusal) = job.check_kept_input().await else {
             return Ok(());
         };
-        if let Some(owner) = &job.owner {
-            let rows: Vec<_> = owner
-                .rows
-                .iter()
-                .map(|row| {
-                    DownloadProgress {
-                        retryable: false,
-                        local_path: None,
-                        ..row.clone()
-                    }
-                    .failed_with(refusal.failure.clone())
-                })
-                .collect();
-            self.shared.deps.record(JobEvent::Slots {
-                state: ledger::JobState::Failed,
-                rows: rows.clone(),
-            });
-            self.shared
-                .deps
-                .emit(&owner.user_id, DownloadEvent::Progress(rows))
-                .await;
-        }
+        self.end_taken(job, refusal.failure.clone()).await;
         Err(refusal)
+    }
+
+    /// Tells the rows of `job`, which the store no longer has, that nothing is left to import.
+    async fn end_taken(&self, job: &ImportJob, failure: Failure) {
+        let Some(owner) = &job.owner else {
+            return;
+        };
+        let rows = owner.rows.iter().map(|row| {
+            DownloadProgress {
+                retryable: false,
+                local_path: None,
+                ..row.clone()
+            }
+            .failed_with(failure.clone())
+        });
+        let rows: Vec<_> = rows.collect();
+        self.shared.deps.record(JobEvent::Slots {
+            state: ledger::JobState::Failed,
+            rows: rows.clone(),
+        });
+        let told = DownloadEvent::Progress(rows);
+        self.shared.deps.emit(&owner.user_id, told).await;
     }
 
     pub async fn retry(
@@ -686,7 +688,7 @@ impl ImportQueue {
     }
 
     /// Runs `job`, kept for its rows' Retry, again after `wait`, as a retry would, unless a
-    /// person retried, discarded or replaced it meanwhile.
+    /// person retried, discarded or replaced it meanwhile. It goes where its folder is by then.
     async fn run_again(self, job: Arc<ImportJob>, wait: Duration) {
         tokio::time::sleep(wait).await;
         let Some(owner) = &job.owner else {
@@ -695,39 +697,37 @@ impl ImportQueue {
         let Some(row) = owner.rows.first() else {
             return;
         };
-        let retried = self
-            .resubmit(&owner.user_id, &row.item, |kept| {
-                match std::ptr::eq(kept, Arc::as_ptr(&job)) {
-                    true => Ok(kept.clone()),
-                    false => Err(nothing_to_retry()),
-                }
-            })
-            .await;
+        let library = self.shared.deps.library_of(&job).await;
+        let taken = {
+            // A finish recording what it kept cannot be split by the take.
+            let _emit = self.shared.emit_lock.lock().await;
+            let is_it = |kept: &ImportJob| match std::ptr::eq(kept, Arc::as_ptr(&job)) {
+                true => Ok(()),
+                false => Err(nothing_to_retry()),
+            };
+            let taken = (self.shared.retries).take(&owner.user_id, RetryKey::Item(&row.item), is_it);
+            taken.map(|(.., dropped)| self.shared.dismiss(dropped))
+        };
+        let retried = match (taken, library) {
+            (Ok(()), Some(target)) => {
+                let next = ImportJob {
+                    target,
+                    ..(*job).clone()
+                };
+                self.submit_taken(&owner.user_id, job.clone(), next, None).await
+            }
+            (Ok(()), None) => {
+                self.end_taken(&job, no_library_folder()).await;
+                Ok(())
+            }
+            (Err(refusal), _) => Err(refusal),
+        };
         if let Err(refusal) = retried {
             info!(
                 "No automatic run of {:?}: {}",
                 job.sources, refusal.failure.message
             );
         }
-    }
-
-    /// Takes the kept job of `item` once `next` builds the job to submit from it, and submits
-    /// that one. A job `next` refuses stays kept.
-    async fn resubmit(
-        &self,
-        user: &UserId,
-        item: &str,
-        next: impl FnOnce(&ImportJob) -> Result<ImportJob, ImportRefusal>,
-    ) -> Result<(), ImportRefusal> {
-        let (kept_original, job) = {
-            // A finish recording what it kept cannot be split by the take.
-            let _emit = self.shared.emit_lock.lock().await;
-            let (original, job, dropped) =
-                self.shared.retries.take(user, RetryKey::Item(item), next)?;
-            self.shared.dismiss(dropped);
-            (original, job)
-        };
-        self.submit_taken(user, kept_original, job, None).await
     }
 
     async fn submit_taken(
@@ -745,14 +745,22 @@ impl ImportQueue {
             if let Err(err_msg) =
                 stamp_tags_on_job(&mut job, overrides, Some(fallback_root.as_path())).await
             {
-                // Earlier tracks in an album may already have been retagged.
                 let mut kept_original = kept_original;
-                Arc::make_mut(&mut kept_original).stamps = job.stamps;
+                // Earlier tracks in an album may already have been retagged.
+                let is_changed = kept_original.stamps != job.stamps;
+                if is_changed {
+                    Arc::make_mut(&mut kept_original).stamps = job.stamps;
+                }
                 let evicted = {
                     let _emit = self.shared.emit_lock.lock().await;
                     self.shared.keep(&kept_original, true).await
                 };
                 self.shared.cleanup_evicted(evicted).await;
+                // Its run that waits looks for the job as it was before.
+                if is_changed && !kept_original.automatic_runs.is_none() {
+                    let soon = self.shared.waits.after_restart(0, 0);
+                    self.clone().retry_later(kept_original, soon);
+                }
                 return Err(ImportRefusal {
                     failure: Failure::new(
                         FailureCode::ImportChoiceInvalid,
@@ -1814,6 +1822,39 @@ mod tests {
         until_imported(&deps, "a").await;
         tokio::time::sleep(wait * 3).await;
         assert_eq!(stub.choices(), vec![DriverChoice::Auto, DriverChoice::AsIs]);
+    }
+
+    /// A file no tag can be written to, and an album whose first song was tagged before.
+    #[tokio::test]
+    async fn a_waiting_import_whose_tags_could_not_be_written_is_still_run_again() {
+        for tagged_before in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (queue, stub, deps) = waiting_queue(vec![Duration::from_millis(300)]);
+            stub.script(refused());
+            let source = file(tmp.path(), "dl/a.flac");
+            let mut import = owned(job(source, &tmp.path().join("lib")), &alice(), &["a"]);
+            import.cleanup_root = Some(tmp.path().join("dl"));
+            if tagged_before {
+                let good = tmp.path().join("dl/0.flac");
+                std::fs::write(&good, minimal_flac()).unwrap();
+                import.files.insert(0, good);
+                import.mode = ImportMode::Album;
+            }
+            finish(queue.submit(import).await).await;
+
+            let tags = AsIsTagOverrides {
+                artist: "Burial".into(),
+                title: "Unreleased Edit".into(),
+                album: Some("White Label".into()),
+                album_artist: None,
+                year: None,
+            };
+            let tag = ImportChoice::AsIsWithTags(tags);
+            let failed = queue.retry(&alice(), "a", tag).await.unwrap_err();
+            assert_eq!(failed.failure.code, FailureCode::ImportChoiceInvalid);
+            until_imported(&deps, "a").await;
+            assert_eq!(stub.choices(), vec![DriverChoice::Auto; 2]);
+        }
     }
 
     #[tokio::test]
