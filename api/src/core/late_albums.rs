@@ -69,6 +69,10 @@ impl LateAlbums {
     ) -> ArtistCatalog {
         let wait = if seen == 0 { Duration::ZERO } else { wait };
         page.stage = seen.saturating_add(1);
+        // Only a page that MusicBrainz made has such rows, and it lacks nothing.
+        if (page.albums.iter()).any(|row| row.release_group_mbid.is_none()) {
+            return page;
+        }
         match self.find(readers, &page.artist.id, wait).await {
             Late::Known(late) => add(&mut page, late),
             Late::Pending if seen == 0 => page.pending = vec![CatalogSection::Albums],
@@ -419,5 +423,18 @@ mod tests {
             titles(&page),
             ["Bleach", "Nevermind", "In Utero", "Lithium"]
         );
+    }
+
+    #[tokio::test]
+    async fn a_page_that_musicbrainz_made_itself_gets_no_album_twice() {
+        let (readers, live) = with_catalog(some_late()).await;
+        let mut page = nirvana(&readers).await;
+        let mut same = some_late().late.remove(1).album;
+        same.release_group_mbid = None;
+        same.id = mbid('c', 950);
+        page.albums = vec![same];
+        let page = late_albums().await.stage(&readers, page, 1, SOON).await;
+        assert_eq!(titles(&page), ["In Utero"]);
+        assert!(live.asked().is_empty());
     }
 }
