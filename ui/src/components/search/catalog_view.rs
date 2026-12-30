@@ -843,10 +843,14 @@ pub fn CatalogResults(
     );
     let spoken = use_said_once((state.round(), tab), spoken);
     let buttons = (end.map(|end| end.why), gap, offers_musicbrainz);
-    let title = if card.is_some() {
-        NOTICE_TITLE_ID
-    } else {
-        CATALOG_HEADING_ID
+    // The place that was asked for again stays in sight, and its heading there.
+    let mut tried = use_hook(|| CopyValue::new(None::<(u64, &'static str)>));
+    let question = state.question();
+    let place = tried.peek().filter(|(of, _)| *of == question);
+    let title = match place {
+        _ if card.is_some() => NOTICE_TITLE_ID,
+        Some((_, heading)) => heading,
+        None => CATALOG_HEADING_ID,
     };
     let pressed = use_focus_after_press(query.clone(), buttons, title);
 
@@ -871,7 +875,10 @@ pub fn CatalogResults(
                     found: answer.found.clone(),
                     parts,
                     asking: state.is_waiting(),
-                    on_try_again: move |()| search.try_again(),
+                    on_try_again: move |heading| {
+                        tried.set(Some((question, heading)));
+                        search.try_again();
+                    },
                     on_all_artists: tab.is_none().then_some(all_artists),
                 }
                 if offers_musicbrainz {
@@ -908,20 +915,31 @@ fn NoRowsLine(
     section: CatalogSection,
     why: PartShows,
     asking: bool,
-    on_try_again: Callback,
+    /// Gets the id of the heading above, which is the first of its kind.
+    on_try_again: Callback<&'static str>,
 ) -> Element {
     let t = use_i18n();
-    let (id, missed, none) = match section {
-        CatalogSection::Tracks => {
-            ("catalog-missed-tracks", t.search_gap_tracks(), t.search_catalog_none_tracks())
-        }
-        CatalogSection::Albums => {
-            ("catalog-missed-albums", t.search_gap_albums(), t.search_catalog_none_albums())
-        }
-        CatalogSection::Artists => {
-            ("catalog-missed-artists", t.search_gap_artists(), t.search_catalog_none_artists())
-        }
+    let (id, heading, missed, none) = match section {
+        CatalogSection::Tracks => (
+            "catalog-missed-tracks",
+            "catalog-tracks-0",
+            t.search_gap_tracks(),
+            t.search_catalog_none_tracks(),
+        ),
+        CatalogSection::Albums => (
+            "catalog-missed-albums",
+            "catalog-albums-0",
+            t.search_gap_albums(),
+            t.search_catalog_none_albums(),
+        ),
+        CatalogSection::Artists => (
+            "catalog-missed-artists",
+            "catalog-artists-0",
+            t.search_gap_artists(),
+            t.search_catalog_none_artists(),
+        ),
     };
+    let on_try_again = use_callback(move |()| on_try_again.call(heading));
     rsx! {
         match why {
             PartShows::Pending => rsx! { SongRowsLoading { count: 1 } },
@@ -959,7 +977,7 @@ fn CatalogMatches(
     found: UnifiedCatalogSearch,
     parts: Vec<CatalogPart>,
     asking: bool,
-    on_try_again: Callback,
+    on_try_again: Callback<&'static str>,
     /// Leads to all artists. None where they are shown.
     on_all_artists: Option<Callback>,
 ) -> Element {

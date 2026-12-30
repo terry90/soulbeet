@@ -323,9 +323,7 @@ test('All says which kind of row could not be asked, and asks again', async ({ c
   const line = page.getByText('Tracks couldn’t be loaded.', { exact: true });
   await expect(line).toBeVisible();
   await expect(spoken(page)).toHaveText(/Tracks couldn’t be loaded\./);
-  // The focus may scroll the page, so the place counts from the heading.
-  const place = async () => (await boxOf(page.getByText('Glasshouse', { exact: true }))).y - (await boxOf(heading(page))).y;
-  const before = await place();
+  const place = async () => (await boxOf(page.getByText('Glasshouse', { exact: true }))).y;
 
   // It is MusicBrainz that did not answer, so nobody else can be asked.
   await tab(page, 'Tracks').click();
@@ -333,6 +331,8 @@ test('All says which kind of row could not be asked, and asks again', async ({ c
   await expect(button(page, 'Search MusicBrainz')).toHaveCount(0);
   await tab(page, 'All').click();
 
+  await button(page, 'Try again').focus();
+  const before = await place();
   await pressEnterOn(button(page, 'Try again'));
   const again = await next();
   await expect(button(page, 'Try again')).toHaveAttribute('aria-busy', 'true');
@@ -340,7 +340,7 @@ test('All says which kind of row could not be asked, and asks again', async ({ c
   await answer(again, 'Glasshouse');
   await expect(page.getByText('No tracks in the catalog', { exact: true })).toBeVisible();
   await expect(line).toHaveCount(0);
-  await expect(heading(page)).toBeFocused();
+  await expect(page.getByRole('heading', { name: 'Tracks', exact: true })).toBeFocused();
   expect(await place()).toBe(before);
   expect(asked).toEqual(Array(2).fill({ query: 'glass', provider: null }));
 });

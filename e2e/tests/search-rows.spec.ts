@@ -404,18 +404,27 @@ test.describe('an answer that comes in parts', () => {
   });
 
   test('a part that failed is asked again in its place', async ({ context, page }) => {
-    const songs = { tracks: many(2) };
+    const songs = { tracks: many(20) };
+    const [held, letItCome] = gate();
     const asked = await answerCatalog(
-      page, { ...songs, unanswered: ['albums'] }, { ...songs, albums: [album('Glasshouse')] },
+      page, { ...songs, unanswered: ['albums'] }, { ...songs, pending: ['albums'], stage: 1 },
+      late(held, { ...songs, albums: [album('Glasshouse')], stage: 2 }),
     );
     await freshSession(context, page, 'rows-failed');
     await performSearch(page, 'wave', 'ALL');
     await expect(page.getByText('Albums couldn’t be loaded.', { exact: true })).toBeVisible();
-    const place = await placeOf(page, 'Wave 1');
+    await button(page, 'Try again').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(100);
+    const place = await placeOf(page, 'Wave 19');
     await button(page, 'Try again').click();
+    await expect(button(page, 'Try again')).toHaveCount(0);
+    await expect(headings(page).filter({ hasText: 'Albums' })).toBeFocused();
+    expect(await placeOf(page, 'Wave 19')).toBe(place);
+    letItCome();
     await expect(catalogRow(page, 'Glasshouse')).toBeVisible();
-    expect(await placeOf(page, 'Wave 1')).toBe(place);
-    expect(asked).toHaveLength(2);
+    await expect(headings(page).filter({ hasText: 'Albums' })).toBeFocused();
+    expect(await placeOf(page, 'Wave 19')).toBe(place);
+    expect(asked).toHaveLength(3);
   });
 
   test('an empty tab leads to the other matches and to Sources', async ({ context, page }) => {
