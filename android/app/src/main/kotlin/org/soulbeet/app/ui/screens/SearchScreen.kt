@@ -29,9 +29,9 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.History
@@ -44,6 +44,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
@@ -122,6 +123,11 @@ import org.soulbeet.core.FfiPlaylist
 import org.soulbeet.core.FfiSearchResults
 import org.soulbeet.core.FfiTrack
 
+/** Where the page of the [words] stands, also while it is out of sight. Other words begin at the top. */
+@Composable
+internal fun rememberSearchList(words: String): LazyListState =
+    rememberSaveable(words.trim(), saver = LazyListState.Saver) { LazyListState() }
+
 /** What a search looks through, and what it found. The field for it is in [SearchTopBar]. */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
@@ -151,6 +157,8 @@ internal fun SearchScreen(
     onPlayMix: (ContextualMixUi) -> Unit = {},
     /** Whether the field above has the focus. */
     isTyping: () -> Boolean = { false },
+    /** Outlives the page, which is where it was after Sources. */
+    list: LazyListState = rememberSearchList(state.searchQuery),
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -170,7 +178,6 @@ internal fun SearchScreen(
     val gap = state.catalog.gap(state.searchFilter).takeIf { catalogFound.rows > 0 }
     val offersMusicBrainz = catalogFound.rows > 0 && card == null && (!isAsking || gap != null) &&
         !catalogFound.provider.equals(MUSICBRAINZ, ignoreCase = true)
-    val list = rememberLazyListState()
     val catalogHeading = remember { FocusRequester() }
     val cardTitle = remember { FocusRequester() }
     // The words and the button that was pressed for them.
@@ -696,7 +703,9 @@ private fun LazyListScope.catalogResults(
         CatalogPlace(kind, isNamed = !goesOn)
     }
     if (gap != null) {
-        item(key = "missed") { MissedLine(gapWords(gap), isWorking = state.catalog.isWaiting, onTryAgain = onMissedAgain) }
+        item(key = "missed") {
+            MissedLine(gapWords(gap), state.catalog.isWaiting, onTryAgain = onMissedAgain, onTrySources = noticeActions.onTrySources)
+        }
     }
     if (offersMusicBrainz) {
         item(key = "musicbrainz") { SearchMusicBrainz(onSearchMusicBrainz) }
@@ -747,7 +756,7 @@ private fun CatalogNoticeActions.pressing(note: (CatalogPress) -> Unit) = Catalo
     onTryAgain = { note(CatalogPress.TRY_AGAIN); onTryAgain() },
     onMusicBrainz = { note(CatalogPress.MUSICBRAINZ); onMusicBrainz() },
     onDefault = { note(CatalogPress.DEFAULT); onDefault() },
-    onChooseSource = onChooseSource,
+    onTrySources = onTrySources,
     onSettings = onSettings,
     onShowAll = { note(CatalogPress.SHOW_ALL); onShowAll() },
 )

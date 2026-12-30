@@ -1651,7 +1651,6 @@
     <string name="search_catalog_show_all">Alle anzeigen</string>
     <string name="search_catalog_too_long">Der Katalog braucht zu lange</string>
     <string name="search_checking_folder">Wird geprüft…</string>
-    <string name="search_choose_a_source">Quelle wählen</string>
     <string name="search_choose_edition_aria">Albumausgabe wählen</string>
     <string name="search_choose_other_source">Andere Quelle wählen</string>
     <string name="search_choose_source_named">Quelle für %1$s wählen</string>
@@ -1670,10 +1669,8 @@
     <string name="search_direct_failed">Quellen nicht erreichbar</string>
     <string name="search_direct_input_aria">Quellen direkt nach Künstler, Album, Titel oder Dateiname durchsuchen</string>
     <string name="search_direct_retry">Versuche es erneut oder später noch einmal.</string>
-    <string name="search_direct_scope_aria">Bereich der Direktsuche</string>
-    <string name="search_direct_search">Direktsuche</string>
-    <string name="search_direct_sources_aria">Quellen für Direktsuche</string>
     <string name="search_direct_too_long">Die Quellen brauchen zu lange</string>
+    <string name="search_disc_number">Disc %1$s</string>
     <string name="search_dismiss_notice">Hinweis schließen</string>
     <string name="search_download_aria">Herunterladen</string>
     <string name="search_download_failed">Nicht geladen</string>
@@ -1845,6 +1842,9 @@
     <string name="search_state_not_sent">Nicht gesendet</string>
     <string name="search_state_not_shared">Nicht mehr geteilt</string>
     <string name="search_toast_no_match">Kein sicherer Treffer für %1$s.</string>
+    <string name="search_try_sources">Quellen ausprobieren</string>
+    <string name="search_view_music">Musik</string>
+    <string name="search_view_sources">Quellen</string>
     <string name="search_view_transfer">Transfer anzeigen</string>
     <string name="search_view_transfers">Transfers anzeigen</string>
     <string name="settings_advanced_changed">Geänderte Einstellungen anzeigen</string>

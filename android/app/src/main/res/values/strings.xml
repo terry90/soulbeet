@@ -1651,7 +1651,6 @@
     <string name="search_catalog_show_all">Show all</string>
     <string name="search_catalog_too_long">Catalog took too long</string>
     <string name="search_checking_folder">Checking…</string>
-    <string name="search_choose_a_source">Choose a source</string>
     <string name="search_choose_edition_aria">Choose album edition</string>
     <string name="search_choose_other_source">Choose another source</string>
     <string name="search_choose_source_named">Choose a source for %1$s</string>
@@ -1670,10 +1669,8 @@
     <string name="search_direct_failed">Couldn’t reach the sources</string>
     <string name="search_direct_input_aria">Search sources directly by artist, album, track, or filename</string>
     <string name="search_direct_retry">Try again, or come back later.</string>
-    <string name="search_direct_scope_aria">Direct search scope</string>
-    <string name="search_direct_search">Direct search</string>
-    <string name="search_direct_sources_aria">Direct search sources</string>
     <string name="search_direct_too_long">Sources took too long</string>
+    <string name="search_disc_number">Disc %1$s</string>
     <string name="search_dismiss_notice">Dismiss notice</string>
     <string name="search_download_aria">Download</string>
     <string name="search_download_failed">Couldn’t download</string>
@@ -1845,6 +1842,9 @@
     <string name="search_state_not_sent">Not sent</string>
     <string name="search_state_not_shared">Not shared</string>
     <string name="search_toast_no_match">No confident match for %1$s.</string>
+    <string name="search_try_sources">Try sources</string>
+    <string name="search_view_music">Music</string>
+    <string name="search_view_sources">Sources</string>
     <string name="search_view_transfer">View transfer</string>
     <string name="search_view_transfers">View transfers</string>
     <string name="settings_advanced_changed">Show changed settings</string>

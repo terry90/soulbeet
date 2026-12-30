@@ -1651,7 +1651,6 @@
     <string name="search_catalog_show_all">Tout afficher</string>
     <string name="search_catalog_too_long">Le catalogue a mis trop de temps</string>
     <string name="search_checking_folder">Vérification…</string>
-    <string name="search_choose_a_source">Choisir une source</string>
     <string name="search_choose_edition_aria">Choisir une édition d\'album</string>
     <string name="search_choose_other_source">Choisir une autre source</string>
     <string name="search_choose_source_named">Choisir une source pour %1$s</string>
@@ -1670,10 +1669,8 @@
     <string name="search_direct_failed">Impossible de joindre les sources</string>
     <string name="search_direct_input_aria">Rechercher dans les sources par artiste, album, titre ou fichier</string>
     <string name="search_direct_retry">Réessayez maintenant ou plus tard.</string>
-    <string name="search_direct_scope_aria">Portée de la recherche directe</string>
-    <string name="search_direct_search">Recherche directe</string>
-    <string name="search_direct_sources_aria">Sources de recherche directe</string>
     <string name="search_direct_too_long">Les sources ont mis trop de temps</string>
+    <string name="search_disc_number">Disque %1$s</string>
     <string name="search_dismiss_notice">Fermer l\'avis</string>
     <string name="search_download_aria">Télécharger</string>
     <string name="search_download_failed">Non téléchargé</string>
@@ -1845,6 +1842,9 @@
     <string name="search_state_not_sent">Non envoyé</string>
     <string name="search_state_not_shared">Plus partagé</string>
     <string name="search_toast_no_match">Aucune correspondance fiable pour %1$s.</string>
+    <string name="search_try_sources">Essayer les sources</string>
+    <string name="search_view_music">Musique</string>
+    <string name="search_view_sources">Sources</string>
     <string name="search_view_transfer">Voir le transfert</string>
     <string name="search_view_transfers">Voir les transferts</string>
     <string name="settings_advanced_changed">Afficher les paramètres modifiés</string>

@@ -1795,7 +1795,6 @@
     <string name="search_catalog_show_all">Показать все</string>
     <string name="search_catalog_too_long">Каталог не ответил вовремя</string>
     <string name="search_checking_folder">Проверка…</string>
-    <string name="search_choose_a_source">Выбрать источник</string>
     <string name="search_choose_edition_aria">Выбрать издание альбома</string>
     <string name="search_choose_other_source">Выбрать другой источник</string>
     <string name="search_choose_source_named">Выбрать источник для «%1$s»</string>
@@ -1816,10 +1815,8 @@
     <string name="search_direct_failed">Источники недоступны</string>
     <string name="search_direct_input_aria">Прямой поиск по исполнителю, альбому, треку или файлу</string>
     <string name="search_direct_retry">Повторите сейчас или позже.</string>
-    <string name="search_direct_scope_aria">Область прямого поиска</string>
-    <string name="search_direct_search">Прямой поиск</string>
-    <string name="search_direct_sources_aria">Источники прямого поиска</string>
     <string name="search_direct_too_long">Источники не ответили вовремя</string>
+    <string name="search_disc_number">Диск %1$s</string>
     <string name="search_dismiss_notice">Закрыть уведомление</string>
     <string name="search_download_aria">Загрузить</string>
     <string name="search_download_failed">Не загружено</string>
@@ -2031,6 +2028,9 @@
     <string name="search_state_not_sent">Не отправлен</string>
     <string name="search_state_not_shared">Больше не раздается</string>
     <string name="search_toast_no_match">Нет надежного совпадения для %1$s.</string>
+    <string name="search_try_sources">Искать в источниках</string>
+    <string name="search_view_music">Музыка</string>
+    <string name="search_view_sources">Источники</string>
     <string name="search_view_transfer">Открыть загрузку</string>
     <string name="search_view_transfers">Открыть загрузки</string>
     <string name="settings_advanced_changed">Показать изменённые настройки</string>

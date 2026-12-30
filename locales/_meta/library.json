@@ -1892,6 +1892,26 @@
     "context": "Starts the search on the page Direct search. Only an icon on a narrow phone",
     "android": "app"
   },
+  "search.view_music": {
+    "slot": "button",
+    "max_chars": 14,
+    "context": "One of two views of Search beside each other: the library and the catalog. The other one is Sources",
+    "android": "app"
+  },
+  "search.view_sources": {
+    "slot": "button",
+    "max_chars": 14,
+    "context": "One of two views of Search beside each other: files and folders in the download services. The other one is Music",
+    "android": "app"
+  },
+  "search.try_sources": {
+    "context": "Link where the catalog found nothing or failed: opens the view Sources with the same words, without searching",
+    "android": "app"
+  },
+  "search.disc_number": {
+    "context": "Heading over the songs of one disc of an album with several. {number} is 1, 2 and so on",
+    "android": "app"
+  },
   "search.placeholder_direct": {
     "slot": "placeholder",
     "context": "In the empty field of Direct search",
@@ -1906,8 +1926,7 @@
     "android": "app"
   },
   "search.direct_scope_aria": {
-    "context": "Spoken name of the choice between folders and files",
-    "android": "app"
+    "context": "Spoken name of the choice between folders and files"
   },
   "search.scope_folders": {
     "slot": "button",
@@ -1920,8 +1939,7 @@
     "android": "app"
   },
   "search.direct_sources_aria": {
-    "context": "Spoken name of the row of services that can be ticked",
-    "android": "app"
+    "context": "Spoken name of the row of services that can be ticked"
   },
   "search.dc_rate_note": {
     "slot": "status",
@@ -1991,8 +2009,7 @@
     "android": "app"
   },
   "search.choose_a_source": {
-    "context": "Link: opens Direct search with what was typed",
-    "android": "app"
+    "context": "Link: opens Direct search with what was typed"
   },
   "search.direct_failed": {
     "context": "Title of the card in Download options and Direct search: no service answered",
@@ -3204,8 +3221,7 @@
   "search.direct_search": {
     "slot": "button",
     "max_chars": 24,
-    "context": "Asks the download services without the catalog",
-    "android": "app"
+    "context": "Asks the download services without the catalog"
   },
   "search.desktop_downloading": {
     "slot": "status",

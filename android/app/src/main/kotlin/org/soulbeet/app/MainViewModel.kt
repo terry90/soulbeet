@@ -183,6 +183,7 @@ import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDiagnosis
+import org.soulbeet.core.FfiDirectScope
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiEndlessSettings
@@ -1473,6 +1474,7 @@ class MainViewModel @JvmOverloads constructor(
         dispatcher = { ioDispatcher },
         core = { coreClientProvider() },
         isInFront = { _uiState.value.selectedTab == AppTab.SEARCH },
+        canAsk = { !_uiState.value.config.offlineOnly },
         notices = pickNotices,
     )
     val shareInbox = ShareInbox(
@@ -2801,7 +2803,7 @@ class MainViewModel @JvmOverloads constructor(
             givesUp.clear()
             pendingAutoDownloadEvents.clear()
             sourcePicks.clear()
-            direct.clear()
+            direct.goOffline()
             discoveryMetaJob?.cancel()
             discoveryMetaJob = null
             discoverRefreshJob?.cancel()
@@ -8099,32 +8101,23 @@ class MainViewModel @JvmOverloads constructor(
         _uiState.update { it.copy(searchFilter = filter) }
     }
 
-    /** Opens Direct search with the words of Search. */
-    fun openDirectSearch() {
-        if (_uiState.value.config.offlineOnly) return
-        direct.open()
-    }
-
-    /** What is typed on the page of Direct search is not for the catalog. */
-    fun setDirectSearchWords(words: String) {
-        _uiState.update { it.copy(searchQuery = words) }
-        direct.typed()
-    }
-
-    fun clearDirectSearch() {
-        setDirectSearchWords("")
-        direct.search("")
-    }
-
-    fun searchDirect() = direct.search(_uiState.value.searchQuery)
-
-    /** Back with the same words Search still has what was found for them. */
-    fun leaveDirectSearch() {
-        direct.leave()
+    /** Shows the Sources view with the words of Music, and what fits its filter. It asks nobody yet. */
+    fun openSources() {
         val state = _uiState.value
-        val asked = state.catalog.ask?.query.orEmpty()
-        if (asked != state.searchQuery.trim()) onSearchQueryChanged(state.searchQuery)
+        direct.open(
+            words = state.searchQuery,
+            scope = when (state.searchFilter) {
+                SearchFilter.TRACKS -> FfiDirectScope.FILES
+                SearchFilter.ALBUMS -> FfiDirectScope.FOLDERS
+                SearchFilter.ALL, SearchFilter.ARTISTS -> null
+            },
+        )
     }
+
+    fun searchSources() = direct.search()
+
+    /** Music still has its words, rows and place. */
+    fun closeSources() = direct.leave()
 
     fun searchDeepCatalogMusicBrainz() {
         val trimmed = _uiState.value.searchQuery.trim()

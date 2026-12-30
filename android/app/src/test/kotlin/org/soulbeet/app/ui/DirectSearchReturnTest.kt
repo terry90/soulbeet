@@ -81,12 +81,12 @@ class DirectSearchReturnTest {
         get().setContent {
             SoulbeetTheme {
                 DirectSearchPage(
-                    direct = DirectSearchUi(isOpen = true, services = listOf(soulseek), isSettled = true),
-                    words = "static harbor",
+                    direct = DirectSearchUi(isOpen = true, words = "static harbor", services = listOf(soulseek), isSettled = true),
                     shown = shown.value,
                     held = null,
+                    offlineOnly = false,
                     isAdmin = false,
-                    actions = DirectSearchActions({}, {}, { searched += "search" }, {}, {}, {}, {}),
+                    actions = DirectSearchActions({ searched += "search" }, {}, {}, {}, {}, {}),
                     pageEnd = 136.dp,
                     takesBack = true,
                     onBarHeight = {},
