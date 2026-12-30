@@ -1,6 +1,7 @@
 //! The music catalog that a server can hold in one read-only file.
 
 mod asked;
+mod files;
 mod known;
 pub mod manifest;
 mod rank;

@@ -14,6 +14,8 @@ use shared::search_norm::{
 };
 
 use super::asked::{names_version, Asked, Left, Typed};
+use super::files::Id;
+use super::schema::Mbid;
 use crate::release_rules::PrimaryType;
 
 const TITLE_AND_ARTIST: f64 = 10.0;
@@ -46,16 +48,19 @@ pub struct Name(pub Vec<String>);
 
 #[derive(Debug, Clone)]
 pub struct Song {
-    pub id: i64,
-    /// Equal for the same artist, so that namesakes stay apart.
-    pub artist: Option<i64>,
+    pub id: Id,
+    pub mbid: Mbid,
+    /// Its place among all songs, the best known first.
+    pub place: i64,
+    /// Of the artist who is named first, so that namesakes stay apart.
+    pub artist: Option<Mbid>,
     pub names: Vec<Name>,
     pub credit: String,
     pub title: String,
     pub note: Option<String>,
     pub variant: TrackVariantKind,
     pub is_official: bool,
-    /// The track it is shown with, None for one on no release.
+    /// The track of its file that it is shown with, None for one on no release.
     pub home: Option<i64>,
     /// The album of its home, None until that is looked up.
     pub album: Option<String>,
@@ -106,14 +111,15 @@ fn text_of(names: &[Name], title: &str) -> String {
 
 #[derive(Debug, Clone)]
 pub struct Album {
-    pub id: i64,
+    pub id: Id,
+    pub mbid: Mbid,
     pub names: Vec<Name>,
     pub credit: String,
     pub title: String,
     pub primary: PrimaryType,
     /// Its secondary types.
     pub kinds: Vec<String>,
-    pub main_edition: i64,
+    pub main_edition: Id,
     /// Whether the main edition is no bootleg, None until that is looked up.
     pub is_official: Option<bool>,
 }
@@ -158,7 +164,8 @@ pub struct Fit {
 /// A row that is worth showing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pick {
-    pub id: i64,
+    pub id: Id,
+    pub mbid: Mbid,
     pub fit: Fit,
 }
 
@@ -170,19 +177,19 @@ impl Fit {
 }
 
 impl Pick {
-    pub fn of_artist(id: i64, points: f64, reading: Reading) -> Self {
+    pub fn of_artist((id, mbid): (Id, Mbid), points: f64, reading: Reading) -> Self {
         let fit = Fit {
-            score: points + prominence(id),
+            score: points + prominence(id.row),
             reading,
             left: Vec::new(),
             version: Version::NotAsked,
         };
-        Self { id, fit }
+        Self { id, mbid, fit }
     }
 }
 
-fn prominence(id: i64) -> f64 {
-    -(id.max(1) as f64).ln()
+fn prominence(place: i64) -> f64 {
+    -(place.max(1) as f64).ln()
 }
 
 /// A title in the words of `search_text`.
@@ -383,7 +390,7 @@ pub fn fit_song(asked: &Asked, song: &Song) -> Option<Fit> {
                 }
                 + typing_points(asked, &title, of_title, &after_album)
                 + if song.is_official { 0.0 } else { UNOFFICIAL }
-                + prominence(song.id);
+                + prominence(song.place);
             Some(Fit {
                 score,
                 reading,
@@ -429,7 +436,7 @@ pub fn fit_album(asked: &Asked, album: &Album) -> Option<Fit> {
                 } else {
                     0.0
                 }
-                + prominence(album.id);
+                + prominence(album.id.row);
             Some(Fit {
                 score,
                 reading,
@@ -456,7 +463,7 @@ fn unasked_kind(album: &Album) -> f64 {
 ///
 /// "Live Forever" asks for no live version while a song of that name is at least as good a
 /// reading as "Forever" played live.
-fn weigh_versions(picks: &mut [Pick], unasked: impl Fn(i64) -> f64) {
+fn weigh_versions(picks: &mut [Pick], unasked: impl Fn(Id) -> f64) {
     let best = |is_wanted: &dyn Fn(&Fit) -> bool| {
         let scores = picks.iter().filter(|pick| is_wanted(&pick.fit));
         scores.map(|pick| pick.fit.score).max_by(f64::total_cmp)
@@ -485,10 +492,11 @@ pub fn best_first(picks: &mut [Pick]) {
 }
 
 pub fn select_albums(asked: &Asked, albums: &[Album], limit: usize) -> Vec<Pick> {
-    let by_id: HashMap<i64, &Album> = albums.iter().map(|album| (album.id, album)).collect();
+    let by_id: HashMap<Id, &Album> = albums.iter().map(|album| (album.id, album)).collect();
     let fits = by_id.values().filter_map(|album| {
         Some(Pick {
             id: album.id,
+            mbid: album.mbid,
             fit: fit_album(asked, album)?,
         })
     });
@@ -499,7 +507,7 @@ pub fn select_albums(asked: &Asked, albums: &[Album], limit: usize) -> Vec<Pick>
 }
 
 /// The song and its artist, whatever the version.
-fn song_key(song: &Song) -> (Option<i64>, String, String) {
+fn song_key(song: &Song) -> (Option<Mbid>, String, String) {
     let artist = canonical_artist_key(&song.credit);
     (song.artist, artist, base_song_title_key(&song.title))
 }
@@ -530,10 +538,11 @@ fn version_key(song: &Song) -> String {
 /// The best row of each version of each song. Further versions of a song that nobody asked for
 /// follow after all the songs.
 pub fn select_songs(asked: &Asked, songs: &[Song], limit: usize) -> Vec<Pick> {
-    let by_id: HashMap<i64, &Song> = songs.iter().map(|song| (song.id, song)).collect();
+    let by_id: HashMap<Id, &Song> = songs.iter().map(|song| (song.id, song)).collect();
     let fits = by_id.values().filter_map(|song| {
         Some(Pick {
             id: song.id,
+            mbid: song.mbid,
             fit: fit_song(asked, song)?,
         })
     });
@@ -554,8 +563,8 @@ pub fn select_songs(asked: &Asked, songs: &[Song], limit: usize) -> Vec<Pick> {
 
 /// The songs of `picks` whose album has to be looked up to tell how good they are, or which of
 /// two concerts it is.
-pub fn unread_songs(picks: &[Pick], songs: &[Song]) -> Vec<i64> {
-    let left: HashMap<i64, bool> = (picks.iter())
+pub fn unread_songs(picks: &[Pick], songs: &[Song]) -> Vec<Id> {
+    let left: HashMap<Id, bool> = (picks.iter())
         .map(|pick| (pick.id, !pick.fit.left.is_empty()))
         .collect();
     let matters = |song: &&Song| {
@@ -569,7 +578,7 @@ pub fn unread_songs(picks: &[Pick], songs: &[Song]) -> Vec<i64> {
 /// Puts the plain recording of a song right before the version that would lead, however much
 /// better known that is, unless it was asked for or has more of the typed words. Returns the
 /// versions that were overtaken.
-fn plain_first(picks: &mut [Pick], by_id: &HashMap<i64, &Song>) -> HashSet<i64> {
+fn plain_first(picks: &mut [Pick], by_id: &HashMap<Id, &Song>) -> HashSet<Id> {
     // `picks` are best first, so that is the first of each song. None once its place is settled.
     let mut leaders: HashMap<_, Option<Pick>> = HashMap::new();
     let mut overtaken = HashSet::new();
@@ -597,7 +606,7 @@ fn plain_first(picks: &mut [Pick], by_id: &HashMap<i64, &Song>) -> HashSet<i64> 
 }
 
 /// The best known songs, for a list that nobody typed words for.
-pub fn top_songs(songs: &[Song], limit: usize) -> Vec<i64> {
+pub fn top_songs(songs: &[Song], limit: usize) -> Vec<Id> {
     let rows = songs.iter().map(|song| (song, Due::OnePerSong, song.id));
     fold(rows, limit)
 }
@@ -648,11 +657,17 @@ mod tests {
         credit.split(" & ").map(name).collect()
     }
 
+    fn full(row: i64) -> Id {
+        Id { row, file: 0 }
+    }
+
     /// Known by `id`, on the album `album`.
     fn song(id: i64, credit: &str, title: &str, album: &str) -> Song {
         Song {
-            id,
-            artist: Some(credit.bytes().map(i64::from).sum()),
+            id: full(id),
+            mbid: (id as u128).to_be_bytes(),
+            place: id,
+            artist: Some(credit.bytes().map(u128::from).sum::<u128>().to_be_bytes()),
             names: names(credit),
             credit: credit.to_string(),
             title: title.to_string(),
@@ -667,25 +682,26 @@ mod tests {
 
     fn album(id: i64, credit: &str, title: &str, primary: PrimaryType) -> Album {
         Album {
-            id,
+            id: full(id),
+            mbid: (id as u128).to_be_bytes(),
             names: names(credit),
             credit: credit.to_string(),
             title: title.to_string(),
             primary,
             kinds: Vec::new(),
-            main_edition: id,
+            main_edition: full(id),
             is_official: Some(true),
         }
     }
 
     fn order(query: &str, songs: &[Song]) -> Vec<i64> {
         let picks = select_songs(&Asked::new(query).unwrap(), songs, 20);
-        picks.into_iter().map(|pick| pick.id).collect()
+        picks.into_iter().map(|pick| pick.id.row).collect()
     }
 
     fn album_order(query: &str, albums: &[Album]) -> Vec<i64> {
         let picks = select_albums(&Asked::new(query).unwrap(), albums, 20);
-        picks.into_iter().map(|pick| pick.id).collect()
+        picks.into_iter().map(|pick| pick.id.row).collect()
     }
 
     #[test]
@@ -732,7 +748,7 @@ mod tests {
             song(3_000, "KRS-One", "Forever (live)", "Live Album"),
         ];
         let found = select_songs(&Asked::new("live forever").unwrap(), &songs, 5);
-        assert_eq!(found[0].id, 900);
+        assert_eq!(found[0].id, full(900));
         assert_eq!(found[0].fit.version, Version::NotAsked);
         let songs = [
             song(90, "Sam Smith", "Stay With Me", "In the Lonely Hour"),
@@ -792,7 +808,7 @@ mod tests {
     #[test]
     fn one_song_is_listed_once_per_version_and_others_never_disappear() {
         let mut namesake = song(700, "Nirvana", "Lithium", "Other");
-        namesake.artist = Some(-1);
+        namesake.artist = Some([1; 16]);
         let songs = [
             song(10, "Nirvana", "Lithium", "Nevermind"),
             song(500, "Nirvana", "Lithium (remastered 2011)", "Nevermind"),

@@ -9,15 +9,16 @@ use std::time::Duration;
 use axum::body::Bytes;
 use reqwest::{header::RANGE, redirect, Client, RequestBuilder, Response};
 use soulbeet::local_catalog::manifest::{
-    Manifest, Part, Unpacker, VerifyingKey, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES,
+    Listed, Manifest, Part, Unpacker, VerifyingKey, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES,
     SIGNATURE_SUFFIX,
 };
 use tokio::sync::{mpsc, watch};
 use tracing::warn;
 use url::Url;
 
+use super::blocking;
+use super::store::{Id, Kind, Store};
 use super::trouble::{Halt, Trouble};
-use super::{blocking, store::Store};
 use crate::capped_body::{read_capped, CappedBodyError};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -62,6 +63,23 @@ pub(super) struct Signed {
     pub manifest: Manifest,
     pub bytes: Vec<u8>,
     pub signature: String,
+}
+
+/// One file to install, with the manifest that lists it.
+#[derive(Clone)]
+pub(super) struct Wanted {
+    pub kind: Kind,
+    pub listed: Listed,
+    pub signed: Signed,
+}
+
+impl Wanted {
+    pub(super) fn id(&self) -> Id {
+        Id {
+            kind: self.kind,
+            generation: self.listed.generation,
+        }
+    }
 }
 
 pub(super) struct Source {
@@ -170,15 +188,16 @@ impl Source {
     /// the disk. `progress` hears how many bytes of the transfer are here.
     pub(super) async fn parts<F: Future<Output = bool>>(
         &self,
-        manifest: &Manifest,
+        wanted: &Wanted,
         done: usize,
         store: &Store,
         halts: &Halts,
         fits: impl Fn() -> F,
         progress: impl Fn(u64),
     ) -> Result<(), Trouble> {
-        let mut here: u64 = manifest.parts[..done].iter().map(|part| part.bytes).sum();
-        for (n, part) in manifest.parts.iter().enumerate().skip(done) {
+        let (parts, file) = (&wanted.listed.parts, store.staged_file(wanted.kind));
+        let mut here: u64 = parts[..done].iter().map(|part| part.bytes).sum();
+        for (n, part) in parts.iter().enumerate().skip(done) {
             let mut pauses = self.pauses.iter();
             let mut was_damaged = false;
             loop {
@@ -187,9 +206,7 @@ impl Source {
                     return Err(Trouble::NoRoom);
                 }
                 let got = self
-                    .part(part, &store.staged_file(), halts, |bytes| {
-                        progress(here + bytes)
-                    })
+                    .part(part, &file, halts, |bytes| progress(here + bytes))
                     .await;
                 let Err(trouble) = got else {
                     break;

@@ -1,21 +1,22 @@
 //! Finds the rows for typed words: the best known that hold them all, then a rerank of those.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use itertools::Itertools;
 use shared::metadata::{CatalogAlbum, CatalogArtist, CatalogTrack};
 use shared::search_norm::{is_karaoke_or_tribute_artist, search_text};
-use sqlx::{FromRow, SqliteConnection};
+use sqlx::FromRow;
 
 use super::asked::{
     any_of, each_of, is_short, is_version_word, quoted, start_of, Asked, Left, Respelled, Typed,
 };
+use super::files::{without_twins, Files, Id, NamesOfFiles, Place};
 use super::rank::{
     best_first, select_albums, select_songs, unread_songs, Album, Pick, Reading, Title, Version,
 };
-use super::rows::{self, Codes, TypedNames};
+use super::rows::Codes;
 use super::schema::{decode_date, INDEXED_START};
 use super::spelling::{can_be_checked, Near, Words};
 
@@ -120,7 +121,7 @@ enum Effort {
 }
 
 struct Candidates {
-    ids: Vec<i64>,
+    ids: Vec<Id>,
     /// More rows hold the words.
     has_more: bool,
 }
@@ -139,11 +140,8 @@ struct Row {
     pick: Pick,
 }
 
-/// A song on the track it is shown with.
-type Place = (i64, Option<i64>);
-
 pub struct Search<'a> {
-    pub db: &'a mut SqliteConnection,
+    pub files: &'a mut Files,
     pub codes: &'a Codes,
     pub words: &'a Words,
     pub started: Instant,
@@ -160,12 +158,10 @@ impl Search<'_> {
         table: Table,
         expression: &str,
         most: usize,
-    ) -> sqlx::Result<Vec<i64>> {
-        let name = table.name();
-        let sql =
-            format!("SELECT rowid FROM {name}_fts WHERE {name}_fts MATCH ? ORDER BY rowid LIMIT ?");
-        let ids = sqlx::query_scalar(&sql).bind(expression).bind(most as i64);
-        ids.fetch_all(&mut *self.db).await
+    ) -> sqlx::Result<Vec<Id>> {
+        let start = vec![0; self.files.dbs.len()];
+        let table = table.name();
+        self.files.matches(table, expression, &start, most).await
     }
 
     /// How common a word is, and the expression for it. One of a letter or two is in no list, so
@@ -240,7 +236,7 @@ impl Search<'_> {
             ids.extend(self.matches(table, &core, most).await?);
         }
         if table == Table::Artists {
-            let named = rows::artists_named(self.db, &asked.text()).await?;
+            let named = self.files.artists_named(&asked.text()).await?;
             ids.extend(named.iter().map(|(id, _)| id));
         }
         let ids = ids.into_iter().unique().collect();
@@ -289,7 +285,7 @@ impl Search<'_> {
         };
         let found = self.strict(table, &meant.asked, limit).await?;
         let mut others = self.ranked(table, &meant.asked, &found.ids, limit).await?;
-        others.retain(|other| rows.iter().all(|row| row.pick.id != other.id));
+        others.retain(|other| rows.iter().all(|row| row.pick.mbid != other.mbid));
         others.truncate(limit - rows.len());
         for other in &mut others {
             other.fit.score += meant.handicap;
@@ -338,7 +334,7 @@ impl Search<'_> {
         let expression = each_of(parts);
         let ids = self.matches(table, &expression, BEST_KNOWN).await?;
 
-        let mut spellings: Vec<(Respelled, Vec<i64>)> = Vec::new();
+        let mut spellings: Vec<(Respelled, Vec<Id>)> = Vec::new();
         for (id, text) in self.texts(table, &ids).await? {
             let other = asked.respelled(&text, &near);
             if other.mistakes == 0 {
@@ -371,23 +367,24 @@ impl Search<'_> {
     }
 
     /// The words of the names and titles of each row.
-    async fn texts(&mut self, table: Table, ids: &[i64]) -> sqlx::Result<Vec<(i64, String)>> {
-        let names = TypedNames::new();
+    async fn texts(&mut self, table: Table, ids: &[Id]) -> sqlx::Result<Vec<(Id, String)>> {
+        let names = NamesOfFiles::new();
         Ok(match table {
             Table::Artists => {
-                let names = rows::artist_names(self.db, ids).await?;
-                let text = |(id, name): (i64, String)| (id, search_text(&name));
-                names.into_iter().map(text).collect()
+                let names = self.files.artist_names(ids).await?.into_iter();
+                names
+                    .map(|(id, _, name)| (id, search_text(&name)))
+                    .collect()
             }
             Table::Albums => {
-                let albums = rows::albums(self.db, self.codes, &names, ids).await?;
+                let albums = self.files.albums(self.codes, &names, ids).await?;
                 albums
                     .iter()
                     .map(|album| (album.id, album.text()))
                     .collect()
             }
             Table::Songs => {
-                let songs = rows::songs(self.db, &names, ids).await?;
+                let songs = self.files.songs(&names, ids).await?;
                 songs.iter().map(|song| (song.id, song.text())).collect()
             }
         })
@@ -412,35 +409,23 @@ impl Search<'_> {
 
     /// Rows further down whose title was typed out, which common words bury. The first that has
     /// all the words ends it.
-    async fn deep(&mut self, table: Table, asked: &Asked) -> sqlx::Result<Vec<i64>> {
-        let name = table.name();
-        let matches = format!(
-            "SELECT rowid FROM {name}_fts WHERE {name}_fts MATCH ? AND rowid > ?
-              ORDER BY rowid LIMIT ?"
-        );
-        let titles = format!(
-            "SELECT r.id, r.title FROM json_each(?) j CROSS JOIN {name} r ON r.id = j.value
-              WHERE length(r.title) <= ?"
-        );
+    async fn deep(&mut self, table: Table, asked: &Asked) -> sqlx::Result<Vec<Id>> {
         let every = self.each(asked.sought());
         let longest = asked.text().chars().count() + TITLE_SLACK;
-        let mut typed_out: Vec<(usize, i64)> = Vec::new();
-        let mut last = 0;
+        let mut typed_out: Vec<(usize, Id)> = Vec::new();
+        let mut last = vec![0; self.files.dbs.len()];
         for _ in 0..DEEP / DEEP_STEP {
             let is_found = typed_out.iter().any(|(left, _)| *left == 0);
             if is_found || !self.has_time() {
                 break;
             }
-            let ids = sqlx::query_scalar::<_, i64>(&matches)
-                .bind(&every)
-                .bind(last);
-            let ids = ids.bind(DEEP_STEP as i64).fetch_all(&mut *self.db).await?;
-            let Some(end) = ids.last() else {
+            let ids = self.files.matches(table.name(), &every, &last, DEEP_STEP);
+            let ids = ids.await?;
+            if ids.is_empty() {
                 break;
-            };
-            last = *end;
-            let rows = sqlx::query_as::<_, (i64, String)>(&titles).bind(rows::json_list(&ids));
-            let rows = rows.bind(longest as i64).fetch_all(&mut *self.db).await?;
+            }
+            ids.iter().for_each(|id| last[id.file] = id.row);
+            let rows = self.files.titles(table.name(), &ids, longest).await?;
             typed_out.extend(rows.into_iter().filter_map(|(id, title)| {
                 let mut left = asked.left();
                 let title = Title::of_song(&title).take(&mut left);
@@ -458,13 +443,13 @@ impl Search<'_> {
         &mut self,
         table: Table,
         asked: &Asked,
-        ids: &[i64],
+        ids: &[Id],
         limit: usize,
     ) -> sqlx::Result<Vec<Pick>> {
         if table == Table::Artists {
             return self.ranked_artists(asked, ids, limit).await;
         }
-        let names = rows::typed_names(self.db, &asked.possible_names()).await?;
+        let names = self.files.typed_names(&asked.possible_names()).await?;
         if table == Table::Albums {
             return self.ranked_albums(asked, &names, ids, limit).await;
         }
@@ -475,27 +460,27 @@ impl Search<'_> {
     async fn ranked_albums(
         &mut self,
         asked: &Asked,
-        names: &TypedNames,
-        ids: &[i64],
+        names: &NamesOfFiles,
+        ids: &[Id],
         limit: usize,
     ) -> sqlx::Result<Vec<Pick>> {
         let (known, mut others) = ids.split_at(ids.len().min(BEST_KNOWN));
-        let mut albums = rows::albums(self.db, self.codes, names, known).await?;
+        let mut albums = self.files.albums(self.codes, names, known).await?;
         loop {
             let picks = select_albums(asked, &albums, limit);
             if !others.is_empty() && !are_enough(&picks, limit) {
                 let others = std::mem::take(&mut others);
-                albums.extend(rows::albums(self.db, self.codes, names, others).await?);
+                albums.extend(self.files.albums(self.codes, names, others).await?);
                 continue;
             }
             let unread = albums.iter().filter(|album| {
                 album.is_official.is_none() && picks.iter().any(|pick| pick.id == album.id)
             });
-            let unread: Vec<i64> = unread.map(|album| album.id).collect();
+            let unread: Vec<Id> = unread.map(|album| album.id).collect();
             if unread.is_empty() {
                 return Ok(picks);
             }
-            rows::read_statuses(self.db, &mut albums, &unread).await?;
+            self.files.read_statuses(&mut albums, &unread).await?;
         }
     }
 
@@ -504,12 +489,13 @@ impl Search<'_> {
     async fn ranked_songs(
         &mut self,
         asked: &Asked,
-        names: &TypedNames,
-        ids: &[i64],
+        names: &NamesOfFiles,
+        ids: &[Id],
         limit: usize,
     ) -> sqlx::Result<Vec<Pick>> {
         let (known, mut others) = ids.split_at(ids.len().min(BEST_KNOWN));
-        let mut songs = rows::songs(self.db, names, known).await?;
+        let mut songs = self.files.songs(names, known).await?;
+        without_twins(&mut songs);
         let mut has_sought_plain = false;
         let mut looked_up = limit;
         loop {
@@ -517,12 +503,13 @@ impl Search<'_> {
             let best = &picks[..limit.min(picks.len())];
             if !others.is_empty() && !are_enough(best, limit) {
                 let others = std::mem::take(&mut others);
-                songs.extend(rows::songs(self.db, names, others).await?);
+                songs.extend(self.files.songs(names, others).await?);
+                without_twins(&mut songs);
                 continue;
             }
             if !unread_songs(best, &songs).is_empty() {
                 let unread = unread_songs(&picks, &songs);
-                rows::read_albums(self.db, &mut songs, &unread).await?;
+                self.files.read_albums(&mut songs, &unread).await?;
                 looked_up *= 4;
                 continue;
             }
@@ -540,7 +527,8 @@ impl Search<'_> {
             let plain = self.each(plain.split(' ').collect());
             let mut more = self.matches(Table::Songs, &plain, CANDIDATES).await?;
             more.retain(|id| songs.iter().all(|song| song.id != *id));
-            songs.extend(rows::songs(self.db, names, &more).await?);
+            songs.extend(self.files.songs(names, &more).await?);
+            without_twins(&mut songs);
         }
     }
 
@@ -607,13 +595,14 @@ impl Search<'_> {
         };
         // What the album takes was typed as well, and another album may take more.
         let left = asked.left_of(&pick.fit.left);
+        let db = self.files.of(pick.id.file);
         if left.count() == 0 {
             let home = sqlx::query_scalar("SELECT home FROM recording WHERE id = ?");
-            let home = home.bind(pick.id).fetch_one(&mut *self.db).await?;
+            let home = home.bind(pick.id.row).fetch_one(db).await?;
             return Ok((home, lacks(&left)));
         }
-        let rows = sqlx::query_as::<_, Row>(sql).bind(pick.id).bind(PLACES);
-        let places = rows.fetch_all(&mut *self.db).await?.into_iter().map(|row| {
+        let rows = sqlx::query_as::<_, Row>(sql).bind(pick.id.row).bind(PLACES);
+        let places = rows.fetch_all(db).await?.into_iter().map(|row| {
             let mut left = left.clone();
             take_edition(
                 &mut left,
@@ -632,7 +621,7 @@ impl Search<'_> {
 
     /// The edition of an album that was asked for, else its main one, and whether an edition
     /// or a version was asked for that it is not.
-    async fn edition(&mut self, asked: &Asked, pick: &Pick) -> sqlx::Result<(i64, bool)> {
+    async fn edition(&mut self, asked: &Asked, pick: &Pick) -> sqlx::Result<(Id, bool)> {
         #[derive(FromRow)]
         struct Row {
             id: i64,
@@ -648,12 +637,13 @@ impl Search<'_> {
         } else {
             EDITIONS
         };
-        let rows = sqlx::query_as::<_, Row>(sql).bind(pick.id).bind(limit);
-        let rows = rows.fetch_all(&mut *self.db).await?;
+        let rows = sqlx::query_as::<_, Row>(sql).bind(pick.id.row).bind(limit);
+        let file = pick.id.file;
+        let rows = rows.fetch_all(self.files.of(file)).await?;
         let editions = rows.into_iter().map(|row| {
             let mut left = asked.left_of(&pick.fit.left);
             take_edition(&mut left, "", [&row.title, &row.note, &None], row.date);
-            (row.id, left)
+            (Id { row: row.id, file }, left)
         });
         let best = editions.min_by_key(|(_, left)| left.count());
         let (id, left) = best.ok_or(sqlx::Error::RowNotFound)?;
@@ -666,7 +656,7 @@ impl Search<'_> {
         limit: usize,
     ) -> sqlx::Result<Found<CatalogTrack>> {
         let found = self.songs(asked, limit, limit, Effort::Full).await?;
-        let rows = rows::tracks(self.db, &found.rows).await?;
+        let rows = self.files.tracks(&found.rows).await?;
         Ok(found.with(rows))
     }
 
@@ -686,7 +676,7 @@ impl Search<'_> {
                     editions.push(edition);
                 }
                 return Ok(Found {
-                    rows: rows::editions(self.db, self.codes, &editions).await?,
+                    rows: self.files.editions(self.codes, &editions).await?,
                     respelled: respelled(asked, &found),
                     lacks_version,
                     is_partial: false,
@@ -696,10 +686,14 @@ impl Search<'_> {
                 .songs(asked, HEARD_SONGS, SPEAKING_SONGS, effort)
                 .await?;
             if !songs.rows.is_empty() {
-                let tracks: Vec<i64> = songs.rows.iter().filter_map(|(_, track)| *track).collect();
-                let mut editions = rows::main_editions(self.db, &tracks).await?;
+                let track = |(song, track): &Place| {
+                    let file = song.file;
+                    track.map(|row| Id { row, file })
+                };
+                let tracks: Vec<Id> = songs.rows.iter().filter_map(track).collect();
+                let mut editions = self.files.main_editions(&tracks).await?;
                 editions.truncate(limit);
-                let rows = rows::editions(self.db, self.codes, &editions).await?;
+                let rows = self.files.editions(self.codes, &editions).await?;
                 return Ok(songs.with(rows));
             }
         }
@@ -714,9 +708,9 @@ impl Search<'_> {
         for effort in [Effort::Strict, Effort::Full] {
             let found = self.best(Table::Artists, asked, limit, effort).await?;
             if !found.is_empty() {
-                let ids: Vec<i64> = found.iter().map(|row| row.pick.id).collect();
+                let ids: Vec<Id> = found.iter().map(|row| row.pick.id).collect();
                 return Ok(Found {
-                    rows: rows::artists(self.db, &ids).await?,
+                    rows: self.files.artists(&ids).await?,
                     respelled: respelled(asked, &found),
                     lacks_version: false,
                     is_partial: false,
@@ -726,10 +720,10 @@ impl Search<'_> {
                 .songs(asked, HEARD_SONGS, SPEAKING_SONGS, effort)
                 .await?;
             if !songs.rows.is_empty() {
-                let ids: Vec<i64> = songs.rows.iter().map(|(song, _)| *song).collect();
-                let mut artists = rows::artists_of_songs(self.db, &ids).await?;
-                artists.truncate(limit.min(SPEAKING_SONGS));
-                let rows = rows::artists(self.db, &artists).await?;
+                let ids: Vec<Id> = songs.rows.iter().map(|(song, _)| *song).collect();
+                let artists = self.files.artists_of_songs(&ids).await?;
+                let mut rows = self.files.artists(&artists).await?;
+                rows.truncate(limit.min(SPEAKING_SONGS));
                 return Ok(Found {
                     lacks_version: false,
                     ..songs.with(rows)
@@ -743,17 +737,17 @@ impl Search<'_> {
     async fn ranked_artists(
         &mut self,
         asked: &Asked,
-        ids: &[i64],
+        ids: &[Id],
         limit: usize,
     ) -> sqlx::Result<Vec<Pick>> {
         const OWN_NAME: f64 = 8.0;
         const OTHER_NAME: f64 = 6.0;
         const WHOLE_NAME: f64 = 2.0;
-        let named = rows::artists_named(self.db, &asked.text()).await?;
+        let named = self.files.artists_named(&asked.text()).await?;
         // Whether it is their own name.
-        let named: HashMap<i64, bool> = named.into_iter().collect();
-        let rows = rows::artist_names(self.db, ids).await?;
-        let picks = rows.into_iter().filter_map(|(id, name)| {
+        let named: HashMap<Id, bool> = named.into_iter().collect();
+        let rows = self.files.artist_names(ids).await?;
+        let picks = rows.into_iter().filter_map(|(id, mbid, name)| {
             let mut left = asked.left();
             let typed = left.take(&search_text(&name));
             let is_named = named.contains_key(&id);
@@ -771,10 +765,12 @@ impl Search<'_> {
             } else {
                 Reading::Part
             };
-            Some(Pick::of_artist(id, points, reading))
+            Some(Pick::of_artist((id, mbid), points, reading))
         });
         let mut picks: Vec<Pick> = picks.collect();
         best_first(&mut picks);
+        let mut seen = HashSet::new();
+        picks.retain(|pick| seen.insert(pick.mbid));
         picks.truncate(limit);
         Ok(picks)
     }
@@ -784,9 +780,12 @@ impl Search<'_> {
         &mut self,
         asked: &Asked,
         misses: impl Fn(&Album) -> Option<u32>,
-    ) -> sqlx::Result<Option<i64>> {
+    ) -> sqlx::Result<Option<Id>> {
         let found = self.strict(Table::Albums, asked, 1).await?;
-        let albums = rows::albums(self.db, self.codes, &TypedNames::new(), &found.ids).await?;
+        let albums = self
+            .files
+            .albums(self.codes, &NamesOfFiles::new(), &found.ids)
+            .await?;
         let named = albums
             .iter()
             .filter_map(|album| Some((misses(album)?, album.id)));

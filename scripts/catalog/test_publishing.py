@@ -207,7 +207,8 @@ GH = textwrap.dedent(
         if manifest.exists() and signature.exists():
             verify = ["bash", os.environ["VERIFY"], str(manifest), os.environ["KEYS"]]
             subprocess.run(verify, check=True)
-            for part in json.loads(manifest.read_text())["parts"]:
+            listed = json.loads(manifest.read_text())
+            for part in listed["parts"] + listed.get("additions", {}).get("parts", []):
                 assert (release / part["name"]).read_text() == part["name"], "part missing"
 
     if command == "view":
@@ -315,12 +316,35 @@ class Upload(unittest.TestCase):
         (built / "manifest.json").write_text(json.dumps(manifest))
         return self.run_steps(built, **env)
 
+    def built_additions(self, generation, built_from=NAME):
+        """A folder as the monthly build leaves it for the catalog that is published now."""
+        built = self.folder / f"additions-{generation}"
+        shutil.rmtree(built, ignore_errors=True)
+        built.mkdir()
+        parts = [f"additions-{generation}-0000.zst"]
+        for part in parts:
+            (built / part).write_text(part)
+        manifest = self.manifest()
+        manifest["issue"] += 1
+        manifest["additions"] = {
+            "base": manifest["generation"],
+            "generation": generation,
+            "built_from": built_from,
+            "parts": [{"name": part} for part in parts],
+        }
+        (built / "manifest.json").write_text(json.dumps(manifest))
+        return built
+
+    def add(self, generation, built_from=NAME, **env):
+        return self.run_steps(self.built_additions(generation, built_from), **env)
+
     def published(self):
         names = sorted(path.name for path in self.release.iterdir())
         return [name for name in names if not name.startswith("manifest-before")]
 
-    def files(self, *generations):
+    def files(self, *generations, additions=()):
         parts = [f"catalog-{g}-{n:04}.zst" for g in generations for n in range(2)]
+        parts += [f"additions-{g}-0000.zst" for g in additions]
         return sorted(parts + ["manifest.json", "manifest.json.sig"])
 
     def test_the_release_keeps_the_new_catalog_and_the_one_before(self):
@@ -348,10 +372,10 @@ class Upload(unittest.TestCase):
 
     def test_a_published_catalog_is_left_alone(self):
         self.upload("20261230-002619-1")
-        uploads = len((self.folder / "log").read_text().splitlines())
+        lines = len(self.log())
         again = self.upload("20261230-002619-1")
         self.assertEqual(again.returncode, 0, again.stderr)
-        after = (self.folder / "log").read_text().splitlines()[uploads:]
+        after = self.log()[lines:]
         self.assertFalse([line for line in after if "upload" in line or "delete" in line])
 
     def test_another_catalog_under_a_published_name_is_refused(self):
@@ -440,11 +464,216 @@ class Upload(unittest.TestCase):
         self.assertNotEqual(ran.returncode, 0)
         self.assertEqual(self.manifest()["withdrawn"], ["20261230-002619-1"])
 
+    def test_additions_leave_the_full_catalog_as_it_is(self):
+        self.upload("20261030-002619-1")
+        self.upload("20261230-002619-1")
+        full = self.manifest()
+        lines = len(self.log())
+        months = ["20270127-002619-1", "20270227-002619-1", "20270327-002619-1"]
+        for month in months:
+            ran = self.add(month)
+            self.assertEqual(ran.returncode, 0, ran.stderr)
+            now = self.manifest()
+            self.assertEqual(now.pop("additions")["generation"], month)
+            self.assertGreater(now["issue"], full["issue"])
+            self.assertEqual(dict(now, issue=0), dict(full, issue=0))
+        fulls = ["20261030-002619-1", "20261230-002619-1"]
+        self.assertEqual(self.published(), self.files(*fulls, additions=months[1:]))
+        uploads = [line for line in self.log()[lines:] if line.startswith("release upload")]
+        self.assertFalse([line for line in uploads if "catalog-2026" in line])
+
+        # The next full catalog knows these albums itself.
+        ran = self.upload("20270330-002619-1")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertNotIn("additions", self.manifest())
+        fulls = ["20261230-002619-1", "20270330-002619-1"]
+        self.assertEqual(self.published(), self.files(*fulls, additions=months[2:]))
+        ran = self.add("20270427-002619-1")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(self.published(), self.files(*fulls, additions=["20270427-002619-1"]))
+
+    def log(self):
+        return (self.folder / "log").read_text().splitlines()
+
+    def test_additions_that_failed_midway_can_be_published_again(self):
+        self.upload("20261230-002619-1")
+        self.add("20270127-002619-1")
+        for n, stops_at in enumerate(["-0000.zst", "manifest.json", "manifest.json.sig"]):
+            generation = f"20270227-002619-{n + 1}"
+            failed = self.add(generation, GH_FAILS_AT=stops_at)
+            self.assertNotEqual(failed.returncode, 0, stops_at)
+            again = self.run_steps(self.folder / f"additions-{generation}")
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual(self.manifest()["additions"]["generation"], generation)
+            self.assertIn(f"additions-{generation}-0000.zst", self.published())
+
+    def test_additions_that_waited_too_long_are_refused(self):
+        self.upload("20261230-002619-1")
+        january = self.built_additions("20270127-002619-1")
+        self.add("20270227-002619-1")
+        ran = self.run_steps(january)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("newer", ran.stderr)
+        self.assertEqual(self.manifest()["additions"]["generation"], "20270227-002619-1")
+
+        march = self.built_additions("20270327-002619-1")
+        self.upload("20270330-002619-1")
+        ran = self.run_steps(march)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertEqual(self.manifest()["generation"], "20270330-002619-1")
+        self.assertNotIn("additions", self.manifest())
+
+    def test_a_full_catalog_published_again_does_not_take_its_additions_away(self):
+        self.upload("20261230-002619-1")
+        self.add("20270127-002619-1")
+        ran = self.upload("20261230-002619-1")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertEqual(self.manifest()["additions"]["generation"], "20270127-002619-1")
+
+    def test_additions_come_only_with_the_full_catalog_that_is_published(self):
+        self.upload("20261230-002619-1")
+        built = self.built_additions("20270127-002619-1")
+        manifest = json.loads((built / "manifest.json").read_text())
+
+        changed = dict(manifest, file_bytes=1)
+        (built / "manifest.json").write_text(json.dumps(changed))
+        self.assertNotEqual(self.run_steps(built).returncode, 0)
+
+        other = json.loads(json.dumps(manifest).replace(NAME, "20270101-002619"))
+        (built / "manifest.json").write_text(json.dumps(other))
+        ran = self.run_steps(built)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("not published", ran.stderr)
+        self.assertNotIn("additions", self.manifest())
+
+    def test_other_additions_under_a_published_name_are_refused(self):
+        self.upload("20261230-002619-1")
+        self.add("20270127-002619-1")
+        ran = self.add("20270127-002619-1", built_from="another run")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertEqual(self.manifest()["additions"]["built_from"], NAME)
+
+    def test_a_full_catalog_does_not_get_the_name_of_published_additions(self):
+        """Both can be built from one export while neither is published."""
+        self.upload("20261230-002619-1")
+        self.add("20270127-002619-1")
+        ran = self.upload("20270127-002619-1")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("Build again", ran.stderr)
+        self.assertEqual(self.manifest()["generation"], "20261230-002619-1")
+        ran = self.upload("20270127-002619-2")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+
+    def test_either_file_can_be_withdrawn_alone(self):
+        self.upload("20261230-002619-1")
+        bad = "20270127-002619-1"
+        self.add(bad)
+        before = self.manifest()
+        ran = self.withdraw(bad)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        after = self.manifest()
+        self.assertEqual(after["withdrawn"], [bad])
+        self.assertEqual(after["generation"], before["generation"])
+
+        ran = self.add(bad)
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("withdrawn", ran.stderr)
+        ran = self.add("20270127-002619-2")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(self.manifest()["withdrawn"], [bad])
+
+        ran = self.withdraw(bad, "20261230-002619-1")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        ran = self.add("20270227-002619-1")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("withdrawn", ran.stderr)
+
     def test_the_release_is_the_one_of_the_layout_in_this_tree(self):
         ran = subprocess.run(
             ["bash", str(HERE / "release.sh")], capture_output=True, text=True, timeout=60
         )
         self.assertRegex(ran.stdout, r"^catalog-[0-9]+\n$")
+
+
+class Choose(unittest.TestCase):
+    """What a run builds, from its timer or form and the published manifest."""
+
+    FULL = "20261230-002619-1"
+
+    def choose(self, month="", asked="", name="20270127-002619", published=None):
+        with tempfile.TemporaryDirectory() as folder:
+            manifest = Path(folder, "manifest.json")
+            if published:
+                manifest.write_text(json.dumps(published))
+            ran = subprocess.run(
+                ["bash", str(HERE / "choose.sh"), asked, name, str(manifest)],
+                env=dict(os.environ, MONTH=month),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+        lines = (line.split("=", 1) for line in ran.stdout.splitlines())
+        return ran, dict(lines) if ran.returncode == 0 else {}
+
+    def test_the_timer_builds_a_full_catalog_every_three_months(self):
+        kinds = {}
+        for month in range(1, 13):
+            _, chosen = self.choose(month=f"{month:02}", published={"generation": self.FULL})
+            kinds[month] = chosen["kind"]
+        self.assertEqual([m for m, kind in kinds.items() if kind == "full"], [1, 4, 7, 10])
+        self.assertEqual(set(kinds.values()), {"full", "additions"})
+
+    def test_the_timer_builds_a_full_catalog_when_there_is_none(self):
+        _, chosen = self.choose(month="02")
+        self.assertEqual(chosen, {"kind": "full", "generation": "20270127-002619-1"})
+
+    def test_nothing_is_added_to_a_full_catalog_that_was_withdrawn(self):
+        published = {"generation": self.FULL, "withdrawn": ["20261030-002619-1", self.FULL]}
+        _, chosen = self.choose(month="02", published=published)
+        self.assertEqual(chosen["kind"], "full")
+        _, chosen = self.choose(asked="full", name=NAME, published=published)
+        self.assertEqual(chosen["generation"], f"{NAME}-2")
+        ran, _ = self.choose(asked="additions", published=published)
+        self.assertNotEqual(ran.returncode, 0)
+        published["withdrawn"].remove(self.FULL)
+        _, chosen = self.choose(month="02", published=published)
+        self.assertEqual(chosen["kind"], "additions")
+
+    def test_a_choice_by_hand_wins_over_the_month(self):
+        published = {"generation": self.FULL}
+        _, chosen = self.choose(month="02", asked="full", published=published)
+        self.assertEqual(chosen["kind"], "full")
+        _, chosen = self.choose(month="01", asked="additions", published=published)
+        self.assertEqual(chosen["kind"], "additions")
+        ran, _ = self.choose(asked="additions")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("full", ran.stderr)
+        self.assertNotEqual(self.choose(asked="all", published=published)[0].returncode, 0)
+
+    def test_another_build_of_a_published_export_gets_a_higher_number(self):
+        published = {"generation": self.FULL, "additions": {"generation": "20270127-002619-9"}}
+        for asked in ["full", "additions"]:
+            _, chosen = self.choose(asked=asked, published=published)
+            self.assertEqual(chosen["generation"], "20270127-002619-10")
+        _, chosen = self.choose(asked="full", name="20261230-002619", published=published)
+        self.assertEqual(chosen["generation"], "20261230-002619-2")
+
+    def test_an_export_from_before_what_is_published_is_refused(self):
+        published = {"generation": self.FULL, "additions": {"generation": "20270127-002619-1"}}
+        for asked, name in [
+            ("full", "20261130-002619"),
+            ("additions", "20261230-002619"),
+            ("additions", "20270120-002619"),
+        ]:
+            ran, _ = self.choose(asked=asked, name=name, published=published)
+            self.assertNotEqual(ran.returncode, 0, (asked, name))
+
+    def test_names_that_are_none_are_refused(self):
+        for published in [{"generation": "a[$(id)]"}, {"generation": self.FULL, "additions": {}}]:
+            ran, _ = self.choose(asked="additions", published=published)
+            self.assertNotEqual(ran.returncode, 0, published)
+        ran, _ = self.choose(asked="full", name="latest")
+        self.assertNotEqual(ran.returncode, 0)
 
 
 if __name__ == "__main__":

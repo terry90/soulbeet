@@ -121,9 +121,13 @@ CATALOG_SIGNING_KEY=$(cat catalog.key) \
 
 A generation is the name of the export and a number that rises with each build of it. `--listeners <file>` adds listener counts, one MusicBrainz ID, a tab and a number per line. [Hosting your own](music-catalog.md#hosting-your-own) explains the key and how to serve the folder `pack`.
 
+With `--additions-to <manifest.json>`, for the build and for `pack`, only the albums are written that are newer than the full catalog of that manifest. `pack` then lists both in one manifest. This needs the manifest alone, not the full catalog, and the export must be later than the one of the full catalog. The sample searches expect older albums and do not fit such a file. `scripts/catalog/new_albums.sh <file>` prints its best known recent albums instead.
+
 ### Publishing
 
-The **Music catalog** workflow (`.github/workflows/catalog.yml`) starts by itself in January, April, July and October, and by hand from `master`. It builds, checks and packs the catalog and keeps it as an artifact for 30 days. A run of the timer, or one with **publish** on, then waits for approval in the `music-catalog` environment. After that it signs the manifest with openssl and uploads to the release of the layout, `catalog-1`. GitHub ends a run that nobody approved after 30 days. Read the sizes and search scores in the run's summary before approving. The release holds the published catalog and the one before it. In a fork the timer does nothing.
+[Publishing the music catalog](publishing-music-catalog.md) tells the person who approves what to check and where to click. This is how it works.
+
+The **Music catalog** workflow (`.github/workflows/catalog.yml`) starts by itself every month, and by hand from `master`. It builds a full catalog in January, April, July and October, or when none is published, and additions to the published one in the other months. By hand you can choose either. For additions it reads the published manifest and checks its signature against `scripts/catalog/public-keys`. It builds, checks and packs the catalog and keeps it as an artifact for 30 days. A run of the timer, or one with **publish** on, then waits for approval in the `music-catalog` environment. After that it signs the manifest with openssl and uploads to the release of the layout, `catalog-1`. GitHub ends a run that nobody approved after 30 days. A publication replaces the manifest as a whole. One with additions leaves the full catalog in it unchanged, and is refused when another full catalog or newer additions were published while it waited. The release holds the published catalog and additions, and those before them. In a fork the timer does nothing.
 
 Before the first publication:
 
@@ -135,7 +139,7 @@ If the key in use is lost, put the private half of the spare in the secret. Serv
 
 To withdraw a published catalog:
 
-1. Add its generation to `scripts/catalog/withdrawn` on `master`, and leave it there.
+1. Add its generation, or that of the additions alone, to `scripts/catalog/withdrawn` on `master`, and leave it there.
 2. Run the workflow with **withdraw** on and approve it. It builds nothing. It signs the published manifest again with the list and a higher number. A run that still waits for approval does not hold it up.
 3. Build a corrected catalog. Every publication includes the list as it is on `master` at that moment.
 

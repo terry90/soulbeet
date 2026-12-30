@@ -26,7 +26,9 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::types::Value;
 use rusqlite::Connection;
-use soulbeet::local_catalog::schema::SCHEMA_VERSION;
+use serde::Deserialize;
+use soulbeet::local_catalog::manifest::{Generation, Manifest};
+use soulbeet::local_catalog::schema::{BASE, KIND, KIND_ADDITIONS, LAST_ALBUM, SCHEMA_VERSION};
 
 use check::{Disc, Expected};
 use export::Export;
@@ -45,6 +47,25 @@ pub struct Options {
     pub listeners: Option<PathBuf>,
     /// Deletes the tables of the export once they are read, to make room for the snapshot.
     pub remove_export: bool,
+    /// Writes only the albums that this full catalog cannot know.
+    pub additions_to: Option<Base>,
+}
+
+/// The full catalog that additions belong to.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Base {
+    pub generation: Generation,
+    /// The highest number that its export gave an album.
+    pub last_album: u32,
+}
+
+impl Base {
+    /// From the manifest of the catalog.
+    pub fn read(manifest: &Path) -> Result<Self> {
+        let bytes = fs::read(manifest).map_err(BuildError::file(manifest))?;
+        Manifest::parse(&bytes)?;
+        serde_json::from_slice(&bytes).map_err(|e| BuildError::Base(e.to_string()))
+    }
 }
 
 #[derive(Debug)]
@@ -56,7 +77,14 @@ pub struct Built {
 /// The rows of `meta`.
 type Meta = Vec<(String, Value)>;
 
-/// A file that is gone when the build stops before it is moved to its place.
+fn remove(path: &Path) -> std::io::Result<()> {
+    match path.is_dir() {
+        true => fs::remove_dir_all(path),
+        false => fs::remove_file(path),
+    }
+}
+
+/// A file or a folder that is gone when the build stops before it is moved to its place.
 struct Unfinished(PathBuf);
 
 impl Unfinished {
@@ -64,7 +92,7 @@ impl Unfinished {
         let mut name = out.as_os_str().to_owned();
         name.push(suffix);
         let path = PathBuf::from(name);
-        match fs::remove_file(&path) {
+        match remove(&path) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(BuildError::file(&path)(e)),
             _ => Ok(Self(path)),
         }
@@ -73,7 +101,7 @@ impl Unfinished {
 
 impl Drop for Unfinished {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        let _ = remove(&self.0);
     }
 }
 
@@ -91,9 +119,15 @@ pub fn build(options: &Options) -> Result<Built> {
         fs::remove_dir_all(&tables).map_err(BuildError::file(&tables))?;
     }
     tracing::info!("sorting by prominence");
-    let plan = plan::plan(&export, &listeners)?;
+    let base = options.additions_to.as_ref();
+    let last_album = base.map(|base| base.last_album);
+    let plan = plan::plan(&export, &listeners, last_album)?;
+    if let Some(last) = last_album.filter(|_| plan.albums.rows.is_empty()) {
+        let problem = format!("the export has no album after number {last}");
+        return Err(BuildError::Base(problem));
+    }
     let meta = meta(options, &export, &plan, listeners.len());
-    let expected = expected(&export, &plan);
+    let expected = expected(&export, &plan, base.is_some());
     drop(listeners);
 
     let draft = Unfinished::new(&options.out, ".draft")?;
@@ -122,6 +156,17 @@ fn meta(options: &Options, export: &Export, plan: &Plan, listeners: usize) -> Me
         ("generation".to_string(), options.generation.clone().into()),
         ("source_date".to_string(), export.source_date.clone().into()),
     ];
+    let mut add = |key: &str, value: Value| meta.push((key.to_string(), value));
+    match &options.additions_to {
+        Some(base) => {
+            add(KIND, KIND_ADDITIONS.to_string().into());
+            add(BASE, base.generation.to_string().into());
+        }
+        None => {
+            let last = export.albums.numbers.iter().max();
+            add(LAST_ALBUM, count(last.map_or(0, |last| *last as usize)));
+        }
+    }
     if listeners > 0 {
         meta.push(("listeners".to_string(), count(listeners)));
     }
@@ -137,7 +182,7 @@ fn meta(options: &Options, export: &Export, plan: &Plan, listeners: usize) -> Me
 }
 
 /// Counted from the export alone, so that a mistake of the plan shows.
-fn expected(export: &Export, plan: &Plan) -> Expected {
+fn expected(export: &Export, plan: &Plan, has_holes: bool) -> Expected {
     let none = Disc {
         first_position: u16::MAX,
         tracks: 0,
@@ -157,5 +202,6 @@ fn expected(export: &Export, plan: &Plan) -> Expected {
             .map(|tally| (tally.table, tally.kept()))
             .collect(),
         discs: written.map(|(medium, _)| discs[*medium as usize]).collect(),
+        has_holes,
     }
 }

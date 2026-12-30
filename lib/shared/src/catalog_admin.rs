@@ -10,7 +10,7 @@ pub const CATALOG_RESERVE_BYTES: u64 = 2_000_000_000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogSnapshot {
     pub generation: String,
-    /// Day of the MusicBrainz export it was built from, YYYY-MM-DD.
+    /// Day up to which it knows new music, YYYY-MM-DD.
     pub source_date: String,
     pub installed_bytes: u64,
 }
@@ -26,6 +26,12 @@ pub struct CatalogOffer {
     /// The installed catalog is removed first, as there is no room for both.
     #[serde(default)]
     pub replaces_first: bool,
+    /// Download of a whole catalog, which comes four times a year.
+    #[serde(default)]
+    pub quarterly_bytes: Option<u64>,
+    /// Download in the months between, None while nothing was published in one.
+    #[serde(default)]
+    pub monthly_bytes: Option<u64>,
 }
 
 impl CatalogOffer {
@@ -112,6 +118,8 @@ mod tests {
             needed_bytes: 8,
             free_bytes,
             replaces_first: false,
+            quarterly_bytes: None,
+            monthly_bytes: None,
         };
         assert_eq!(offer(8).shortfall(), None);
         assert_eq!(offer(9).shortfall(), None);

@@ -16,6 +16,8 @@ pub struct Expected {
     pub rows: Vec<(&'static str, usize)>,
     /// In the order of the snapshot.
     pub discs: Vec<Disc>,
+    /// Artists, albums and recordings have the ids that they have among all of the export.
+    pub has_holes: bool,
 }
 
 fn wrong<T>(problem: String) -> Result<T> {
@@ -43,8 +45,12 @@ pub fn check(db: &Connection, expected: &Expected) -> Result<()> {
             return wrong(format!("{table} has {found} rows in place of {rows}"));
         }
     }
-    dense_ids(db)?;
-    references(db)?;
+    let dense: &[&str] = match expected.has_holes {
+        true => &["track"],
+        false => &["artist", "album", "recording", "track"],
+    };
+    dense_ids(db, dense)?;
+    references(db, dense)?;
     discs_and_tracks(db, expected)?;
     appearances(db)?;
     for table in SEARCHES {
@@ -60,8 +66,8 @@ pub fn check(db: &Connection, expected: &Expected) -> Result<()> {
     Ok(())
 }
 
-fn dense_ids(db: &Connection) -> Result<()> {
-    for table in ["artist", "album", "recording", "track"] {
+fn dense_ids(db: &Connection, tables: &[&str]) -> Result<()> {
+    for table in tables {
         let sql =
             format!("SELECT count(*) - ifnull(max(id), 0) + ifnull(min(id), 1) - 1 FROM {table}");
         if number(db, &sql)? != 0 {
@@ -71,8 +77,8 @@ fn dense_ids(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-/// The ids of these tables have no gap, so one that is there lies between the first and the last.
-fn references(db: &Connection) -> Result<()> {
+/// One that is there lies between the first and the last in the tables that are `dense`.
+fn references(db: &Connection, dense: &[&str]) -> Result<()> {
     for (table, column, to) in [
         ("artist_name", "artist", "artist"),
         ("credit", "artist", "artist"),
@@ -87,10 +93,15 @@ fn references(db: &Connection) -> Result<()> {
         ("appearance", "track", "track"),
         ("isrc", "recording", "recording"),
     ] {
-        let sql = format!(
-            "SELECT count(*) FROM {table} WHERE {column} NOT BETWEEN 1
-               AND (SELECT ifnull(max(id), 0) FROM {to})"
-        );
+        let is_missing = if dense.contains(&to) {
+            format!("{column} NOT BETWEEN 1 AND (SELECT ifnull(max(id), 0) FROM {to})")
+        } else {
+            format!(
+                "{column} IS NOT NULL
+                   AND NOT EXISTS (SELECT 1 FROM {to} WHERE {to}.id = {table}.{column})"
+            )
+        };
+        let sql = format!("SELECT count(*) FROM {table} WHERE {is_missing}");
         none(db, &sql, || {
             format!("{table}.{column} names a {to} that is not there")
         })?;

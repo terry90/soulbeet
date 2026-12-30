@@ -3,7 +3,10 @@
 //!
 //! A new version is built next to the active one and takes its place in one step. On a disk
 //! without room for two, the administrator can allow that the active one goes first. Whoever
-//! holds a `Snapshot` keeps its file on the disk until they let go.
+//! holds a `Snapshot` keeps its files on the disk until they let go.
+//!
+//! A catalog can have additions, a small file with newer albums that replaces the one before every
+//! month. It is of use only with its own full catalog, which never depends on it.
 
 mod download;
 mod install;
@@ -25,15 +28,15 @@ use shared::catalog_admin::{
     CATALOG_RESERVE_BYTES,
 };
 use shared::failure::Failure;
-use soulbeet::local_catalog::manifest::{Generation, Manifest, VerifyingKey, TRUSTED_KEYS};
+use soulbeet::local_catalog::manifest::{Generation, VerifyingKey, TRUSTED_KEYS};
 use sqlx::SqlitePool;
 use tokio::sync::{oneshot, watch, Notify, OwnedMutexGuard};
 use tracing::warn;
 
-use self::download::{Halts, Signed, Source};
+use self::download::{Halts, Signed, Source, Wanted};
 use self::published::Published;
 use self::schedule::{Retries, DAY};
-use self::store::Store;
+use self::store::{Entry, Id, Kind, Store};
 use self::trouble::{Halt, Trouble};
 use crate::mcp::status::{free_space, FreeSpaceReads};
 use crate::models::app_config::{keys, AppConfig};
@@ -45,26 +48,72 @@ const START_WAIT: Duration = Duration::from_secs(5);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
 const FREE_SPACE_WAIT: Duration = Duration::from_secs(10);
 
-/// An installed catalog. Its file stays where it is for as long as this is held.
+/// An installed catalog. Its files stay where they are for as long as this is held.
 pub struct Snapshot {
-    generation: Generation,
-    about: CatalogSnapshot,
+    full: Arc<CatalogFile>,
+    additions: Option<Arc<CatalogFile>>,
+}
+
+/// Where a catalog is on the disk.
+#[derive(Debug, Clone)]
+pub struct Files {
+    pub full: PathBuf,
+    pub additions: Option<PathBuf>,
+}
+
+struct CatalogFile {
+    id: Id,
+    entry: Entry,
     folder: PathBuf,
     /// Deleted when nobody holds it any more.
     retired: AtomicBool,
 }
 
 impl Snapshot {
-    pub fn path(&self) -> PathBuf {
-        self.folder.join(store::CATALOG_FILE)
+    pub fn files(&self) -> Files {
+        Files {
+            full: self.full.path(),
+            additions: self.additions.as_ref().map(|additions| additions.path()),
+        }
     }
 
-    pub fn generation(&self) -> Generation {
-        self.generation
+    /// Of the full catalog, which is what is updated and gone back from.
+    fn generation(&self) -> Generation {
+        self.full.id.generation
+    }
+
+    fn held(&self) -> impl Iterator<Item = &Arc<CatalogFile>> {
+        [&self.full].into_iter().chain(&self.additions)
+    }
+
+    fn ids(&self) -> Vec<Id> {
+        self.held().map(|file| file.id).collect()
+    }
+
+    fn without_additions(&self) -> Arc<Self> {
+        Arc::new(Self {
+            full: self.full.clone(),
+            additions: None,
+        })
+    }
+
+    fn about(&self) -> CatalogSnapshot {
+        let newest = self.additions.as_ref().unwrap_or(&self.full);
+        CatalogSnapshot {
+            generation: self.generation().to_string(),
+            source_date: newest.entry.source_date.to_string(),
+            installed_bytes: self.held().map(|file| file.entry.file_bytes).sum(),
+        }
     }
 }
 
-impl Drop for Snapshot {
+impl CatalogFile {
+    fn path(&self) -> PathBuf {
+        self.folder.join(self.id.kind.file())
+    }
+}
+
+impl Drop for CatalogFile {
     fn drop(&mut self) {
         if *self.retired.get_mut() {
             if let Err(e) = store::remove_folder(&self.folder) {
@@ -74,12 +123,12 @@ impl Drop for Snapshot {
     }
 }
 
-type Probe = dyn Fn(PathBuf) -> BoxFuture<'static, Result<(), String>> + Send + Sync;
+type Probe = dyn Fn(Files) -> BoxFuture<'static, Result<(), String>> + Send + Sync;
 type OnActivation = dyn Fn(Option<Arc<Snapshot>>) -> BoxFuture<'static, ()> + Send + Sync;
 
 /// What looks things up in the catalog.
 pub struct Reader {
-    /// A few sample lookups in a file that is not active yet. An error keeps it from being used.
+    /// A few sample lookups in files that are not active yet. An error keeps them from being used.
     pub probe: Box<Probe>,
     /// Hears of the active catalog each time it changes, and of None when it is removed.
     pub activated: Box<OnActivation>,
@@ -177,10 +226,10 @@ struct Catalog {
     run: Mutex<Option<CatalogRun>>,
     halt: watch::Sender<Option<Halt>>,
     installed: RwLock<Installed>,
-    /// Every snapshot somebody can still hold.
-    opened: Mutex<Vec<Weak<Snapshot>>>,
+    /// Every file somebody can still hold.
+    opened: Mutex<Vec<Weak<CatalogFile>>>,
     published: Mutex<Published>,
-    /// Newer than what is installed.
+    /// Lists something newer than what is installed.
     offered: Mutex<Option<Signed>>,
     failure: Mutex<Option<Failure>>,
     retries: Mutex<Retries>,
@@ -279,9 +328,14 @@ impl Catalog {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn set_installed(&self, active: Option<Arc<Snapshot>>, previous: Option<Arc<Snapshot>>) {
+    /// Returns what was installed. A file is deleted when it is let go of after `retire_unused`.
+    fn set_installed(
+        &self,
+        active: Option<Arc<Snapshot>>,
+        previous: Option<Arc<Snapshot>>,
+    ) -> Installed {
         let mut installed = (self.installed.write()).unwrap_or_else(PoisonError::into_inner);
-        *installed = Installed { active, previous };
+        std::mem::replace(&mut *installed, Installed { active, previous })
     }
 
     async fn status(&self) -> Result<CatalogStatus, Failure> {
@@ -299,7 +353,7 @@ impl Catalog {
             .is_some_and(|offer| offer.shortfall().is_none());
         let starts_at = if fits { self.starts_at().await } else { None };
         let withdrawn = self.setting(keys::CATALOG_WITHDRAWN).await?;
-        let about = |snapshot: Option<Arc<Snapshot>>| snapshot.map(|s| s.about.clone());
+        let about = |snapshot: Option<Arc<Snapshot>>| snapshot.map(|s| s.about());
         Ok(CatalogStatus {
             active: about(self.active()),
             previous: about(self.previous()),
@@ -316,28 +370,45 @@ impl Catalog {
 
     async fn offer(&self) -> Option<CatalogOffer> {
         let signed = lock(&self.offered).clone()?;
-        match self.cost(&signed).await {
-            Ok(cost) => Some(CatalogOffer {
-                snapshot: about(&signed.manifest),
-                transfer_bytes: signed.manifest.transfer_bytes(),
-                needed_bytes: cost.needed,
-                free_bytes: cost.free,
-                replaces_first: cost.replaces_first,
-            }),
+        let news = self.news(&signed);
+        let cost = match self.cost(&news).await {
+            Ok(cost) => cost,
             Err(trouble) => {
                 warn!("Could not measure the space for the music catalog: {trouble:?}");
-                None
+                return None;
             }
-        }
+        };
+        let manifest = &signed.manifest;
+        let additions = manifest.additions.as_ref();
+        let new_additions = additions.filter(|_| news.iter().any(|w| w.kind == Kind::Additions));
+        Some(CatalogOffer {
+            snapshot: CatalogSnapshot {
+                generation: manifest.generation.to_string(),
+                source_date: new_additions
+                    .map_or(manifest.source_date, |additions| additions.source_date)
+                    .to_string(),
+                installed_bytes: manifest.file_bytes
+                    + new_additions.map_or(0, |additions| additions.file_bytes),
+            },
+            transfer_bytes: news.iter().map(|w| w.listed.transfer_bytes()).sum(),
+            needed_bytes: cost.needed,
+            free_bytes: cost.free,
+            replaces_first: cost.replaces_first,
+            quarterly_bytes: Some(manifest.full().transfer_bytes()),
+            monthly_bytes: additions.map(|additions| additions.listed().transfer_bytes()),
+        })
     }
 
-    /// With the active catalog kept when there is room for that.
-    async fn cost(&self, signed: &Signed) -> Result<Cost, Trouble> {
-        let active = self.active().map(|active| active.generation);
-        let (store, of) = (self.store.clone(), signed.clone());
+    /// Of all of `wanted`, with the active catalog kept when there is room for that.
+    async fn cost(&self, wanted: &[Wanted]) -> Result<Cost, Trouble> {
+        let replaces = wanted.iter().any(|wanted| wanted.kind == Kind::Full);
+        let active = self.active().map_or(Vec::new(), |active| active.ids());
+        let has_active = !active.is_empty();
+        let stays = if replaces { active } else { self.in_use() };
+        let (store, of) = (self.store.clone(), wanted.to_vec());
         let (beside, instead, volume) = blocking(move || {
-            let beside = store.bytes_to_add(&of, active);
-            Ok((beside, store.bytes_to_add(&of, None), store.volume()))
+            let beside = store.bytes_to_add(&of, &stays);
+            Ok((beside, store.bytes_to_add(&of, &[]), store.volume()))
         })
         .await?;
         let free =
@@ -348,10 +419,17 @@ impl Catalog {
             replaces_first,
         };
         let beside = cost(beside, false);
-        if beside.fits() || active.is_none() || !self.may_replace_first().await.unwrap_or(false) {
+        let can_replace = replaces && has_active;
+        if beside.fits() || !can_replace || !self.may_replace_first().await.unwrap_or(false) {
             return Ok(beside);
         }
         Ok(cost(instead, true))
+    }
+
+    /// The active catalog and the one to go back to.
+    fn in_use(&self) -> Vec<Id> {
+        let both = self.active().into_iter().chain(self.previous());
+        both.flat_map(|snapshot| snapshot.ids()).collect()
     }
 
     async fn may_replace_first(&self) -> Result<bool, Failure> {
@@ -387,12 +465,12 @@ impl Catalog {
                 let found = self.look().await?;
                 self.hide_download_failure();
                 match found {
-                    Some(signed) => {
-                        self.has_room(&signed).await?;
+                    Some(news) => {
+                        self.has_room(&news).await?;
                         self.save(keys::CATALOG_WANTED, "true").await?;
-                        self.plan_now(signed.manifest.generation).await?;
-                        self.show_run(&signed.manifest);
-                        tokio::spawn(claim.install(signed));
+                        self.plan_now(&news[0]).await?;
+                        self.show_run(&news[0]);
+                        tokio::spawn(claim.install(news));
                     }
                     None if self.active().is_none() => return Err(Trouble::Withdrawn),
                     None => {}
@@ -452,12 +530,12 @@ impl Catalog {
         true
     }
 
-    fn show_run(&self, manifest: &Manifest) {
+    fn show_run(&self, wanted: &Wanted) {
         *lock(&self.run) = Some(CatalogRun {
             step: CatalogStep::Downloading,
-            generation: manifest.generation.to_string(),
+            generation: wanted.listed.generation.to_string(),
             done_bytes: 0,
-            total_bytes: manifest.transfer_bytes(),
+            total_bytes: wanted.listed.transfer_bytes(),
             is_stopping: false,
         });
     }
@@ -498,14 +576,6 @@ impl Catalog {
     async fn close(&self) {
         self.halt.send_replace(Some(Halt::Closing));
         let _ = tokio::time::timeout(SHUTDOWN_WAIT, self.slot.lock()).await;
-    }
-}
-
-fn about(manifest: &Manifest) -> CatalogSnapshot {
-    CatalogSnapshot {
-        generation: manifest.generation.to_string(),
-        source_date: manifest.source_date.to_string(),
-        installed_bytes: manifest.file_bytes,
     }
 }
 
