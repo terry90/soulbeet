@@ -92,11 +92,9 @@ final class SystemSilence: Silence {
     }
 
     func play() -> Bool {
-        let audio = AVAudioSession.sharedInstance()
         do {
             // The same as for music, because iOS shows no controls for sound that mixes with others.
-            try audio.setCategory(.playback, mode: .default, policy: .longFormAudio)
-            try audio.setActive(true)
+            try AVAudioSession.sharedInstance().openForMusic()
             let player = try player ?? AVAudioPlayer(data: Self.second)
             player.numberOfLoops = -1
             self.player = player
