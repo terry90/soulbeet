@@ -3,13 +3,14 @@ use musicbrainz_rs::{
         artist::{Artist, ArtistType},
         artist_credit::ArtistCredit,
         recording::Recording,
-        release::{Media, Release, ReleaseStatus},
+        release::{Media, Release, ReleaseStatus, Track as MediaTrack},
         release_group::{ReleaseGroup, ReleaseGroupPrimaryType, ReleaseGroupSecondaryType},
         BrowseResult,
     },
     Browse, BrowseQuery, Fetch, MusicBrainzClient, Search,
 };
 use serde::Serialize;
+use shared::catalog_key::CatalogKey;
 use shared::catalog_search::CatalogSection;
 use shared::failure::{cut_chars, Service, RAW_MAX_CHARS};
 use shared::metadata::{
@@ -1770,103 +1771,127 @@ pub(crate) fn is_audio_recording(video: Option<bool>) -> bool {
     video != Some(true)
 }
 
-/// Extracts audio-only tracks and their primary artist MBIDs from `release`,
-/// skipping non-audio media formats (e.g. bonus DVD-Video discs) and individual
-/// recordings flagged with `video == Some(true)`.
-fn extract_audio_tracks_with_artist_mbids(release: &Release) -> Vec<(Track, Option<String>)> {
-    let release_artist_mbid = primary_artist_mbid(&release.artist_credit);
-    let mut out = Vec::new();
+/// One audio track of a release and the disc it is on.
+struct Placed<'a> {
+    disc: u32,
+    track: &'a MediaTrack,
+    recording: &'a Recording,
+}
 
-    if let Some(media) = &release.media {
-        for medium in media {
-            if is_non_audio_medium_format(medium.format.as_deref()) {
-                continue;
-            }
-            if let Some(release_tracks) = &medium.tracks {
-                for track in release_tracks {
-                    if let Some(recording) = &track.recording {
-                        if !is_audio_recording(recording.video) {
-                            continue;
-                        }
-                        let artist_mbid = primary_artist_mbid(&recording.artist_credit)
-                            .or_else(|| release_artist_mbid.clone());
-                        out.push((
-                            Track {
-                                id: recording.id.clone(),
-                                title: recording.title.clone(),
-                                artist: credited_artist(&recording.artist_credit),
-                                album_id: Some(release.id.clone()),
-                                album_title: Some(release.title.clone()),
-                                release_date: release.date.as_ref().map(|d| d.0.clone()),
-                                duration: format_duration(&recording.length),
-                                mbid: Some(recording.id.clone()),
-                                release_mbid: Some(release.id.clone()),
-                            },
-                            artist_mbid,
-                        ));
-                    }
-                }
-            }
+impl<'a> Placed<'a> {
+    /// As printed on the release, else as the recording is called.
+    fn title(&self) -> &'a str {
+        match self.track.title.as_str() {
+            "" => &self.recording.title,
+            printed => printed,
         }
     }
 
-    out
+    fn credit(&self, release: &'a Release) -> &'a Option<Vec<ArtistCredit>> {
+        let given = |credit: &&Option<Vec<ArtistCredit>>| credit.iter().any(|c| !c.is_empty());
+        [&self.track.artist_credit, &self.recording.artist_credit]
+            .into_iter()
+            .find(given)
+            .unwrap_or(&release.artist_credit)
+    }
+
+    fn length(&self) -> Option<u32> {
+        self.track.length.or(self.recording.length)
+    }
+}
+
+/// The audio tracks of `release` by disc and position. Video discs, data discs and video
+/// recordings are left out.
+fn audio_tracks(release: &Release) -> Vec<Placed<'_>> {
+    let mut tracks: Vec<Placed> = (release.media.iter().flatten().enumerate())
+        .filter(|(_, medium)| !is_non_audio_medium_format(medium.format.as_deref()))
+        .flat_map(|(at, medium)| {
+            let disc = medium.position.unwrap_or(at as u32 + 1);
+            (medium.tracks.iter().flatten()).filter_map(move |track| {
+                let recording = track.recording.as_ref()?;
+                is_audio_recording(recording.video).then_some(Placed {
+                    disc,
+                    track,
+                    recording,
+                })
+            })
+        })
+        .collect();
+    tracks.sort_by_key(|placed| (placed.disc, placed.track.position));
+    tracks
+}
+
+/// The row of one track of `release`, and the MBID of its first artist.
+fn release_track(release: &Release, placed: &Placed) -> (Track, Option<String>) {
+    let credit = placed.credit(release);
+    let track = Track {
+        id: placed.recording.id.clone(),
+        title: placed.title().to_string(),
+        artist: credited_artist(credit),
+        album_id: Some(release.id.clone()),
+        album_title: Some(release.title.clone()),
+        release_date: release.date.as_ref().map(|d| d.0.clone()),
+        duration: format_duration(&placed.length()),
+        mbid: Some(placed.recording.id.clone()),
+        release_mbid: Some(release.id.clone()),
+    };
+    (track, primary_artist_mbid(credit))
+}
+
+fn release_album(release: &Release) -> Album {
+    let group = release.release_group.as_ref();
+    Album {
+        id: release.id.clone(),
+        title: release.title.clone(),
+        artist: credited_artist(&release.artist_credit),
+        release_date: release.date.as_ref().map(|d| d.0.clone()),
+        mbid: Some(release.id.clone()),
+        cover_url: None,
+        release_types: group.and_then(release_types),
+        first_release_date: group
+            .and_then(|g| given(g.first_release_date.as_ref().map(|d| d.0.clone()))),
+    }
 }
 
 fn catalog_album_detail_from_release(release: Release) -> CatalogAlbumDetail {
-    let release_artist_mbid = primary_artist_mbid(&release.artist_credit);
-    let extracted = extract_audio_tracks_with_artist_mbids(&release);
-    let album_model = Album {
-        id: release.id.clone(),
-        title: release.title,
-        artist: credited_artist(&release.artist_credit),
-        release_date: release.date.map(|d| d.0),
-        mbid: Some(release.id),
-        cover_url: None,
-        release_types: release.release_group.as_ref().and_then(release_types),
-        first_release_date: release
-            .release_group
-            .and_then(|g| given(g.first_release_date.map(|d| d.0))),
-    };
-
-    let mut album = CatalogAlbum::from_mb_album(album_model);
-    album.artist_id = release_artist_mbid;
-    if !extracted.is_empty() {
-        album.track_count = Some(extracted.len() as u32);
-    }
-    let tracks = extracted
-        .into_iter()
-        .map(|(track, artist_id)| {
-            let mut ct = CatalogTrack::from_mb_track(track, None);
-            ct.artist_id = artist_id;
-            ct
+    let group_mbid = release
+        .release_group
+        .as_ref()
+        .and_then(|g| given(Some(g.id.clone())));
+    let tracks: Vec<CatalogTrack> = audio_tracks(&release)
+        .iter()
+        .map(|placed| {
+            let (track, artist_id) = release_track(&release, placed);
+            let mut row = CatalogTrack::from_mb_track(track, None);
+            row.artist_id = artist_id;
+            row.key = CatalogKey::track(&release.id, &placed.track.id).map(|k| k.to_string());
+            row.disc = Some(placed.disc);
+            row.position = Some(placed.track.position);
+            row.release_group_mbid = group_mbid.clone();
+            row
         })
         .collect();
+
+    let mut album = CatalogAlbum::from_mb_album(release_album(&release));
+    album.artist_id = primary_artist_mbid(&release.artist_credit);
+    album.track_count = (!tracks.is_empty()).then_some(tracks.len() as u32);
+    album.release_group_mbid = group_mbid;
+    album.format = format_audio_media_summary(&audio_media(&release));
+    album.country = trimmed(release.country);
+    album.edition = trimmed(release.disambiguation);
     CatalogAlbumDetail { album, tracks }
 }
 
 /// `find_album`'s answer from the release it fetched.
 fn album_from_release(release: Release) -> AlbumWithTracks {
-    let tracks: Vec<Track> = extract_audio_tracks_with_artist_mbids(&release)
-        .into_iter()
-        .map(|(track, _)| track)
+    let tracks = audio_tracks(&release)
+        .iter()
+        .map(|placed| release_track(&release, placed).0)
         .collect();
-
-    // Create the standalone Album object.
-    let album = Album {
-        id: release.id.clone(),
-        title: release.title,
-        artist: credited_artist(&release.artist_credit),
-        release_date: release.date.map(|d| d.0),
-        mbid: Some(release.id),
-        cover_url: None,
-        release_types: release.release_group.as_ref().and_then(release_types),
-        first_release_date: release
-            .release_group
-            .and_then(|g| given(g.first_release_date.map(|d| d.0))),
-    };
-
-    AlbumWithTracks { album, tracks }
+    AlbumWithTracks {
+        album: release_album(&release),
+        tracks,
+    }
 }
 
 /// Extracts a 4-digit release year (`YYYY`) from a MusicBrainz date string.
@@ -4465,6 +4490,58 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(missing, None);
+    }
+
+    #[test]
+    fn an_album_lists_its_discs_in_order_with_what_is_printed_on_them() {
+        let release: Release = serde_json::from_str(include_str!(
+            "fixtures/musicbrainz/release_two_discs.json"
+        ))
+        .unwrap();
+        let detail = catalog_album_detail_from_release(release.clone());
+
+        let album = &detail.album;
+        assert_eq!(
+            album.release_group_mbid.as_deref(),
+            Some("c0000001-5555-4555-8555-555555555555")
+        );
+        assert_eq!(album.country.as_deref(), Some("GB"));
+        assert_eq!(album.format.as_deref(), Some("2xCD"));
+        assert_eq!(album.edition.as_deref(), Some("remastered"));
+        assert_eq!(album.track_count, Some(4));
+
+        let rows: Vec<_> = (detail.tracks.iter())
+            .map(|t| {
+                let (disc, position) = (t.disc.unwrap(), t.position.unwrap());
+                (disc, position, t.title.as_str(), t.duration.as_deref().unwrap())
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (1, 1, "Slack Tide", "04:14"),
+                (1, 3, "Lanterns", "03:00"),
+                (2, 1, "Harbour (acoustic)", "03:21"),
+                (2, 2, "Last Boat", "03:07"),
+            ]
+        );
+        let first = &detail.tracks[0];
+        assert_eq!(first.artist, "Marrow Choir, Ilse Vant");
+        assert_eq!(first.mbid.as_deref(), Some("e0000001-4444-4444-8444-444444444444"));
+        assert_eq!(
+            first.release_group_mbid.as_deref(),
+            album.release_group_mbid.as_deref()
+        );
+        assert_eq!(
+            first.key.as_deref(),
+            Some("mb:track:b0000001-1111-4111-8111-111111111111:70000001-3333-4333-8333-333333333333")
+        );
+
+        // What a download asks for is what the page shows.
+        let hydrated = album_from_release(release);
+        let titles = |rows: &[Track]| rows.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
+        let shown: Vec<Track> = detail.tracks.iter().map(CatalogTrack::to_track).collect();
+        assert_eq!(titles(&hydrated.tracks), titles(&shown));
     }
 
     #[test]
