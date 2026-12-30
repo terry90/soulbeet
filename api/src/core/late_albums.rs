@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use shared::catalog_search::CatalogSection;
 use shared::metadata::{ArtistCatalog, CatalogAlbum};
+use soulbeet::catalog_track::LATE_ALBUMS_KNOWN;
 use soulbeet::knowledge::{self, DAY};
 use soulbeet::release_rules::DiscographyPlace;
 use soulbeet::traits::KnowledgeCache;
@@ -125,7 +126,8 @@ impl LateAlbums {
             return Some(running.clone());
         }
         let catalog = &readers.local.as_ref()?.catalog;
-        let known = catalog.known_albums(artist).await.ok().flatten()?;
+        let known = catalog.known_albums(artist, LATE_ALBUMS_KNOWN).await;
+        let known = known.ok().flatten()?;
         let mut state = self.lock();
         if let Some(running) = state.running.get(key) {
             return Some(running.clone());

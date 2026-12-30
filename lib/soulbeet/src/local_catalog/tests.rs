@@ -554,6 +554,19 @@ async fn an_artist_page_tells_namesakes_apart() {
 }
 
 #[tokio::test]
+async fn the_known_albums_of_an_artist_are_told_unless_there_are_too_many() {
+    let catalog = snapshot().await;
+    let id = mbid('a', 5);
+    let known = catalog.known_albums(&id, 2).await.unwrap();
+    assert_eq!(known.map(|known| known.len()), Some(2));
+    assert_eq!(catalog.known_albums(&id, 1).await.unwrap(), None);
+    assert_eq!(
+        catalog.known_albums(&mbid('a', 999), 2).await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
 async fn a_track_key_leads_to_that_very_track() {
     let catalog = snapshot().await;
     let track = catalog.one(&track_key(3, 8)).await;

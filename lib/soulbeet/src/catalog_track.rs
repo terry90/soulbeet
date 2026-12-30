@@ -77,6 +77,10 @@ pub enum EditionsOf<'a> {
     },
 }
 
+/// Late albums are looked up for artists with up to so many known ones. Thousands take so many
+/// questions that nobody else gets a turn.
+pub const LATE_ALBUMS_KNOWN: usize = 1800;
+
 /// An album that MusicBrainz has beside those that were known.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LateAlbum {
