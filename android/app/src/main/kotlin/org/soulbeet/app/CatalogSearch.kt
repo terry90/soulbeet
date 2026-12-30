@@ -42,17 +42,23 @@ data class CatalogBlock(val kind: FfiCatalogSection, val from: Int, val until: I
 
 private val KindsFromTheTop = listOf(FfiCatalogSection.ARTISTS, FfiCatalogSection.TRACKS, FfiCatalogSection.ALBUMS)
 
+/** Rows that follow their own kind go on in its block. */
+internal fun MutableList<CatalogBlock>.goOnWith(block: CatalogBlock) {
+    val last = lastOrNull()
+    if (last?.kind == block.kind) this[lastIndex] = last.copy(until = block.until) else this += block
+}
+
 /** The rows in the order of the page. What is new stands below [shown], so that nothing there moves. */
 internal fun arrangedBelow(shown: List<CatalogBlock>, rows: (FfiCatalogSection) -> Int): List<CatalogBlock> {
     val page = shown.mapNotNull { block ->
         block.copy(until = minOf(block.until, rows(block.kind))).takeIf { it.from < it.until }
     }.toMutableList()
-    for (kind in KindsFromTheTop) {
+    // The last kind goes on before another one comes below it.
+    val last = page.lastOrNull()?.kind
+    for (kind in KindsFromTheTop.sortedByDescending { it == last }) {
         val from = page.lastOrNull { it.kind == kind }?.until ?: 0
         val until = rows(kind)
-        if (from >= until) continue
-        val last = page.lastOrNull()
-        if (last?.kind == kind) page[page.lastIndex] = last.copy(until = until) else page += CatalogBlock(kind, from, until)
+        if (from < until) page.goOnWith(CatalogBlock(kind, from, until))
     }
     return page
 }
@@ -81,6 +87,8 @@ data class CatalogSearch(
     val pending: List<FfiCatalogSection> = emptyList(),
     /** The rows as they stand on the page, those of the last answer until the next one is there. */
     val blocks: List<CatalogBlock> = emptyList(),
+    /** The question that brought [blocks]. */
+    private val blocksOf: CatalogAsk? = null,
 ) {
     val isRunning: Boolean get() = running != null
 
@@ -101,6 +109,7 @@ data class CatalogSearch(
         running = next,
         tabs = tabs.takeIf { ask?.query == next.query },
         blocks = blocks,
+        blocksOf = blocksOf,
     )
 
     /**
@@ -123,7 +132,8 @@ data class CatalogSearch(
             running = asked.takeIf { found.pending.isNotEmpty() },
             tabs = found.tabs,
             pending = found.pending,
-            blocks = arrangedBelow(if (isNew || tabs == null) emptyList() else blocks, found::rowsOf),
+            blocks = arrangedBelow(if (asked == blocksOf && tabs != null) blocks else emptyList(), found::rowsOf),
+            blocksOf = asked,
         )
     }
 
