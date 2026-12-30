@@ -10,6 +10,8 @@ import org.soulbeet.core.FfiAutoNodeKind
 import org.soulbeet.core.FfiCachePolicy
 import org.soulbeet.core.FfiCacheStats
 import org.soulbeet.core.FfiClientBootstrap
+import org.soulbeet.core.FfiClipAnswer
+import org.soulbeet.core.FfiClipAsk
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDiagnosis
@@ -556,6 +558,7 @@ open class FakeCoreClient : CoreClient {
         more: CatalogSearchListener,
     ): FfiRemoteCatalogResults = throw UnsupportedOperationException()
     override suspend fun catalogCover(releaseMbid: String, releaseGroupMbid: String?): ByteArray? = null
+    override suspend fun findClips(ask: FfiClipAsk): FfiClipAnswer = error("nobody has clips")
     override suspend fun getRemoteAlbum(albumId: String, title: String): FfiRemoteAlbumDetail =
         throw UnsupportedOperationException()
     override suspend fun getRemoteArtist(
