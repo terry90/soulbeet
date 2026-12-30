@@ -19,6 +19,7 @@ use axum::routing::get;
 use axum::Router;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use shared::catalog_admin::CATALOG_RESERVE_BYTES;
 use shared::catalog_cover::CATALOG_COVER_PREFIX;
 use shared::catalog_key::canonical_mbid;
 use tokio::sync::{watch, Semaphore};
@@ -26,6 +27,7 @@ use tokio::time::Instant;
 use url::Url;
 
 use crate::capped_body::read_capped;
+use crate::mcp::status::free_space;
 use crate::server_fns::AuthSession;
 
 /// Where `COVERART_HOST` does not name a test double.
@@ -40,7 +42,7 @@ const MAX_PICTURE_BYTES: usize = 2 * 1024 * 1024;
 /// A file takes at least this much of a disk.
 const BLOCK: u64 = 4096;
 const AT_ONCE: usize = 6;
-/// Those under way and those waiting for their turn.
+/// Those of one listener, under way and waiting for their turn.
 const MAX_FETCHES: usize = AT_ONCE + 128;
 const MAX_REMEMBERED: usize = 20_000;
 const MISSING_FOR: Duration = Duration::from_secs(24 * 3600);
@@ -49,6 +51,8 @@ const FETCH_WITHIN: Duration = Duration::from_secs(12);
 const ANSWER_WITHIN: Duration = Duration::from_secs(15);
 /// How exact the order of use is after a restart.
 const NOTE_USE_AFTER: Duration = Duration::from_secs(3600);
+/// How long the archive is left alone after `AT_ONCE` failures in a row.
+const PAUSE: Duration = Duration::from_secs(60);
 const MAX_REDIRECTS: usize = 5;
 
 #[derive(Debug, Clone)]
@@ -86,6 +90,13 @@ struct Kept {
     written: u64,
 }
 
+/// The fetches of one listener. They take turns before they queue up with those of others, so that
+/// nobody waits for more than the few of them that are under way.
+struct Line {
+    turns: Arc<Semaphore>,
+    fetches: usize,
+}
+
 #[derive(Default)]
 struct State {
     kept: HashMap<String, Kept>,
@@ -95,9 +106,28 @@ struct State {
     /// Until when not to ask again, and whether asking failed.
     missing: HashMap<String, (Instant, bool)>,
     fetching: HashMap<String, watch::Receiver<Option<Cover>>>,
+    lines: HashMap<String, Line>,
+    failed_in_a_row: usize,
+    paused_until: Option<Instant>,
 }
 
 impl State {
+    fn is_paused(&self) -> bool {
+        self.paused_until
+            .is_some_and(|until| until > Instant::now())
+    }
+
+    fn note(&mut self, has_failed: bool) {
+        self.failed_in_a_row = if has_failed {
+            self.failed_in_a_row + 1
+        } else {
+            0
+        };
+        if self.failed_in_a_row >= AT_ONCE {
+            self.paused_until = Some(Instant::now() + PAUSE);
+        }
+    }
+
     fn put(&mut self, name: &str, size: u64) {
         self.forget(name);
         self.uses += 1;
@@ -148,11 +178,19 @@ impl State {
 struct Underway {
     covers: Arc<CatalogCovers>,
     name: String,
+    listener: String,
 }
 
 impl Drop for Underway {
     fn drop(&mut self) {
-        self.covers.state().fetching.remove(&self.name);
+        let mut state = self.covers.state();
+        state.fetching.remove(&self.name);
+        if let Some(line) = state.lines.get_mut(&self.listener) {
+            line.fetches -= 1;
+            if line.fetches == 0 {
+                state.lines.remove(&self.listener);
+            }
+        }
     }
 }
 
@@ -160,6 +198,7 @@ struct CatalogCovers {
     dir: PathBuf,
     upstream: Url,
     cap: u64,
+    free: fn(&Path) -> Result<u64, String>,
     http: reqwest::Client,
     slots: Semaphore,
     scanned: OnceLock<()>,
@@ -220,7 +259,12 @@ fn read_kept(path: &Path) -> Option<Picture> {
 }
 
 impl CatalogCovers {
-    fn new(dir: PathBuf, upstream: Url, cap: u64) -> Arc<Self> {
+    fn new(
+        dir: PathBuf,
+        upstream: Url,
+        cap: u64,
+        free: fn(&Path) -> Result<u64, String>,
+    ) -> Arc<Self> {
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .redirect(reqwest::redirect::Policy::none())
@@ -231,6 +275,7 @@ impl CatalogCovers {
             dir,
             upstream,
             cap,
+            free,
             http,
             slots: Semaphore::new(AT_ONCE),
             scanned: OnceLock::new(),
@@ -243,6 +288,7 @@ impl CatalogCovers {
             crate::config::CONFIG.catalog().dir.join("covers"),
             upstream_from(std::env::var("COVERART_HOST").ok()),
             MAX_KEPT_BYTES,
+            free_space,
         )
     }
 
@@ -251,7 +297,7 @@ impl CatalogCovers {
     }
 
     /// The front cover of `release`, else of its `group`. Both are canonical MBIDs.
-    async fn cover(self: &Arc<Self>, release: &str, group: Option<&str>) -> Cover {
+    async fn cover(self: &Arc<Self>, listener: &str, release: &str, group: Option<&str>) -> Cover {
         if self.scanned.get().is_none() {
             let covers = self.clone();
             // Others wait inside `get_or_init`, also when this request is given up.
@@ -262,9 +308,12 @@ impl CatalogCovers {
                 tracing::warn!("Could not look through the kept covers: {e}");
             }
         }
-        match (self.art(format!("release_{release}")).await, group) {
-            (Cover::Missing, Some(group)) => self.art(format!("release-group_{group}")).await,
-            (answer, _) => answer,
+        let own = self.art(listener, format!("release_{release}")).await;
+        match (own, group) {
+            (Cover::Missing, Some(group)) => {
+                self.art(listener, format!("release-group_{group}")).await
+            }
+            (own, _) => own,
         }
     }
 
@@ -298,8 +347,8 @@ impl CatalogCovers {
         state.make_room(&self.dir, self.cap);
     }
 
-    async fn art(self: &Arc<Self>, name: String) -> Cover {
-        // Twice, for a kept file that turns out broken.
+    async fn art(self: &Arc<Self>, listener: &str, name: String) -> Cover {
+        // Twice, for a kept file that turns out broken and a fetch that was given up just now.
         for _ in 0..2 {
             let next = {
                 let mut state = self.state();
@@ -314,10 +363,12 @@ impl CatalogCovers {
                     };
                 } else if let Some(fetch) = state.fetching.get(&name) {
                     Next::Wait(fetch.clone())
-                } else if state.fetching.len() < MAX_FETCHES {
-                    Next::Wait(self.start_fetch(&mut state, name.clone()))
-                } else {
+                } else if state.is_paused()
+                    || (state.lines.get(listener)).is_some_and(|line| line.fetches >= MAX_FETCHES)
+                {
                     return Cover::Unavailable;
+                } else {
+                    Next::Wait(self.start_fetch(&mut state, listener, name.clone()))
                 }
             };
             match next {
@@ -331,10 +382,11 @@ impl CatalogCovers {
                 }
                 Next::Wait(mut fetch) => {
                     let answer = fetch.wait_for(Option::is_some);
-                    return match tokio::time::timeout(ANSWER_WITHIN, answer).await {
-                        Ok(Ok(answer)) => answer.clone().unwrap_or(Cover::Unavailable),
-                        _ => Cover::Unavailable,
-                    };
+                    match tokio::time::timeout(ANSWER_WITHIN, answer).await {
+                        Ok(Ok(answer)) => return answer.clone().unwrap_or(Cover::Unavailable),
+                        Ok(Err(_)) => continue,
+                        Err(_) => return Cover::Unavailable,
+                    }
                 }
             }
         }
@@ -355,34 +407,52 @@ impl CatalogCovers {
     }
 
     /// Fetches on a task of its own, so that a listener who scrolls on leaves it running for the
-    /// next one.
+    /// next one. One that has not begun by then is given up.
     fn start_fetch(
         self: &Arc<Self>,
         state: &mut State,
+        listener: &str,
         name: String,
     ) -> watch::Receiver<Option<Cover>> {
+        let line = (state.lines.entry(listener.to_string())).or_insert_with(|| Line {
+            turns: Arc::new(Semaphore::new(AT_ONCE)),
+            fetches: 0,
+        });
+        line.fetches += 1;
+        let turns = line.turns.clone();
         let (answer, waiting) = watch::channel(None);
         state.fetching.insert(name.clone(), waiting.clone());
         let underway = Underway {
             covers: self.clone(),
             name,
+            listener: listener.to_string(),
         };
+        let covers = self.clone();
         tokio::spawn(async move {
-            let fetched = underway.covers.fetch(&underway.name).await;
+            let _turn = turns.acquire().await;
+            let _slot = covers.slots.acquire().await;
+            // `fetching` holds one receiver itself.
+            let fetched = match answer.receiver_count() > 1 {
+                true => Some(covers.fetch(&underway.name).await),
+                false => None,
+            };
+            // First, so that whoever comes now does not wait for an answer that was given.
             drop(underway);
-            // Nobody may be waiting any more.
-            let _ = answer.send(Some(fetched));
+            if fetched.is_some() {
+                answer.send_replace(fetched);
+            }
         });
         waiting
     }
 
     async fn fetch(self: &Arc<Self>, name: &str) -> Cover {
-        let Ok(_slot) = self.slots.acquire().await else {
+        if self.state().is_paused() {
             return Cover::Unavailable;
-        };
+        }
         let downloaded = tokio::time::timeout(FETCH_WITHIN, self.download(name))
             .await
             .unwrap_or_else(|_| Err(NoPicture::Failed("no answer in time".into())));
+        (self.state()).note(matches!(downloaded, Err(NoPicture::Failed(_))));
         match downloaded {
             Ok(picture) => {
                 self.keep(name.to_string(), picture.bytes.clone()).await;
@@ -468,13 +538,20 @@ impl CatalogCovers {
             file.write_all(bytes)?;
             file.sync_all()
         });
+        let has_little_room = (self.free)(&self.dir).is_ok_and(|free| free < CATALOG_RESERVE_BYTES);
         let mut state = self.state();
+        // An almost full disk gets no fuller.
+        let cap = if has_little_room {
+            self.cap.min(state.bytes)
+        } else {
+            self.cap
+        };
         if let Err(e) = written.and_then(|()| fs::rename(&part, self.dir.join(name))) {
             let _ = fs::remove_file(&part);
             return Err(e);
         }
         state.put(name, on_disk(bytes.len() as u64));
-        state.make_room(&self.dir, self.cap);
+        state.make_room(&self.dir, cap);
         Ok(())
     }
 }
@@ -500,16 +577,18 @@ struct CoverQuery {
 
 async fn get_cover(
     With(covers): With<Arc<CatalogCovers>>,
-    _signed_in: AuthSession,
+    AuthSession(listener): AuthSession,
     UrlPath(release): UrlPath<String>,
     Query(query): Query<CoverQuery>,
     headers: HeaderMap,
 ) -> Response {
-    answer(&covers, &release, query.group.as_deref(), &headers).await
+    let group = query.group.as_deref();
+    answer(&covers, &listener.user_id, &release, group, &headers).await
 }
 
 async fn answer(
     covers: &Arc<CatalogCovers>,
+    listener: &str,
     release: &str,
     group: Option<&str>,
     headers: &HeaderMap,
@@ -523,7 +602,7 @@ async fn answer(
     ) else {
         return StatusCode::BAD_REQUEST.into_response();
     };
-    let picture = match covers.cover(&release, group.as_deref()).await {
+    let picture = match covers.cover(listener, &release, group.as_deref()).await {
         Cover::Found(picture) => picture,
         Cover::Missing => {
             let cache = [(CACHE_CONTROL, "private, max-age=300")];
@@ -567,6 +646,7 @@ mod tests {
     use crate::connection::test_util::serve_on_loopback;
 
     const RELEASE: &str = "49cb7f86-ab04-4108-a527-3b73e2961584";
+    const ANNA: &str = "anna";
     const GROUP: &str = "1b022e01-4da6-387b-8658-8678046e4cef";
 
     /// The `n`th release of a test.
@@ -639,7 +719,15 @@ mod tests {
         }
 
         fn kept_in(&self, dir: &Path, cap: u64) -> Arc<CatalogCovers> {
-            CatalogCovers::new(dir.to_path_buf(), Url::parse(&self.url).unwrap(), cap)
+            CatalogCovers::new(
+                dir.to_path_buf(),
+                Url::parse(&self.url).unwrap(),
+                cap,
+                |dir| {
+                    let told = std::fs::read_to_string(dir.join("free"));
+                    Ok(told.map_or(u64::MAX, |told| told.parse().unwrap()))
+                },
+            )
         }
 
         fn covers(&self, dir: &tempfile::TempDir) -> Arc<CatalogCovers> {
@@ -674,7 +762,7 @@ mod tests {
         let covers = archive.covers(&dir);
 
         for _ in 0..3 {
-            let cover = covers.cover(RELEASE, Some(GROUP)).await;
+            let cover = covers.cover(ANNA, RELEASE, Some(GROUP)).await;
             assert_eq!(bytes_of(cover), jpeg(&release_path(RELEASE)));
         }
 
@@ -694,7 +782,7 @@ mod tests {
         let group_path = format!("/release-group/{GROUP}/front-250");
 
         for _ in 0..2 {
-            let cover = covers.cover(RELEASE, Some(GROUP)).await;
+            let cover = covers.cover(ANNA, RELEASE, Some(GROUP)).await;
             assert_eq!(bytes_of(cover), jpeg(&group_path));
         }
 
@@ -710,7 +798,7 @@ mod tests {
 
         for _ in 0..2 {
             assert!(matches!(
-                covers.cover(RELEASE, Some(GROUP)).await,
+                covers.cover(ANNA, RELEASE, Some(GROUP)).await,
                 Cover::Missing
             ));
         }
@@ -718,14 +806,14 @@ mod tests {
 
         later(Duration::from_secs(23 * 3600)).await;
         assert!(matches!(
-            covers.cover(RELEASE, Some(GROUP)).await,
+            covers.cover(ANNA, RELEASE, Some(GROUP)).await,
             Cover::Missing
         ));
         assert_eq!(archive.asked().len(), 2);
 
         later(Duration::from_secs(3600 + 1)).await;
         assert!(matches!(
-            covers.cover(RELEASE, Some(GROUP)).await,
+            covers.cover(ANNA, RELEASE, Some(GROUP)).await,
             Cover::Missing
         ));
         assert_eq!(archive.asked().len(), 4);
@@ -744,14 +832,14 @@ mod tests {
         let covers = archive.covers(&dir);
 
         for _ in 0..2 {
-            let cover = covers.cover(RELEASE, Some(GROUP)).await;
+            let cover = covers.cover(ANNA, RELEASE, Some(GROUP)).await;
             assert!(matches!(cover, Cover::Unavailable));
         }
         // The group is not shown in the place of art that may well be there.
         assert_eq!(archive.asked(), [release_path(RELEASE)]);
 
         later(FAILED_FOR + Duration::from_secs(1)).await;
-        covers.cover(RELEASE, Some(GROUP)).await;
+        covers.cover(ANNA, RELEASE, Some(GROUP)).await;
         assert_eq!(archive.asked().len(), 2);
     }
 
@@ -764,7 +852,7 @@ mod tests {
         let asked: Vec<_> = (0..20)
             .map(|_| {
                 let covers = covers.clone();
-                tokio::spawn(async move { covers.cover(RELEASE, None).await })
+                tokio::spawn(async move { covers.cover(ANNA, RELEASE, None).await })
             })
             .collect();
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -782,11 +870,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let covers = archive.covers(&dir);
 
-        let given_up = tokio::time::timeout(Duration::from_millis(50), covers.cover(RELEASE, None));
+        let given_up =
+            tokio::time::timeout(Duration::from_millis(50), covers.cover(ANNA, RELEASE, None));
         assert!(given_up.await.is_err());
         archive.gate.add_permits(1);
 
-        let cover = covers.cover(RELEASE, None).await;
+        let cover = covers.cover(ANNA, RELEASE, None).await;
         assert_eq!(bytes_of(cover), jpeg(&release_path(RELEASE)));
         assert_eq!(archive.asked().len(), 1);
     }
@@ -800,12 +889,12 @@ mod tests {
         let queued: Vec<_> = (0..MAX_FETCHES)
             .map(|n| {
                 let covers = covers.clone();
-                tokio::spawn(async move { covers.cover(&release(n), None).await })
+                tokio::spawn(async move { covers.cover(ANNA, &release(n), None).await })
             })
             .collect();
         tokio::time::sleep(Duration::from_millis(200)).await;
 
-        let one_too_many = covers.cover(&release(MAX_FETCHES), None).await;
+        let one_too_many = covers.cover(ANNA, &release(MAX_FETCHES), None).await;
         assert!(matches!(one_too_many, Cover::Unavailable));
         archive.gate.add_permits(Semaphore::MAX_PERMITS / 2);
         for one in queued {
@@ -815,8 +904,117 @@ mod tests {
         assert_eq!(archive.asked().len(), MAX_FETCHES);
 
         // Refused for being busy is not remembered.
-        let cover = covers.cover(&release(MAX_FETCHES), None).await;
+        let cover = covers.cover(ANNA, &release(MAX_FETCHES), None).await;
         assert!(matches!(cover, Cover::Found(_)));
+    }
+
+    #[tokio::test]
+    async fn a_listener_with_a_long_queue_does_not_keep_others_waiting() {
+        let archive = Archive::held(picture).await;
+        let dir = tempfile::tempdir().unwrap();
+        let covers = archive.covers(&dir);
+        let queued: Vec<_> = (0..MAX_FETCHES)
+            .map(|n| {
+                let covers = covers.clone();
+                tokio::spawn(async move { covers.cover(ANNA, &release(n), None).await })
+            })
+            .collect();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let of_ben = {
+            let covers = covers.clone();
+            tokio::spawn(async move { covers.cover("ben", RELEASE, None).await })
+        };
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        archive.gate.add_permits(AT_ONCE + 1);
+        let of_ben = tokio::time::timeout(Duration::from_secs(5), of_ben).await;
+
+        assert_eq!(
+            bytes_of(of_ben.expect("it is next").unwrap()),
+            jpeg(&release_path(RELEASE))
+        );
+        archive.gate.add_permits(MAX_FETCHES);
+        for one in queued {
+            assert!(matches!(one.await.unwrap(), Cover::Found(_)));
+        }
+        assert!(covers.state().lines.is_empty());
+    }
+
+    #[tokio::test]
+    async fn rows_that_were_scrolled_past_are_not_fetched_before_those_in_view() {
+        let archive = Archive::held(picture).await;
+        let dir = tempfile::tempdir().unwrap();
+        let covers = archive.covers(&dir);
+        let ask = |n: usize| {
+            let covers = covers.clone();
+            tokio::spawn(async move { covers.cover(ANNA, &release(n), None).await })
+        };
+        let passed: Vec<_> = (0..30).map(ask).collect();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        for one in passed {
+            one.abort();
+        }
+        let in_view = ask(99);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        archive.gate.add_permits(100);
+
+        assert!(matches!(in_view.await.unwrap(), Cover::Found(_)));
+        assert_eq!(archive.asked().len(), AT_ONCE + 1);
+
+        // Scrolling back asks for them.
+        assert!(matches!(ask(20).await.unwrap(), Cover::Found(_)));
+    }
+
+    #[tokio::test]
+    async fn an_archive_that_is_down_does_not_hold_up_every_cover() {
+        let is_down = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let archive = {
+            let is_down = is_down.clone();
+            Archive::new(move |path| match is_down.load(Ordering::SeqCst) {
+                true => StatusCode::BAD_GATEWAY.into_response(),
+                false => picture(path),
+            })
+            .await
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let covers = archive.covers(&dir);
+
+        for n in 0..30 {
+            let cover = covers.cover(ANNA, &release(n), None).await;
+            assert!(matches!(cover, Cover::Unavailable));
+        }
+        assert_eq!(archive.asked().len(), AT_ONCE);
+
+        // One more failure is enough to wait again, and one answer to go on.
+        later(PAUSE + Duration::from_secs(1)).await;
+        for n in 30..40 {
+            covers.cover(ANNA, &release(n), None).await;
+        }
+        assert_eq!(archive.asked().len(), AT_ONCE + 1);
+        later(PAUSE + Duration::from_secs(1)).await;
+        is_down.store(false, Ordering::SeqCst);
+        for n in 40..50 {
+            let cover = covers.cover(ANNA, &release(n), None).await;
+            assert!(matches!(cover, Cover::Found(_)));
+        }
+    }
+
+    #[tokio::test]
+    async fn covers_take_no_more_of_a_disk_that_is_almost_full() {
+        let archive = Archive::new(picture).await;
+        let dir = tempfile::tempdir().unwrap();
+        let covers = archive.covers(&dir);
+        for n in [1, 2] {
+            covers.cover(ANNA, &release(n), None).await;
+        }
+        std::fs::write(dir.path().join("free"), "1999999999").unwrap();
+        for n in [3, 4, 5] {
+            let cover = covers.cover(ANNA, &release(n), None).await;
+            assert!(matches!(cover, Cover::Found(_)));
+        }
+        let kept = [4, 5].map(|n| format!("release_{}", release(n)));
+        assert_eq!(files(&dir)[1..], kept);
+        assert_eq!(covers.state().bytes, 2 * BLOCK);
     }
 
     #[tokio::test]
@@ -831,7 +1029,7 @@ mod tests {
         };
 
         for n in [1, 2, 3, 1, 4] {
-            covers.cover(&release(n), None).await;
+            covers.cover(ANNA, &release(n), None).await;
         }
 
         assert_eq!(files(&dir), kept(&[1, 3, 4]));
@@ -844,7 +1042,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let before = archive.covers(&dir);
         for n in [1, 2, 3] {
-            before.cover(&release(n), None).await;
+            before.cover(ANNA, &release(n), None).await;
         }
         let ago = |n: usize, secs: u64| {
             let file = std::fs::File::options()
@@ -865,12 +1063,12 @@ mod tests {
         std::fs::write(dir.path().join("notes.txt"), "not a cover").unwrap();
 
         let after = archive.kept_in(dir.path(), 3 * BLOCK);
-        let cover = after.cover(&release(1), None).await;
+        let cover = after.cover(ANNA, &release(1), None).await;
         assert_eq!(bytes_of(cover), jpeg(&release_path(&release(1))));
         assert_eq!(archive.asked().len(), 3);
         assert_eq!(after.state().bytes, 3 * BLOCK);
 
-        after.cover(&release(4), None).await;
+        after.cover(ANNA, &release(4), None).await;
         let mut expected: Vec<String> = [1, 3, 4]
             .map(|n| format!("release_{}", release(n)))
             .to_vec();
@@ -883,13 +1081,13 @@ mod tests {
         let archive = Archive::new(picture).await;
         let dir = tempfile::tempdir().unwrap();
         let covers = archive.covers(&dir);
-        covers.cover(RELEASE, None).await;
+        covers.cover(ANNA, RELEASE, None).await;
         let path = dir.path().join(format!("release_{RELEASE}"));
         let old = SystemTime::now() - Duration::from_secs(48 * 3600);
         let file = std::fs::File::options().write(true).open(&path).unwrap();
         file.set_modified(old).unwrap();
 
-        covers.cover(RELEASE, None).await;
+        covers.cover(ANNA, RELEASE, None).await;
 
         let noted = std::fs::metadata(&path).unwrap().modified().unwrap();
         assert!(noted.elapsed().unwrap() < Duration::from_secs(60));
@@ -900,7 +1098,7 @@ mod tests {
         let archive = Archive::new(picture).await;
         let dir = tempfile::tempdir().unwrap();
         let covers = archive.covers(&dir);
-        covers.cover(RELEASE, None).await;
+        covers.cover(ANNA, RELEASE, None).await;
         let path = dir.path().join(format!("release_{RELEASE}"));
 
         for broken in [Some("<html>"), Some(""), None] {
@@ -908,7 +1106,7 @@ mod tests {
                 Some(broken) => std::fs::write(&path, broken).unwrap(),
                 None => std::fs::remove_file(&path).unwrap(),
             }
-            let cover = covers.cover(RELEASE, None).await;
+            let cover = covers.cover(ANNA, RELEASE, None).await;
             assert_eq!(bytes_of(cover), jpeg(&release_path(RELEASE)));
             assert_eq!(std::fs::read(&path).unwrap(), jpeg(&release_path(RELEASE)));
         }
@@ -925,7 +1123,7 @@ mod tests {
         std::fs::write(&in_the_way, "not a folder").unwrap();
         let covers = archive.kept_in(&in_the_way, MAX_KEPT_BYTES);
 
-        let cover = covers.cover(RELEASE, None).await;
+        let cover = covers.cover(ANNA, RELEASE, None).await;
 
         assert_eq!(bytes_of(cover), jpeg(&release_path(RELEASE)));
     }
@@ -949,12 +1147,12 @@ mod tests {
         let covers = archive.covers(&dir);
 
         for n in [1, 2, 3] {
-            let cover = covers.cover(&release(n), None).await;
+            let cover = covers.cover(ANNA, &release(n), None).await;
             assert!(matches!(cover, Cover::Unavailable), "{n}");
         }
         assert!(!dir.path().join(format!("release_{}", release(1))).exists());
         for (n, kind) in [(4, "image/png"), (5, "image/gif"), (6, "image/webp")] {
-            let Cover::Found(picture) = covers.cover(&release(n), None).await else {
+            let Cover::Found(picture) = covers.cover(ANNA, &release(n), None).await else {
                 panic!("{kind} was refused");
             };
             assert_eq!(picture.kind, kind);
@@ -972,7 +1170,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let covers = archive.covers(&dir);
 
-        let cover = covers.cover(RELEASE, None).await;
+        let cover = covers.cover(ANNA, RELEASE, None).await;
 
         assert!(matches!(cover, Cover::Unavailable));
         assert!(!dir.path().join(format!("release_{RELEASE}")).exists());
@@ -995,9 +1193,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let covers = archive.covers(&dir);
 
-        let cover = covers.cover(RELEASE, None).await;
+        let cover = covers.cover(ANNA, RELEASE, None).await;
         assert_eq!(bytes_of(cover), jpeg("/moved"));
-        let cover = covers.cover(GROUP, None).await;
+        let cover = covers.cover(ANNA, GROUP, None).await;
         assert!(matches!(cover, Cover::Unavailable));
         assert!(elsewhere.asked().is_empty());
     }
@@ -1007,7 +1205,7 @@ mod tests {
         let archive = Archive::new(sent_to).await;
         let dir = tempfile::tempdir().unwrap();
 
-        let cover = archive.covers(&dir).cover(RELEASE, None).await;
+        let cover = archive.covers(&dir).cover(ANNA, RELEASE, None).await;
 
         assert!(matches!(cover, Cover::Unavailable));
         assert_eq!(archive.asked().len(), MAX_REDIRECTS + 1);
@@ -1015,7 +1213,7 @@ mod tests {
 
     #[tokio::test]
     async fn only_hosts_of_the_internet_archive_are_followed_over_https() {
-        let covers = CatalogCovers::new(PathBuf::new(), upstream_from(None), 0);
+        let covers = CatalogCovers::new(PathBuf::new(), upstream_from(None), 0, free_space);
         let follows = |to: &str| covers.may_follow(&Url::parse(to).unwrap());
 
         for to in [
@@ -1060,7 +1258,7 @@ mod tests {
         if let Some(known) = known {
             headers.insert(IF_NONE_MATCH, known.clone());
         }
-        let response = answer(covers, release, group, &headers).await;
+        let response = answer(covers, ANNA, release, group, &headers).await;
         let (head, body) = response.into_parts();
         let body = to_bytes(body, MAX_PICTURE_BYTES).await.unwrap();
         (head.status, head.headers, body)

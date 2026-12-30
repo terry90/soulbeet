@@ -145,14 +145,15 @@ impl Source {
         }
     }
 
-    /// Downloads the parts after the first `done` ones. `progress` hears how many bytes of the
-    /// transfer are here.
-    pub(super) async fn parts(
+    /// Downloads the parts after the first `done` ones, each only while the rest still `fits` on
+    /// the disk. `progress` hears how many bytes of the transfer are here.
+    pub(super) async fn parts<F: Future<Output = bool>>(
         &self,
         manifest: &Manifest,
         done: usize,
         store: &Store,
         halts: &Halts,
+        fits: impl Fn() -> F,
         progress: impl Fn(u64),
     ) -> Result<(), Trouble> {
         let mut here: u64 = manifest.parts[..done].iter().map(|part| part.bytes).sum();
@@ -161,6 +162,9 @@ impl Source {
             let mut was_damaged = false;
             loop {
                 progress(here);
+                if !fits().await {
+                    return Err(Trouble::NoRoom);
+                }
                 let got = self
                     .part(part, &store.staged_file(), halts, |bytes| {
                         progress(here + bytes)

@@ -1338,7 +1338,7 @@
   "settings.catalog.used_with_previous": {
     "slot": "setting_description",
     "max_chars": 160,
-    "context": "Disk space of the music catalog and the earlier version kept with it. {size} is a disk size, {date} a short date"
+    "context": "Disk space of the music catalog and the other version, which stays for a week so that one can go back to it. {size} is a disk size, {date} a short date"
   },
   "settings.catalog.up_to_date": {
     "slot": "setting_description",
@@ -1418,7 +1418,7 @@
   "settings.catalog.problem_unusable": {
     "slot": "setting_description",
     "max_chars": 160,
-    "context": "An installed music catalog cannot be opened"
+    "context": "An installed music catalog cannot be opened, because it is broken or its disk is not connected. \"Check again\" is the button settings.catalog.check_again"
   },
   "settings.catalog.problem_busy": {
     "slot": "setting_description",

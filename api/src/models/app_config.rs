@@ -17,6 +17,8 @@ pub mod keys {
     pub const CATALOG_REFUSED: &str = "catalog_refused";
     /// Absent means on.
     pub const CATALOG_UPDATES_ITSELF: &str = "catalog_updates_itself";
+    /// Unix seconds of the last change of the active generation.
+    pub const CATALOG_SWITCHED_AT: &str = "catalog_switched_at";
     /// Unix seconds.
     pub const CATALOG_CHECKED_AT: &str = "catalog_checked_at";
     /// The `Failure` of the last installation, as JSON.
