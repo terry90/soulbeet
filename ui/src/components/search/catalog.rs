@@ -5,12 +5,13 @@ use dioxus::prelude::*;
 use shared::freshness::Freshness;
 use soulbeet_i18n::{use_i18n, Translator};
 
+use super::artwork::CatalogArt;
 use super::{FolderCheck, CATALOG_PAGE_TITLE_ID};
 use crate::components::song_rows::SONG_ROW;
 use crate::components::track_row::{TrackIndex, ROW_BUTTON};
 use crate::{
-    use_freshness, use_press_place, IconActivity, IconChevronLeft, IconChevronRight, IconCloudPlay, IconDisc3,
-    IconDownload, IconLoader, IconMusic, IconPlay, IconRefreshCw, IconSlidersHorizontal,
+    use_freshness, use_press_place, IconActivity, IconChevronLeft, IconChevronRight, IconCloudPlay,
+    IconDownload, IconLoader, IconPlay, IconRefreshCw, IconSlidersHorizontal,
     StudioMenuButton,
 };
 
@@ -316,10 +317,6 @@ pub fn CatalogRow(
 ) -> Element {
     let t = use_i18n();
     let is_old = use_is_list_old();
-    let mut failed_cover = use_signal(|| None::<String>);
-    let cover = cover_url
-        .map(|url| url.trim().to_string())
-        .filter(|url| !url.is_empty() && failed_cover.read().as_ref() != Some(url));
 
     rsx! {
         div {
@@ -332,26 +329,13 @@ pub fn CatalogRow(
                     r#type: "button",
                     tabindex: "-1",
                     aria_hidden: "true",
-                    class: "relative w-[44px] h-[44px] shrink-0 rounded-[6px] overflow-hidden bg-beet-surface border border-beet-border-subtle flex items-center justify-center text-beet-text-disabled cursor-pointer",
+                    class: "relative w-[44px] h-[44px] shrink-0 rounded-[6px] overflow-hidden cursor-pointer",
                     onclick: move |_| {
                         if let Some(open) = on_open {
                             open.call(());
                         }
                     },
-                    if let Some(url) = cover {
-                        img {
-                            key: "{url}",
-                            src: "{url}",
-                            alt: "",
-                            loading: "lazy",
-                            class: "w-full h-full object-cover",
-                            onerror: move |_| failed_cover.set(Some(url.clone())),
-                        }
-                    } else if kind == CatalogKind::Album {
-                        IconDisc3 { size: 18 }
-                    } else {
-                        IconMusic { size: 18 }
-                    }
+                    CatalogArt { url: cover_url }
                 }
             }
             div { class: "flex-1 min-w-0",
@@ -442,6 +426,9 @@ pub fn CatalogDetailHead(
     /// Year, kind of release and number of songs.
     #[props(default)]
     facts: Option<String>,
+    /// What tells this edition of the album from the others.
+    #[props(default)]
+    edition: Option<String>,
     #[props(default)] slot: CatalogSlot,
     /// Why it went wrong.
     #[props(default)]
@@ -457,30 +444,12 @@ pub fn CatalogDetailHead(
 ) -> Element {
     let t = use_i18n();
     let is_old = use_is_list_old();
-    let mut failed_cover = use_signal(|| None::<String>);
-    let cover = cover_url
-        .map(|url| url.trim().to_string())
-        .filter(|url| !url.is_empty() && failed_cover.read().as_ref() != Some(url));
     let artist_line = "block max-w-full text-left text-[14px] leading-[20px] text-beet-text-secondary [overflow-wrap:anywhere]";
 
     rsx! {
         header { class: "flex items-center gap-[12px] sm:gap-[16px]",
-            div {
-                aria_hidden: "true",
-                class: "w-[64px] h-[64px] sm:w-[96px] sm:h-[96px] shrink-0 rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle flex items-center justify-center text-beet-text-disabled",
-                if let Some(url) = cover {
-                    img {
-                        key: "{url}",
-                        src: "{url}",
-                        alt: "",
-                        class: "w-full h-full object-cover",
-                        onerror: move |_| failed_cover.set(Some(url.clone())),
-                    }
-                } else if kind == CatalogKind::Album {
-                    IconDisc3 { size: 28 }
-                } else {
-                    IconMusic { size: 28 }
-                }
+            div { class: "relative w-[64px] h-[64px] sm:w-[96px] sm:h-[96px] shrink-0 rounded-[8px] overflow-hidden",
+                CatalogArt { url: cover_url }
             }
             div { class: "flex-1 min-w-0",
                 h2 {
@@ -509,6 +478,11 @@ pub fn CatalogDetailHead(
                     }
                 } else if let Some(facts) = facts {
                     p { class: "text-[13px] leading-[18px] text-beet-text-tertiary", "{facts}" }
+                }
+                if let Some(edition) = edition {
+                    p { class: "text-[13px] leading-[18px] text-beet-text-tertiary [overflow-wrap:anywhere]",
+                        "{edition}"
+                    }
                 }
             }
             div { class: "shrink-0 flex items-center -ml-[4px] sm:ml-0",

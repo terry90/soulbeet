@@ -1626,7 +1626,6 @@
         <item quantity="other">%1$d canciones ya se están descargando</item>
     </plurals>
     <string name="search_already_in_library">%1$s ya está en tu biblioteca</string>
-    <string name="search_back_to_search">Búsqueda directa, volver a búsqueda</string>
     <string name="search_bar_aria">Buscar música</string>
     <string name="search_best_match">Mejor coincidencia</string>
     <string name="search_catalog_connect">Conecta tu servidor en Ajustes para buscar en el catálogo.</string>
@@ -1664,9 +1663,9 @@
     <string name="search_desktop_return_default">Volver al catálogo predeterminado</string>
     <string name="search_desktop_singles">Sencillos</string>
     <string name="search_direct_empty_body">Escribe arriba un artista, álbum, canción o archivo y elige qué quieres buscar.</string>
-    <string name="search_direct_empty_title">Busca directamente en tus fuentes</string>
+    <string name="search_direct_empty_title">Busca en tus fuentes</string>
     <string name="search_direct_failed">No se pudo acceder a las fuentes</string>
-    <string name="search_direct_input_aria">Buscar fuentes directamente por artista, álbum, canción o archivo</string>
+    <string name="search_direct_input_aria">Buscar en las fuentes por artista, álbum, canción o archivo</string>
     <string name="search_direct_retry">Vuelve a intentarlo ahora o más tarde.</string>
     <string name="search_direct_too_long">Las fuentes tardaron demasiado</string>
     <string name="search_disc_number">Disco %1$s</string>
@@ -1709,7 +1708,7 @@
     <string name="search_held_connecting">Todavía se está conectando a tu biblioteca. Inténtalo de nuevo en un momento.</string>
     <string name="search_held_no_connection">Sin conexión con el servidor. Podrás descargar cuando vuelva.</string>
     <string name="search_in_your_library">En tu biblioteca</string>
-    <string name="search_loading_editions">Cargando ediciones de audio oficiales...</string>
+    <string name="search_loading_editions">Cargando ediciones…</string>
     <string name="search_lossy_from">Con pérdida, de %1$s</string>
     <string name="search_lossy_hidden_note">La calidad de descarga que elegiste en Ajustes &gt; Mi biblioteca oculta las fuentes que solo ofrecen calidad estándar.</string>
     <string name="search_musicbrainz">Buscar en MusicBrainz</string>
@@ -1717,8 +1716,8 @@
         <item quantity="one">%1$d fuente</item>
         <item quantity="other">%1$d fuentes</item>
     </plurals>
-    <string name="search_no_direct_source">Ninguna fuente de descarga activa admite búsqueda directa.</string>
-    <string name="search_no_editions_title">No se encontraron otras ediciones de audio</string>
+    <string name="search_no_direct_source">Ninguna de tus fuentes permite esta búsqueda.</string>
+    <string name="search_no_editions_title">No se encontraron otras ediciones</string>
     <string name="search_no_folder_download">Elige una carpeta de música en Ajustes &gt; Mi biblioteca antes de descargar.</string>
     <string name="search_no_other_source_song">Ninguna otra fuente tiene esta canción</string>
     <string name="search_no_other_source_songs">Ninguna otra fuente tiene estas canciones</string>
@@ -1837,7 +1836,7 @@
     <string name="search_sort_recommended">Recomendado</string>
     <string name="search_source_no_answer">No respondió</string>
     <string name="search_source_page">Página fuente</string>
-    <string name="search_sources_btn">Buscar fuentes</string>
+    <string name="search_sources_btn">Buscar en las fuentes</string>
     <string name="search_sources_prefix">Fuentes: %1$s</string>
     <string name="search_state_already_downloading">Ya se descarga</string>
     <string name="search_state_busy">Fuente ocupada</string>

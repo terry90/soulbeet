@@ -1,7 +1,7 @@
-// Search and Direct search when a catalog or a source gives no answer. The answers are made up here,
+// Search, in Music and in Sources, when a catalog or a source gives no answer. The answers are made up here,
 // so each can be held back, fail or come late.
 
-import { type BrowserContext, expect, type Locator, type Page, type Route, test } from '@playwright/test';
+import { type BrowserContext, expect, type Locator, type Page, type Route, test, type WebSocketRoute } from '@playwright/test';
 import {
   catalogRow, downloadOptions, freshSession, noticeCard, openSoulseekSearch, searchTrackSources, sourceCards,
 } from '../helpers/app.js';
@@ -176,7 +176,7 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
       await searchFor(page, 'a'.repeat(120));
       await away(await next());
       const card = await boxOf(noticeCard(page));
-      for (const name of ['Try again', 'Search MusicBrainz', 'Choose a source']) {
+      for (const name of ['Try again', 'Search MusicBrainz', 'Try sources']) {
         const box = await boxOf(button(page, name));
         expect(box.height).toBeGreaterThanOrEqual(44);
         expect(box.x).toBeGreaterThan(card.x);
@@ -196,7 +196,7 @@ test('a slow catalog, a down catalog and an empty one are three different answer
   await searchFor(page, 'slow words');
   await refuse(await next(), 'search_timeout');
   await expect(card).toContainText('Catalog took too long');
-  const source = button(page, 'Choose a source');
+  const source = button(page, 'Try sources');
   const [link, sourceBefore] = [button(page, 'Search MusicBrainz'), await boxOf(source)];
   await link.click();
   const deeper = await next();
@@ -338,6 +338,7 @@ test('All says which kind of row could not be asked, and asks again', async ({ c
   await expect(button(page, 'Try again')).toHaveAttribute('aria-busy', 'true');
   expect(await place()).toBe(before);
   await answer(again, 'Glasshouse');
+  await expect(page.getByText('No tracks in the catalog', { exact: true })).toBeVisible();
   await expect(line).toHaveCount(0);
   await expect(heading(page)).toBeFocused();
   expect(await place()).toBe(before);
@@ -350,7 +351,7 @@ test('a proxy that lets nobody in is no missing server', async ({ context, page 
   await forbid(await next());
   await expect(noticeCard(page)).toContainText('Couldn’t reach the catalog');
   await expect(button(page, 'Try again')).toBeVisible();
-  await expect(button(page, 'Choose a source')).toBeVisible();
+  await expect(button(page, 'Try sources')).toBeVisible();
 });
 
 test('a library that does not answer says so and is asked again', async ({ context, page }) => {
@@ -453,11 +454,11 @@ test('each end of a search is heard once, also when the listener types on before
   }
 });
 
-test.describe('Direct search', () => {
+test.describe('Sources', () => {
   type Search = { backend: string; direct: { query: string; scope: string } };
 
   /** The services in `silent` give no answer, those in `late` run out of time, the rest find a file. */
-  async function openDirect(context: BrowserContext, page: Page, silent: string[] = [], late: string[] = []) {
+  async function openSources(context: BrowserContext, page: Page, silent: string[] = [], late: string[] = []) {
     const searches: Search[] = [];
     /** Each answer waits for it. */
     const wait = { services: Promise.resolve(), files: Promise.resolve() };
@@ -493,7 +494,7 @@ test.describe('Direct search', () => {
     const catalog = await openSearch(context, page);
     await searchFor(page, 'static harbor');
     await away(await catalog.next());
-    const open = () => button(page, 'Choose a source').click();
+    const open = () => button(page, 'Try sources').click();
     return { ...catalog, open, searches, wait };
   }
   /** Something to wait for, and what ends the waiting. */
@@ -501,20 +502,25 @@ test.describe('Direct search', () => {
     let open = () => {};
     return [new Promise<void>((resolve) => { open = resolve; }), () => open()];
   }
-  const title = (page: Page) => page.getByRole('heading', { name: 'Direct search', exact: true });
-  const back = (page: Page) => page.getByRole('button', { name: 'Direct search, back to search', exact: true });
+  const choice = (page: Page, name: string) => page.getByRole('main').getByRole('radio', { name, exact: true });
 
-  test('opens with the words, asks when told, and Retry asks only who gave no answer', async ({ context, page }) => {
+  test('it has the words, asks when told, and Retry asks only who gave no answer', async ({ context, page }) => {
     const silent = ['archive'];
-    const { asked, open, queued, searches } = await openDirect(context, page, silent);
+    const { asked, open, queued, searches } = await openSources(context, page, silent);
     await open();
-    await expect(page.getByRole('heading', { name: 'Direct search', exact: true })).toBeFocused();
+    await expect(choice(page, 'Sources')).toBeChecked();
+    await expect(button(page, 'Search sources')).toBeFocused();
     await expect(field(page)).toHaveValue('static harbor');
+    // Coming here, a tick, another kind and other words ask nobody.
+    await page.getByRole('checkbox', { name: 'Direct Connect' }).click();
+    await choice(page, 'Files / Tracks').click();
+    await choice(page, 'Folders / Albums').click();
+    await field(page).fill('static harbour');
+    await field(page).fill('static harbor');
     await page.waitForTimeout(500);
     expect(searches).toEqual([]);
 
-    await page.getByRole('checkbox', { name: 'Direct Connect' }).click();
-    await button(page, 'Search sources').click();
+    await field(page).press('Enter');
     await expect(sourceCards(page, 'Soulseek')).toBeVisible();
     expect(searches.map(({ backend }) => backend).sort()).toEqual(['archive', 'slskd']);
     await expect(page.getByRole('button', { name: 'Internet Archive is unavailable' })).toBeVisible();
@@ -531,15 +537,19 @@ test.describe('Direct search', () => {
     expect(asked).toHaveLength(1);
     expect(queued).toEqual([]);
 
-    await back(page).click();
+    await choice(page, 'Music').click();
     await expect(noticeCard(page)).toContainText('Couldn’t reach the catalog');
     expect(asked).toHaveLength(1);
+    // Nor does the way back here ask anyone, and what was found is still there.
+    await choice(page, 'Sources').click();
+    await expect(song).toBeChecked();
+    expect(searches).toHaveLength(3);
   });
 
   test('all of them down or too slow is not an empty answer', async ({ context, page }) => {
     const silent = ['slskd', 'archive', 'airdcpp'];
     const late: string[] = [];
-    const { open, searches } = await openDirect(context, page, silent, late);
+    const { open, searches } = await openSources(context, page, silent, late);
     await open();
     await button(page, 'Search sources').click();
     const card = noticeCard(page);
@@ -560,17 +570,17 @@ test.describe('Direct search', () => {
 
   test('nothing jumps when the services come or Direct Connect is unticked', async ({ context, page }) => {
     const [services, letThemCome] = gate();
-    const direct = await openDirect(context, page);
+    const direct = await openSources(context, page);
     direct.wait.services = services;
     await page.reload();
     await away(await direct.next());
     await direct.open();
-    await expect(title(page)).toBeFocused();
+    await expect(choice(page, 'Sources')).toBeChecked();
     await page.waitForTimeout(300);
     const card = noticeCard(page);
     await expect(card).toHaveCount(0);
     letThemCome();
-    await expect(card).toContainText('Search your sources directly');
+    await expect(card).toContainText('Look in your sources');
     const before = await boxOf(card);
     await page.getByRole('checkbox', { name: 'Direct Connect' }).click();
     await expect(page.getByRole('checkbox', { name: 'Direct Connect' })).not.toBeChecked();
@@ -578,7 +588,7 @@ test.describe('Direct search', () => {
   });
 
   test('the same search is asked once while it runs', async ({ context, page }) => {
-    const { open, searches, wait } = await openDirect(context, page);
+    const { open, searches, wait } = await openSources(context, page);
     await open();
     await expect(page.getByRole('checkbox')).toHaveCount(3);
     const [files, letThemCome] = gate();
@@ -592,26 +602,45 @@ test.describe('Direct search', () => {
     await page.waitForTimeout(300);
     expect(searches).toHaveLength(3);
     // Another kind is another search.
-    await button(page, 'Files / Tracks').click();
+    await choice(page, 'Files / Tracks').click();
     await search.click();
     await expect.poll(() => searches.length).toBe(6);
     letThemCome();
     await expect(sourceCards(page, 'Soulseek')).toBeVisible();
   });
 
-  test('the kind that was chosen stays after Back', async ({ context, page }) => {
-    const { open } = await openDirect(context, page);
+  test('the kind follows the tab of Music, and stays as chosen when nothing changed there', async ({ context, page }) => {
+    const { open } = await openSources(context, page);
     await open();
-    await button(page, 'Files / Tracks').click();
-    await back(page).click();
-    await expect(noticeCard(page)).toContainText('Couldn’t reach the catalog');
+    await expect(choice(page, 'Folders / Albums')).toBeChecked();
+    await choice(page, 'Files / Tracks').click();
+    await choice(page, 'Music').click();
+    await choice(page, 'Sources').click();
+    await expect(choice(page, 'Files / Tracks')).toBeChecked();
+    await choice(page, 'Music').click();
     await tab(page, 'Albums').click();
+    await choice(page, 'Sources').click();
+    await expect(choice(page, 'Folders / Albums')).toBeChecked();
+    await choice(page, 'Music').click();
+    await tab(page, 'Tracks').click();
     await open();
-    await expect(button(page, 'Files / Tracks')).toHaveAttribute('aria-pressed', 'true');
+    await expect(choice(page, 'Files / Tracks')).toBeChecked();
+  });
+
+  test('words changed here leave Music as it was', async ({ context, page }) => {
+    const { asked, open } = await openSources(context, page);
+    await open();
+    await field(page).fill('copper');
+    await choice(page, 'Music').click();
+    await expect(field(page)).toHaveValue('static harbor');
+    await expect(noticeCard(page)).toContainText('static harbor');
+    await choice(page, 'Sources').click();
+    await expect(field(page)).toHaveValue('copper');
+    expect(asked).toHaveLength(1);
   });
 
   test('it has its own place in the history', async ({ context, page }) => {
-    const { asked, next, open } = await openDirect(context, page);
+    const { asked, next, open } = await openSources(context, page);
     await open();
     await expect(page).toHaveURL(/mode=direct/);
     await page.goBack();
@@ -619,16 +648,16 @@ test.describe('Direct search', () => {
     await expect(page).not.toHaveURL(/mode=direct/);
     expect(asked).toHaveLength(1);
     await open();
-    await back(page).click();
+    await choice(page, 'Music').click();
     await expect(noticeCard(page)).toContainText('Couldn’t reach the catalog');
     await expect(page).not.toHaveURL(/mode=direct/);
     expect(asked).toHaveLength(1);
 
     await open();
     await page.reload();
-    await expect(title(page)).toBeVisible();
+    await expect(choice(page, 'Sources')).toBeChecked();
     await expect(field(page)).toHaveValue('static harbor');
-    await back(page).click();
+    await choice(page, 'Music').click();
     await away(await next());
     await expect(noticeCard(page)).toContainText('static harbor');
   });
@@ -636,7 +665,7 @@ test.describe('Direct search', () => {
   for (const { width, height } of [{ width: 390, height: 844 }, { width: 320, height: 640 }]) {
     test(`it is seen that it works, at ${width} by ${height}`, async ({ context, page }) => {
       await page.setViewportSize({ width, height });
-      const { open, wait } = await openDirect(context, page);
+      const { open, wait } = await openSources(context, page);
       await open();
       await expect(page.getByRole('checkbox')).toHaveCount(3);
       const [files, letThemCome] = gate();
@@ -657,14 +686,14 @@ test.describe('Direct search', () => {
       await expect(search.locator('svg.animate-spin')).toHaveCount(0);
     });
 
-    test(`Filters stands beside the title, and the count above the list, at ${width} by ${height}`, async ({ context, page }) => {
+    test(`Filters stands beside the button, and the count above the list, at ${width} by ${height}`, async ({ context, page }) => {
       await page.setViewportSize({ width, height });
-      const { open } = await openDirect(context, page);
+      const { open } = await openSources(context, page);
       await open();
       await expect(page.getByRole('checkbox')).toHaveCount(3);
       await button(page, 'Search sources').click();
       await expect(sourceCards(page, 'Soulseek')).toBeVisible();
-      const [filters, head] = [await boxOf(button(page, 'Filters')), await boxOf(title(page))];
+      const [filters, head] = [await boxOf(button(page, 'Filters')), await boxOf(button(page, 'Search sources'))];
       expect(Math.abs(filters.y + filters.height / 2 - head.y - head.height / 2)).toBeLessThanOrEqual(1);
       // The words, as the row around them is as high as a finger.
       const [count, first] = [page.locator('#download-options-count > span').last(), sourceCards(page, 'Soulseek')];
@@ -673,21 +702,21 @@ test.describe('Direct search', () => {
     });
   }
 
-  test('Search does not offer it while it or Download options is open', async ({ context, page }) => {
+  test('MusicBrainz is not offered while Sources or Download options is open', async ({ context, page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
-    const { next, open } = await openDirect(context, page);
+    const { next, open } = await openSources(context, page);
     const offered = async () => {
       await page.getByRole('button', { name: /^More/ }).first().click();
       await expect(page.getByRole('menuitem', { name: 'Command palette' })).toBeVisible();
       const items = await page.getByRole('menuitem').allInnerTexts();
       await page.keyboard.press('Escape');
-      return items.filter((item) => /Direct search|MusicBrainz/.test(item));
+      return items.filter((item) => /Direct search|Sources|MusicBrainz/.test(item));
     };
-    expect(await offered()).toEqual(['Direct search', 'Search MusicBrainz']);
+    expect(await offered()).toEqual(['Search MusicBrainz']);
     await open();
-    await expect(title(page)).toBeVisible();
+    await expect(choice(page, 'Sources')).toBeChecked();
     expect(await offered()).toEqual([]);
-    await back(page).click();
+    await choice(page, 'Music').click();
     await searchFor(page, 'glass');
     await answer(await next(), 'Glasshouse');
     await searchTrackSources(catalogRow(page, 'Glasshouse'));
@@ -695,13 +724,38 @@ test.describe('Direct search', () => {
     expect(await offered()).toEqual([]);
   });
 
-  test('an empty field takes the focus, and words leave it to the title', async ({ context, page }) => {
-    await openDirect(context, page);
+  test('without words it says what to do, and asks nobody', async ({ context, page }) => {
+    const { searches } = await openSources(context, page);
     await button(page, 'Clear search').click();
-    await page.getByRole('main').getByRole('button', { name: 'Direct search' }).click();
-    await expect(title(page)).toBeVisible();
-    await expect(field(page)).toBeFocused();
-    await expect(noticeCard(page)).toContainText('Search your sources directly');
+    await choice(page, 'Sources').click();
+    await expect(noticeCard(page)).toContainText('Look in your sources');
     await expect(noticeCard(page)).toContainText('Type an artist, album, song or file name above, then choose what to look for.');
+    await button(page, 'Search sources').click();
+    await page.waitForTimeout(300);
+    expect(searches).toEqual([]);
+  });
+
+  test('without a connection it says so and asks nobody', async ({ context, page }) => {
+    const server = { isAway: false };
+    const sockets = new Set<WebSocketRoute>();
+    await page.routeWebSocket(/\/api\/downloads\/updates/, (socket) => {
+      if (server.isAway) return void socket.close();
+      sockets.add(socket);
+      setTimeout(() => socket.send(Buffer.from(JSON.stringify({ Snapshot: [] }))), 50);
+    });
+    const { open, searches } = await openSources(context, page);
+    await open();
+    await expect(page.getByRole('checkbox')).toHaveCount(3);
+    server.isAway = true;
+    await Promise.all([...sockets].map((socket) => socket.close()));
+    const card = noticeCard(page);
+    await expect(card).toContainText('Sources need a connection', { timeout: 30_000 });
+    await field(page).press('Enter');
+    await button(page, 'Search sources').click({ force: true });
+    await page.waitForTimeout(300);
+    expect(searches).toEqual([]);
+    server.isAway = false;
+    await expect(card).toContainText('Look in your sources', { timeout: 60_000 });
+    await expect(field(page)).toHaveValue('static harbor');
   });
 });

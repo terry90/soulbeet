@@ -8,7 +8,7 @@ use client_core::models::{LocalAlbum, RemoteCatalogTrack};
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use shared::catalog_search::{CatalogAnswer, CatalogAsk, CatalogMiss, CatalogTrouble};
-use shared::download::DownloadQuery;
+use shared::download::{DirectSearchScope, DownloadQuery};
 use shared::metadata::{
     AlbumEdition, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogProvider, CatalogTrack,
 };
@@ -17,11 +17,11 @@ use shared::search_norm::album_dedup_key;
 use shared::standing::OnItsWay;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
-    bare_album, catalog_page, use_catalog_search, use_player, AcquireStageBadge, AskedSong,
-    CatalogActions, CatalogAlbumPage, CatalogArtistPage, CatalogResults, CatalogSlot,
-    CatalogSongPage, CatalogState, DirectSearchPage, DownloadOptions, FolderCheck, IconSearch,
-    NoticeCard, PageMiss, Pending, ReleaseKind, SearchBack, SearchCommandSet, SearchField,
-    SearchFilter, SearchHead, SearchMixes, SearchTabs, StudioNavSection,
+    catalog_page, edition_album, focus_sources_button, use_catalog_search, use_player,
+    use_search_places, AcquireStageBadge, AskedSong, CatalogActions, CatalogAlbumPage, CatalogArtistPage, CatalogResults, CatalogSlot,
+    CatalogSongPage, CatalogState, DownloadOptions, FolderCheck, IconSearch,
+    NoticeCard, PageMiss, Pending, ReleaseKind, SearchBack, SearchCommandSet, SearchFilter,
+    SearchHead, SearchIn, SearchMixes, SearchTabs, SourcesPart, StudioNavSection, SEARCH_PARTS_ID,
 };
 
 use crate::desktop_state::{
@@ -84,6 +84,15 @@ impl PageOf {
         }
     }
 
+    /// What Sources would look for from this page.
+    fn scope(&self) -> Option<DirectSearchScope> {
+        match self {
+            Self::LibraryArtist { .. } | Self::Artist { .. } => None,
+            Self::LibraryAlbum { .. } | Self::Album { .. } => Some(DirectSearchScope::Folders),
+            Self::Song(_) => Some(DirectSearchScope::Files),
+        }
+    }
+
     /// It is on this device, so it needs no server.
     fn is_local(&self) -> bool {
         matches!(self, Self::LibraryArtist { .. } | Self::LibraryAlbum { .. })
@@ -94,8 +103,8 @@ impl PageOf {
 #[derive(Clone, Copy, PartialEq)]
 struct SearchPlace {
     query: Signal<String>,
-    /// The page of Direct search is shown.
-    is_direct: Signal<bool>,
+    /// Search looks in Sources. Music stays as it is meanwhile, only hidden.
+    in_sources: Signal<bool>,
     pages: Signal<Vec<Page>>,
     requests: CopyValue<u64>,
     /// The row to go back to, right after its page was left.
@@ -108,7 +117,7 @@ impl SearchPlace {
     /// to be asked for it.
     fn open(self, shows: PageOf, row: Option<String>, known: bool) {
         let (mut pages, mut requests) = (self.pages, self.requests);
-        self.set_direct(false);
+        self.set_in_sources(false);
         let request = *requests.peek() + 1;
         requests.set(request);
         pages.write().push(Page {
@@ -140,14 +149,14 @@ impl SearchPlace {
     fn forget(self) {
         let mut query = self.query;
         self.close();
-        self.set_direct(false);
+        self.set_in_sources(false);
         query.set(String::new());
     }
 
-    fn set_direct(self, now: bool) {
-        let mut is_direct = self.is_direct;
-        if *is_direct.peek() != now {
-            is_direct.set(now);
+    fn set_in_sources(self, now: bool) {
+        let mut in_sources = self.in_sources;
+        if *in_sources.peek() != now {
+            in_sources.set(now);
         }
     }
 }
@@ -210,7 +219,7 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
     let albums = ui::use_album_asks();
 
     let query = use_signal(String::new);
-    let is_direct = use_signal(|| false);
+    let in_sources = use_signal(|| false);
     let pages = use_signal(Vec::<Page>::new);
     let returned = use_signal(|| None::<String>);
     let requests = use_hook(|| CopyValue::new(0));
@@ -239,7 +248,7 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
     });
     let place = use_context_provider(|| SearchPlace {
         query,
-        is_direct,
+        in_sources,
         pages,
         requests,
         returned,
@@ -434,12 +443,7 @@ pub fn CatalogEditions() -> Element {
                     album.set(None);
                     let mut pressed = actions.pressed;
                     pressed.set(Some(shown.id.clone()));
-                    actions.open_album.call(bare_album(
-                        edition.id,
-                        edition.title,
-                        shown.artist.clone(),
-                        CatalogProvider::Musicbrainz,
-                    ));
+                    actions.open_album.call(edition_album(edition, shown.artist.clone()));
                 },
                 on_close: move |()| album.set(None),
             }
@@ -460,7 +464,7 @@ pub fn SearchView() -> Element {
     let place: SearchPlace = use_context();
     let SearchPlace {
         mut query,
-        is_direct,
+        in_sources,
         mut pages,
         mut returned,
         ..
@@ -468,11 +472,12 @@ pub fn SearchView() -> Element {
     let folder = ui::use_folder_answer();
     // Asked on every visit, because the way back from Settings leads here.
     use_hook(|| folder.check());
-    // Search starts anew, unless its Download options or what Direct search found are still open.
+    // Search starts anew, unless its Download options or what Sources found are still open.
     use_drop(move || {
-        let has_found = *is_direct.peek() && direct.pick().is_open_now();
+        let has_found = *in_sources.peek() && direct.pick().is_open_now();
         if !pick.is_open_now() && !has_found {
             place.forget();
+            direct.start_over();
         }
     });
     let mut filter = use_signal(SearchFilter::default);
@@ -500,7 +505,7 @@ pub fn SearchView() -> Element {
                 query.set(seeded);
             }
             place.close();
-            place.set_direct(false);
+            place.set_in_sources(false);
             pick.close();
             studio.search_seed_query.set(String::new());
         }
@@ -535,15 +540,6 @@ pub fn SearchView() -> Element {
         }
     });
 
-    // The page of Direct search has them from the start then.
-    use_effect(move || {
-        if studio.core.read().is_some() && !player.offline_only() {
-            spawn(direct.look_for_services());
-        }
-    });
-
-    // The words Direct search was opened with.
-    let mut left_with = use_hook(|| CopyValue::new(None::<String>));
     use_effect(move || {
         let words = query();
         let has_core = studio.core.read().is_some();
@@ -552,28 +548,12 @@ pub fn SearchView() -> Element {
             if pages.peek().iter().any(|page| !page.shows.is_local()) {
                 pages.write().retain(|page| page.shows.is_local());
             }
-            place.set_direct(false);
             direct.close();
-        }
-        // What is typed on the page of Direct search is not for the catalog.
-        if is_direct() {
-            left_with.write().get_or_insert(words);
-            return;
-        }
-        let left_with = left_with.take();
-        let came_back = left_with.is_some();
-        if left_with.is_some_and(|left_with| left_with != words) {
-            place.close();
         }
         if offline_only || !has_core {
             return catalog.clear();
         }
-        // Back with the same words the page still has what the catalog said to them.
-        let state = catalog.state();
-        let is_asked = (state.peek().ask()).is_some_and(|ask| ask.query == words.trim());
-        if !(came_back && is_asked) {
-            catalog.search(&words, None, 250);
-        }
+        catalog.search(&words, None, 250);
     });
     // Without waiting for another key.
     let search_now = use_callback(move |provider: Option<CatalogProvider>| {
@@ -587,44 +567,25 @@ pub fn SearchView() -> Element {
     let open_settings = use_callback(move |()| {
         studio.active_section.set(StudioNavSection::Settings);
     });
-    // Direct search opens with the same words, and searches only when it is told to.
-    let choose_source = use_callback(move |()| {
-        direct.close();
-        place.set_direct(true);
+    let enter_sources = use_callback(move |()| {
+        let shown = pages.peek().last().map(|page| page.shows.scope());
+        direct.enter(&query.peek(), shown.unwrap_or(filter.peek().scope()));
+        place.set_in_sources(true);
+    });
+    let try_sources = use_callback(move |()| {
+        direct.bring(&query.peek());
+        enter_sources.call(());
+        focus_sources_button();
     });
 
     let text = query.read().trim().to_string();
-    let shows_results = !is_direct() && !pick.is_open();
-    ui::use_search_commands(shows_results.then(|| SearchCommandSet {
-        direct: choose_source,
+    let picks_source = pick.is_open();
+    let shows_music = !in_sources() && !picks_source;
+    let looks_in = if in_sources() { SearchIn::Sources } else { SearchIn::Music };
+    use_search_places();
+    ui::use_search_commands(shows_music.then(|| SearchCommandSet {
         musicbrainz: (!text.is_empty()).then_some(search_musicbrainz),
     }));
-
-    if pick.is_open() {
-        return rsx! {
-            div { class: "min-h-full flex flex-col max-w-6xl mx-auto px-6 pt-6 [--page-side:1.5rem]",
-                DownloadOptions {
-                    pick,
-                    held: held(),
-                    on_view_transfers: move |_| picks.view_transfers(),
-                }
-            }
-        };
-    }
-
-    if is_direct() {
-        return rsx! {
-            div { class: "min-h-full flex flex-col gap-6 max-w-6xl mx-auto px-6 pt-6 [--page-side:1.5rem]",
-                DirectSearchPage {
-                    direct,
-                    words: query,
-                    held: held(),
-                    on_back: move |()| place.set_direct(false),
-                    on_view_transfers: move |_| picks.view_transfers(),
-                }
-            }
-        };
-    }
 
     let local = local.read();
     let library_waits = (local.as_ref()).is_none_or(|(words, _)| *words != *query.read());
@@ -647,33 +608,57 @@ pub fn SearchView() -> Element {
         Some(name) => t.search_back_to_name(&name),
         None => t.search_back_to_results().to_string(),
     };
+    let library_has_more = filter().hides(!songs.is_empty(), !albums.is_empty(), !artists.is_empty());
     let on_back = move |()| place.back();
     let (catalog_songs, catalog_albums) = (catalog.state().read().answer())
         .map(|answer| (answer.found.tracks.clone(), answer.found.albums.clone()))
         .unwrap_or_default();
 
     rsx! {
-        div { class: "p-6 max-w-6xl mx-auto",
-            // On a narrow window the field lies in the header and the tabs follow it at once.
-            div { class: "max-sm:-mt-6",
-                SearchHead { offline_only, on_direct: choose_source,
-                    SearchField {
-                        text: query,
-                        busy: catalog.state().read().is_running(),
-                        label: t.search_bar_aria(),
-                        placeholder: if offline_only {
-                            t.search_placeholder_offline()
-                        } else {
-                            t.search_bar_aria()
-                        },
-                        on_input: move |text: String| {
-                            query.set(text);
-                            place.close();
-                        },
-                        on_submit: move |()| search_now.call(None),
-                        on_clear: move |()| place.forget(),
+        div {
+            id: SEARCH_PARTS_ID,
+            class: "max-w-6xl mx-auto px-6 pt-6 [--page-side:1.5rem]",
+            // The bar of the page is as low as the view goes.
+            class: if picks_source || in_sources() { "min-h-full flex flex-col" } else { "pb-6" },
+
+            if picks_source {
+                div { "data-part": "options", class: "grow flex flex-col",
+                    DownloadOptions {
+                        pick,
+                        held: held(),
+                        on_view_transfers: move |_| picks.view_transfers(),
                     }
                 }
+            }
+            // On a narrow window the field lies in the header and the rest follows it at once.
+            div { hidden: picks_source, class: "max-sm:-mt-6",
+                SearchHead {
+                    looks_in,
+                    on_look_in: move |looks_in| match looks_in {
+                        SearchIn::Music => place.set_in_sources(false),
+                        SearchIn::Sources => enter_sources.call(()),
+                    },
+                    direct,
+                    offline_only,
+                    text: query,
+                    busy: catalog.state().read().is_running(),
+                    on_input: move |text: String| {
+                        query.set(text);
+                        place.close();
+                    },
+                    on_submit: move |()| search_now.call(None),
+                    on_clear: move |()| {
+                        place.close();
+                        query.set(String::new());
+                    },
+                }
+            }
+            if in_sources() && !picks_source {
+                div { "data-part": "sources", class: "grow flex flex-col gap-[16px] pt-[12px]",
+                    SourcesPart { direct, on_view_transfers: move |_| picks.view_transfers() }
+                }
+            }
+            div { "data-part": "music", hidden: !shows_music,
                 SearchTabs {
                     selected: filter(),
                     on_select: move |tab| {
@@ -681,116 +666,118 @@ pub fn SearchView() -> Element {
                         place.close();
                     },
                 }
-            }
-            div {
-                id: "search-{filter().as_slug()}-panel",
-                role: "tabpanel",
-                aria_labelledby: "search-{filter().as_slug()}-tab",
-                class: "pt-[20px] sm:pt-[24px] space-y-[24px] sm:space-y-[32px]",
-                match page {
-                    Some(Page { request, miss, releases, shows, .. }) => match shows {
-                        PageOf::LibraryArtist { id, name } => rsx! {
-                            LibraryArtistPage {
-                                key: "{request}",
-                                id,
-                                name,
-                                back,
-                                on_back,
-                                on_name: move |name: String| {
-                                    if let Some(Page { shows: PageOf::LibraryArtist { name: known, .. }, .. }) =
-                                        pages.write().iter_mut().find(|page| page.request == request)
-                                    {
-                                        *known = name;
+                div {
+                    id: "search-{filter().as_slug()}-panel",
+                    role: "tabpanel",
+                    aria_labelledby: "search-{filter().as_slug()}-tab",
+                    class: "pt-[20px] sm:pt-[24px] space-y-[24px] sm:space-y-[32px]",
+                    match page {
+                        Some(Page { request, miss, releases, shows, .. }) => match shows {
+                            PageOf::LibraryArtist { id, name } => rsx! {
+                                LibraryArtistPage {
+                                    key: "{request}",
+                                    id,
+                                    name,
+                                    back,
+                                    on_back,
+                                    on_name: move |name: String| {
+                                        if let Some(Page { shows: PageOf::LibraryArtist { name: known, .. }, .. }) =
+                                            pages.write().iter_mut().find(|page| page.request == request)
+                                        {
+                                            *known = name;
+                                        }
+                                    },
+                                    on_open_album: move |album: LocalAlbum| {
+                                        let shows = PageOf::LibraryAlbum { id: album.id, name: album.name };
+                                        place.open(shows, None, true);
+                                    },
+                                }
+                            },
+                            PageOf::LibraryAlbum { id, .. } => rsx! {
+                                div { key: "{request}", class: "space-y-[20px] sm:space-y-[24px]",
+                                    SearchBack { label: back, on_back }
+                                    LocalAlbumDetail {
+                                        album_id: id,
+                                        on_open_artist: move |(id, name): (String, String)| {
+                                            place.open(PageOf::LibraryArtist { id, name }, None, true);
+                                        },
+                                        on_gone: on_back,
                                     }
+                                }
+                            },
+                            PageOf::Artist { name, catalog, .. } => rsx! {
+                                CatalogArtistPage {
+                                    key: "{request}",
+                                    name: if name.trim().is_empty() { t.library_sort_artist().to_string() } else { name },
+                                    catalog,
+                                    miss,
+                                    back,
+                                    on_back,
+                                    on_retry: move |()| place.ask.call(request),
+                                    on_settings: open_settings,
+                                    releases,
+                                    on_releases: move |kind| {
+                                        let mut pages = place.pages;
+                                        if let Some(page) = pages.write().last_mut() {
+                                            page.releases = kind;
+                                        };
+                                    },
+                                }
+                            },
+                            PageOf::Album { album, tracks } => rsx! {
+                                CatalogAlbumPage {
+                                    key: "{request}",
+                                    album,
+                                    tracks,
+                                    miss,
+                                    back,
+                                    on_back,
+                                    on_retry: move |()| place.ask.call(request),
+                                    on_settings: open_settings,
+                                }
+                            },
+                            PageOf::Song(track) => rsx! {
+                                CatalogSongPage { key: "{request}", track, back, on_back }
+                            },
+                        },
+                        None if text.is_empty() => rsx! { SearchIdle { offline_only } },
+                        // Neither the library nor the catalog can be asked without the files here.
+                        None if (studio.local_files_failed)() && studio.core.read().is_none() => rsx! {
+                            NoticeCard { title: t.library_load_tracks_failed(), detail: t.auth_local_files_failed() }
+                        },
+                        None => rsx! {
+                            LibraryResults {
+                                filter: filter(),
+                                offline_only,
+                                songs,
+                                albums,
+                                artists,
+                                on_open_artist: move |(id, name): (String, String)| {
+                                    let row = Some(id.clone());
+                                    place.open(PageOf::LibraryArtist { id, name }, row, true);
                                 },
                                 on_open_album: move |album: LocalAlbum| {
+                                    let row = Some(album.id.clone());
                                     let shows = PageOf::LibraryAlbum { id: album.id, name: album.name };
-                                    place.open(shows, None, true);
+                                    place.open(shows, row, true);
                                 },
+                                on_show_all: move |()| filter.set(SearchFilter::All),
                             }
-                        },
-                        PageOf::LibraryAlbum { id, .. } => rsx! {
-                            div { key: "{request}", class: "space-y-[20px] sm:space-y-[24px]",
-                                SearchBack { label: back, on_back }
-                                LocalAlbumDetail {
-                                    album_id: id,
-                                    on_open_artist: move |(id, name): (String, String)| {
-                                        place.open(PageOf::LibraryArtist { id, name }, None, true);
-                                    },
-                                    on_gone: on_back,
+                            if !offline_only {
+                                CatalogResults {
+                                    filter: filter(),
+                                    search: catalog,
+                                    waiting: library_waits,
+                                    songs: catalog_songs,
+                                    albums: catalog_albums,
+                                    on_try_sources: try_sources,
+                                    library_has_more,
+                                    on_settings: open_settings,
+                                    on_show_all: move |()| filter.set(SearchFilter::All),
                                 }
                             }
                         },
-                        PageOf::Artist { name, catalog, .. } => rsx! {
-                            CatalogArtistPage {
-                                key: "{request}",
-                                name: if name.trim().is_empty() { t.library_sort_artist().to_string() } else { name },
-                                catalog,
-                                miss,
-                                back,
-                                on_back,
-                                on_retry: move |()| place.ask.call(request),
-                                on_settings: open_settings,
-                                releases,
-                                on_releases: move |kind| {
-                                    let mut pages = place.pages;
-                                    if let Some(page) = pages.write().last_mut() {
-                                        page.releases = kind;
-                                    };
-                                },
-                            }
-                        },
-                        PageOf::Album { album, tracks } => rsx! {
-                            CatalogAlbumPage {
-                                key: "{request}",
-                                album,
-                                tracks,
-                                miss,
-                                back,
-                                on_back,
-                                on_retry: move |()| place.ask.call(request),
-                                on_settings: open_settings,
-                            }
-                        },
-                        PageOf::Song(track) => rsx! {
-                            CatalogSongPage { key: "{request}", track, back, on_back }
-                        },
-                    },
-                    None if text.is_empty() => rsx! { SearchIdle { offline_only } },
-                    // Neither the library nor the catalog can be asked without the files here.
-                    None if (studio.local_files_failed)() && studio.core.read().is_none() => rsx! {
-                        NoticeCard { title: t.library_load_tracks_failed(), detail: t.auth_local_files_failed() }
-                    },
-                    None => rsx! {
-                        LibraryResults {
-                            filter: filter(),
-                            offline_only,
-                            songs,
-                            albums,
-                            artists,
-                            on_open_artist: move |(id, name): (String, String)| {
-                                let row = Some(id.clone());
-                                place.open(PageOf::LibraryArtist { id, name }, row, true);
-                            },
-                            on_open_album: move |album: LocalAlbum| {
-                                let row = Some(album.id.clone());
-                                let shows = PageOf::LibraryAlbum { id: album.id, name: album.name };
-                                place.open(shows, row, true);
-                            },
-                        }
-                        if !offline_only {
-                            CatalogResults {
-                                filter: filter(),
-                                search: catalog,
-                                waiting: library_waits,
-                                songs: catalog_songs,
-                                albums: catalog_albums,
-                                on_choose_source: choose_source,
-                                on_settings: open_settings,
-                                on_show_all: move |()| filter.set(SearchFilter::All),
-                            }
-                        }
-                    },
+                    }
                 }
             }
         }
@@ -862,7 +849,7 @@ mod tests {
             let mut pages = Signal::new(Vec::new());
             let place = SearchPlace {
                 query: Signal::new("tidal".to_string()),
-                is_direct: Signal::new(false),
+                in_sources: Signal::new(false),
                 pages,
                 requests: CopyValue::new(0),
                 returned: Signal::new(None),

@@ -1768,7 +1768,6 @@
         <item quantity="other">%1$d треков уже загружаются</item>
     </plurals>
     <string name="search_already_in_library">%1$s уже в вашей медиатеке</string>
-    <string name="search_back_to_search">Прямой поиск, назад к поиску</string>
     <string name="search_bar_aria">Поиск музыки</string>
     <string name="search_best_match">Лучшее совпадение</string>
     <string name="search_catalog_connect">Подключите сервер в настройках, чтобы искать в каталоге.</string>
@@ -1810,9 +1809,9 @@
     <string name="search_desktop_return_default">Вернуться к обычному каталогу</string>
     <string name="search_desktop_singles">Синглы</string>
     <string name="search_direct_empty_body">Введите выше исполнителя, альбом, трек или имя файла и выберите, что искать.</string>
-    <string name="search_direct_empty_title">Прямой поиск по вашим источникам</string>
+    <string name="search_direct_empty_title">Поиск по вашим источникам</string>
     <string name="search_direct_failed">Источники недоступны</string>
-    <string name="search_direct_input_aria">Прямой поиск по исполнителю, альбому, треку или файлу</string>
+    <string name="search_direct_input_aria">Поиск в источниках по исполнителю, альбому, треку или файлу</string>
     <string name="search_direct_retry">Повторите сейчас или позже.</string>
     <string name="search_direct_too_long">Источники не ответили вовремя</string>
     <string name="search_disc_number">Диск %1$s</string>
@@ -1859,7 +1858,7 @@
     <string name="search_held_connecting">Подключение к вашей медиатеке ещё идёт. Повторите попытку чуть позже.</string>
     <string name="search_held_no_connection">Нет связи с сервером. Скачать можно будет, когда она восстановится.</string>
     <string name="search_in_your_library">В вашей медиатеке</string>
-    <string name="search_loading_editions">Загрузка официальных аудиоизданий...</string>
+    <string name="search_loading_editions">Загрузка изданий…</string>
     <string name="search_lossy_from">С потерями, от %1$s</string>
     <string name="search_lossy_hidden_note">Из-за выбранного качества загрузок в разделе «Настройки &gt; Моя медиатека» скрыты источники, где есть только обычное качество.</string>
     <string name="search_musicbrainz">Искать в MusicBrainz</string>
@@ -1869,8 +1868,8 @@
         <item quantity="many">%1$d источников</item>
         <item quantity="other">%1$d источников</item>
     </plurals>
-    <string name="search_no_direct_source">Ни один активный источник загрузки не поддерживает прямой поиск.</string>
-    <string name="search_no_editions_title">Другие аудиоиздания не найдены</string>
+    <string name="search_no_direct_source">Ни в одном из ваших источников нельзя искать отсюда.</string>
+    <string name="search_no_editions_title">Другие издания не найдены</string>
     <string name="search_no_folder_download">Перед загрузкой выберите папку с музыкой в разделе «Настройки &gt; Моя медиатека».</string>
     <string name="search_no_other_source_song">Этого трека нет в других источниках</string>
     <string name="search_no_other_source_songs">Этих треков нет в других источниках</string>
@@ -2023,7 +2022,7 @@
     <string name="search_sort_recommended">Рекомендуемые</string>
     <string name="search_source_no_answer">Не отвечает</string>
     <string name="search_source_page">Страница источника</string>
-    <string name="search_sources_btn">Искать источники</string>
+    <string name="search_sources_btn">Искать в источниках</string>
     <string name="search_sources_prefix">Источники: %1$s</string>
     <string name="search_state_already_downloading">Уже загружается</string>
     <string name="search_state_busy">Источник занят</string>
@@ -2031,7 +2030,7 @@
     <string name="search_state_not_sent">Не отправлен</string>
     <string name="search_state_not_shared">Больше не раздается</string>
     <string name="search_toast_no_match">Нет надежного совпадения для %1$s.</string>
-    <string name="search_try_sources">Искать в источниках</string>
+    <string name="search_try_sources">Попробовать источники</string>
     <string name="search_view_music">Музыка</string>
     <string name="search_view_sources">Источники</string>
     <string name="search_view_transfer">Открыть загрузку</string>

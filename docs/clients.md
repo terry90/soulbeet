@@ -269,7 +269,17 @@ Search looks in the [music catalog](configuration.md#music-catalog) on your serv
 - **Try again** sends the same words to the same catalog once. An answer that came late is kept, so this can be quick.
 - **Search MusicBrainz** appears only when the last search did not reach MusicBrainz.
 - Albums and artists that an earlier version saved from Deezer still open when it can tell for sure which one was meant. Otherwise the page says that the album can no longer be opened. Search for it by name to find it again.
-- **Choose a source** opens **Direct search** with your words. It looks for files by artist, album, track or filename without the catalog, in the services you tick, once you press **Search sources**. When some services do not answer, the files of the others stay, and **Try again** asks only the missing ones.
+- **Try sources** switches the search page to **Sources** with your words.
+- **Show all** appears when only another tab has something.
+
+### Music and Sources
+
+Beside the search field you choose where Search looks. **Music** is your library and the catalog, and a new session starts there. **Sources** looks for files or folders by artist, album, track or filename without the catalog, in the services you tick.
+
+- Your words come along when you change to **Sources**, and so does what you were looking for: files for songs, folders for albums. Nothing is sent to a service until you press **Search sources** or Enter.
+- When some services do not answer, the results of the others stay, and **Try again** asks only the missing ones.
+- **Music** stays as you left it: words, tab, results, open page and scroll position. Words you change in **Sources** do not change it.
+- With **Offline only** on, or without a service that can be searched, **Sources** says so and asks nobody.
 
 ### 1-Tap Acquire & Play and quality upgrades
 
@@ -282,6 +292,8 @@ Search looks in the [music catalog](configuration.md#music-catalog) on your serv
 | Arrow | Downloads the album without playing it. |
 
 Albums and songs under **Catalog** show their front cover. The website and the desktop app take it from your server, which keeps a small copy of each one it has shown.
+
+The page of an album lists its songs by disc, with the numbers they have there, and says which edition it is. **Choose album edition** behind the three dots lists the others. Editions that look the same there show their release date or barcode.
 
 Nothing else in Search downloads. A cover, a title or an artist only opens a page with more about it. The three dots offer **Download & play**, **Download only**, which never starts music, and **Choose a source**. While a song is on its way, the same button shows how far it is, and pressing it again does not download the song twice. If you play something else in the meantime, your music keeps playing and the new song just waits in your library.
 

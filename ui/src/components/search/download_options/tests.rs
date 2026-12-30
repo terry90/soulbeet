@@ -211,7 +211,11 @@ fn page(stays: bool) -> VirtualDom {
             let server = server();
             let session = use_pick_session(server, notice, use_callback(|_| {}));
             let pick = use_source_pick(session, stays);
-            let beside = use_direct_search(use_source_pick(session, true), server.services);
+            let beside = use_direct_search(
+                use_source_pick(session, true),
+                server.services,
+                Signal::new(None).into(),
+            );
             use_hook(|| {
                 SESSION.set(Some(session));
                 PICK.set(Some(pick));
@@ -237,10 +241,13 @@ fn with_pick<T>(dom: &mut VirtualDom, act: impl FnOnce(PickHandle) -> T) -> T {
     with(pick, dom, act)
 }
 
-/// Looks for `words` in Direct search, which stands beside the page of the album.
+/// Looks for `words` in Sources, which stands beside the page of the album.
 fn search_directly(dom: &mut VirtualDom, words: &str) -> PickHandle {
     let direct = BESIDE.with(|beside| beside.borrow().unwrap());
-    dom.in_scope(ScopeId::ROOT, || direct.search(words));
+    dom.in_scope(ScopeId::ROOT, || {
+        direct.bring(words);
+        direct.search();
+    });
     crate::settle(dom);
     direct.pick()
 }

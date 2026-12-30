@@ -25,12 +25,13 @@ use shared::search_norm::{
 use shared::standing::{has_whole_album, OnItsWay};
 use soulbeet_i18n::use_i18n;
 use ui::{
-    bare_album, catalog_page, friendly_error, search_for_album, use_album_asks, use_catalog_search,
-    use_focus_after_press, use_folder_answer, use_player, use_search_commands,
+    catalog_page, edition_album, focus_sources_button, friendly_error, hold_rows,
+    search_for_album, use_album_asks, use_catalog_search,
+    use_focus_after_press, use_folder_answer, use_player, use_search_commands, use_search_places,
     AlbumEditionsPickerModal, AskedSong, CatalogActions, CatalogAlbumPage, CatalogArtistPage,
-    CatalogResults, CatalogSlot, CatalogSongPage, DirectSearchPage, DownloadOptions, FolderCheck, MissedLine,
-    PageMiss, Pending, PlayerTrack, ReleaseKind, SearchCommandSet, SearchField, SearchFilter,
-    SearchHead, SearchPrefill, SearchReset, SearchTabs,
+    CatalogResults, CatalogSlot, CatalogSongPage, DownloadOptions, FolderCheck, MissedLine,
+    PageMiss, Pending, PlayerTrack, ReleaseKind, SearchCommandSet, SearchFilter,
+    SearchHead, SearchIn, SearchPrefill, SearchReset, SearchTabs, SourcesPart, SEARCH_PARTS_ID,
 };
 
 use crate::auth::use_auth;
@@ -250,6 +251,15 @@ impl PageOf {
             Self::Song(track) => &track.title,
         }
     }
+
+    /// What Sources would look for from this page.
+    fn scope(&self) -> Option<DirectSearchScope> {
+        match self {
+            Self::Artist { .. } => None,
+            Self::Album { .. } => Some(DirectSearchScope::Folders),
+            Self::Song(_) => Some(DirectSearchScope::Files),
+        }
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -262,11 +272,10 @@ impl LibraryLookup {
     fn current(
         query: &str,
         has_searched: bool,
-        direct: bool,
         session: Option<NavidromeSessionInfo>,
     ) -> Option<Self> {
         let query = query.trim();
-        if !has_searched || direct || query.is_empty() {
+        if !has_searched || query.is_empty() {
             return None;
         }
         Some(Self {
@@ -416,41 +425,6 @@ fn parse_duration_secs(raw: Option<&str>) -> Option<u32> {
     }
 }
 
-/// The library comes above the catalog. When it is late, what is in view keeps its place, so that no
-/// finger lands on another row. A row that the library has goes away, so the next one is held, and
-/// with all of them gone their list. After a scroll or a touch the place is the listener's.
-async fn hold_first_row() {
-    let held = document::eval(
-        "const panel = document.querySelector('[role=tabpanel][id^=search-]'); \
-        const held = [...(panel?.querySelectorAll('[role=listitem]') ?? [])] \
-            .map((row) => [row, row.getBoundingClientRect().top]) \
-            .filter(([, top]) => top >= 64 && top < innerHeight); \
-        if (held.length) { \
-            const list = held[0][0].parentElement; \
-            held.push([list, list.getBoundingClientRect().top]); \
-            let box = list; \
-            while (box && !(/auto|scroll/.test(getComputedStyle(box).overflowY) && box.scrollHeight > box.clientHeight)) box = box.parentElement; \
-            box ??= document.scrollingElement; \
-            const heard = box === document.scrollingElement ? document : box; \
-            const moves = ['scroll', 'touchstart']; \
-            const end = () => { \
-                watch.disconnect(); \
-                moves.forEach((move) => heard.removeEventListener(move, end)); \
-            }; \
-            const watch = new MutationObserver(() => { \
-                const still = held.find(([row]) => row.isConnected); \
-                const by = still ? still[0].getBoundingClientRect().top - still[1] : 0; \
-                if (by) { end(); box.scrollTop += by; } \
-            }); \
-            watch.observe(panel, { childList: true, subtree: true }); \
-            moves.forEach((move) => heard.addEventListener(move, end, { passive: true })); \
-            setTimeout(end, 1000); \
-        } \
-        return true;",
-    );
-    let _ = held.await;
-}
-
 async fn sleep_ms(ms: u32) {
     #[cfg(feature = "web")]
     {
@@ -516,15 +490,14 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     let mut returned = use_signal(|| None::<String>);
     let mut pressed = use_hook(|| CopyValue::new(None::<String>));
 
-    // The page of Direct search is shown.
-    let mut direct_mode = use_signal(move || initial_direct);
-    // The words it was opened with from here. The step before it in the history is their search.
-    let mut stepped = use_hook(|| CopyValue::new(None::<String>));
-    use_future(move || direct.look_for_services());
+    // Search looks in Sources. Music stays as it is meanwhile, only hidden.
+    let mut in_sources = use_signal(move || initial_direct);
+    // The step before it in the history is the search it was entered from.
+    let mut stepped = use_hook(|| CopyValue::new(false));
 
     use_effect(move || {
         let asked = search().trim().to_string();
-        let is_direct = direct_mode();
+        let is_direct = in_sources();
         picks.remember_search(SearchRouteQuery {
             q: (!asked.is_empty()).then_some(asked),
             tab: Some(filter_tab().as_slug().to_string()),
@@ -551,16 +524,14 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         }
     };
 
-    let mut clear_all_state = move || {
+    let mut clear_music = move || {
         catalog.clear();
         sources.close();
-        direct.close();
 
         search.set(String::new());
         filter_tab.set(SearchFilter::All);
         has_searched.set(false);
         close_detail();
-        direct_mode.set(false);
         album_cache.write().clear();
     };
 
@@ -568,7 +539,9 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     use_effect(move || {
         if let Some(reset) = search_reset {
             if reset.0() > 0 {
-                clear_all_state();
+                clear_music();
+                direct.start_over();
+                in_sources.set(false);
             }
         }
     });
@@ -581,7 +554,6 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         LibraryLookup::current(
             &search.read(),
             has_searched(),
-            direct_mode(),
             studio.navidrome_info(),
         )
     });
@@ -608,7 +580,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         let hits = search_navidrome(&lookup.session, &lookup.query).await;
         // A listener who asked again looks at the line that answers, not at the first row.
         if !*asks_library_again.peek() {
-            hold_first_row().await;
+            hold_rows().await;
         }
         library_missed.set(hits.is_err().then(|| lookup.clone()));
         asks_library_again.set(false);
@@ -632,16 +604,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
 
         if now_offline {
             catalog.clear();
-            direct_mode.set(false);
             direct.close();
             close_detail();
-        } else if !*direct_mode.peek() {
-            let trimmed = search.peek().trim().to_string();
-            if !trimmed.is_empty() {
-                has_searched.set(true);
-                local_delay_ms.set(0);
-                catalog.search(&trimmed, None, 0);
-            }
+        } else if *has_searched.peek() {
+            local_delay_ms.set(0);
+            catalog.search(&search.peek(), None, 0);
         }
     });
 
@@ -650,8 +617,6 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         false => catalog.search(words, None, wait_ms),
     };
 
-    let is_asked =
-        move |words: &str| (catalog.state().peek().ask()).is_some_and(|ask| ask.query == words);
     let address_of = move |words: &str, is_direct: bool| {
         let tab = *filter_tab.peek();
         Route::SearchPage {
@@ -666,7 +631,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
 
     let mut trigger_immediate_search = move |raw_query: String| {
         let trimmed = raw_query.trim().to_string();
-        direct_mode.set(false);
+        in_sources.set(false);
         sources.close();
         close_detail();
 
@@ -715,9 +680,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         if left_open.is_none() {
             sources.close();
             if applied.is_none() {
-                direct.close();
+                direct.start_over();
             }
         }
+        let is_new = applied.is_none() && left_open.is_none();
         // What was chosen on the page stays, unless the address names something else.
         match incoming_q.scope.as_deref() {
             Some("files") => direct.set_scope(DirectSearchScope::Files),
@@ -730,9 +696,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             .as_deref()
             .and_then(SearchFilter::from_slug)
             .unwrap_or(SearchFilter::All);
-        // The way to Direct search and back names the same search, and its pages stay.
-        let words = incoming_q.q.as_deref().unwrap_or_default().trim();
-        if words != search.peek().trim() || next_tab != *filter_tab.peek() {
+        // The way to Sources and back names the same search, and its pages stay.
+        let words = incoming_q.q.as_deref().unwrap_or_default().trim().to_string();
+        let is_other = words != search.peek().trim();
+        if is_other || next_tab != *filter_tab.peek() {
             close_detail();
         }
         if *filter_tab.peek() != next_tab {
@@ -740,25 +707,28 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         }
 
         let next_direct = incoming_q.mode.as_deref() == Some("direct");
-        let was_direct = *direct_mode.peek();
-        if was_direct != next_direct {
-            direct_mode.set(next_direct);
+        if *in_sources.peek() != next_direct {
+            in_sources.set(next_direct);
         }
-
-        if let Some(q_val) = incoming_q.q.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            let needs_run = !*has_searched.peek()
-                || search.peek().trim() != q_val
-                || (was_direct && !is_asked(q_val));
-            search.set(q_val.to_string());
-            if needs_run && !next_direct {
-                has_searched.set(true);
-                local_delay_ms.set(0);
-                search_catalog(q_val, 0);
+        if next_direct {
+            // Music asks for them when the listener turns there.
+            if is_new || is_other {
+                direct.bring(&words);
+                has_searched.set(false);
+                catalog.clear();
+                search.set(words);
             }
-        } else if !next_direct {
+            return;
+        }
+        if words.is_empty() {
             catalog.clear();
             search.set(String::new());
             has_searched.set(false);
+        } else if is_other || !*has_searched.peek() {
+            search.set(words.clone());
+            has_searched.set(true);
+            local_delay_ms.set(0);
+            search_catalog(&words, 0);
         }
     }));
 
@@ -1096,33 +1066,33 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     let search_musicbrainz = use_callback(move |()| {
         let text = search.peek().trim().to_string();
         close_detail();
-        direct_mode.set(false);
         has_searched.set(!text.is_empty());
         catalog.search(&text, Some(CatalogProvider::Musicbrainz), 0);
     });
-    // Direct search opens with the same words, and searches only when it is told to.
-    let choose_source = use_callback(move |()| {
+    // Sources gets the words and asks nobody. Its results stay for the same words.
+    let enter_sources = use_callback(move |()| {
         close_editions();
-        direct.close();
-        direct_mode.set(true);
         let words = search.peek().trim().to_string();
+        let shown = pages.peek().last().map(|page| page.shows.scope());
+        direct.enter(&words, shown.unwrap_or(filter_tab.peek().scope()));
+        in_sources.set(true);
         // Back leads to the search as it is now, also when it was typed and never sent.
         nav.replace(address_of(&words, false));
         nav.push(address_of(&words, true));
-        stepped.set(Some(words));
+        stepped.set(true);
     });
-    // Back with the same words the page still has what the catalog said to them.
-    let leave_direct = use_callback(move |()| {
-        direct_mode.set(false);
-        let text = search.peek().trim().to_string();
-        if stepped.take().as_ref() == Some(&text) {
-            nav.go_back();
-        } else {
-            nav.replace(address_of(&text, false));
+    let try_sources = use_callback(move |()| {
+        direct.bring(&search.peek());
+        enter_sources.call(());
+        focus_sources_button();
+    });
+    // Music is as it was left. After a link to Sources its new address asks for the words.
+    let leave_sources = use_callback(move |()| {
+        in_sources.set(false);
+        if stepped.replace(false) {
+            return nav.go_back();
         }
-        if !is_asked(&text) {
-            trigger_immediate_search(text);
-        }
+        nav.replace(address_of(search.peek().trim(), false));
     });
     let submit_search = use_callback(move |()| trigger_immediate_search(search.peek().clone()));
     let select_tab = use_callback(move |tab: SearchFilter| {
@@ -1184,6 +1154,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         local_track_index.insert(&dt.artist, &dt.title, alb);
     }
     let local_album_index = build_local_album_index(&local_snapshot.albums);
+    let library_has_more = active_filter.hides(
+        !matching_triage.is_empty() || !local_snapshot.songs.is_empty(),
+        !local_snapshot.albums.is_empty(),
+        !local_snapshot.artists.is_empty(),
+    );
 
     // Deduplicated remote results
     let remote_snapshot = catalog
@@ -1210,7 +1185,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         None => (Vec::new(), Vec::new()),
     };
 
-    let in_direct_mode = direct_mode() && !offline_only;
+    let looks_in = if in_sources() { SearchIn::Sources } else { SearchIn::Music };
     let any_loading = local_loading || catalog.state().read().is_running();
 
     let page = pages.read().last().cloned();
@@ -1220,14 +1195,15 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         None => t.search_back_to_results().to_string(),
     };
 
-    let shows_results = !in_direct_mode && !sources.is_open();
-    use_search_commands(shows_results.then(|| SearchCommandSet {
-        direct: choose_source,
+    let picks_source = sources.is_open();
+    let shows_music = !in_sources() && !picks_source;
+    use_search_places();
+    use_search_commands(shows_music.then(|| SearchCommandSet {
         musicbrainz: (!trimmed_query.is_empty()).then_some(search_musicbrainz),
     }));
 
     // The bar of the page is as low as the view goes.
-    let has_bar = sources.is_open() || (in_direct_mode && direct.pick().is_open());
+    let has_bar = picks_source || (in_sources() && direct.pick().is_open());
     let open_settings = use_callback(move |()| {
         nav.push(Route::settings("account", None));
     });
@@ -1237,56 +1213,58 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
 
     rsx! {
         div {
+            id: SEARCH_PARTS_ID,
             class: "[--page-end:1.5rem] [--page-side:1rem] sm:[--page-side:1.5rem] lg:[--page-side:2rem]",
-            // A gap, because a message or a window over the page must not lift the bar.
-            class: if has_bar { "min-h-[calc(100%+4rem)] -mb-16 flex flex-col gap-6" } else if in_direct_mode { "space-y-6" },
+            // A window over the page must not lift the bar.
+            class: if has_bar { "min-h-[calc(100%+4rem)] -mb-16 flex flex-col" },
 
-            if sources.is_open() {
-                DownloadOptions {
-                    pick: sources,
-                    held: (picks.held)(),
-                    on_view_transfers: move |_| studio.open_downloads_drawer(),
+            if picks_source {
+                div { "data-part": "options", class: "grow flex flex-col",
+                    DownloadOptions {
+                        pick: sources,
+                        held: (picks.held)(),
+                        on_view_transfers: move |_| studio.open_downloads_drawer(),
+                    }
                 }
-            } else if in_direct_mode {
-                DirectSearchPage {
+            }
+            // On a phone the field lies in the header and the rest follows it at once.
+            div { hidden: picks_source, class: "max-sm:-mt-6",
+                SearchHead {
+                    looks_in,
+                    on_look_in: move |looks_in| match looks_in {
+                        SearchIn::Music => leave_sources.call(()),
+                        SearchIn::Sources => enter_sources.call(()),
+                    },
                     direct,
-                    words: search,
-                    held: (picks.held)(),
-                    on_settings: auth.is_admin().then_some(open_connections),
-                    on_back: leave_direct,
-                    on_view_transfers: move |_| studio.open_downloads_drawer(),
-                    if folder.get() == FolderCheck::Missing {
-                        div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle px-3.5 py-2 text-[12px] text-beet-text-secondary",
-                            span { "{t.search_configure_folder_direct()}" }
-                            Link {
-                                to: Route::settings("library", None),
-                                class: "font-semibold text-beet-leaf-text hover:underline shrink-0",
-                                "{t.search_open_settings()}"
+                    offline_only,
+                    text: search,
+                    busy: any_loading,
+                    on_input: move |text: String| schedule_live_search(text),
+                    on_submit: submit_search,
+                    on_clear: move |()| clear_music(),
+                }
+            }
+            if in_sources() && !picks_source {
+                div { "data-part": "sources", class: "grow flex flex-col gap-[16px] pt-[12px]",
+                    SourcesPart {
+                        direct,
+                        on_settings: auth.is_admin().then_some(open_connections),
+                        on_view_transfers: move |_| studio.open_downloads_drawer(),
+                        if folder.get() == FolderCheck::Missing {
+                            div { class: "flex flex-wrap items-center justify-between gap-2 rounded-[8px] bg-beet-surface-low border border-beet-border-subtle px-3.5 py-2 text-[12px] text-beet-text-secondary",
+                                span { "{t.search_configure_folder_direct()}" }
+                                Link {
+                                    to: Route::settings("library", None),
+                                    class: "font-semibold text-beet-leaf-text hover:underline shrink-0",
+                                    "{t.search_open_settings()}"
+                                }
                             }
                         }
                     }
                 }
-            } else {
-                // On a phone the field lies in the header and the tabs follow it at once.
-                div { class: "max-sm:-mt-6",
-                    SearchHead { offline_only, on_direct: choose_source,
-                        SearchField {
-                            text: search,
-                            busy: any_loading,
-                            label: t.search_bar_aria(),
-                            placeholder: if offline_only {
-                                t.search_placeholder_offline()
-                            } else {
-                                t.search_bar_aria()
-                            },
-                            on_input: move |text: String| schedule_live_search(text),
-                            on_submit: submit_search,
-                            on_clear: move |()| clear_all_state(),
-                        }
-                    }
-                    SearchTabs { selected: active_filter, on_select: select_tab }
-                }
-
+            }
+            div { "data-part": "music", hidden: !shows_music,
+                SearchTabs { selected: active_filter, on_select: select_tab }
                 div {
                     id: "search-{active_filter.as_slug()}-panel",
                     role: "tabpanel",
@@ -1340,6 +1318,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                 albums: local_snapshot.albums,
                                 artists: local_snapshot.artists,
                                 on_play_album: play_local_album,
+                                on_show_all: move |()| select_tab.call(SearchFilter::All),
                             }
                             if is_library_missed {
                                 MissedLine {
@@ -1360,9 +1339,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     search: catalog,
                                     waiting: local_loading && !library_gave_up,
                                     library_missed: is_library_missed,
+                                    library_has_more,
                                     songs: deduped_remote_tracks,
                                     albums: deduped_remote_albums,
-                                    on_choose_source: choose_source,
+                                    on_try_sources: try_sources,
                                     on_settings: open_settings,
                                     on_show_all: move |()| select_tab.call(SearchFilter::All),
                                 }
@@ -1383,13 +1363,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     on_select: move |edition: AlbumEdition| {
                         close_editions();
                         pressed.set(Some(modal.album.id.clone()));
-                        let album = bare_album(
-                            edition.id,
-                            edition.title,
-                            modal.album.artist.clone(),
-                            CatalogProvider::Musicbrainz,
-                        );
-                        open_catalog_album.call(album);
+                        open_catalog_album.call(edition_album(edition, modal.album.artist.clone()));
                     },
                     on_close: move |_| close_editions(),
                 }
@@ -1487,7 +1461,7 @@ mod tests {
             let mut query = Signal::new(route.q.unwrap());
             let mut session = Signal::new(None);
             let lookup = Memo::new(move || {
-                LibraryLookup::current(&query.read(), true, false, session())
+                LibraryLookup::current(&query.read(), true, session())
             });
             let remote = sample_catalog_track("Serj Tankian", "Empty Walls", None, None);
             assert!(lookup().is_none());
@@ -1533,12 +1507,9 @@ mod tests {
     }
 
     #[test]
-    fn connecting_cannot_start_a_cleared_or_direct_lookup() {
-        for (query, searched, direct) in
-            [("   ", true, false), ("Song", false, false), ("Song", true, true)]
-        {
-            let request =
-                LibraryLookup::current(query, searched, direct, Some(library_session()));
+    fn connecting_cannot_start_a_cleared_lookup() {
+        for (query, searched) in [("   ", true), ("Song", false)] {
+            let request = LibraryLookup::current(query, searched, Some(library_session()));
             assert!(request.is_none());
         }
     }

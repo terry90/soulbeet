@@ -1626,7 +1626,6 @@
         <item quantity="other">%1$d Titel werden bereits heruntergeladen</item>
     </plurals>
     <string name="search_already_in_library">%1$s ist schon in deiner Bibliothek</string>
-    <string name="search_back_to_search">Direktsuche, zurück zur Suche</string>
     <string name="search_bar_aria">Musik suchen</string>
     <string name="search_best_match">Bester Treffer</string>
     <string name="search_catalog_connect">Verbinde deinen Server in den Einstellungen, um den Katalog zu durchsuchen.</string>
@@ -1664,9 +1663,9 @@
     <string name="search_desktop_return_default">Zum Standardkatalog zurückkehren</string>
     <string name="search_desktop_singles">Singles</string>
     <string name="search_direct_empty_body">Gib oben einen Künstler, ein Album, einen Titel oder Dateinamen ein und wähle dann, was du suchst.</string>
-    <string name="search_direct_empty_title">Deine Quellen direkt durchsuchen</string>
+    <string name="search_direct_empty_title">In deinen Quellen suchen</string>
     <string name="search_direct_failed">Quellen nicht erreichbar</string>
-    <string name="search_direct_input_aria">Quellen direkt nach Künstler, Album, Titel oder Dateiname durchsuchen</string>
+    <string name="search_direct_input_aria">Quellen nach Künstler, Album, Titel oder Dateiname durchsuchen</string>
     <string name="search_direct_retry">Versuche es erneut oder später noch einmal.</string>
     <string name="search_direct_too_long">Die Quellen brauchen zu lange</string>
     <string name="search_disc_number">Disc %1$s</string>
@@ -1709,7 +1708,7 @@
     <string name="search_held_connecting">Die Verbindung zu deiner Bibliothek wird noch aufgebaut. Versuche es gleich noch einmal.</string>
     <string name="search_held_no_connection">Keine Verbindung zum Server. Du kannst herunterladen, sobald sie wieder da ist.</string>
     <string name="search_in_your_library">In deiner Mediathek</string>
-    <string name="search_loading_editions">Offizielle Audioausgaben werden geladen...</string>
+    <string name="search_loading_editions">Ausgaben werden geladen…</string>
     <string name="search_lossy_from">Verlustbehaftet, von %1$s</string>
     <string name="search_lossy_hidden_note">Die unter Einstellungen &gt; Meine Mediathek gewählte Downloadqualität blendet Quellen aus, die nur Standardqualität anbieten.</string>
     <string name="search_musicbrainz">MusicBrainz durchsuchen</string>
@@ -1717,8 +1716,8 @@
         <item quantity="one">%1$d Quelle</item>
         <item quantity="other">%1$d Quellen</item>
     </plurals>
-    <string name="search_no_direct_source">Keine aktive Download-Quelle unterstützt die Direktsuche.</string>
-    <string name="search_no_editions_title">Keine alternativen Audioausgaben gefunden</string>
+    <string name="search_no_direct_source">Keine deiner Quellen lässt sich hier durchsuchen.</string>
+    <string name="search_no_editions_title">Keine anderen Ausgaben gefunden</string>
     <string name="search_no_folder_download">Wähle vor dem Download unter Einstellungen &gt; Meine Mediathek einen Musikordner aus.</string>
     <string name="search_no_other_source_song">Keine andere Quelle hat diesen Titel</string>
     <string name="search_no_other_source_songs">Keine andere Quelle hat diese Titel</string>
@@ -1837,7 +1836,7 @@
     <string name="search_sort_recommended">Empfohlen</string>
     <string name="search_source_no_answer">Keine Antwort</string>
     <string name="search_source_page">Quellseite</string>
-    <string name="search_sources_btn">Quellen suchen</string>
+    <string name="search_sources_btn">Quellen durchsuchen</string>
     <string name="search_sources_prefix">Quellen: %1$s</string>
     <string name="search_state_already_downloading">Lädt bereits</string>
     <string name="search_state_busy">Ausgelastet</string>
@@ -1845,7 +1844,7 @@
     <string name="search_state_not_sent">Nicht gesendet</string>
     <string name="search_state_not_shared">Nicht mehr geteilt</string>
     <string name="search_toast_no_match">Kein sicherer Treffer für %1$s.</string>
-    <string name="search_try_sources">Quellen ausprobieren</string>
+    <string name="search_try_sources">In Quellen suchen</string>
     <string name="search_view_music">Musik</string>
     <string name="search_view_sources">Quellen</string>
     <string name="search_view_transfer">Transfer anzeigen</string>
