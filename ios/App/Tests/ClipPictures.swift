@@ -104,7 +104,7 @@ struct ClipPictures {
         let clips = stage.services.clips
         try await eventually { clips.isOffered }
         try await stage.show(OnlineAlbumScreen(album: .fake("Morning Light", id: "r1")), size: size, most: 8)
-        _ = try? stage.coveredAtTheEnd()
+        if try stage.scrolls() { _ = try stage.coveredAtTheEnd() }
         try await eventually { !asked(stage).isEmpty }
         try await Task.sleep(for: .milliseconds(500))
         try await stage.settle(most: 8)

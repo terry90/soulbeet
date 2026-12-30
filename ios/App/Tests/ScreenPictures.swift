@@ -91,6 +91,9 @@ final class Stage {
         }
     }
 
+    /// Whether the page in front is higher than the screen.
+    func scrolls() throws -> Bool { try scrollViews().contains { $0.contentSize.height > $0.bounds.height } }
+
     /// Scrolls the page in front to its end and tells how much of the page the bars cover there.
     func coveredAtTheEnd() throws -> CGFloat {
         let window = try #require(window)
