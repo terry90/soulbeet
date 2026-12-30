@@ -467,3 +467,14 @@ fn locale_aware_formatters() {
     assert_eq!(format::format_relative_days(Locale::Ru, 5), "5 дней назад");
     assert_eq!(format::format_relative_days(Locale::Ru, 21), "21 день назад");
 }
+
+#[test]
+fn a_date_known_by_its_month_is_written_like_the_others() {
+    let september = |locale| format::format_short_iso_date(locale, "1991-09");
+    assert_eq!(september(Locale::En), format!("{} 1991", format::format_short_month(Locale::En, 9)));
+    assert_eq!(september(Locale::Fr), format!("{} 1991", format::format_short_month(Locale::Fr, 9)));
+    assert_eq!(format::format_short_iso_date(Locale::Ru, "1991-05"), "май 1991");
+    for unreadable in ["1991", "1991-13", "1991-00", "soon-09", ""] {
+        assert_eq!(format::format_short_iso_date(Locale::En, unreadable), unreadable);
+    }
+}
