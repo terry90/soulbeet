@@ -2223,6 +2223,77 @@ async fn additions_that_do_not_fit_on_the_disk_cost_nothing_that_is_there() {
 }
 
 #[tokio::test]
+async fn a_disk_with_room_for_only_the_full_catalog_gets_that_and_its_additions_later() {
+    let world = World::new().await;
+    let full = world.publish(V2).await;
+    let additions = world.publish_additions(A1).await;
+    let raw: u64 = additions.iter().map(|part| part.raw_bytes).sum();
+    world.set_free(CATALOG_RESERVE_BYTES + full.file_bytes + raw - 1);
+    let catalog = world.started().await;
+    let off = CatalogControl::UpdateItself(false);
+    catalog.control(off).await.unwrap();
+    let status = catalog.control(CatalogControl::Check).await.unwrap();
+    let offer = status.offer.unwrap();
+    assert_eq!(offer.shortfall(), None);
+    assert_eq!(offer.transfer_bytes, full.full().transfer_bytes());
+    assert_eq!(offer.needed_bytes, CATALOG_RESERVE_BYTES + full.file_bytes);
+    assert_eq!(offer.snapshot.source_date, "2026-12-30");
+    assert_eq!(offer.snapshot.installed_bytes, full.file_bytes);
+
+    let status = install(&catalog).await.unwrap();
+    assert_eq!(status.last_failure, None);
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+    assert_eq!(world.site.parts_asked(), [0, 1, 2, 3]);
+
+    world.set_free(CATALOG_RESERVE_BYTES + raw - 1);
+    catalog.update().await;
+    let status = catalog.status().await.unwrap();
+    assert_eq!(status.last_failure, None, "the offer says what is missing");
+    let offer = status.offer.unwrap();
+    assert_eq!(offer.snapshot.source_date, "2027-02-06");
+    assert_eq!(offer.shortfall(), Some(1));
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+
+    world.set_free(CATALOG_RESERVE_BYTES + raw);
+    catalog.update().await;
+    assert_eq!(active_of(&catalog), Some(with(V2, A1)));
+}
+
+#[tokio::test]
+async fn the_catalog_in_use_does_not_go_first_for_additions_that_can_wait() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1]).await;
+    let full = world.publish(V2).await;
+    let additions = world.publish_additions(A1).await;
+    let raw: u64 = additions.iter().map(|part| part.raw_bytes).sum();
+    let allow = CatalogControl::ReplaceFirst(true);
+    catalog.control(allow).await.unwrap();
+    catalog.control(CatalogControl::Check).await.unwrap();
+    for (missing, replaces_first) in [(1, false), (raw + 1, true)] {
+        world.set_free(CATALOG_RESERVE_BYTES + full.file_bytes + raw - missing);
+        let offer = catalog.status().await.unwrap().offer.unwrap();
+        assert_eq!(offer.replaces_first, replaces_first, "{missing}");
+    }
+    world.set_free(CATALOG_RESERVE_BYTES + full.file_bytes);
+    install(&catalog).await.unwrap();
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V1), "still there");
+}
+
+#[tokio::test]
+async fn a_full_catalog_that_does_not_fit_is_offered_with_all_that_is_missing() {
+    let world = World::new().await;
+    let full = world.publish(V2).await;
+    let additions = world.publish_additions(A1).await;
+    let raw: u64 = additions.iter().map(|part| part.raw_bytes).sum();
+    world.set_free(CATALOG_RESERVE_BYTES + full.file_bytes - 1);
+    let catalog = world.started().await;
+    assert_eq!(code(install(&catalog).await), FailureCode::DownloadDiskFull);
+    let offer = catalog.status().await.unwrap().offer.unwrap();
+    assert_eq!(offer.shortfall(), Some(raw + 1));
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+}
+
+#[tokio::test]
 async fn stopping_during_the_second_file_keeps_the_first() {
     let world = World::new().await;
     world.publish(V2).await;
