@@ -1515,10 +1515,13 @@ async fn the_full_catalog_answers_alone_when_its_additions_cannot_be_read() {
         let found = both.editions(of).await.unwrap();
         assert_eq!(found, alone.editions(of).await.unwrap());
     }
+    let whole = both.whole_release(&nevermind).await.unwrap();
+    assert_eq!(whole, alone.whole_release(&nevermind).await.unwrap());
     // What the full catalog does not have is looked for in the other file.
     let missing = mbid('c', 999);
     let gone = both.album_detail(&missing).await.unwrap_err();
     assert!(matches!(gone, MetadataError::NotFound { .. }), "{gone}");
+    assert_eq!(both.whole_release(&missing).await.unwrap(), None);
     let key = CatalogKey::track(&missing, &mbid('e', 999)).unwrap();
     assert_eq!(both.find_by_key(&key).await.unwrap(), TrackFound::Gone);
     let gone = both.linked_to_deezer(DeezerId::Album(1)).await.unwrap_err();

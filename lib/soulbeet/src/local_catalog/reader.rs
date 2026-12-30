@@ -854,11 +854,14 @@ impl LocalCatalog {
 
     /// The release with this MBID and everything known of its tracks. None when there is none.
     pub async fn whole_release(&self, mbid: &str) -> Result<Option<WholeRelease>, MetadataError> {
-        self.read_whole_release(mbid).await.map_err(unavailable)
+        self.read(|lookup| self.read_whole_release(lookup, mbid)).await
     }
 
-    async fn read_whole_release(&self, mbid: &str) -> sqlx::Result<Option<WholeRelease>> {
-        let mut lookup = self.lookup().await?;
+    async fn read_whole_release(
+        &self,
+        mut lookup: Lookup,
+        mbid: &str,
+    ) -> sqlx::Result<Option<WholeRelease>> {
         for db in &mut lookup.files.dbs {
             if let Some(edition) = rows::id_of(db, Kind::Edition, mbid).await? {
                 return Ok(Some(self.whole_release_in(db, edition).await?));
