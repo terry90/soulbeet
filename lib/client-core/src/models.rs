@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use shared::catalog_search::{CatalogRows, CatalogSection};
+use shared::catalog_search::{give_up, CatalogRows, CatalogSection, Staged};
 pub use shared::client::ActiveDiscoveryPlay;
 pub use shared::device_move::MoveReceipt;
 
@@ -722,7 +722,22 @@ impl RemoteCatalogResults {
             owned_tracks: self.owned_tracks,
             owned_albums: self.owned_albums,
             unanswered: self.unanswered.clone(),
+            pending: self.pending.clone(),
         }
+    }
+}
+
+impl Staged for RemoteCatalogResults {
+    fn stage(&self) -> u32 {
+        self.stage
+    }
+
+    fn is_complete(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    fn give_up(&mut self) {
+        give_up(&mut self.pending, &mut self.unanswered);
     }
 }
 

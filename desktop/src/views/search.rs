@@ -477,12 +477,12 @@ pub fn SearchView() -> Element {
     });
     let mut filter = use_signal(SearchFilter::default);
 
-    let catalog = use_catalog_search::<CatalogAnswer>(use_callback(move |ask: CatalogAsk| {
+    let catalog = use_catalog_search::<CatalogAnswer>(use_callback(move |(ask, seen): (CatalogAsk, u32)| {
         let core = studio.core.peek().clone();
         Box::pin(async move {
             let core = core.ok_or(CatalogMiss::new(CatalogTrouble::NotConnected))?;
             let provider = ask.provider.map(|provider| provider.as_str());
-            match core.search_remote(&ask.query, provider, 20, None).await {
+            match core.search_remote(&ask.query, provider, 20, Some(seen)).await {
                 Ok(answer) => Ok(answer.into()),
                 Err(error) => {
                     tracing::warn!("asking the catalog failed: {error}");

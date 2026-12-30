@@ -489,12 +489,12 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     let mut has_searched = use_signal(|| false);
 
     let detail_requests = DetailRequests(use_signal(|| 0u64));
-    let catalog = use_catalog_search::<CatalogAnswer>(use_callback(move |ask: CatalogAsk| {
+    let catalog = use_catalog_search::<CatalogAnswer>(use_callback(move |(ask, seen): (CatalogAsk, u32)| {
         let query = api::UnifiedSearchQuery {
             query: ask.query,
             provider: ask.provider,
             limit: None,
-            seen: None,
+            seen: Some(seen),
         };
         let answer = auth.call(api::search_unified(query));
         Box::pin(async move {

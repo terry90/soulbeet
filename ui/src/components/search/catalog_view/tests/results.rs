@@ -31,7 +31,7 @@ thread_local! {
 
 fn page() -> Element {
     use_app();
-    let search = use_catalog_search(use_callback(|_: CatalogAsk| {
+    let search = use_catalog_search(use_callback(|_: (CatalogAsk, u32)| {
         let (sender, answer) = oneshot::channel();
         QUESTIONS.with_borrow_mut(|questions| questions.push(sender));
         Box::pin(async move { answer.await.expect("an answer") }) as Pending<Answer>

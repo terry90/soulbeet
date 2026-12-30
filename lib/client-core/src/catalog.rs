@@ -52,7 +52,9 @@ impl From<CatalogWhy> for FfiCatalogWhy {
                 CatalogTrouble::NotThere => Self::NotThere,
             },
             CatalogWhy::Empty(outcome) => match outcome {
-                CatalogOutcome::Nothing | CatalogOutcome::Found => Self::Nothing,
+                CatalogOutcome::Nothing | CatalogOutcome::Found | CatalogOutcome::Pending => {
+                    Self::Nothing
+                }
                 CatalogOutcome::AllOwned => Self::AllOwned,
                 CatalogOutcome::OtherTab => Self::OtherTab,
                 CatalogOutcome::Unanswered => Self::Failed,

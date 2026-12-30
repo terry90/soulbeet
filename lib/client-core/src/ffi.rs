@@ -43,7 +43,7 @@ use crate::transfers::{
     TransferSnapshot, TransferState,
 };
 use crate::{ActiveDiscoveryPlay, SoulbeetCore};
-use shared::catalog_search::{CatalogAsk, CatalogMiss, CatalogTrouble};
+use shared::catalog_search::{in_stages, CatalogAsk, CatalogMiss, CatalogTrouble};
 use shared::download::{
     AcquireAndPlayEvent, AcquireAndPlayStage, AsIsTagOverrides, AutoDownloadEvent, DiscardReply,
     DownloadProgress, DownloadableGroup, ImportChoice, ManualReason, MatchCandidate, MatchChoices,
@@ -1373,6 +1373,14 @@ impl From<RemoteCatalogArtist> for FfiOnlineArtistMatch {
     }
 }
 
+/// Hears an answer of the catalog while the rest of it is still looked up. A search that the app
+/// has dropped can still call once.
+#[uniffi::export(callback_interface)]
+pub trait CatalogSearchListener: Send + Sync {
+    /// Takes the place of the part before, whose rows it starts with in the same order.
+    fn on_part(&self, found: FfiRemoteCatalogResults);
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct FfiRemoteCatalogResults {
     pub query: String,
@@ -1382,10 +1390,7 @@ pub struct FfiRemoteCatalogResults {
     pub albums: Vec<FfiOnlineAlbumMatch>,
     pub artists: Vec<FfiOnlineArtistMatch>,
     pub tabs: FfiCatalogTabs,
-    /// Ask again with this as `seen` while something is `pending`.
-    #[uniffi(default = 0)]
-    pub stage: u32,
-    /// The kinds of rows still being looked up, which `tabs` cannot tell of yet.
+    /// The kinds of rows still being looked up. `tabs` says nothing of them yet.
     #[uniffi(default = [])]
     pub pending: Vec<FfiCatalogSection>,
 }
@@ -1400,7 +1405,6 @@ impl FfiRemoteCatalogResults {
             tracks: v.tracks.into_iter().map(Into::into).collect(),
             albums: v.albums.into_iter().map(Into::into).collect(),
             artists: v.artists.into_iter().map(Into::into).collect(),
-            stage: v.stage,
             pending: v.pending.into_iter().map(Into::into).collect(),
         }
     }
@@ -5868,23 +5872,29 @@ impl SoulbeetCoreHandle {
         .await
     }
 
-    /// `seen` is the `stage` already shown, to be answered as soon as there is more.
-    #[uniffi::method(default(seen = None))]
+    /// `more` hears each part of the answer that comes before the complete one, which is returned.
     pub async fn search_remote(
         &self,
         query: String,
         provider: Option<String>,
         limit: u32,
-        seen: Option<u32>,
+        more: Box<dyn CatalogSearchListener>,
     ) -> Result<FfiRemoteCatalogResults, FfiCatalogMiss> {
         let ask = CatalogAsk {
             query: query.trim().to_string(),
             provider: crate::parse_catalog_provider(provider.as_deref()).unwrap_or_default(),
         };
-        let core = self.core.clone();
+        let (core, asked) = (self.core.clone(), ask.clone());
         let answer = self.ask_catalog(&ask, async move {
-            core.search_remote(&query, provider.as_deref(), limit as usize, seen)
-                .await
+            in_stages(
+                |seen| {
+                    core.search_remote(&query, provider.as_deref(), limit as usize, Some(seen))
+                },
+                |part: &RemoteCatalogResults| {
+                    more.on_part(FfiRemoteCatalogResults::new(&asked, part.clone()));
+                },
+            )
+            .await
         });
         Ok(FfiRemoteCatalogResults::new(&ask, answer.await?))
     }
@@ -6678,7 +6688,7 @@ mod tests {
             pending: vec![CatalogSection::Artists],
         };
         let shown = FfiRemoteCatalogResults::new(&ask, results);
-        assert_eq!((shown.stage, shown.pending), (1, vec![FfiCatalogSection::Artists]));
+        assert_eq!(shown.pending, vec![FfiCatalogSection::Artists]);
         let track = &shown.tracks[0];
         assert_eq!(track.key.as_deref(), Some("mb:track:r:t"));
         assert_eq!((track.disc, track.position), (Some(2), Some(7)));
