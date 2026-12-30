@@ -25,13 +25,14 @@ use super::files::{without_twins, Files, Id, NamesOfFiles, Place};
 use super::rank::top_songs;
 use super::rows::{self, duration, json_list, mbid_text, AlbumOfArtist, Codes, Credits};
 use super::schema::{
-    decode_date, encode_mbid, reads, Kind, OtherLayout, RecordingFlags, BASE, KIND, KIND_ADDITIONS,
-    SCHEMA_VERSION, STATUS_OFFICIAL,
+    decode_date, encode_mbid, reads, CodeOf, Kind, OtherLayout, RecordingFlags, BASE, KIND,
+    KIND_ADDITIONS, SCHEMA_VERSION, STATUS_OFFICIAL,
 };
 use super::search::{Found, Search};
 use super::spelling::Words;
 use crate::catalog_track::{
-    ArtistRef, DeezerId, EditionsOf, LinkedToDeezer, TrackFound, TrackOccurrence, MAX_OCCURRENCES,
+    ArtistRef, DeezerId, Disc, EditionsOf, LinkedToDeezer, TrackFound, TrackOccurrence,
+    WholeRelease, MAX_OCCURRENCES,
 };
 use crate::musicbrainz::{edition_artist_matches, edition_title_matches};
 use crate::release_rules::{list_editions, SECONDARY_TYPES};
@@ -712,6 +713,57 @@ impl LocalCatalog {
             });
         }
         Ok(found)
+    }
+
+    /// The release with this MBID and everything known of its tracks. None when there is none.
+    pub async fn whole_release(&self, mbid: &str) -> Result<Option<WholeRelease>, MetadataError> {
+        self.read_whole_release(mbid).await.map_err(unavailable)
+    }
+
+    async fn read_whole_release(&self, mbid: &str) -> sqlx::Result<Option<WholeRelease>> {
+        let mut lookup = self.lookup().await?;
+        for db in &mut lookup.files.dbs {
+            if let Some(edition) = rows::id_of(db, Kind::Edition, mbid).await? {
+                return Ok(Some(self.whole_release_in(db, edition).await?));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn whole_release_in(
+        &self,
+        db: &mut SqliteConnection,
+        edition: i64,
+    ) -> sqlx::Result<WholeRelease> {
+        let sql = "SELECT c.name, a.date FROM edition e JOIN album a ON a.id = e.album
+                     LEFT JOIN code c ON c.of = ? AND c.id = e.status WHERE e.id = ?";
+        let row = sqlx::query_as(sql).bind(CodeOf::EditionStatus as i64);
+        let row: (Option<String>, Option<i64>) = row.bind(edition).fetch_one(&mut *db).await?;
+        let (status, first_date) = row;
+
+        let sql = "SELECT m.disc, m.format, m.title FROM edition e
+                     JOIN medium m ON m.id BETWEEN e.id AND e.id + e.tracks - 1
+                    WHERE e.id = ? ORDER BY m.id";
+        let discs = sqlx::query_as::<_, (i64, Option<i64>, Option<String>)>(sql).bind(edition);
+        let discs = discs.fetch_all(&mut *db).await?.into_iter();
+        let discs = discs.map(|(number, format, title)| Disc {
+            number: number as u32,
+            format: format.and_then(|format| self.codes.format(format).map(str::to_string)),
+            title,
+        });
+
+        let sql = "SELECT t.id FROM edition e JOIN track t
+                       ON t.id BETWEEN e.id AND e.id + e.tracks - 1 WHERE e.id = ? ORDER BY t.id";
+        let tracks: Vec<i64> = sqlx::query_scalar(sql)
+            .bind(edition)
+            .fetch_all(&mut *db)
+            .await?;
+        Ok(WholeRelease {
+            status,
+            first_date: first_date.map(decode_date),
+            discs: discs.collect(),
+            tracks: self.occurrences(db, &tracks).await?,
+        })
     }
 
     /// None when nothing is linked to it.

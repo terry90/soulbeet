@@ -57,6 +57,24 @@ pub enum TrackFound {
     Gone,
 }
 
+/// A release with all that is on it, by disc and position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WholeRelease {
+    /// Like "Official".
+    pub status: Option<String>,
+    /// Of the first release of the album.
+    pub first_date: Option<String>,
+    pub discs: Vec<Disc>,
+    pub tracks: Vec<TrackOccurrence>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Disc {
+    pub number: u32,
+    pub format: Option<String>,
+    pub title: Option<String>,
+}
+
 pub const MAX_OCCURRENCES: usize = 40;
 
 /// Whose catalog to open.
