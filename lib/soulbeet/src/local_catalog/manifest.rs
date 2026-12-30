@@ -250,6 +250,17 @@ pub struct PackMeta {
 
 /// Writes the parts of `file`, the manifest and its signature to `out_dir`.
 pub fn pack(file: &Path, out_dir: &Path, meta: PackMeta, key: &SigningKey) -> io::Result<Manifest> {
+    let manifest = pack_unsigned(file, out_dir, meta)?;
+    let bytes = std::fs::read(out_dir.join(MANIFEST_FILE))?;
+    std::fs::write(
+        out_dir.join(format!("{MANIFEST_FILE}{SIGNATURE_SUFFIX}")),
+        sign(&bytes, key),
+    )?;
+    Ok(manifest)
+}
+
+/// Writes the parts and the manifest only, for a build that does not have the signing key.
+pub fn pack_unsigned(file: &Path, out_dir: &Path, meta: PackMeta) -> io::Result<Manifest> {
     let mut file = File::open(file)?;
     let file_bytes = file.metadata()?.len();
     std::fs::create_dir_all(out_dir)?;
@@ -299,10 +310,6 @@ pub fn pack(file: &Path, out_dir: &Path, meta: PackMeta, key: &SigningKey) -> io
         return Err(io::Error::other(ManifestError::Invalid("size")));
     }
     std::fs::write(out_dir.join(MANIFEST_FILE), &bytes)?;
-    std::fs::write(
-        out_dir.join(format!("{MANIFEST_FILE}{SIGNATURE_SUFFIX}")),
-        sign(&bytes, key),
-    )?;
     Ok(manifest)
 }
 

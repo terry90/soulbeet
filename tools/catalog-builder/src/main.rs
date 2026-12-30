@@ -1,24 +1,92 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use catalog_builder::{build, report, Options};
+use catalog_builder::{build, pack, report, Options, Result};
+use chrono::NaiveDate;
+use soulbeet::local_catalog::manifest::Generation;
 
 const USAGE: &str = "usage: catalog-builder --export <folder> --out <file> --generation <name>
-                       [--listeners <file>] [--report]
+                       [--listeners <file>] [--report] [--remove-export]
+       catalog-builder pack --file <catalog> --out <folder> --generation <name> --source-date <day>
+       catalog-builder sign --manifest <file>
+       catalog-builder keygen --out <file>
 
+Without a command, a catalog is built from an export:
   --export      what mbdump.tar.bz2 unpacks to
   --generation  the name of the export and a number, like 20261230-002619-1
   --listeners   lines of an MBID, a tab and a number of listeners
-  --report      print the bytes of each table and index as JSON";
+  --report      print the bytes of each table and index as JSON
+  --remove-export  delete the tables once they are read, when the disk is small
 
-struct Asked {
-    options: Options,
-    wants_report: bool,
+pack    cuts a catalog into compressed parts and lists them in manifest.json
+sign    writes manifest.json.sig with the key in CATALOG_SIGNING_KEY
+keygen  writes a new signing key to a file and prints the public key";
+
+enum Asked {
+    Build {
+        options: Options,
+        wants_report: bool,
+    },
+    Pack {
+        file: PathBuf,
+        out: PathBuf,
+        generation: Generation,
+        source_date: NaiveDate,
+    },
+    Sign {
+        manifest: PathBuf,
+    },
+    Keygen {
+        private: PathBuf,
+    },
 }
 
 fn asked(mut args: impl Iterator<Item = String>) -> Option<Asked> {
+    let first = args.next()?;
+    Some(match first.as_str() {
+        "pack" => {
+            let names = ["--file", "--out", "--generation", "--source-date"];
+            let [file, out, generation, source_date] = values(args, names)?;
+            Asked::Pack {
+                file: file.into(),
+                out: out.into(),
+                generation: generation.parse().ok()?,
+                source_date: source_date.parse().ok()?,
+            }
+        }
+        "sign" => {
+            let [manifest] = values(args, ["--manifest"])?;
+            Asked::Sign {
+                manifest: manifest.into(),
+            }
+        }
+        "keygen" => {
+            let [private] = values(args, ["--out"])?;
+            Asked::Keygen {
+                private: private.into(),
+            }
+        }
+        _ => building(std::iter::once(first).chain(args))?,
+    })
+}
+
+/// The values of exactly these flags, each of them needed.
+fn values<const N: usize>(
+    mut args: impl Iterator<Item = String>,
+    names: [&str; N],
+) -> Option<[String; N]> {
+    let mut values = names.map(|_| None);
+    while let Some(arg) = args.next() {
+        let at = names.iter().position(|name| *name == arg)?;
+        values[at] = Some(args.next()?);
+    }
+    let values: Option<Vec<String>> = values.into_iter().collect();
+    values?.try_into().ok()
+}
+
+fn building(mut args: impl Iterator<Item = String>) -> Option<Asked> {
     let (mut export, mut out, mut generation, mut listeners) = (None, None, None, None);
-    let mut wants_report = false;
+    let (mut wants_report, mut remove_export) = (false, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--export" => export = Some(PathBuf::from(args.next()?)),
@@ -26,15 +94,17 @@ fn asked(mut args: impl Iterator<Item = String>) -> Option<Asked> {
             "--generation" => generation = Some(args.next()?),
             "--listeners" => listeners = Some(PathBuf::from(args.next()?)),
             "--report" => wants_report = true,
+            "--remove-export" => remove_export = true,
             _ => return None,
         }
     }
-    Some(Asked {
+    Some(Asked::Build {
         options: Options {
             export: export?,
             out: out?,
             generation: generation?,
             listeners,
+            remove_export,
         },
         wants_report,
     })
@@ -48,31 +118,62 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::from(2);
     };
-    // SQLite sorts in files, which are large and would fill a /tmp that is held in memory.
-    if std::env::var_os("SQLITE_TMPDIR").is_none() {
-        if let Some(folder) = asked
-            .options
-            .out
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-        {
-            std::env::set_var("SQLITE_TMPDIR", folder);
-        }
-    }
-    let result = build(&asked.options).and_then(|built| {
-        if let Some(problem) = built.listeners_problem {
-            eprintln!("built without listener counts: {problem}");
-        }
-        if asked.wants_report {
-            println!("{:#}", report(&asked.options.out)?);
-        }
-        Ok(())
-    });
-    match result {
+    match run(asked) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
     }
+}
+
+fn run(asked: Asked) -> Result<()> {
+    match asked {
+        Asked::Build {
+            options,
+            wants_report,
+        } => {
+            // SQLite sorts in files, which are large and would fill a /tmp that is held in memory.
+            if std::env::var_os("SQLITE_TMPDIR").is_none() {
+                if let Some(folder) = options.out.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    std::env::set_var("SQLITE_TMPDIR", folder);
+                }
+            }
+            let built = build(&options)?;
+            if let Some(problem) = built.listeners_problem {
+                eprintln!("built without listener counts: {problem}");
+            }
+            if wants_report {
+                println!("{:#}", report(&options.out)?);
+            }
+        }
+        Asked::Pack {
+            file,
+            out,
+            generation,
+            source_date,
+        } => {
+            let manifest = pack::pack(&file, &out, generation, source_date)?;
+            eprintln!(
+                "{} parts, {} bytes to download, {} bytes installed",
+                manifest.parts.len(),
+                manifest.transfer_bytes(),
+                manifest.file_bytes
+            );
+        }
+        Asked::Sign { manifest } => {
+            // Read here and nowhere printed.
+            let key = std::env::var(pack::SIGNING_KEY).unwrap_or_default();
+            let signature = pack::sign(&manifest, &key)?;
+            eprintln!("signed: {}", signature.display());
+        }
+        Asked::Keygen { private } => {
+            println!("{}", pack::keygen(&private)?);
+            eprintln!(
+                "the private key is in {}, keep it secret",
+                private.display()
+            );
+        }
+    }
+    Ok(())
 }

@@ -19,6 +19,13 @@ pub enum BuildError {
     Export(String),
     #[error("the snapshot is wrong: {0}")]
     Snapshot(String),
+    #[error(
+        "{} is not a signing key, which is 32 bytes in base64",
+        crate::pack::SIGNING_KEY
+    )]
+    Key,
+    #[error(transparent)]
+    Manifest(#[from] soulbeet::local_catalog::manifest::ManifestError),
     #[error(transparent)]
     Sqlite(#[from] rusqlite::Error),
 }
