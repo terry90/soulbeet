@@ -1,5 +1,5 @@
 //! Unified Single-Box Studio Search: live local library & discovery matches
-//! alongside Deezer + MusicBrainz unified catalog search, normalized local-vs-remote
+//! alongside the music catalog of the server, normalized local-vs-remote
 //! deduplication, pages for artists, albums and songs of the catalog, `Download & play`,
 //! auto-download across all enabled backends, and a parallel multi-backend manual
 //! source picker (`Download options`).
