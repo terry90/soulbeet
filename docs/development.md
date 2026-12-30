@@ -114,15 +114,23 @@ A generation is the name of the export and a number that rises with each build o
 
 ### Publishing
 
-The **Music catalog** workflow (`.github/workflows/catalog.yml`) is started by hand from `master`. It builds, checks and packs the catalog and saves it as an artifact. With **publish** on, a second job waits for approval in the `music-catalog` environment, signs the manifest with openssl and uploads to the release named `catalog`. Read the sizes and search scores in the run's summary before approving. The release holds the published catalog and the one before it.
+The **Music catalog** workflow (`.github/workflows/catalog.yml`) starts by itself in January, April, July and October, and by hand from `master`. It builds, checks and packs the catalog and keeps it as an artifact for 30 days. A run of the timer, or one with **publish** on, then waits for approval in the `music-catalog` environment. After that it signs the manifest with openssl and uploads to the release of the layout, `catalog-1`. GitHub ends a run that nobody approved after 30 days. Read the sizes and search scores in the run's summary before approving. The release holds the published catalog and the one before it. In a fork the timer does nothing.
 
 Before the first publication:
 
-1. Make a key pair with `catalog-builder keygen --out catalog.key`.
-2. Add the public key to `scripts/catalog/public-keys`, in base64, and to `TRUSTED_KEYS` in `lib/soulbeet/src/local_catalog/manifest.rs`, as bytes. A test keeps the two the same. Servers accept the catalog from the release that contains the key.
-3. Create the environment `music-catalog` with a required reviewer, limited to `master`, and add the private key to it as the secret `CATALOG_SIGNING_KEY`.
+1. Make two key pairs with `catalog-builder keygen --out <file>`: the one to use and a spare.
+2. Add both public keys to `scripts/catalog/public-keys`, in base64, and to `TRUSTED_KEYS` in `lib/soulbeet/src/local_catalog/manifest.rs`, as bytes, the one in use first. A test keeps the two the same, and the workflow does not publish with fewer than two. Servers accept the catalog from the release that contains the keys.
+3. Create the environment `music-catalog` with a required reviewer, limited to `master`, and add the private key in use to it as the secret `CATALOG_SIGNING_KEY`. Keep the private half of the spare offline, not on GitHub.
 
-To replace a key, add the new one next to the old one, release, then publish with the new key once servers have updated.
+If the key in use is lost, put the private half of the spare in the secret. Servers accept it without an update. If somebody else has the key, also remove it from both lists and release. Add a new spare in either case.
+
+To withdraw a published catalog:
+
+1. Add its generation to `scripts/catalog/withdrawn` on `master`, and leave it there.
+2. Run the workflow with **withdraw** on and approve it. It builds nothing. It signs the published manifest again with the list and a higher number. A run that still waits for approval does not hold it up.
+3. Build a corrected catalog. Every publication includes the list as it is on `master` at that moment.
+
+Raise `SCHEMA_VERSION` in `lib/soulbeet/src/local_catalog/schema.rs` with every change that an older reader cannot read, also one of `FORMAT` in `manifest.rs`. The server's address and the release both follow it. Keep the reader able to read the layout before, since servers have that one installed when they update Soulbeet. Entries that are new in the manifest are ignored by older servers and need no new layout.
 
 After changing the builder, the packing or these scripts, run `cargo test --locked -p catalog-builder` and `python3 -m unittest scripts/catalog/test_publishing.py`.
 
