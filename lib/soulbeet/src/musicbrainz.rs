@@ -12,12 +12,11 @@ use musicbrainz_rs::{
 };
 use serde::{Deserialize, Serialize};
 use shared::catalog_key::CatalogKey;
-use shared::catalog_search::CatalogSection;
 use shared::failure::{cut_chars, Service, RAW_MAX_CHARS};
 use shared::metadata::{
-    Album, AlbumEdition, AlbumWithTracks, ArtistCatalog, ArtistSummary, CatalogAlbum,
+    Album, AlbumEdition, ArtistCatalog, ArtistSummary, CatalogAlbum,
     CatalogAlbumDetail, CatalogArtist, CatalogProvider, CatalogTrack, Discography, SearchResult,
-    Track, UnifiedCatalogSearch,
+    Track,
 };
 use shared::recommendation::{fold_name, without_marks};
 use shared::search_norm::{
@@ -36,7 +35,7 @@ use std::{
 use tokio::time::sleep;
 use tracing::{info, warn};
 
-use crate::knowledge::{self, search_cache_fragment, TTL_MUSICBRAINZ_SEARCH};
+use crate::knowledge::{self, search_cache_fragment, TTL_MUSICBRAINZ_PAGE, TTL_MUSICBRAINZ_SEARCH};
 use crate::release_rules::{
     country_preference_rank, format_preference_rank, format_summary, is_audio_recording,
     is_non_audio_medium_format, PrimaryType, ReleaseStanding, SECONDARY_TYPES,
@@ -1144,76 +1143,6 @@ fn catalog_artist_from_summary(a: ArtistSummary) -> CatalogArtist {
     }
 }
 
-/// Runs unified MusicBrainz search across tracks, albums, and artists for a
-/// single search box query (at most 3 rate-limited API calls; returns empty
-/// immediately without hitting the network for blank queries).
-pub async fn search_unified(
-    query: &str,
-    limit: usize,
-) -> Result<UnifiedCatalogSearch, MetadataError> {
-    search_unified_with(musicbrainz_client(), query, limit).await
-}
-
-/// What a search for `query` said a while ago, else what `ask` says now. Its three questions take
-/// seconds, so a full answer is kept. Without its cache it still answers.
-pub async fn kept_search(
-    cache: &dyn KnowledgeCache,
-    query: &str,
-    limit: usize,
-    ask: impl Future<Output = Result<UnifiedCatalogSearch, MetadataError>>,
-) -> Result<UnifiedCatalogSearch, MetadataError> {
-    let words = search_cache_fragment(query);
-    let key = format!("kc1:musicbrainz:search:{words}:{limit}");
-    let whole = |found: &UnifiedCatalogSearch| found.unanswered.is_empty();
-    let found = reader::remembered(cache, &key, whole, ask).await?;
-    Ok(UnifiedCatalogSearch {
-        query: query.to_string(),
-        ..found
-    })
-}
-
-async fn search_unified_with(
-    client: &MusicBrainzClient,
-    query: &str,
-    limit: usize,
-) -> Result<UnifiedCatalogSearch, MetadataError> {
-    let trimmed = bound_query(query);
-    let tracks = reader::track_rows(client, trimmed, limit).await?;
-
-    let mut unanswered = Vec::new();
-    let albums = match reader::album_rows(client, trimmed, limit).await {
-        Ok(rows) => rows,
-        Err(e) if tracks.is_empty() => return Err(e),
-        Err(e) => {
-            warn!("MusicBrainz unified album search failed after tracks succeeded: {e}");
-            unanswered.push(CatalogSection::Albums);
-            Vec::new()
-        }
-    };
-
-    let artists = match reader::artist_rows(client, trimmed, limit).await {
-        Ok(rows) => rows,
-        Err(e) if tracks.is_empty() && albums.is_empty() => return Err(e),
-        Err(e) => {
-            warn!("MusicBrainz unified artist search failed after other sections succeeded: {e}");
-            unanswered.push(CatalogSection::Artists);
-            Vec::new()
-        }
-    };
-
-    Ok(UnifiedCatalogSearch {
-        query: trimmed.to_string(),
-        provider: CatalogProvider::Musicbrainz,
-        fallback_used: false,
-        tracks,
-        albums,
-        artists,
-        unanswered,
-        stage: 0,
-        pending: Vec::new(),
-    })
-}
-
 fn discography_to_catalog(d: Discography) -> ArtistCatalog {
     let artist_mbid = d.artist.mbid.clone();
     ArtistCatalog {
@@ -1239,40 +1168,19 @@ fn discography_to_catalog(d: Discography) -> ArtistCatalog {
     }
 }
 
-/// Returns an artist's catalog (artist summary, disambiguation matches, and
-/// discography) backed by MusicBrainz `discography`.
-pub async fn artist_catalog(
-    artist_name: &str,
-    mbid: Option<&str>,
-    limit: usize,
-) -> Result<Option<ArtistCatalog>, MetadataError> {
-    artist_catalog_with(musicbrainz_client(), artist_name, mbid, limit).await
-}
-
 async fn artist_catalog_with(
     client: &MusicBrainzClient,
     artist_name: &str,
-    mbid: Option<&str>,
     limit: usize,
 ) -> Result<Option<ArtistCatalog>, MetadataError> {
     let trimmed = bound_query(artist_name);
     if trimmed.is_empty() {
         return Ok(None);
     }
-    match discography_with(client, trimmed, mbid, limit).await? {
+    match discography_with(client, trimmed, None, limit).await? {
         ArtistAlbums::Found(d) => Ok(Some(discography_to_catalog(d))),
         ArtistAlbums::NoArtist | ArtistAlbums::NotAmong(_) => Ok(None),
     }
-}
-
-/// Returns an artist's catalog by MusicBrainz artist MBID directly, fetching
-/// their canonical name and disambiguation before loading their discography.
-/// Returns `Ok(None)` when `mbid` is not a valid UUID or MusicBrainz answers 404.
-pub async fn artist_catalog_by_mbid(
-    mbid: &str,
-    limit: usize,
-) -> Result<Option<ArtistCatalog>, MetadataError> {
-    artist_catalog_by_mbid_with(musicbrainz_client(), mbid, limit).await
 }
 
 async fn artist_catalog_by_mbid_with(
@@ -1289,7 +1197,15 @@ async fn artist_catalog_by_mbid_with(
         Err(MetadataError::NotFound { .. }) => return Ok(None),
         Err(e) => return Err(e),
     };
-    let discog = load_artist_discography(client, artist, Vec::new(), limit).await?;
+    let mut others = match search_artists_with(client, &artist.name, FILTER_ARTISTS).await {
+        Ok(found) => named_artists(&artist.name, found),
+        Err(e) => {
+            warn!("Could not look for other artists called {}: {e}", artist.name);
+            Vec::new()
+        }
+    };
+    others.retain(|other| other.mbid != artist.mbid);
+    let discog = load_artist_discography(client, artist, others, limit).await?;
     Ok(Some(discography_to_catalog(discog)))
 }
 
@@ -1675,21 +1591,6 @@ async fn fetch_recording(
     .await
 }
 
-/// Fetches a release (album) by its ID and returns it with its full tracklist.
-pub async fn find_album(release_id: &str) -> Result<AlbumWithTracks, MetadataError> {
-    let release = fetch_release(musicbrainz_client(), release_id).await?;
-    Ok(album_from_release(release))
-}
-
-/// Fetches a release (album) by its ID and returns a full `CatalogAlbumDetail`
-/// with primary artist MBIDs populated on the album and each track.
-pub async fn find_catalog_album_detail(
-    release_id: &str,
-) -> Result<CatalogAlbumDetail, MetadataError> {
-    let release = fetch_release(musicbrainz_client(), release_id).await?;
-    Ok(catalog_album_detail_from_release(release))
-}
-
 /// One audio track of a release and the disc it is on.
 struct Placed<'a> {
     disc: u32,
@@ -1799,18 +1700,6 @@ fn catalog_album_detail_from_release(release: Release) -> CatalogAlbumDetail {
     album.country = trimmed(release.country);
     album.edition = trimmed(release.disambiguation);
     CatalogAlbumDetail { album, tracks }
-}
-
-/// `find_album`'s answer from the release it fetched.
-fn album_from_release(release: Release) -> AlbumWithTracks {
-    let tracks = audio_tracks(&release)
-        .iter()
-        .map(|placed| release_track(&release, placed).0)
-        .collect();
-    AlbumWithTracks {
-        album: release_album(&release),
-        tracks,
-    }
 }
 
 /// Extracts a 4-digit release year (`YYYY`) from a MusicBrainz date string.
@@ -1968,12 +1857,6 @@ async fn browse_releases(
     Ok((releases, false))
 }
 
-/// Fetches available official audio editions from MusicBrainz for `id` (which may be
-/// either a MusicBrainz release MBID or a release-group MBID).
-pub async fn find_album_editions(id: &str) -> Result<Vec<AlbumEdition>, MetadataError> {
-    find_album_editions_with(musicbrainz_client(), id).await
-}
-
 async fn find_album_editions_with(
     client: &MusicBrainzClient,
     id: &str,
@@ -2023,15 +1906,6 @@ async fn find_album_editions_for_release_group_with(
     .await?;
 
     Ok(editions_from_releases(releases, Some(release_group_id)))
-}
-
-/// Resolves a MusicBrainz release group by `artist` and `title` (useful for Deezer
-/// or local Navidrome albums without a release MBID) and returns its official audio editions.
-pub async fn find_album_editions_by_artist_title(
-    artist: &str,
-    title: &str,
-) -> Result<Vec<AlbumEdition>, MetadataError> {
-    find_album_editions_by_artist_title_with(musicbrainz_client(), artist, title).await
 }
 
 fn contains_word_sequence(haystack: &[&str], needle: &[&str]) -> bool {
@@ -2572,14 +2446,6 @@ impl crate::MetadataProvider for MusicBrainzProvider {
     ) -> Result<Vec<SearchResult>, MetadataError> {
         search_with_options(artist, query, SearchType::Track, limit.min(100) as u8, true).await
     }
-
-    async fn get_album(&self, id: &str) -> Result<AlbumWithTracks, MetadataError> {
-        find_album(id).await
-    }
-
-    async fn get_album_editions(&self, id: &str) -> Result<Vec<AlbumEdition>, MetadataError> {
-        find_album_editions(id).await
-    }
 }
 
 #[cfg(test)]
@@ -2993,7 +2859,7 @@ mod tests {
 
     #[test]
     fn a_looked_up_release_carries_its_release_groups_types() {
-        let r = album_from_release(serde_json::from_str(RELEASE).unwrap());
+        let r = catalog_album_detail_from_release(serde_json::from_str(RELEASE).unwrap());
         assert_eq!(
             (r.album.title.as_str(), r.album.release_types.clone()),
             (
@@ -3009,7 +2875,7 @@ mod tests {
         let mut bare: serde_json::Value = serde_json::from_str(RELEASE).unwrap();
         bare.as_object_mut().unwrap().remove("release-group");
         assert_eq!(
-            album_from_release(serde_json::from_value(bare).unwrap())
+            catalog_album_detail_from_release(serde_json::from_value(bare).unwrap())
                 .album
                 .release_types,
             None
@@ -3444,7 +3310,7 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(release.status, None);
-        let r = album_from_release(release);
+        let r = catalog_album_detail_from_release(release);
         assert_eq!(
             (
                 r.album.id.as_str(),
@@ -4130,7 +3996,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn search_unified_returns_tracks_albums_artists_and_skips_blank_queries() {
+    async fn each_kind_of_row_names_its_artist_and_a_blank_search_asks_nothing() {
         use crate::test_http::{serve, Reply};
         let recordings_body = serde_json::json!({
             "created": "2026-11-27T00:00:00Z",
@@ -4192,78 +4058,29 @@ mod tests {
         ]);
         let client = stub_client(&base);
 
-        // Blank query returns empty immediately with zero network requests
-        let empty = search_unified_with(&client, "   ", 10).await.unwrap();
+        assert!(reader::track_rows(&client, "   ", 10).await.unwrap().is_empty());
         assert_eq!(seen.lock().unwrap().len(), 0);
-        assert_eq!(empty.provider, CatalogProvider::Musicbrainz);
-        assert!(!empty.fallback_used);
-        assert!(empty.tracks.is_empty() && empty.albums.is_empty() && empty.artists.is_empty());
 
-        let res = search_unified_with(&client, "Blue oyster the reaper", 10)
-            .await
-            .unwrap();
+        let words = "Blue oyster the reaper";
+        let tracks = reader::track_rows(&client, words, 10).await.unwrap();
+        let albums = reader::album_rows(&client, words, 10).await.unwrap();
+        let artists = reader::artist_rows(&client, words, 10).await.unwrap();
         assert_eq!(seen.lock().unwrap().len(), 3);
-        assert_eq!(res.provider, CatalogProvider::Musicbrainz);
-        assert!(!res.fallback_used);
-        assert_eq!(res.tracks.len(), 2);
-        assert_eq!(res.tracks[0].id, "rec-aof");
-        assert_eq!(res.tracks[0].artist_id.as_deref(), Some("ar-boc"));
-        assert_eq!(res.tracks[0].variant_label, None);
-        assert_eq!(res.tracks[1].id, "rec-live");
-        assert_eq!(res.tracks[1].artist_id.as_deref(), Some("ar-boc"));
-        assert_eq!(res.tracks[1].variant_label.as_deref(), Some("Live"));
-        assert_eq!(res.albums.len(), 1);
-        assert_eq!(res.albums[0].title, "Agents of Fortune");
-        assert_eq!(res.albums[0].artist_id.as_deref(), Some("ar-boc"));
-        assert_eq!(res.artists.len(), 1);
-        assert_eq!(res.artists[0].mbid.as_deref(), Some("ar-boc"));
-        assert_eq!(res.artists[0].provider, CatalogProvider::Musicbrainz);
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0].id, "rec-aof");
+        assert_eq!(tracks[0].artist_id.as_deref(), Some("ar-boc"));
+        assert_eq!(tracks[0].variant_label, None);
+        assert_eq!(tracks[1].id, "rec-live");
+        assert_eq!(tracks[1].artist_id.as_deref(), Some("ar-boc"));
+        assert_eq!(tracks[1].variant_label.as_deref(), Some("Live"));
+        assert_eq!(albums.len(), 1);
+        assert_eq!(albums[0].title, "Agents of Fortune");
+        assert_eq!(albums[0].artist_id.as_deref(), Some("ar-boc"));
+        assert_eq!(artists.len(), 1);
+        assert_eq!(artists[0].mbid.as_deref(), Some("ar-boc"));
 
         // Verify track search requested wider candidate pool (clamp(10*4=40, 60, 100) => 60)
         assert!(seen.lock().unwrap()[0].target.contains("limit=60"));
-        assert!(res.unanswered.is_empty());
-    }
-
-    #[tokio::test]
-    async fn search_unified_names_the_kinds_musicbrainz_did_not_answer() {
-        use crate::test_http::{serve_fn, Reply};
-        let tracks = serde_json::json!({
-            "created": "2026-11-27T00:00:00Z",
-            "count": 1,
-            "offset": 0,
-            "recordings": [{
-                "id": "rec-aof",
-                "title": "(Don't Fear) The Reaper",
-                "length": 308000,
-                "artist-credit": [{"name": "Blue Öyster Cult", "joinphrase": "", "artist": {"id": "ar-boc", "name": "Blue Öyster Cult", "sort-name": "Blue Öyster Cult"}}],
-                "releases": [
-                    make_release("rel-aof", "Agents of Fortune", Some("Official"), Some("1976"), Some("Album"), &[])
-                ]
-            }]
-        })
-        .to_string();
-        let (base, _) = serve_fn(move |req| {
-            if req.target.contains("/recording") {
-                Reply {
-                    status: 200,
-                    body: tracks.clone(),
-                }
-            } else {
-                Reply {
-                    status: 200,
-                    body: "not what was asked for".into(),
-                }
-            }
-        });
-
-        let res = search_unified_with(&stub_client(&base), "Blue oyster the reaper", 10)
-            .await
-            .unwrap();
-        assert_eq!(res.tracks.len(), 1);
-        assert_eq!(
-            res.unanswered,
-            [CatalogSection::Albums, CatalogSection::Artists]
-        );
     }
 
     #[tokio::test]
@@ -4277,7 +4094,7 @@ mod tests {
         ]);
         let client = stub_client(&base);
 
-        let cat = artist_catalog_with(&client, "Chevelle", None, 5)
+        let cat = artist_catalog_with(&client, "Chevelle", 5)
             .await
             .unwrap()
             .expect("Chevelle catalog found");
@@ -4292,12 +4109,12 @@ mod tests {
         assert!(!cat.singles_complete);
 
         assert_eq!(
-            artist_catalog_with(&client, "Unknown Band XYZ", None, 5)
+            artist_catalog_with(&client, "Unknown Band XYZ", 5)
                 .await
                 .unwrap(),
             None
         );
-        assert_eq!(artist_catalog_with(&client, "  ", None, 5).await.unwrap(), None);
+        assert_eq!(artist_catalog_with(&client, "  ", 5).await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -4318,6 +4135,14 @@ mod tests {
             Reply {
                 status: 200,
                 body: chevelle_artist,
+            },
+            Reply {
+                status: 200,
+                body: artists_page(serde_json::json!([
+                    {"id": CHEVELLE, "name": "Chevelle", "sort-name": "Chevelle"},
+                    {"id": "a0000009-2222-4222-8222-222222222222", "name": "Chevelle", "sort-name": "Chevelle"},
+                    {"id": "a0000008-2222-4222-8222-222222222222", "name": "The Chevelles", "sort-name": "Chevelles, The"}
+                ])),
             },
             Reply {
                 status: 200,
@@ -4349,7 +4174,9 @@ mod tests {
         assert_eq!(cat.artist.disambiguation.as_deref(), Some("US rock band"));
         assert_eq!(cat.albums.len(), 5);
         assert_eq!(cat.albums[0].artist_id.as_deref(), Some(CHEVELLE));
-        assert_eq!(seen.lock().unwrap().len(), 2);
+        let others: Vec<&str> = cat.others.iter().map(|other| other.id.as_str()).collect();
+        assert_eq!(others, ["a0000009-2222-4222-8222-222222222222"]);
+        assert_eq!(seen.lock().unwrap().len(), 3);
 
         // 404 NotFound maps to Ok(None).
         let missing = artist_catalog_by_mbid_with(
@@ -4367,7 +4194,7 @@ mod tests {
         let release: Release =
             serde_json::from_str(include_str!("fixtures/musicbrainz/release_two_discs.json"))
                 .unwrap();
-        let detail = catalog_album_detail_from_release(release.clone());
+        let detail = catalog_album_detail_from_release(release);
 
         let album = &detail.album;
         assert_eq!(
@@ -4410,11 +4237,6 @@ mod tests {
             Some("mb:track:b0000001-1111-4111-8111-111111111111:70000001-3333-4333-8333-333333333333")
         );
 
-        // What a download asks for is what the page shows.
-        let hydrated = album_from_release(release);
-        let titles = |rows: &[Track]| rows.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
-        let shown: Vec<Track> = detail.tracks.iter().map(CatalogTrack::to_track).collect();
-        assert_eq!(titles(&hydrated.tracks), titles(&shown));
     }
 
     #[test]
@@ -4562,7 +4384,7 @@ mod tests {
         });
 
         let release: Release = serde_json::from_value(release_json.clone()).unwrap();
-        let album = album_from_release(release);
+        let album = catalog_album_detail_from_release(release);
         let titles: Vec<&str> = album.tracks.iter().map(|t| t.title.as_str()).collect();
         assert_eq!(titles, vec!["Opening Song", "Second Song"]);
 

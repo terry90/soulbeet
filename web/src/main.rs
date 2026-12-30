@@ -370,6 +370,7 @@ fn main() {
             api::core::playlists::fill::start();
             api::core::index::start();
             api::core::sonic::start().await;
+            api::core::music_catalog::read_with(api::core::catalog_readers::opener());
             api::core::music_catalog::start().await;
             // Reads the unfinished jobs before the router below takes a request.
             api::core::reconcile::start().await;
@@ -401,6 +402,7 @@ fn main() {
 
             let router = compression::compress(
                 dioxus::server::router(App)
+                    .layer(axum::middleware::from_fn(api::hang_up::notice))
                     .layer(axum::middleware::from_fn(
                         api::ws_diagnostics::log_ws_upgrade_rejection,
                     ))

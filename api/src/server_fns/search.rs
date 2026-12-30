@@ -13,9 +13,11 @@ use crate::core::metadata::{self, SearchKind};
 #[cfg(feature = "server")]
 use crate::core::sources;
 #[cfg(feature = "server")]
-use crate::{server_fns::failure_error, AuthSession};
+use crate::{hang_up::OptionalClient, server_fns::failure_error, AuthSession};
 #[cfg(feature = "server")]
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+#[cfg(feature = "server")]
+use soulbeet::known_facts::KnownFacts;
 #[cfg(feature = "server")]
 use soulbeet::musicbrainz::ArtistAlbums;
 
@@ -63,6 +65,13 @@ pub struct AlbumQuery {
     pub title: Option<String>,
 }
 
+#[cfg(feature = "server")]
+impl AlbumQuery {
+    fn known(&self) -> KnownFacts<'_> {
+        KnownFacts::named(self.artist.as_deref(), self.title.as_deref())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AlbumEditionsQuery {
     /// MusicBrainz release MBID or release-group MBID, when available.
@@ -81,22 +90,25 @@ pub struct PollQuery {
     pub search_id: String,
 }
 
-#[post("/api/metadata/search/unified", _: AuthSession)]
+#[post("/api/metadata/search/unified", _: AuthSession, client: OptionalClient)]
 pub async fn search_unified(
     input: UnifiedSearchQuery,
 ) -> Result<UnifiedCatalogSearch, ServerFnError> {
-    metadata::search_unified(
+    let answer = metadata::search_unified(
         &input.query,
         input.provider,
         input.limit.unwrap_or(metadata::UNIFIED_SEARCH_LIMIT),
-    )
-    .await
-    .map_err(failure_error)
+        input.seen,
+    );
+    match client.wait_for(answer).await {
+        Some(found) => found.map_err(failure_error),
+        None => Err(ServerFnError::new("The client hung up.")),
+    }
 }
 
 #[post("/api/metadata/album/detail", _: AuthSession)]
 pub async fn find_catalog_album(input: AlbumQuery) -> Result<CatalogAlbumDetail, ServerFnError> {
-    metadata::album_detail(&input.id)
+    metadata::album_detail(&input.id, input.known())
         .await
         .map_err(failure_error)
 }
@@ -167,46 +179,22 @@ pub async fn artist_discography(
 
 #[post("/api/metadata/album", _: AuthSession)]
 pub async fn find_album(input: AlbumQuery) -> Result<AlbumWithTracks, ServerFnError> {
-    metadata::album(&input.id).await.map_err(failure_error)
-}
-
-#[cfg(feature = "server")]
-async fn resolve_album_editions(input: AlbumEditionsQuery) -> Result<Vec<AlbumEdition>, Failure> {
-    let mbid = input
-        .id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| uuid::Uuid::parse_str(s).ok())
-        .map(|u| u.hyphenated().to_string());
-
-    if let Some(canonical_mbid) = mbid {
-        return soulbeet::musicbrainz::find_album_editions(&canonical_mbid)
-            .await
-            .map_err(|e| metadata::provider_failure(&e));
-    }
-
-    let artist = input.artist.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let title = input.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    if let (Some(artist), Some(title)) = (artist, title) {
-        return soulbeet::musicbrainz::find_album_editions_by_artist_title(artist, title)
-            .await
-            .map_err(|e| metadata::provider_failure(&e));
-    }
-
-    Err(Failure::new(
-        FailureCode::InvalidInput,
-        Stage::Input,
-        RetryAdvice::NotRetryable,
-        "Provide a MusicBrainz release/release-group ID or both artist and album title to list editions.",
-    ))
+    metadata::album(&input.id, input.known())
+        .await
+        .map_err(failure_error)
 }
 
 #[post("/api/metadata/editions", _: AuthSession)]
 pub async fn find_album_editions(
     input: AlbumEditionsQuery,
 ) -> Result<Vec<AlbumEdition>, ServerFnError> {
-    resolve_album_editions(input).await.map_err(failure_error)
+    metadata::editions(
+        input.id.as_deref(),
+        input.artist.as_deref(),
+        input.title.as_deref(),
+    )
+    .await
+    .map_err(failure_error)
 }
 
 #[post("/api/download/search/start", auth: AuthSession)]
@@ -366,18 +354,5 @@ mod tests {
                 title: Some("Abbey Road".into()),
             }
         );
-    }
-
-    #[cfg(feature = "server")]
-    #[tokio::test]
-    async fn metadata_editions_rejects_empty_lookup() {
-        let err = resolve_album_editions(AlbumEditionsQuery {
-            id: Some("not-a-uuid".into()),
-            artist: None,
-            title: Some("Abbey Road".into()),
-        })
-        .await
-        .unwrap_err();
-        assert_eq!(err.code, FailureCode::InvalidInput);
     }
 }
