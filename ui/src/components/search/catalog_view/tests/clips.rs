@@ -152,7 +152,7 @@ async fn every_list_of_songs_has_the_button_and_albums_have_none() {
 
 #[tokio::test(start_paused = true)]
 async fn the_second_line_names_another_edition_from_the_press_until_the_clip_is_over() {
-    const NOTICE: &str = "Preview from another edition: Driftwood Codes (Live)";
+    const NOTICE: &str = "Other edition: Driftwood Codes (Live)";
     for page in [results as fn() -> Element, artist_page, album_page] {
         crate::monotonic_ms();
         let mut dom = VirtualDom::new(page);

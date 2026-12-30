@@ -330,5 +330,5 @@
   "clip.play": "Preview {title}",
   "clip.stop": "Stop preview of {title}",
   "clip.none": "No preview for {title}",
-  "clip.other_edition": "Preview from another edition: {edition}"
+  "clip.other_edition": "Other edition: {edition}"
 }

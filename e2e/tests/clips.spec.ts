@@ -303,10 +303,10 @@ test('whatever another edition is called, its notice moves nothing and ends with
   for (name of ['Driftwood Codes', 'W'.repeat(200), 'Driftwood\nCodes\r\n(Live)', 'ذاكرة المد (نسخة فاخرة)', '潮の記憶'.repeat(50)]) {
     server.apple = apple;
     await performSearch(page, 'tidal');
-    const notice = page.getByRole('main').locator('p').filter({ hasText: 'Preview from another edition' });
+    const notice = page.getByRole('main').locator('p').filter({ hasText: 'Other edition' });
     const preview = page.getByRole('button', { name: 'Preview Tidal Memory', exact: true });
     await expect(preview.last()).not.toHaveAttribute('aria-disabled', 'true');
-    const said = `Preview from another edition: ${name.replace(/\s+/g, ' ')}`;
+    const said = `Other edition: ${name.replace(/\s+/g, ' ')}`;
     await expect(preview.last()).toHaveAccessibleDescription(said);
     const before = await places();
     await preview.last().click();

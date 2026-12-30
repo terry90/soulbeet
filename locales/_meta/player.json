@@ -981,7 +981,7 @@
     "android": "app"
   },
   "clip.other_edition": {
-    "context": "Second line of a song outside the library from the press until its 30 seconds are over, and read out with the button. They come from another edition of the same album, and {edition} is the name of that album. The end can be cut off",
+    "context": "Second line of a song outside the library from the press until its 30 seconds are over, and read out with the button. They come from another edition of the same album, and {edition} is the name of that album. A phone shows about 25 letters in all, so keep the words before it short",
     "android": "app"
   }
 }

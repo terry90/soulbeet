@@ -330,5 +330,5 @@
   "clip.play": "Escuchar un fragmento de {title}",
   "clip.stop": "Detener el fragmento de {title}",
   "clip.none": "No hay fragmento de {title}",
-  "clip.other_edition": "Fragmento de otra edición: {edition}"
+  "clip.other_edition": "Otra edición: {edition}"
 }

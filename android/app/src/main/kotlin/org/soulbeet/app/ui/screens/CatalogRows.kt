@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.PlayArrow
@@ -59,13 +60,11 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -530,22 +529,30 @@ private fun CatalogRow(
                 )
                 // Large text gets two lines, kept in every state so the row never changes its height.
                 val lines = if (LocalDensity.current.fontScale >= 1.3f) 2 else 1
-                val words: @Composable (String, Hyphens, Modifier) -> Unit = { text, hyphens, shown ->
+                val words: @Composable (String, Modifier) -> Unit = { text, shown ->
                     Text(
                         text = text,
                         modifier = shown,
-                        style = type.bodySm.copy(hyphens = hyphens),
+                        style = type.bodySm,
                         color = colors.textSecondary,
                         minLines = lines,
                         maxLines = lines,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
-                if (notice != null) {
-                    // The button says it to a screen reader.
-                    words(notice, Hyphens.Auto, Modifier.clearAndSetSemantics { testTag = "ClipNotice" })
-                } else {
-                    SlotNote(slot, canDownload, lines) { words(line, Hyphens.None, Modifier) }
+                Box(Modifier.fillMaxWidth()) {
+                    Box(if (notice != null) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier) {
+                        SlotNote(slot, canDownload, lines) { words(line, Modifier) }
+                    }
+                    if (notice != null) {
+                        // Over the line it stands for: letters of other scripts are higher and would move the title.
+                        // The button says it to a screen reader.
+                        words(
+                            notice,
+                            Modifier.matchParentSize().clearAndSetSemantics { testTag = "ClipNotice" }
+                                .wrapContentHeight(unbounded = true),
+                        )
+                    }
                 }
             }
             length?.let {

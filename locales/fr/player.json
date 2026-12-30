@@ -330,5 +330,5 @@
   "clip.play": "Écouter un extrait de {title}",
   "clip.stop": "Arrêter l'extrait de {title}",
   "clip.none": "Pas d'extrait pour {title}",
-  "clip.other_edition": "Extrait d'une autre édition : {edition}"
+  "clip.other_edition": "Autre édition : {edition}"
 }

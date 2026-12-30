@@ -22,7 +22,6 @@ import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasStateDescription
-import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
@@ -187,9 +186,9 @@ class ClipButtonTest {
 
     private fun words(id: Int, vararg with: String) = compose.activity.getString(id, *with)
     private fun texts() =
-        compose.onAllNodes(hasText("", substring = true) or hasTestTag("ClipNotice"), useUnmergedTree = true).fetchSemanticsNodes()
+        compose.onAllNodes(hasText("", substring = true), useUnmergedTree = true).fetchSemanticsNodes()
 
-    /** Where every text and every button is. A text may end elsewhere, but not start there. */
+    /** Where every text and every button is, with the line under a notice. A text may end elsewhere, but not start there. */
     private fun everything() =
         texts().map { node -> node.boundsInRoot.run { listOf(left, top, bottom) } } +
             compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().map { node -> node.boundsInRoot.run { listOf(left, top, right, bottom) } }
@@ -203,7 +202,7 @@ class ClipButtonTest {
         compose.saveScreen("clips-$picture-waiting")
 
         found("a", edition = "Tidal Memory (Deluxe)")
-        play.assertIsEnabled().assert(hasStateDescription("Preview from another edition: Tidal Memory (Deluxe)"))
+        play.assertIsEnabled().assert(hasStateDescription("Other edition: Tidal Memory (Deluxe)"))
         assertEquals("only a preview that was pressed says it on the screen", 0, notices())
         node("No preview for Rust and Salt").assertIsNotEnabled()
         node("No preview for Harbor Lights").assertIsNotEnabled()
@@ -227,7 +226,7 @@ class ClipButtonTest {
         compose.saveScreen("clips-$picture-playing")
         assertEquals(before, places())
         assertEquals(everything, everything())
-        stop.assert(hasStateDescription("Preview from another edition: Tidal Memory (Deluxe)"))
+        stop.assert(hasStateDescription("Other edition: Tidal Memory (Deluxe)"))
         assertEquals(1, notices())
 
         stop.performClick()
@@ -248,8 +247,13 @@ class ClipButtonTest {
         assertEquals("$view", 1, clips.ui.value.rows.size)
     }
 
-    /** The rows that say on the screen where the preview is from. */
-    private fun notices() = compose.onAllNodesWithTag("ClipNotice", useUnmergedTree = true).fetchSemanticsNodes().size
+    /** The rows that say on the screen where the preview is from, each right under a title. */
+    private fun notices(): Int {
+        val under = texts().map { it.boundsInRoot.run { left to bottom } }
+        val notices = compose.onAllNodesWithTag("ClipNotice", useUnmergedTree = true).fetchSemanticsNodes()
+        for (notice in notices) assertTrue(notice.boundsInRoot.run { left to top } in under)
+        return notices.size
+    }
 
     private fun count(title: String) =
         compose.onAllNodesWithContentDescription("review", substring = true).fetchSemanticsNodes()
@@ -330,7 +334,7 @@ class ClipButtonTest {
 
     @Test
     fun aScreenReaderSaysTheOtherEditionOnce() {
-        val notice = "Preview from another edition: Tidal Memory (Deluxe)"
+        val notice = "Other edition: Tidal Memory (Deluxe)"
         for (show in listOf(::showSearch, ::showArtist, ::showAlbum)) {
             show()
             found("a", edition = "Tidal Memory (Deluxe)")
@@ -361,7 +365,7 @@ class ClipButtonTest {
             answer = clipAnswer(listOf("a", "b"), editions = mapOf("a" to name, "b" to name))
             pass(400)
             val still = everything()
-            val notice = "Preview from another edition: " + name.replace(Regex("\\s+"), " ")
+            val notice = "Other edition: " + name.replace(Regex("\\s+"), " ")
             compose.onAllNodesWithContentDescription("Preview Tidal Memory")[1].performClick()
             pass(180)
             assertEquals("both rows are the song that is heard: $name", 2, notices())
@@ -370,7 +374,7 @@ class ClipButtonTest {
             node("Preview Rust and Salt").performClick()
             pass(180)
             assertEquals("a row without an artist", 1, notices())
-            assertEquals("only the notice is new", 1, (everything() - still.toSet()).size)
+            assertEquals(still, everything())
             compose.saveScreen("notice-strange-$turn")
             phone.says(phone.addresses.size, FAILED)
             pass(0)

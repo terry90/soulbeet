@@ -892,7 +892,7 @@
         <item quantity="other">%1$d écoutes</item>
     </plurals>
     <string name="clip_none">Pas d\'extrait pour %1$s</string>
-    <string name="clip_other_edition">Extrait d\'une autre édition : %1$s</string>
+    <string name="clip_other_edition">Autre édition : %1$s</string>
     <string name="clip_play">Écouter un extrait de %1$s</string>
     <string name="clip_stop">Arrêter l\'extrait de %1$s</string>
     <string name="dashboard_albums_and_artists">%1$s · %2$s</string>

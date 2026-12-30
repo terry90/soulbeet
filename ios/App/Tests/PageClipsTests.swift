@@ -140,6 +140,6 @@ struct ClipWordsTests {
         for phase in [FfiClipPhase.starting, .busy, .playing] {
             #expect(clipLabel(.ready, phase, title: "Tide") == "Stop preview of Tide")
         }
-        #expect(clipNotice("Tide (Deluxe)") == "Preview from another edition: Tide (Deluxe)")
+        #expect(clipNotice("Tide (Deluxe)") == "Other edition: Tide (Deluxe)")
     }
 }

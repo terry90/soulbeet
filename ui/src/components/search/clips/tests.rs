@@ -356,8 +356,8 @@ async fn a_server_that_says_nothing_is_asked_again_much_later() {
 
 #[tokio::test(start_paused = true)]
 async fn the_name_of_another_edition_stays_while_its_clip_plays_whatever_the_rows_forget() {
-    const LINE: &str = "<p>Preview from another edition: Driftwood Codes (Live)</p>";
-    const HINT: &str = " hidden=true>Preview from another edition: Driftwood Codes (Live)<";
+    const LINE: &str = "<p>Other edition: Driftwood Codes (Live)</p>";
+    const HINT: &str = " hidden=true>Other edition: Driftwood Codes (Live)<";
     let forget: [fn(Page); 3] = [
         |mut page| page.freshness.set(Freshness::Stale),
         |mut page| page.words.set(Some("tidal memory")),
@@ -384,12 +384,12 @@ async fn the_name_of_another_edition_stays_while_its_clip_plays_whatever_the_row
 
     let mut app = App::answered().await;
     app.tap(0);
-    assert!(!app.html().contains("another edition"), "it is of this one");
+    assert!(!app.html().contains("Other edition"), "it is of this one");
 }
 
 #[tokio::test(start_paused = true)]
 async fn only_the_rows_of_the_clip_that_is_on_name_its_edition() {
-    const LINE: &str = "<p>Preview from another edition: Driftwood Codes (Live)</p>";
+    const LINE: &str = "<p>Other edition: Driftwood Codes (Live)</p>";
     let mut app = App::new();
     app.act(|mut page| page.rows.set(vec![(Some("k1"), "One", false), (Some("k2"), "Two", false), (Some("k1"), "One", false)]));
     app.sees(&[0, 1, 2]);
@@ -404,7 +404,7 @@ async fn only_the_rows_of_the_clip_that_is_on_name_its_edition() {
     app.tap(2);
     assert_eq!(lines(&app), 2);
     app.act(|mut page| page.locale.set(Locale::De));
-    assert_eq!(app.html().matches("<p>Hörprobe aus anderer Ausgabe: Driftwood Codes (Live)</p>").count(), 2);
+    assert_eq!(app.html().matches("<p>Andere Ausgabe: Driftwood Codes (Live)</p>").count(), 2);
     app.act(|page| page.host.report(3, ClipReport::Failed));
     assert!(!app.html().contains("<p>"), "it failed before it was heard");
 }

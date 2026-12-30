@@ -344,5 +344,5 @@
   "clip.play": "Слушать отрывок: {title}",
   "clip.stop": "Остановить отрывок: {title}",
   "clip.none": "Нет отрывка: {title}",
-  "clip.other_edition": "Отрывок из другого издания: {edition}"
+  "clip.other_edition": "Другое издание: {edition}"
 }
