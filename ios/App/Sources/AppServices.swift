@@ -173,6 +173,7 @@ final class AppServices {
             offers: { session.offersClips }, isElsewhere: { [player] in remote.device != nil || player.isElsewhere },
             isOutputTaken: { silent.ownsSession }
         ) { session.core }
+        devices.isPreviewHeard = { [weak clips] in clips?.isHeard ?? false }
         let outside = OutsidePress(player: player, cast: cast, devices: devices, remote: remote, silent: silent)
         self.outside = outside
         controls = SystemControls(

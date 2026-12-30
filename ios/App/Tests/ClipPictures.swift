@@ -149,6 +149,7 @@ struct ClipPictures {
             ("the app is put away", { services.screenChanged(isOnScreen: false) }),
         ] as [(String, () -> Void)] {
             try hear(stage)
+            #expect(services.devices.isPreviewHeard())
             act()
             try await eventually { services.clips.live == nil }
             #expect(services.clips.live == nil, "\(name)")
