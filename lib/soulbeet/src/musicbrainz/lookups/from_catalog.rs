@@ -234,6 +234,8 @@ fn release_group(track: &TrackOccurrence) -> Value {
         "primary-type": primary.first(),
         "secondary-types": secondary,
         "aliases": [],
+        "genres": [],
+        "tags": [],
     })
 }
 
@@ -244,8 +246,8 @@ fn credits(credits: &[CreditedArtist]) -> Value {
             "joinphrase": credit.join_phrase,
             "artist": {
                 "id": credit.mbid,
-                "name": credit.name,
-                "sort-name": sort_name(&credit.name),
+                "name": credit.own_name,
+                "sort-name": sort_name(&credit.own_name),
                 "aliases": [],
             },
         })

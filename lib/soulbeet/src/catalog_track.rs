@@ -8,7 +8,9 @@ use shared::search_norm::TrackVariantKind;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CreditedArtist {
     pub mbid: String,
-    /// As credited, which can differ from the name of the artist.
+    /// The name of the artist.
+    pub own_name: String,
+    /// As credited, which can differ from it.
     pub name: String,
     /// What follows the name, like " feat. ".
     pub join_phrase: String,

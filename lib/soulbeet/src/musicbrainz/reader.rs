@@ -195,6 +195,7 @@ fn credits(credit: &Option<Vec<ArtistCredit>>) -> Vec<CreditedArtist> {
     (credit.iter().flatten())
         .map(|c| CreditedArtist {
             mbid: c.artist.id.clone(),
+            own_name: c.artist.name.clone(),
             name: c.name.clone(),
             join_phrase: c.joinphrase.clone().unwrap_or_default(),
         })

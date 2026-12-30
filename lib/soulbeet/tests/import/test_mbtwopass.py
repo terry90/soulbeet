@@ -234,6 +234,21 @@ def test_an_album_told_from_the_catalog_is_imported(beets_env, stand_in):
     ], run
 
 
+def test_an_album_told_from_the_catalog_is_imported_where_genres_are_wanted(
+    beets_env, stand_in
+):
+    told = CRATE / "fixtures" / "beets" / "release_from_catalog.json"
+    release = json.loads(told.read_text())
+    ask(beets_env, stand_in([release]), genres=True)
+    for nth, track in enumerate(release["media"][0]["tracks"], 1):
+        beets_env.mp3(
+            beets_env.src / "album" / f"{nth}.mp3",
+            artist="Nirvana", album="Nevermind", title=track["title"], tracknumber=str(nth),
+        )
+    run = beets_env.driver("pick", "MusicBrainz", release["id"])
+    assert len(beets_env.library()) == 2, run
+
+
 def made_up_results(chance):
     titles = ["Wake Up", "Wake Up", "wake up", "Wake Up (live)", "Wake Up (Remix)", "Up Up"]
     artists = ["Zzqx Artist"] * 4 + ["Somebody Else", "Zzqx Artist feat. Someone"]

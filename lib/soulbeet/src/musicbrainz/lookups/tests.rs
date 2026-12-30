@@ -400,6 +400,17 @@ async fn a_release_from_the_catalog_has_all_that_beets_reads() {
 }
 
 #[tokio::test]
+async fn an_artist_credited_by_another_name_keeps_its_own() {
+    let (url, _) = stand_in(|_| true);
+    let lookups = Arc::new(lookups(&url, SHORT, always(Some(small_catalog().await))));
+    let release = "/ws/2/release/c0000000-0000-4000-8000-000000000007";
+    let release = read(&lookups.answer(release).await);
+    let credit = &release["media"][0]["tracks"][1]["artist-credit"][0];
+    assert_eq!(credit["name"], "Sheena Ringo", "{release:#}");
+    assert_eq!(credit["artist"]["name"], "椎名林檎");
+}
+
+#[tokio::test]
 async fn the_places_of_a_search_at_musicbrainz_lead_to_the_catalog_too() {
     let release = json!([{ "id": "unknown" }, { "id": NEVERMIND }]);
     let found = json!({ "recordings": [{ "id": RECORDING, "releases": release }] }).to_string();
