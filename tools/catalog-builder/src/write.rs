@@ -13,7 +13,7 @@ use crate::compact::{map, NONE};
 use crate::copy::Mbid;
 use crate::error::Result;
 use crate::export::Export;
-use crate::plan::{EditionPlan, Plan};
+use crate::plan::{EditionPlan, Order, Plan};
 use crate::words::{names_of_artist, of_artist, Prepared};
 use crate::Meta;
 
@@ -99,7 +99,7 @@ impl Writer<'_> {
         for (at, row) in self.plan.artists.rows.iter().enumerate() {
             let row = *row as usize;
             insert.execute(params![
-                at + 1,
+                self.plan.artists.id_at(at),
                 artists.mbids[row],
                 artists.names.get(row),
                 given(artists.notes.get(row)),
@@ -108,13 +108,12 @@ impl Writer<'_> {
         }
         let keys = map(0..self.plan.artists.rows.len(), |at| {
             let row = self.plan.artists.rows[at] as usize;
+            let id = self.plan.artists.id_at(at);
             let keys = names_of_artist(self.export, row).map(search_text);
             let keys: BTreeSet<String> = keys.filter(|key| !key.is_empty()).collect();
-            keys.into_iter()
-                .map(|key| (key, at + 1))
-                .collect::<Vec<_>>()
+            keys.into_iter().map(|key| (key, id)).collect::<Vec<_>>()
         });
-        let mut keys: Vec<(String, usize)> = keys.into_iter().flatten().collect();
+        let mut keys: Vec<(String, u32)> = keys.into_iter().flatten().collect();
         keys.sort_unstable();
         let mut insert = self.db.prepare("INSERT INTO artist_name VALUES (?1, ?2)")?;
         for (key, artist) in keys {
@@ -154,15 +153,16 @@ impl Writer<'_> {
             .prepare("INSERT INTO album VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)")?;
         let mut of_artists = Vec::new();
         for (at, row) in self.plan.albums.rows.iter().enumerate() {
+            let id = self.plan.albums.id_at(at);
             let own = self.plan.editions_of_album(at);
             let id_of = |edition: &EditionPlan| self.id(Kind::Edition, edition.row);
             let credit = albums.credits[*row as usize];
             for artist in self.export.credits.artists_of(credit) {
-                of_artists.push((self.plan.artists.id(artist), at + 1));
+                of_artists.push((self.plan.artists.id(artist), id));
             }
             let row = *row as usize;
             insert.execute(params![
-                at + 1,
+                id,
                 albums.mbids[row],
                 albums.titles.get(row),
                 self.plan.credits.id(credit),
@@ -258,7 +258,7 @@ impl Writer<'_> {
         let mut appearance = self.db.prepare("INSERT INTO appearance VALUES (?1, ?2)")?;
         let mut isrc = self.db.prepare("INSERT INTO isrc VALUES (?1, ?2)")?;
         for (at, row) in self.plan.recordings.rows.iter().enumerate() {
-            let (id, row) = (at + 1, *row as usize);
+            let (id, row) = (self.plan.recordings.id_at(at), *row as usize);
             let home = above_zero(self.plan.homes[row]);
             recording_row.execute(params![
                 id,
@@ -290,11 +290,12 @@ impl Writer<'_> {
         let mut counts = vec![0; self.export.artists.mbids.len()];
         let mut kept = Vec::new();
         for (at, row) in self.plan.recordings.rows.iter().enumerate() {
+            let id = self.plan.recordings.id_at(at);
             let credit = self.export.recordings.credits[*row as usize];
             let of_this = kept.len();
             for artist in self.export.credits.artists_of(credit) {
                 let count = &mut counts[artist as usize];
-                let entry = (self.plan.artists.id(artist), at + 1);
+                let entry = (self.plan.artists.id(artist), id);
                 if *count < RECORDINGS_PER_ARTIST && !kept[of_this..].contains(&entry) {
                     *count += 1;
                     kept.push(entry);
@@ -368,21 +369,27 @@ impl Writer<'_> {
             self.db.execute_batch(&create_search(table))?;
         }
         let [artists, albums, recordings] = SEARCHES;
-        self.fill(artists, self.plan.artists.rows.len(), |at| {
+        self.fill(artists, &self.plan.artists, |at| {
             of_artist(self.export, self.plan.artists.rows[at] as usize)
         })?;
 
-        self.fill(albums, self.plan.albums.rows.len(), |at| {
+        self.fill(albums, &self.plan.albums, |at| {
             let editions = self.plan.editions_of_album(at).iter();
             let editions: Vec<u32> = editions.map(|edition| edition.row).collect();
             prepared.of_album(self.plan.albums.rows[at] as usize, &editions)
         })?;
-        self.fill(recordings, self.plan.recordings.rows.len(), |at| {
+        self.fill(recordings, &self.plan.recordings, |at| {
             prepared.of_recording(self.plan.recordings.rows[at] as usize)
         })
     }
 
-    fn fill(&self, table: &str, rows: usize, text: impl Fn(usize) -> String + Sync) -> Result<()> {
+    fn fill(
+        &self,
+        table: &str,
+        order: &Order,
+        text: impl Fn(usize) -> String + Sync,
+    ) -> Result<()> {
+        let rows = order.rows.len();
         tracing::info!("indexing the words of {rows} rows in {table}");
         let set = format!("INSERT INTO {table}({table}, rank) VALUES (?1, ?2)");
         self.db.execute(&set, params!["hashsize", SEARCH_MEMORY])?;
@@ -391,7 +398,7 @@ impl Writer<'_> {
         for start in (0..rows).step_by(BATCH) {
             let texts = map(start..rows.min(start + BATCH), &text);
             for (at, text) in texts.iter().enumerate() {
-                insert.execute(params![start + at + 1, text])?;
+                insert.execute(params![order.id_at(start + at), text])?;
             }
         }
         self.db
@@ -403,7 +410,8 @@ impl Writer<'_> {
 
     /// The words that are common enough to be what someone meant to type.
     fn words(&self) -> Result<()> {
-        let few = 1 + self.plan.recordings.rows.len() / 10_000_000;
+        // Of all songs, so that additions leave out the words that a full catalog does.
+        let few = 1 + self.export.recordings.mbids.len() / 10_000_000;
         let [_, _, recordings] = SEARCHES;
         self.db.execute_batch(&format!(
             "CREATE VIRTUAL TABLE temp.vocabulary USING fts5vocab(main, {recordings}, row)"

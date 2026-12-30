@@ -19,6 +19,8 @@ pub enum BuildError {
     Export(String),
     #[error("the snapshot is wrong: {0}")]
     Snapshot(String),
+    #[error("nothing can be added to this catalog: {0}")]
+    Base(String),
     #[error(
         "{} is not a signing key, which is 32 bytes in base64",
         crate::pack::SIGNING_KEY

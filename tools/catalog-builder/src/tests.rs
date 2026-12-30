@@ -202,7 +202,10 @@ fn main_edition_of_nevermind(file: &str, change: impl FnOnce(String) -> String) 
         mbid('d', 9)
     ));
     let tracks = db.number(&format!("SELECT tracks FROM edition WHERE id = {main}"));
-    assert!((main..main + tracks).contains(&home), "its song is shown elsewhere");
+    assert!(
+        (main..main + tracks).contains(&home),
+        "its song is shown elsewhere"
+    );
     let nth = [2, 3, 13].into_iter().find(|nth| db.edition(*nth) == main);
     nth.unwrap()
 }
@@ -609,6 +612,125 @@ fn an_export_that_does_not_hold_together_builds_nothing() {
     assert_eq!(build_changed("TIMESTAMP", |text| text), Ok(()));
 }
 
+/// The additions of the later export, and a full catalog of it.
+fn additions() -> (Snapshot, Snapshot) {
+    let folder = tempfile::tempdir().unwrap();
+    let export = folder.path().join("later");
+    fixture::later_export(&export).unwrap();
+    let additions = Snapshot::new(|options| {
+        *options = fixture::additions_options(&export, &options.out);
+    });
+    (additions, Snapshot::new(|options| options.export = export))
+}
+
+#[test]
+fn additions_hold_the_new_albums_and_what_is_on_them_and_nothing_else() {
+    let (db, _) = additions();
+    let titles = |table| db.rows(&format!("SELECT title FROM {table} ORDER BY title"));
+    let albums = [
+        "Disco Forever",
+        "Harbour Lights",
+        "Lost Reels",
+        "Night Ferry",
+    ];
+    assert_eq!(titles("album"), albums);
+    let songs = [
+        "Come as You Are",
+        "Come as You Are (Marlow Quint remix)",
+        "Drain You",
+        "Harbour Lights",
+        "More Than a Woman",
+        "More Than a Woman",
+        "Night Ferry",
+        "Night Ferry (demo)",
+        "Smells Like Teen Spirit",
+        "Stayin’ Alive",
+    ];
+    assert_eq!(titles("recording"), songs);
+    let artists = db.rows("SELECT name, note FROM artist ORDER BY mbid");
+    let wanted = [
+        "Various Artists|add compilations to this artist",
+        "Bee Gees|-",
+        "Nirvana|1980s–1990s US grunge band",
+        "Marlow Quint|-",
+        "Tavares|Portuguese singer",
+    ];
+    assert_eq!(db.rows("SELECT count(*) FROM edition"), ["5"]);
+    let sorted = |mut rows: Vec<String>| {
+        rows.sort();
+        rows
+    };
+    assert_eq!(sorted(artists), sorted(wanted.map(str::to_string).to_vec()));
+    // An older song is shown on the new album, the only one that is here.
+    let elsewhere = "SELECT count(*) FROM recording r LEFT JOIN track t ON t.id = r.home
+                      WHERE t.recording IS NOT r.id";
+    assert_eq!(db.number(elsewhere), 0);
+    assert_eq!(db.tracks(16).len(), 4);
+}
+
+#[test]
+fn a_row_of_the_additions_has_the_place_that_it_has_among_everything() {
+    let (additions, full) = additions();
+    for table in ["artist", "album", "recording"] {
+        let sql = format!("SELECT id, hex(mbid) FROM {table} ORDER BY id");
+        let all = full.rows(&sql);
+        let here = additions.rows(&sql);
+        assert!(here.iter().all(|row| all.contains(row)), "{table}");
+        assert!(here.len() < all.len(), "{table}");
+    }
+    let sql = "SELECT id, album, discs, tracks FROM edition ORDER BY id";
+    let mut next = 1;
+    for row in additions.rows(sql) {
+        let row: Vec<i64> = row.split('|').map(|n| n.parse().unwrap()).collect();
+        assert_eq!(row[0], next);
+        next += row[3];
+    }
+}
+
+#[test]
+fn additions_name_the_full_catalog_that_they_belong_to() {
+    let (additions, full) = additions();
+    let sql =
+        "SELECT key, value FROM meta WHERE key IN ('kind', 'base', 'last_album', 'generation')
+                ORDER BY key";
+    let base = format!("base|{}", fixture::GENERATION);
+    let generation = format!("generation|{}", fixture::ADDITIONS_GENERATION);
+    assert_eq!(additions.rows(sql), [&base, &generation, "kind|additions"]);
+    let last = "SELECT value FROM meta WHERE key = 'last_album'";
+    assert_eq!(full.number(last), 15);
+    assert_eq!(snapshot().number(last), i64::from(fixture::LAST_ALBUM));
+}
+
+#[test]
+fn an_export_without_a_newer_album_makes_no_additions() {
+    let folder = tempfile::tempdir().unwrap();
+    let out = folder.path().join("additions.sqlite");
+    let export = fixture::options(&out).export;
+    let refused = build(&fixture::additions_options(&export, &out)).unwrap_err();
+    assert!(refused.to_string().contains("no album after number 10"));
+    assert!(!out.exists());
+}
+
+#[test]
+fn the_manifest_of_a_full_catalog_says_what_is_new() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("manifest.json");
+    let mut manifest = serde_json::json!({
+        "format": 1, "schema": 1, "min_reader": 1, "generation": fixture::GENERATION,
+        "source_date": "2026-12-30", "counts": {}, "file_bytes": 1, "file_sha256": "0".repeat(64),
+        "parts": [{"name": "part", "bytes": 1, "sha256": "0".repeat(64), "offset": 0,
+                   "raw_bytes": 1}],
+    });
+    fs::write(&file, manifest.to_string()).unwrap();
+    let refused = Base::read(&file).unwrap_err().to_string();
+    assert!(refused.contains("last_album"), "{refused}");
+    manifest["last_album"] = 5_186_254.into();
+    fs::write(&file, manifest.to_string()).unwrap();
+    let base = Base::read(&file).unwrap();
+    assert_eq!(base.last_album, 5_186_254);
+    assert_eq!(base.generation.to_string(), fixture::GENERATION);
+}
+
 #[test]
 fn two_tracks_in_one_place_fail_the_check() {
     let double = |text: String| {
@@ -630,8 +752,8 @@ fn a_damaged_snapshot_fails_the_check() {
     let good = folder.path().join("good");
     fixture::build_snapshot(&good).unwrap();
     let export = Export::read(&fixture::options(&good).export).unwrap();
-    let plan = plan::plan(&export, &Listeners::default()).unwrap();
-    let expected = expected(&export, &plan);
+    let plan = plan::plan(&export, &Listeners::default(), None).unwrap();
+    let expected = expected(&export, &plan, false);
     let verdict = |damage: &str| {
         let bad = folder.path().join("bad");
         fs::copy(&good, &bad).unwrap();

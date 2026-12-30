@@ -1,12 +1,13 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use catalog_builder::{build, pack, report, Options, Result};
+use catalog_builder::{build, pack, report, Base, Options, Result};
 use chrono::NaiveDate;
 use soulbeet::local_catalog::manifest::Generation;
 
 const USAGE: &str = "usage: catalog-builder --export <folder> --out <file> --generation <name>
-                       [--listeners <file>] [--report] [--remove-export]
+                       [--listeners <file>] [--additions-to <manifest>] [--report]
+                       [--remove-export]
        catalog-builder pack --file <catalog> --out <folder> --generation <name> --source-date <day>
        catalog-builder sign --manifest <file>
        catalog-builder keygen --out <file>
@@ -15,6 +16,8 @@ Without a command, a catalog is built from an export:
   --export      what mbdump.tar.bz2 unpacks to
   --generation  the name of the export and a number, like 20261230-002619-1
   --listeners   lines of an MBID, a tab and a number of listeners
+  --additions-to  the manifest.json of a full catalog. Only the albums that came after it are
+                written, in a small file that a server uses together with that catalog
   --report      print the bytes of each table and index as JSON
   --remove-export  delete the tables once they are read, when the disk is small
 
@@ -25,6 +28,8 @@ keygen  writes a new signing key to a file and prints the public key";
 enum Asked {
     Build {
         options: Options,
+        /// The manifest of the full catalog.
+        additions_to: Option<PathBuf>,
         wants_report: bool,
     },
     Pack {
@@ -86,6 +91,7 @@ fn values<const N: usize>(
 
 fn building(mut args: impl Iterator<Item = String>) -> Option<Asked> {
     let (mut export, mut out, mut generation, mut listeners) = (None, None, None, None);
+    let mut additions_to = None;
     let (mut wants_report, mut remove_export) = (false, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -93,6 +99,7 @@ fn building(mut args: impl Iterator<Item = String>) -> Option<Asked> {
             "--out" => out = Some(PathBuf::from(args.next()?)),
             "--generation" => generation = Some(args.next()?),
             "--listeners" => listeners = Some(PathBuf::from(args.next()?)),
+            "--additions-to" => additions_to = Some(PathBuf::from(args.next()?)),
             "--report" => wants_report = true,
             "--remove-export" => remove_export = true,
             _ => return None,
@@ -105,7 +112,9 @@ fn building(mut args: impl Iterator<Item = String>) -> Option<Asked> {
             generation: generation?,
             listeners,
             remove_export,
+            additions_to: None,
         },
+        additions_to,
         wants_report,
     })
 }
@@ -130,9 +139,11 @@ fn main() -> ExitCode {
 fn run(asked: Asked) -> Result<()> {
     match asked {
         Asked::Build {
-            options,
+            mut options,
+            additions_to,
             wants_report,
         } => {
+            options.additions_to = additions_to.as_deref().map(Base::read).transpose()?;
             // SQLite sorts in files, which are large and would fill a /tmp that is held in memory.
             if std::env::var_os("SQLITE_TMPDIR").is_none() {
                 if let Some(folder) = options.out.parent().filter(|p| !p.as_os_str().is_empty()) {
