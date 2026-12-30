@@ -341,7 +341,7 @@ struct PendingRows: View {
     private func shape(_ corner: CGFloat) -> some View { RoundedRectangle(cornerRadius: corner).fill(Palette.surface) }
 }
 
-/// `Tracks` or `Albums` over the rows of a part.
+/// Such as `Tracks`, over the rows of a part.
 struct CatalogSubheading<Beside: View>: View {
     let title: String
     /// Never makes the row higher.

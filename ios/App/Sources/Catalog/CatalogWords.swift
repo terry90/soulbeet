@@ -212,6 +212,14 @@ private func nothingText(_ tab: SearchTab) -> String {
     }
 }
 
+func headingText(_ kind: FfiCatalogSection) -> String {
+    switch kind {
+    case .tracks: "Tracks"
+    case .albums: "Albums"
+    case .artists: "Artists"
+    }
+}
+
 func pendingText(_ kind: FfiCatalogSection) -> String {
     switch kind {
     case .tracks: "Looking for tracks"

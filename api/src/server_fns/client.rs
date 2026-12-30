@@ -391,6 +391,56 @@ pub async fn get_client_bootstrap() -> Result<ClientBootstrap, ServerFnError> {
     build_client_bootstrap_for_user(&auth.0).await
 }
 
+/// The phone constructs the receiver URL from its own server address, including any base path.
+#[post("/api/client/cast", auth: AuthSession, cookies: tower_cookies::Cookies, headers: axum::http::HeaderMap)]
+pub async fn cast_track(song_id: String, raw: bool) -> Result<serde_json::Value, ServerFnError> {
+    if is_cross_site_fetch(&headers) {
+        return Err(forbidden_error("Cross-site requests are not allowed."));
+    }
+    if !discovery_play::valid_id(&song_id) {
+        return Err(super::bad_request_error("Invalid song"));
+    }
+    let token = super::guard::extract_session_token(Some(&cookies), &headers).unwrap_or_default();
+    let claims = crate::auth::verify_token(crate::secret_key::current(), &token)
+        .map_err(|_| super::unauthorized_error("Session expired"))?;
+    if claims.sub != auth.0.user_id {
+        return Err(forbidden_error("Account changed"));
+    }
+    use axum::http::{header, HeaderValue};
+    let response = dioxus::fullstack::FullstackContext::current()
+        .ok_or_else(|| server_error("No response context"))?;
+    response.add_response_header(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let ticket = crate::navidrome_proxy::cast::issue(claims, song_id, raw);
+    Ok(serde_json::json!({ "ticket": ticket }))
+}
+
+/// A live announcement expires with this request. Permanent plays use the normal outbox.
+#[post("/api/client/cast/playing", auth: AuthSession, headers: axum::http::HeaderMap)]
+pub async fn cast_playing(song_id: String) -> Result<(), ServerFnError> {
+    if is_cross_site_fetch(&headers) {
+        return Err(forbidden_error("Cross-site requests are not allowed."));
+    }
+    if discovery_play::classify(
+        &crate::db::DB,
+        &ServerNavidrome,
+        crate::config::CONFIG.navidrome_music_path(),
+        &auth.0,
+        song_id.clone(),
+        &auth.0.user_id,
+    )
+    .await
+        == Some(false)
+    {
+        let navi = navidrome_for(&ServerNavidrome, &auth.0, Stage::LibraryCheck)
+            .await
+            .map_err(failure_error)?;
+        navi.scrobble(&song_id, false, None)
+            .await
+            .map_err(|_| server_error("Could not announce this song"))?;
+    }
+    Ok(())
+}
+
 /// Resolves an unknown song while Discovery IDs are missing during a scan.
 #[get("/api/client/discovery-classification?song_id&expected_user_id", auth: AuthSession, headers: axum::http::HeaderMap)]
 pub async fn classify_discovery_song(

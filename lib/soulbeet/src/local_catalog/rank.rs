@@ -13,7 +13,7 @@ use shared::search_norm::{
     TrackVariantKind,
 };
 
-use super::asked::{names_version, Asked, Left, Typed};
+use super::asked::{is_version_word, names_version, Asked, Left, Typed};
 use super::files::Id;
 use super::schema::Mbid;
 use crate::release_rules::PrimaryType;
@@ -31,6 +31,8 @@ const ALBUM_WORD: f64 = -2.0;
 const OTHER_WORD: f64 = -3.0;
 /// A "radio edit" or a "rough mix" that nobody asked for.
 const OTHER_MIX: f64 = -1.0;
+/// "Fire (In the Sky)" when "fire" was typed. One that is four times better known still leads.
+const WITHOUT_ADDITION: f64 = -1.3;
 /// "One Day" when "day one" was typed.
 const OTHER_ORDER: f64 = -3.0;
 /// The last word was taken for the start of a longer one.
@@ -200,6 +202,8 @@ pub struct Title {
     /// "dont fear" of "(Don't Fear) The Reaper", which people leave out.
     lead: String,
     main: String,
+    /// "a deal with god" of "Running Up That Hill (A Deal With God)", which people leave out too.
+    addition: String,
     /// "remastered 2009".
     qualifier: String,
 }
@@ -214,9 +218,18 @@ impl Title {
             .filter(|(_, main)| !main.is_empty())
             .unwrap_or_else(|| (String::new(), search_text(&base(title))));
         let qualifier = beyond(&beyond(&search_text(title), &lead), &main);
+        let short = before_brackets(split.map_or(title, |(_, main)| main));
+        let short = short.map(|short| search_text(&base(short)));
+        let parted = short.map(|short| (beyond(&main, &short), short));
+        // "(long version)" and "(remixes)" are no part of the name.
+        let is_version = |word: &str| is_version_word(word) || word.starts_with("remix");
+        let is_name = |text: &str| !text.is_empty() && !text.split(' ').any(is_version);
+        let parted = parted.filter(|(addition, short)| is_name(addition) && !short.is_empty());
+        let (addition, main) = parted.unwrap_or_else(|| (String::new(), main));
         Self {
             lead,
             main,
+            addition,
             qualifier,
         }
     }
@@ -237,8 +250,20 @@ impl Title {
     pub fn take(&self, left: &mut Left) -> Typed {
         let of_main = left.take(&self.main);
         let of_lead = left.take(&self.lead);
-        of_main.max(of_lead.min(Typed::Partly))
+        let of_addition = left.take(&self.addition);
+        of_main.max(of_lead.max(of_addition).min(Typed::Partly))
     }
+}
+
+/// "Fire" of "Fire (In the Sky) [live]". None when it ends without brackets.
+fn before_brackets(title: &str) -> Option<&str> {
+    let (short, mut rest) = title.split_at(title.find(['(', '['])?);
+    while !rest.is_empty() {
+        let end = if rest.starts_with('(') { ')' } else { ']' };
+        let in_brackets = rest.strip_prefix(['(', '['])?;
+        rest = in_brackets.split_once(end)?.1.trim_start();
+    }
+    Some(short)
 }
 
 fn take_names(left: &mut Left, names: &[Name]) -> Typed {
@@ -312,12 +337,15 @@ fn best_reading<'a>(
 fn typing_points(asked: &Asked, title: &Title, of_title: Typed, left: &Left) -> f64 {
     let is_reordered = of_title == Typed::Whole && !asked.has_in_order(&title.main);
     let of_order = if is_reordered { OTHER_ORDER } else { 0.0 };
+    let lacks_addition = !title.addition.is_empty() && !asked.has_in_order(&title.addition);
+    let is_short = of_title == Typed::Whole && lacks_addition;
+    let of_addition = if is_short { WITHOUT_ADDITION } else { 0.0 };
     let of_last_word = match (left.is_completed, left.has_short_open()) {
         (true, _) => UNFINISHED,
         (false, true) => NOT_STARTED,
         _ => 0.0,
     };
-    of_order + of_last_word
+    of_order + of_addition + of_last_word
 }
 
 fn reading(left: &Left, title: Typed, artist: Typed) -> Reading {
@@ -348,7 +376,7 @@ fn unasked(variant: TrackVariantKind) -> f64 {
     match variant {
         TrackVariantKind::Studio => 0.0,
         TrackVariantKind::Remix => -2.0,
-        TrackVariantKind::Live | TrackVariantKind::Acoustic => -5.0,
+        TrackVariantKind::Live | TrackVariantKind::Acoustic => -4.5,
         TrackVariantKind::Demo | TrackVariantKind::Instrumental | TrackVariantKind::Karaoke => -6.0,
     }
 }
@@ -745,6 +773,73 @@ mod tests {
     }
 
     #[test]
+    fn a_title_counts_as_typed_without_what_stands_in_brackets_after_it() {
+        let songs = [
+            song(
+                100,
+                "Kate Bush",
+                "Running Up That Hill (A Deal With God)",
+                "Hounds of Love",
+            ),
+            song(
+                26_000,
+                "Placebo",
+                "Running Up That Hill",
+                "Sleeping With Ghosts",
+            ),
+        ];
+        assert_eq!(order("running up that hill", &songs), [100, 26_000]);
+        assert_eq!(
+            order("running up that hill a deal with god", &songs)[0],
+            100
+        );
+        assert_eq!(order("placebo running up that hill", &songs)[0], 26_000);
+        // The title itself comes first among songs that are about as well known.
+        let songs = [
+            song(1_000, "One", "Fire (In the Sky) (live)", "Album"),
+            song(1_100, "Two", "Fire (In the Sky)", "Album"),
+            song(1_500, "Three", "Fire", "Album"),
+        ];
+        assert_eq!(order("fire", &songs), [1_500, 1_100, 1_000]);
+        let albums = [
+            album(100, "One", "Fire (In the Sky)", PrimaryType::Album),
+            album(1_000, "Two", "Fire", PrimaryType::Album),
+        ];
+        assert_eq!(album_order("fire", &albums), [100, 1_000]);
+        // Remixes are no part of the name either.
+        let albums = [
+            album(
+                100,
+                "OMI",
+                "Cheerleader (Felix Jaehn remix)",
+                PrimaryType::SingleOrEp,
+            ),
+            album(200, "OMI", "Cheerleader (Remixes)", PrimaryType::SingleOrEp),
+        ];
+        assert_eq!(album_order("omi cheerleader", &albums), [100, 200]);
+    }
+
+    #[test]
+    fn brackets_inside_a_title_are_a_part_of_it() {
+        let songs = [
+            song(100, "One", "Fire (and) Rain", "Album"),
+            song(150, "Two", "Fire (Walk) (With) Me", "Album"),
+            song(20_000, "Three", "Fire", "Album"),
+        ];
+        assert_eq!(order("fire", &songs)[0], 20_000);
+    }
+
+    #[test]
+    fn another_version_in_brackets_stays_behind_the_songs_of_that_name() {
+        let songs = [
+            song(10, "One", "Fire", "Album"),
+            song(20, "One", "Fire (long version)", "Album"),
+            song(20_000, "Two", "Fire", "Album"),
+        ];
+        assert_eq!(order("fire", &songs), [10, 20_000, 20]);
+    }
+
+    #[test]
     fn a_title_that_was_typed_out_comes_before_one_that_needs_the_album() {
         let songs = [
             song(200_000, "Danheim & Gealdýr", "Ragnarök", "Eptir Ragnarök"),
@@ -814,6 +909,16 @@ mod tests {
             song(600, "Mike", "Ibiza", "Chillax"),
         ];
         assert_eq!(order("mike ibiza", &songs)[..2], [600, 5]);
+    }
+
+    #[test]
+    fn a_live_version_a_hundred_times_better_known_comes_before_a_cover() {
+        let songs = [
+            song(600, "Prince", "Purple Rain (live)", "Purple Rain"),
+            song(20_000, "Somebody", "Purple Rain", "Covers"),
+            song(80_000, "An Orchestra", "Purple Rain", "Covers"),
+        ];
+        assert_eq!(order("purple rain", &songs), [20_000, 600, 80_000]);
     }
 
     #[test]

@@ -30,7 +30,7 @@ internal val AppUiState.elsewhere: Elsewhere?
 
 internal sealed interface PlaceMark {
     /** Bars before the words, which stand still unless it plays. */
-    data class Device(val platform: FfiDevicePlatform, val playing: Boolean) : PlaceMark
+    data class Device(val platform: FfiDevicePlatform, val playing: Boolean, val cast: Boolean = false) : PlaceMark
     data object Warning : PlaceMark
 
     /** Nothing plays here. */
@@ -206,6 +206,15 @@ internal fun AppUiState.musicPlace(
     move: DeviceMove?,
 ): MusicPlace {
     val shown = effectivePlayback
+    val speaker = playback.castName
+    if (speaker != null && move == null && controlledDeviceId == null) {
+        val name = shortName(speaker)
+        val line = res.playsThere(name, shown.isPlaying, away = false, hasMusic = shown.hasMusic)
+        return MusicPlace(
+            PlaceMark.Device(FfiDevicePlatform.ANDROID, shown.isPlaying, cast = true),
+            line, res.getString(R.string.player_google_cast), alone = line, name = name,
+        )
+    }
     return ShownMusic(
         res = res,
         ownName = config.deviceName,

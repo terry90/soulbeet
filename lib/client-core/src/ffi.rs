@@ -11,7 +11,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::cache::PendingPin;
-use crate::catalog::{catalog_miss, FfiCatalogMiss, FfiCatalogSection, FfiCatalogTabs};
+use crate::catalog::{catalog_miss, FfiCatalogMiss, FfiCatalogSection, FfiCatalogTabs, LastSearch};
 use crate::connect::ConnectState;
 use crate::diagnosis::FfiDiagnosis;
 use crate::endless::{EndlessSettings, FfiEndlessSync};
@@ -4228,6 +4228,7 @@ pub struct SoulbeetCoreHandle {
     background_tasks: StdMutex<Vec<JoinHandle<()>>>,
     pub(crate) source_picks: Arc<crate::source_pick::Session>,
     library_imports_task: StdMutex<Option<AbortOnDrop<()>>>,
+    last_search: Arc<LastSearch>,
 }
 
 impl Drop for SoulbeetCoreHandle {
@@ -4593,6 +4594,7 @@ impl SoulbeetCoreHandle {
             ]),
             source_picks: Default::default(),
             library_imports_task: StdMutex::default(),
+            last_search: Default::default(),
         })
     }
 
@@ -5936,18 +5938,18 @@ impl SoulbeetCoreHandle {
             provider: crate::parse_catalog_provider(provider.as_deref()).unwrap_or_default(),
         };
         let (core, asked) = (self.core.clone(), ask.clone());
-        let answer = self.ask_catalog(&ask, async move {
-            in_stages(
+        let last = self.last_search.clone();
+        self.ask_catalog(&ask, async move {
+            let shown = |found| FfiRemoteCatalogResults::new(&asked, last.go_on(&asked, found));
+            let answer = in_stages(
                 |seen| {
                     core.search_remote(&query, provider.as_deref(), limit as usize, Some(seen))
                 },
-                |part: &RemoteCatalogResults| {
-                    more.on_part(FfiRemoteCatalogResults::new(&asked, part.clone()));
-                },
-            )
-            .await
-        });
-        Ok(FfiRemoteCatalogResults::new(&ask, answer.await?))
+                |part: &RemoteCatalogResults| more.on_part(shown(part.clone())),
+            );
+            answer.await.map(shown)
+        })
+        .await
     }
 
     pub async fn get_remote_album(

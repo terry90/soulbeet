@@ -283,13 +283,13 @@ If a shared player is missing, check that it’s online and start a song there. 
 
 ### When the catalog does not answer
 
-Search looks in the [music catalog](configuration.md#music-catalog) on your server when there is one, and shows what it finds at once. For what that lacks, or without one, it asks MusicBrainz, and those rows come in below the others. The rows you already see stay where they are. One card says how that ended, on the web, in the desktop app and on Android: the catalog could not be reached, it took longer than 12 seconds, the server does not know this device any more, no server is connected, it has no matches, or you already own them all. Songs from your library stay above it and play as usual. When only one kind of result is missing, one line below the others says which one.
+Search looks in the [music catalog](configuration.md#music-catalog) on your server when there is one, and shows what it finds at once. For what that lacks, or without one, it asks MusicBrainz, and those rows come in below the others. The rows you already see stay where they are, so under **All** a kind can have a second heading further down. One card says how that ended, on the web, in the desktop app and on Android: the catalog could not be reached, it took longer than 12 seconds, the server does not know this device any more, no server is connected, it has no matches, or you already own them all. Songs from your library stay above it and play as usual. When only one kind of result is missing, one line below the others says which one.
 
 - **Try again** sends the same words to the same catalog once. An answer that came late is kept, so this can be quick.
 - **Search MusicBrainz** appears only when the last search did not reach MusicBrainz.
 - Albums and artists that an earlier version saved from Deezer still open when it can tell for sure which one was meant. Otherwise the page says that the album can no longer be opened. Search for it by name to find it again.
 - **Try sources** switches the search page to **Sources** with your words.
-- **Show all** appears when only another tab has something.
+- **Show all** appears when only another tab has something. On the web and in the desktop app, **All** shows the first artists, and **Show all** beside them opens the **Artists** tab with the rest.
 
 ### Music and Sources
 
@@ -508,6 +508,16 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 - **Service-hosted Sleep Timer:** Set a countdown or **End of Track** from Now Playing; `SleepTimerController` runs inside the media service with a gentle volume fade-out before pausing so it stays accurate even when the screen is off.
 - **Lockscreen & Quick Settings media controls:** Context-aware 2-slot notification actions adapt automatically: the first button is **Keep** for a pending Discovery track and the heart for a library track. A song that Soulbeet downloaded for a seasonal mix has the heart too. There it is named **Add to favorites and library**, and after the press the artist line says for a moment that the song is in your library. The second follows **Android Auto shortcut** in Settings, also in the car. With **1★ & Skip** it is **Drop** for a Discovery track and **1★ & Skip** for a library track. With **Track Radio** it is **Skip** for a Discovery track and **Track Radio** for a library track. A Drop from there has no Undo. A song you keep or favorite in the app changes the buttons there at once.
 - **4x2 Glance Home Screen Widget:** Control playback, view current track artwork and metadata, and jump straight into Now Playing from your launcher. While the phone controls another device on your account, the widget, the notification and the lock screen show and control the song that plays there, and name the device, also after Android has closed the app. If that device cannot be reached, nothing is changed and the widget says so. The volume keys change the volume of that device.
+
+### Google Cast on Android
+
+Update both the Android app and your Soulbeet server. Connect your phone and speaker to the same Wi-Fi network. In the player, open **Devices**, tap **Google Cast** and choose a speaker, TV or speaker group. The other devices listed in Soulbeet are players signed into your account through Soulbeet Connect.
+
+The phone keeps your queue, shuffle order and repeat setting. It sends one song at a time, so keep it connected. In Now Playing you can see which speaker is playing, adjust its volume, skip or seek. To stop, open **Devices > Google Cast** again. Your phone waits at the last known position until you press Play.
+
+- Google Cast needs Google Play services and an online library. If you’re controlling another Soulbeet player, return to this phone first.
+- The speaker streams from your Soulbeet server even when the phone has a downloaded copy. Use a server address the speaker can reach and a certificate it trusts. A VPN or private DNS setting on the phone alone won’t give the speaker access.
+- If the receiver can’t play the original format, Soulbeet can ask Navidrome for MP3. A server restart invalidates outstanding song links. Reconnect and play again to get a new link.
 
 ### Playback quality, offline sync and credential storage
 

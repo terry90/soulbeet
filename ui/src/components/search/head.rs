@@ -210,7 +210,9 @@ pub fn focus_sources_button() {
 pub const SEARCH_PARTS_ID: &str = "search-parts";
 
 /// Keeps the place in the page of each part of Search while another one is shown. The parts are the
-/// children of [`SEARCH_PARTS_ID`] with a `data-part`, and one of them is not hidden.
+/// children of [`SEARCH_PARTS_ID`] with a `data-part`, and one of them is not hidden. What is open in
+/// a part has a `data-page` that grows with each one, 0 for the results, and `data-back` says that the
+/// listener came back to them.
 pub fn use_search_places() {
     use_effect(|| {
         document::eval(&format!(

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.CastConnected
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -128,7 +129,11 @@ internal fun MusicStrip(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(
-            if (mark is PlaceMark.Device) devicePlatformIcon(mark.platform) else Icons.Outlined.WarningAmber,
+            when {
+                mark !is PlaceMark.Device -> Icons.Outlined.WarningAmber
+                mark.cast -> Icons.Outlined.CastConnected
+                else -> devicePlatformIcon(mark.platform)
+            },
             contentDescription = null, tint = ink, modifier = Modifier.size(18.dp),
         )
         if (bars) PlayingBars(ink, still = !(mark is PlaceMark.Device && mark.playing))

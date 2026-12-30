@@ -155,25 +155,18 @@ struct SearchScreen: View {
     }
 
     @ViewBuilder private func catalogRows(_ catalog: CatalogStore) -> some View {
-        let found = catalog.inCatalog
-        let isAll = catalog.tab == .all
-        let pending = catalog.pending
-        if !found.isEmpty { FolderNote() }
-        if !found.artists.isEmpty { CatalogArtists(artists: found.artists).listRowSeparator(.hidden) }
-        if pending.contains(.artists) { PendingRows(kind: .artists) }
-        if !found.songs.isEmpty || pending.contains(.tracks) {
-            if isAll { CatalogSubheading("Tracks") }
-            ForEach(named(found.songs, by: { $0.key ?? $0.id })) { CatalogSongRow(song: $0.row) }
-            if pending.contains(.tracks) { PendingRows(kind: .tracks) }
-        }
-        if !found.albums.isEmpty || pending.contains(.albums) {
-            if isAll { CatalogSubheading("Albums") }
-            ForEach(named(found.albums, by: \.id)) { album in
+        let parts = catalog.parts
+        if catalog.hasRows { FolderNote() }
+        ForEach(parts) { part in
+            if catalog.tab == .all { CatalogSubheading(headingText(part.kind)) }
+            if !part.rows.artists.isEmpty { CatalogArtists(artists: part.rows.artists).listRowSeparator(.hidden) }
+            ForEach(named(part.rows.songs, by: { $0.key ?? $0.id })) { CatalogSongRow(song: $0.row) }
+            ForEach(named(part.rows.albums, by: \.id)) { album in
                 CatalogAlbumRow(album: album.row) { edition = EditionChoice(album: $0) }
             }
-            if pending.contains(.albums) { PendingRows(kind: .albums) }
+            if part.isPending { PendingRows(kind: part.kind) }
         }
-        if let gap = catalog.gap, !found.isEmpty {
+        if let gap = catalog.gap, catalog.hasRows {
             WrappingRow(spacing: 12) {
                 Text(gapText(gap)).role(.small).foregroundStyle(Palette.textSecondary).frame(minHeight: 44)
                 Button { catalog.tryAgain() } label: {
@@ -186,7 +179,7 @@ struct SearchScreen: View {
         }
         if let notice = catalog.notice {
             CatalogNotice(notice: notice, trySources: openSources).listRowSeparator(.hidden)
-        } else if found.isEmpty, pending.isEmpty, catalog.isAsking {
+        } else if parts.isEmpty, catalog.isAsking {
             Text("Searching the catalog…").role(.body).foregroundStyle(Palette.textSecondary).listRowSeparator(.hidden)
         }
         if catalog.offersMusicBrainz {

@@ -27,6 +27,7 @@ def check_bundle(path: str) -> None:
         "org.soulbeet.core.RustBuffer",
         "org.soulbeet.core.UniffiLib",
         "org.soulbeet.media.SoulbeetMediaLibraryService",
+        "org.soulbeet.media.SoulbeetCastOptions",
         "org.soulbeet.app.widget.WidgetPlayPauseAction",
         "org.soulbeet.app.data.ShareNotificationCheckWorker",
         "org.soulbeet.media.DiscoveryPlayWorker",

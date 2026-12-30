@@ -873,6 +873,26 @@ async fn a_little_known_title_of_common_words_is_found_below_hundreds_that_hold_
     }
 }
 
+/// Each has to be looked up before it is known to lack the words typed twice like the others.
+#[tokio::test]
+async fn a_song_recorded_very_often_is_found_by_words_it_has_only_once() {
+    let takes = 1000..1100;
+    let take = |nth: u32| {
+        let (recording, track) = (mbid('d', nth), mbid('e', nth));
+        let (length, position) = (100_000 + nth * 20_000, nth - 900);
+        let end = "0\t2026-01-01 00:00:00+00\tf\n";
+        (
+            format!("{nth}\t{recording}\tCome as You Are\t5\t{length}\t\t{end}"),
+            format!("{nth}\t{track}\t{nth}\t3\t{position}\t{position}\tCome as You Are\t5\t{length}\t{end}"),
+        )
+    };
+    let (recordings, tracks): (String, String) = takes.map(take).unzip();
+    let more = [("recording", &*recordings), ("track", &*tracks)];
+    let catalog = snapshot_with_rows(&more, &[]).await;
+    let found = catalog.songs("nirvana come as you are come as you are").await;
+    assert_eq!(found[0], "Come as You Are / Nirvana");
+}
+
 /// Thousands of songs better known than any that nobody has heard.
 fn filler() -> (String, Vec<(u32, u32)>) {
     let known = 10_000..16_000;
@@ -974,7 +994,13 @@ async fn the_artist_of_a_far_better_known_song_comes_before_those_who_are_called
     rows += &recording(900, "Something Else", 20);
     rows += &recording(901, "Another Thing", 21);
     rows += &recording(902, "Nirvana", 4);
-    heard.extend([(2, 1_000_000), (902, 900_000), (901, 800_000), (8, 700_000)]);
+    rows += &recording(903, "Daft Punk", 4);
+    heard.extend([
+        (902, 9_000_000),
+        (2, 1_000_000),
+        (901, 800_000),
+        (8, 700_000),
+    ]);
     let more = [artist(20, "Aerodynamic"), artist(21, "Aerodynamic Boys")].concat();
     let mut more: Vec<_> = more
         .iter()
@@ -991,8 +1017,14 @@ async fn the_artist_of_a_far_better_known_song_comes_before_those_who_are_called
     );
     // Somebody known has a name that goes on where the typing stopped.
     assert!(!catalog.artist_ids("aerody").await.contains(&daft_punk));
-    // Known by a song that is about as well known as the one with his name.
-    assert_eq!(catalog.artist_ids("nirvana").await, [nirvana, namesake]);
+    // Known by a song that is better known than any of the one with his name, but not by far.
+    let tavares = mbid('a', 4);
+    assert_eq!(
+        catalog.artist_ids("nirvana").await,
+        [nirvana, tavares, namesake]
+    );
+    // His song is less known than those of who has its title for a name.
+    assert_eq!(catalog.artist_ids("daft punk").await, [daft_punk]);
 
     let (songs, albums, artists) = catalog.search_all(words, 20).await;
     assert_eq!(
@@ -1007,6 +1039,52 @@ async fn the_artist_of_a_far_better_known_song_comes_before_those_who_are_called
         artists.unwrap(),
         catalog.search_artists(words, 20).await.unwrap()
     );
+}
+
+#[tokio::test]
+async fn the_artist_of_a_far_better_known_album_comes_before_those_who_are_called_like_it() {
+    let (mut rows, heard) = filler();
+    let called_so = ["Nevermind", "Saturday Night Fever", "Someone"];
+    for (nth, name) in (20..).zip(called_so) {
+        rows += &recording(880 + nth, &format!("Something Else by {name}"), nth);
+    }
+    rows += &recording(910, "Nevermind", 22);
+    rows += &recording(911, "Discovery", 22);
+    let more = (20..).zip(called_so).map(|(nth, name)| artist(nth, name));
+    let more: Vec<_> = more.flatten().collect();
+    let mut more: Vec<_> = more
+        .iter()
+        .map(|(table, row)| (*table, row.as_str()))
+        .collect();
+    more.push(("recording", &rows));
+    let catalog = snapshot_with_rows(&more, &heard).await;
+    let [daft_punk, nirvana, called_nevermind, called_fever, someone] =
+        [2, 5, 20, 21, 22].map(|nth| mbid('a', nth));
+    assert_eq!(
+        catalog.artist_ids("nevermind").await,
+        [nirvana, called_nevermind]
+    );
+    // Nobody is called that.
+    assert_eq!(
+        catalog.artist_ids("discovery").await[..2],
+        [daft_punk, someone]
+    );
+    // Its artist is Various Artists.
+    assert_eq!(
+        catalog.artist_ids("saturday night fever").await,
+        [called_fever]
+    );
+    for words in ["nevermind", "discovery"] {
+        let (_, albums, artists) = catalog.search_all(words, 20).await;
+        assert_eq!(
+            albums.unwrap(),
+            catalog.search_albums(words, 20).await.unwrap()
+        );
+        assert_eq!(
+            artists.unwrap(),
+            catalog.search_artists(words, 20).await.unwrap()
+        );
+    }
 }
 
 #[tokio::test]

@@ -6492,6 +6492,9 @@
       white-space: nowrap;
       border-width: 0;
     }
+    .max-lg\:hidden {
+      display: none;
+    }
     .max-lg\:w-full {
       width: 100%;
     }

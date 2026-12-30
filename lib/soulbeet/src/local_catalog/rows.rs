@@ -14,7 +14,8 @@ use sqlx::{FromRow, SqliteConnection};
 use super::files::Id;
 use super::rank::{Album, Name, Song};
 use super::schema::{
-    decode_date, decode_mbid, encode_mbid, CodeOf, Kind, Mbid, RecordingFlags, STATUS_OFFICIAL,
+    decode_date, decode_mbid, encode_mbid, stands_for_nobody, CodeOf, Kind, Mbid, RecordingFlags,
+    STATUS_OFFICIAL,
 };
 use crate::catalog_track::CreditedArtist;
 use crate::release_rules::{format_summary, PrimaryType};
@@ -309,12 +310,20 @@ pub async fn official(db: &mut SqliteConnection, ids: &[i64]) -> sqlx::Result<Ve
     official.bind(STATUS_OFFICIAL).fetch_all(db).await
 }
 
-/// The credits of the recordings `ids` in their order, each once.
-pub async fn artists_of_songs(db: &mut SqliteConnection, ids: &[i64]) -> sqlx::Result<Vec<i64>> {
-    let sql = "SELECT c.artist FROM json_each(?) j CROSS JOIN recording r ON r.id = j.value
-                 JOIN credit c ON c.id = r.credit WHERE c.artist IS NOT NULL ORDER BY j.key, c.at";
-    let artists = sqlx::query_scalar::<_, i64>(sql).bind(json_list(ids));
-    Ok(artists.fetch_all(db).await?.into_iter().unique().collect())
+/// The artists in the credit of a row of `table`, without those who stand for nobody.
+pub async fn artists_of(
+    db: &mut SqliteConnection,
+    table: &str,
+    row: i64,
+) -> sqlx::Result<Vec<i64>> {
+    let sql = format!(
+        "SELECT a.id, a.name FROM {table} r JOIN credit c ON c.id = r.credit
+           JOIN artist a ON a.id = c.artist WHERE r.id = ? ORDER BY c.at"
+    );
+    let artists = sqlx::query_as::<_, (i64, String)>(&sql).bind(row);
+    let artists = artists.fetch_all(db).await?.into_iter();
+    let artists = artists.filter(|(_, name)| !stands_for_nobody(name));
+    Ok(artists.map(|(id, _)| id).collect())
 }
 
 /// Each edition in `ids` with its formats, like "2xCD".

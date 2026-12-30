@@ -4,6 +4,16 @@ import SoulbeetCore
 
 enum SearchTab: CaseIterable {
     case all, tracks, albums, artists
+
+    /// Nil for all of them.
+    var kind: FfiCatalogSection? {
+        switch self {
+        case .all: nil
+        case .tracks: .tracks
+        case .albums: .albums
+        case .artists: .artists
+        }
+    }
 }
 
 /// Searches the library and the online catalog for the same words.
@@ -23,6 +33,24 @@ final class CatalogStore {
         var songs: [Song] = []
         var albums: [Album] = []
         var isEmpty: Bool { artists.isEmpty && songs.isEmpty && albums.isEmpty }
+
+        static func += (rows: inout Self, more: Self) {
+            rows.artists += more.artists
+            rows.songs += more.songs
+            rows.albums += more.albums
+        }
+    }
+
+    /// What stands under one heading: rows of one kind, and below them the place where more may come.
+    struct Part: Identifiable {
+        typealias Rows = CatalogStore.Rows<FfiOnlineTrackMatch, FfiOnlineAlbumMatch, FfiOnlineArtistMatch>
+
+        let kind: FfiCatalogSection
+        /// The place of its first row among all of that kind.
+        let start: Int
+        var rows = Rows()
+        var isPending = false
+        var id: String { "\(kind) \(start)" }
     }
 
     private struct Ask: Equatable {
@@ -39,6 +67,8 @@ final class CatalogStore {
     /// Nil until the library answered.
     private(set) var library: FfiSearchResults?
     private(set) var found: FfiRemoteCatalogResults?
+    /// How the rows of `found` stand under All.
+    private var blocks: [CatalogBlock] = []
     private(set) var owned = OwnedMusic()
     var isAsking: Bool { running != nil }
     @ObservationIgnored var tell: (String) -> Void = { _ in }
@@ -161,6 +191,9 @@ final class CatalogStore {
     }
 
     private func show(_ results: FfiRemoteCatalogResults, of new: Ask) {
+        blocks = arranged(below: found != nil && ask == new ? blocks : []) { kind in
+            kind == .artists ? min(results.artists.count, 6) : results.count(of: kind)
+        }
         ask = new
         found = results
         miss = nil
@@ -283,20 +316,44 @@ final class CatalogStore {
             albums: shows(.albums) ? Array(library.localAlbums.prefix(isAll ? 6 : 25)) : [])
     }
 
-    /// Without what stands above already as part of the library.
-    var inCatalog: Rows<FfiOnlineTrackMatch, FfiOnlineAlbumMatch, FfiOnlineArtistMatch> {
-        guard let found else { return Rows() }
+    /// The catalog from the top of the page, without what stands above already as part of the library.
+    /// What is still looked up has its place below all rows.
+    var parts: [Part] {
+        guard let found else { return [] }
         let above = inLibrary
         let songs = Set(above.songs.map(\.id))
         let albums = Set(above.albums.map(\.id))
-        return Rows(
-            artists: shows(.artists) ? Array(found.artists.prefix(tab == .all ? 6 : .max)) : [],
-            songs: shows(.tracks) ? found.tracks.filter { !songs.contains(owned.song($0)?.id ?? "") } : [],
-            albums: shows(.albums)
-                ? found.albums.filter { !(owned.hasWhole($0) && albums.contains(owned.album($0)?.id ?? "")) } : [])
+        var parts: [Part] = []
+        for block in tab.kind.map({ [CatalogBlock(kind: $0, places: 0..<found.count(of: $0))] }) ?? blocks {
+            var rows = Part.Rows()
+            switch block.kind {
+            case .artists: rows.artists += found.artists[block.places]
+            case .tracks: rows.songs += found.tracks[block.places].filter { !songs.contains(owned.song($0)?.id ?? "") }
+            case .albums:
+                rows.albums += found.albums[block.places].filter {
+                    !(owned.hasWhole($0) && albums.contains(owned.album($0)?.id ?? ""))
+                }
+            }
+            if rows.isEmpty { continue }
+            if let last = parts.indices.last, parts[last].kind == block.kind {
+                parts[last].rows += rows
+            } else {
+                parts.append(Part(kind: block.kind, start: block.places.lowerBound, rows: rows))
+            }
+        }
+        for kind in pending {
+            if let last = parts.indices.last, parts[last].kind == kind {
+                parts[last].isPending = true
+            } else {
+                parts.append(Part(kind: kind, start: found.count(of: kind), isPending: true))
+            }
+        }
+        return parts
     }
 
-    private func shows(_ kind: SearchTab) -> Bool { tab == .all || tab == kind }
+    var hasRows: Bool { parts.contains { !$0.rows.isEmpty } }
+
+    private func shows(_ kind: FfiCatalogSection) -> Bool { tab.kind == nil || tab.kind == kind }
 
     /// Why there are no rows. Nil while there are, or before the first answer.
     var notice: Notice? {
@@ -310,29 +367,19 @@ final class CatalogStore {
             case .artists: results.tabs.artists
             }
         }
-        guard let end = miss ?? (inCatalog.isEmpty ? under?.endWhenOwned ?? under?.end : under?.end) else { return nil }
+        guard let end = miss ?? (hasRows ? under?.end : under?.endWhenOwned ?? under?.end) else { return nil }
         return Notice(end: end, isAsking: isAsking && !isPartlyThere, isAskingMusicBrainz: isAsking && running != ask)
     }
 
-    /// The kinds that have no rows yet and are still looked up.
-    var pending: [FfiCatalogSection] {
-        guard isAsking, let found else { return [] }
-        let rows = inCatalog
-        return found.pending.filter { kind in
-            switch kind {
-            case .tracks: shows(.tracks) && rows.songs.isEmpty
-            case .albums: shows(.albums) && rows.albums.isEmpty
-            case .artists: shows(.artists) && rows.artists.isEmpty
-            }
-        }
-    }
+    /// The kinds that are still looked up, in the order in which they are asked for.
+    var pending: [FfiCatalogSection] { isAsking ? found?.pending.filter(shows) ?? [] : [] }
 
-    /// The kinds that are missing beside the rows.
-    var gap: FfiCatalogGap? { tab == .all && miss == nil && ask != nil ? found?.tabs.gap : nil }
+    /// The kinds that are missing beside the rows. Told once no more rows come above it.
+    var gap: FfiCatalogGap? { tab == .all && miss == nil && ask != nil && !isPartlyThere ? found?.tabs.gap : nil }
 
     /// Below the rows. Without rows, the notice offers it.
     var offersMusicBrainz: Bool {
-        !inCatalog.isEmpty && notice == nil && ask != nil && !isPartlyThere && found?.provider.lowercased() != Self.musicBrainz
+        hasRows && notice == nil && ask != nil && !isPartlyThere && found?.provider.lowercased() != Self.musicBrainz
     }
 }
 

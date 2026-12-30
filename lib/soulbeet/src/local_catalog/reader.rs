@@ -31,7 +31,7 @@ use super::schema::{
     decode_date, encode_mbid, reads, Kind, OtherLayout, RecordingFlags, BASE, KIND, KIND_ADDITIONS,
     SCHEMA_VERSION, STATUS_OFFICIAL,
 };
-use super::search::{Found, Search, SharedSongs};
+use super::search::{Found, Search, Shared};
 use super::spelling::Words;
 use crate::catalog_track::{
     ArtistRef, DeezerId, EditionsOf, LinkedToDeezer, TrackFound, TrackOccurrence, MAX_OCCURRENCES,
@@ -326,11 +326,11 @@ impl LocalCatalog {
         Result<Found<CatalogAlbum>, MetadataError>,
         Result<Found<CatalogArtist>, MetadataError>,
     ) {
-        let songs = SharedSongs::default();
+        let shared = Shared::default();
         tokio::join!(
-            self.tracks_for(Asked::new(query), limit, &songs),
-            self.albums_for(Asked::new(query), limit, &songs),
-            self.artists_for(query, limit, &songs),
+            self.tracks_for(Asked::new(query), limit, &shared),
+            self.albums_for(Asked::new(query), limit, &shared),
+            self.artists_for(query, limit, &shared),
         )
     }
 
@@ -351,7 +351,7 @@ impl LocalCatalog {
         limit: usize,
     ) -> Result<Found<CatalogTrack>, MetadataError> {
         let asked = asked_of(artist, query);
-        self.tracks_for(asked, limit, &SharedSongs::default()).await
+        self.tracks_for(asked, limit, &Shared::default()).await
     }
 
     /// Like `find_albums`, with how sure the rows are.
@@ -371,7 +371,7 @@ impl LocalCatalog {
         limit: usize,
     ) -> Result<Found<CatalogAlbum>, MetadataError> {
         let asked = asked_of(artist, query);
-        self.albums_for(asked, limit, &SharedSongs::default()).await
+        self.albums_for(asked, limit, &Shared::default()).await
     }
 
     /// Like `find_artists`, with how sure the rows are.
@@ -380,22 +380,21 @@ impl LocalCatalog {
         query: &str,
         limit: usize,
     ) -> Result<Found<CatalogArtist>, MetadataError> {
-        self.artists_for(query, limit, &SharedSongs::default())
-            .await
+        self.artists_for(query, limit, &Shared::default()).await
     }
 
     async fn tracks_for(
         &self,
         asked: Option<Asked>,
         limit: usize,
-        songs: &SharedSongs,
+        shared: &Shared,
     ) -> Result<Found<CatalogTrack>, MetadataError> {
         let Some(asked) = asked.filter(|_| limit > 0) else {
             return Ok(Found::nothing());
         };
         self.read(|mut lookup| {
             let asked = &asked;
-            async move { self.search(&mut lookup).tracks(asked, limit, songs).await }
+            async move { self.search(&mut lookup).tracks(asked, limit, shared).await }
         })
         .await
     }
@@ -404,14 +403,14 @@ impl LocalCatalog {
         &self,
         asked: Option<Asked>,
         limit: usize,
-        songs: &SharedSongs,
+        shared: &Shared,
     ) -> Result<Found<CatalogAlbum>, MetadataError> {
         let Some(asked) = asked.filter(|_| limit > 0) else {
             return Ok(Found::nothing());
         };
         self.read(|mut lookup| {
             let asked = &asked;
-            async move { self.search(&mut lookup).albums(asked, limit, songs).await }
+            async move { self.search(&mut lookup).albums(asked, limit, shared).await }
         })
         .await
     }
@@ -420,14 +419,14 @@ impl LocalCatalog {
         &self,
         query: &str,
         limit: usize,
-        songs: &SharedSongs,
+        shared: &Shared,
     ) -> Result<Found<CatalogArtist>, MetadataError> {
         let Some(asked) = Asked::new(query).filter(|_| limit > 0) else {
             return Ok(Found::nothing());
         };
         self.read(|mut lookup| {
             let asked = &asked;
-            async move { self.search(&mut lookup).artists(asked, limit, songs).await }
+            async move { self.search(&mut lookup).artists(asked, limit, shared).await }
         })
         .await
     }

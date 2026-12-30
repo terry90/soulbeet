@@ -112,6 +112,10 @@ data class MediaPlaybackUiState(
     val endlessTriggerRemaining: Int = DEFAULT_ENDLESS_TRIGGER_REMAINING,
     val endlessIncludeDiscovery: Boolean = false,
     val isRemoteControlling: Boolean = false,
+    val castAvailable: Boolean = false,
+    val castName: String? = null,
+    val castVolume: Float = 0f,
+    val castMuted: Boolean = false,
     /** A queue comes back when no New pick is left to play. */
     val queueWaits: Boolean = false,
     /** Nobody put a song between the New picks that play. */
@@ -544,6 +548,20 @@ class SoulbeetMediaRepository {
 
     fun updateEndlessLoading(loading: Boolean) {
         _playbackState.update { it.copy(endlessLoading = loading) }
+    }
+
+    internal var cast: GoogleCast? = null
+
+    fun prepareCast(context: android.content.Context) { cast?.prepare(context) }
+    fun openCast(context: android.content.Context) { cast?.open(context) }
+
+    fun castVolume(level: Float) { cast?.volume(level) }
+    fun castMute(muted: Boolean) { cast?.mute(muted) }
+
+    internal fun updateCast(available: Boolean, name: String? = null, volume: Float = 0f, muted: Boolean = false) {
+        _playbackState.update {
+            it.copy(castAvailable = available, castName = name, castVolume = volume, castMuted = muted)
+        }
     }
 
     fun setRemoteControlling(remoteControlling: Boolean) {

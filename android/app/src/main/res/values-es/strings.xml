@@ -1468,6 +1468,7 @@
     <string name="player_favorite_track">Añadir a favoritos</string>
     <string name="player_favorited">En favoritos</string>
     <string name="player_favorited_and_added">Añadido a favoritos y a tu biblioteca</string>
+    <string name="player_google_cast">Google Cast</string>
     <string name="player_heart_add_failed">No se pudo añadir «%1$s» a favoritos. %2$s</string>
     <string name="player_heart_reason_gone">Ya no está en tu biblioteca.</string>
     <string name="player_heart_reason_refused">Tu servidor no aceptó el cambio.</string>

@@ -56,8 +56,10 @@ const PLACES: i64 = 40;
 const EDITIONS: i64 = 300;
 /// Songs that speak for their artists and albums.
 const SPEAKING_SONGS: usize = 5;
-/// So many of them where others are found by their names.
-const BEFORE_NAMES: usize = 3;
+/// So many songs and albums together do where artists are found by their names.
+const BESIDE_NAMES: usize = 3;
+/// The best known songs are so many times as many as the albums that are as well known.
+const SONGS_PER_ALBUM: i64 = 9;
 /// Songs among which those are chosen.
 const HEARD_SONGS: usize = 20;
 /// So many times further up the list of the best known songs, one is far better known.
@@ -146,6 +148,15 @@ struct Heard {
     lacks_version: bool,
 }
 
+/// A song or an album that speaks for its artists.
+struct Known {
+    table: Table,
+    id: Id,
+    /// Its place among all songs.
+    place: i64,
+    is_completed: bool,
+}
+
 pub struct Songs {
     /// Best first.
     heard: Vec<Heard>,
@@ -153,9 +164,63 @@ pub struct Songs {
     is_partial: bool,
 }
 
-/// The songs for some words, which searches for other kinds of rows with the same words share.
-/// First those of the full catalog alone, then those of both files.
-pub type SharedSongs = [OnceCell<Songs>; 2];
+/// What searches for different kinds of rows with the same words share. First for the full catalog
+/// alone, then for both files.
+pub type Shared = [SharedRows; 2];
+
+#[derive(Default)]
+pub struct SharedRows {
+    songs: OnceCell<Songs>,
+    albums: OnceCell<Vec<Row>>,
+}
+
+impl Row {
+    fn has_typed_title(&self) -> bool {
+        let is_title = [Reading::Title, Reading::TitleAndArtist];
+        is_title.contains(&self.pick.fit.reading)
+    }
+}
+
+impl Known {
+    fn new(table: Table, row: &Row) -> Self {
+        let id = row.pick.id;
+        let place = match table {
+            Table::Albums => id.row * SONGS_PER_ALBUM,
+            _ => id.row,
+        };
+        Self {
+            table,
+            id,
+            place,
+            is_completed: row.pick.fit.is_completed,
+        }
+    }
+
+    /// How many of `named` come before its artist, none of them when it is far better known than
+    /// their songs. No answer when it is less known than those of one who is called exactly that.
+    fn after(&self, named: &[Row], best: &HashMap<Mbid, i64>) -> Option<usize> {
+        let mut after = 0;
+        for (nth, artist) in named.iter().enumerate() {
+            let best = best.get(&artist.pick.mbid).copied().unwrap_or(i64::MAX);
+            let is_far_better = self.place < best / FAR;
+            let is_exact = artist.pick.fit.is_exact();
+            let is_meant = if self.is_completed {
+                is_far_better
+            } else if is_exact {
+                self.place < best
+            } else {
+                self.place / NEAR < best
+            };
+            if !is_meant {
+                return None;
+            }
+            if is_exact && !is_far_better {
+                after = nth + 1;
+            }
+        }
+        Some(after)
+    }
+}
 
 impl Songs {
     /// The best of them, as many as speak for their artists and albums.
@@ -547,9 +612,14 @@ impl Search<'_> {
                 continue;
             }
             if !unread_songs(best, &songs).is_empty() {
-                let unread = unread_songs(&picks, &songs);
+                let unread = if looked_up < songs.len() {
+                    unread_songs(&picks, &songs)
+                } else {
+                    // Other recordings of a song that `picks` has may take its place one by one.
+                    songs.iter().map(|song| song.id).collect()
+                };
                 self.files.read_albums(&mut songs, &unread).await?;
-                looked_up *= 4;
+                looked_up = looked_up.saturating_mul(4);
                 continue;
             }
             // The plain recording of the first song may be too little known to be among them.
@@ -576,12 +646,41 @@ impl Search<'_> {
         &mut self,
         asked: &Asked,
         limit: usize,
-        shared: &'s SharedSongs,
+        shared: &'s Shared,
     ) -> sqlx::Result<&'s Songs> {
         let limit = limit.max(SPEAKING_SONGS);
-        shared[self.files.dbs.len() - 1]
+        let songs = &shared[self.files.dbs.len() - 1].songs;
+        songs
             .get_or_try_init(|| self.look_for_songs(asked, limit))
             .await
+    }
+
+    /// The same for albums.
+    async fn album_rows<'s>(
+        &mut self,
+        asked: &Asked,
+        limit: usize,
+        shared: &'s Shared,
+    ) -> sqlx::Result<&'s [Row]> {
+        let limit = limit.max(SPEAKING_SONGS);
+        let albums = &shared[self.files.dbs.len() - 1].albums;
+        let albums = albums.get_or_try_init(|| self.look_for_albums(asked, limit, shared));
+        Ok(albums.await?)
+    }
+
+    async fn look_for_albums(
+        &mut self,
+        asked: &Asked,
+        limit: usize,
+        shared: &Shared,
+    ) -> sqlx::Result<Vec<Row>> {
+        let strict = self.best(Table::Albums, asked, limit, Effort::Strict);
+        let found = strict.await?;
+        let is_done = !found.is_empty() || asked.artist.is_some();
+        if is_done || self.songs(asked, limit, shared).await?.has_typed(asked) {
+            return Ok(found);
+        }
+        self.best(Table::Albums, asked, limit, Effort::Full).await
     }
 
     async fn look_for_songs(&mut self, asked: &Asked, limit: usize) -> sqlx::Result<Songs> {
@@ -697,9 +796,9 @@ impl Search<'_> {
         &mut self,
         asked: &Asked,
         limit: usize,
-        songs: &SharedSongs,
+        shared: &Shared,
     ) -> sqlx::Result<Found<CatalogTrack>> {
-        let songs = self.songs(asked, limit, songs).await?;
+        let songs = self.songs(asked, limit, shared).await?;
         let shown = &songs.heard[..songs.heard.len().min(limit)];
         let places = shown.iter().map(|song| (song.row.pick.id, song.track));
         let places: Vec<Place> = places.collect();
@@ -711,34 +810,28 @@ impl Search<'_> {
         &mut self,
         asked: &Asked,
         limit: usize,
-        songs: &SharedSongs,
+        shared: &Shared,
     ) -> sqlx::Result<Found<CatalogAlbum>> {
-        let mut found = self
-            .best(Table::Albums, asked, limit, Effort::Strict)
-            .await?;
+        let found = self.album_rows(asked, limit, shared).await?;
+        let found = &found[..found.len().min(limit)];
         if found.is_empty() {
             // The album of a song can be anybody's.
             if asked.artist.is_some() {
                 return Ok(Found::nothing());
             }
-            let songs = self.songs(asked, limit, songs).await?;
-            if !songs.has_typed(asked) {
-                found = self.best(Table::Albums, asked, limit, Effort::Full).await?;
-            }
-            if found.is_empty() {
-                return self.albums_of(asked, songs, limit).await;
-            }
+            let songs = self.songs(asked, limit, shared).await?;
+            return self.albums_of(asked, songs, limit).await;
         }
         let mut editions = Vec::with_capacity(found.len());
         let mut lacks_version = true;
-        for Row { asked, pick } in &found {
+        for Row { asked, pick } in found {
             let (edition, lacks) = self.edition(asked, pick).await?;
             lacks_version &= lacks;
             editions.push(edition);
         }
         Ok(Found {
             rows: self.files.editions(self.codes, &editions).await?,
-            respelled: respelled(asked, &found),
+            respelled: respelled(asked, found),
             lacks_version,
             is_partial: false,
         })
@@ -763,76 +856,76 @@ impl Search<'_> {
         Ok(songs.found(asked, speaking, rows))
     }
 
-    /// Artists by their names, after those of far better known songs with the words. Those of the
-    /// best songs when no name holds the words.
+    /// Artists by their names, and those of better known songs and albums with the typed title.
+    /// Only the latter and those of the best songs when no name holds the words.
     pub async fn artists(
         &mut self,
         asked: &Asked,
         limit: usize,
-        songs: &SharedSongs,
+        shared: &Shared,
     ) -> sqlx::Result<Found<CatalogArtist>> {
-        let mut found = self
+        let mut named = self
             .best(Table::Artists, asked, limit, Effort::Strict)
             .await?;
-        let songs = self.songs(asked, limit, songs).await?;
-        if found.is_empty() && !songs.has_typed(asked) {
-            found = self
+        let songs = self.songs(asked, limit, shared).await?;
+        if named.is_empty() && !songs.has_typed(asked) {
+            named = self
                 .best(Table::Artists, asked, limit, Effort::Full)
                 .await?;
         }
-        let speaking = songs.speaking();
-        if found.is_empty() {
-            let ids: Vec<Id> = speaking.iter().map(|song| song.row.pick.id).collect();
-            let artists = self.files.artists_of_songs(&ids).await?;
-            let mut rows = self.files.artists(&artists).await?;
+        let albums = self.album_rows(asked, limit, shared).await?;
+        let known = speaking(asked, songs.speaking(), albums, named.first());
+        if named.is_empty() {
+            let artists = self.artists_of(known.iter(), SPEAKING_SONGS).await?;
+            let mut rows = self.files.artists(&artists.concat()).await?;
             rows.truncate(limit.min(SPEAKING_SONGS));
             return Ok(Found {
                 lacks_version: false,
-                ..songs.found(asked, speaking, rows)
+                ..songs.found(asked, songs.speaking(), rows)
             });
         }
-        let ids = self.far_better_known(speaking, &found).await?;
-        let mut artists = self.files.artists_of_songs(&ids).await?;
-        artists.extend(found.iter().map(|row| row.pick.id));
+        let mbids: Vec<Mbid> = named.iter().map(|artist| artist.pick.mbid).collect();
+        let best = match known.is_empty() {
+            true => HashMap::new(),
+            false => self.files.best_known_songs(&mbids).await?,
+        };
+        let known = known.iter();
+        let known = known.filter_map(|known| Some((known.after(&named, &best)?, known)));
+        let (after, known): (Vec<usize>, Vec<&Known>) = known.unzip();
+        let artists = self.artists_of(known.into_iter(), BESIDE_NAMES).await?;
+        let named_ids = named.iter().map(|row| vec![row.pick.id]).enumerate();
+        let artists = after.into_iter().zip(artists).chain(named_ids);
+        let artists = artists.sorted_by_key(|(place, _)| *place);
+        let artists: Vec<Id> = artists.flat_map(|(_, artists)| artists).collect();
         let mut rows = self.files.artists(&artists).await?;
         rows.truncate(limit);
         Ok(Found {
             rows,
-            respelled: respelled(asked, &found),
+            respelled: respelled(asked, &named),
             lacks_version: false,
             is_partial: false,
         })
     }
 
-    /// Those of `songs` with a title that was typed out which are far better known than any song
-    /// of an artist who is called that, and about as well known as the best of one who only has
-    /// the words in his name. No little known cover of one that everybody knows.
-    async fn far_better_known(&mut self, songs: &[Heard], named: &[Row]) -> sqlx::Result<Vec<Id>> {
-        let is_title = |song: &&Row| {
-            let is_title = [Reading::Title, Reading::TitleAndArtist];
-            is_title.contains(&song.pick.fit.reading) && song.asked == named[0].asked
-        };
-        let songs = songs.iter().map(|song| &song.row).filter(is_title);
-        let songs: Vec<&Row> = songs.collect();
-        let place = |song: &Row| song.pick.id.row;
-        let Some(first) = songs.iter().map(|song| place(song)).min() else {
-            return Ok(Vec::new());
-        };
-        let mbids: Vec<Mbid> = named.iter().map(|artist| artist.pick.mbid).collect();
-        let best = self.files.best_known_songs(&mbids).await?;
-        let is_far_better = |song: &&&Row| {
-            let is_before = |artist: &Row| {
-                let best = best.get(&artist.pick.mbid).copied().unwrap_or(i64::MAX);
-                if artist.pick.fit.is_exact() || song.pick.fit.is_completed {
-                    place(song) < best / FAR
-                } else {
-                    place(song) / NEAR < best
-                }
-            };
-            place(song) / FAR < first && named.iter().all(is_before)
-        };
-        let far_better = songs.iter().filter(is_far_better).take(BEFORE_NAMES);
-        Ok(far_better.map(|song| song.pick.id).collect())
+    /// The artists of each of `known`, everybody once, until `most` of those have brought any.
+    async fn artists_of(
+        &mut self,
+        known: impl Iterator<Item = &Known>,
+        most: usize,
+    ) -> sqlx::Result<Vec<Vec<Id>>> {
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        let mut speaking = 0;
+        for known in known {
+            if speaking == most {
+                break;
+            }
+            let artists = self.files.artists_of(known.table.name(), known.id).await?;
+            let new: Vec<Id> = artists.into_iter().filter(|id| seen.insert(*id)).collect();
+            speaking += usize::from(!new.is_empty());
+            found.push(new);
+        }
+        Ok(found)
     }
 
     /// Those with exactly the typed name first.
@@ -893,6 +986,30 @@ impl Search<'_> {
             .filter_map(|album| Some((misses(album)?, album.id)));
         Ok(named.min().map(|(_, id)| id))
     }
+}
+
+/// The songs and albums that speak for their artists: those with the typed title, and no little
+/// known cover of what everybody knows. Any of `songs` when nobody is `named` like the words.
+fn speaking(asked: &Asked, songs: &[Heard], albums: &[Row], named: Option<&Row>) -> Vec<Known> {
+    let first = songs.first().map(|song| &song.row);
+    let words = named.or(first).map_or(asked, |row| &row.asked);
+    let is_title = |row: &&Row| *row.asked == *words && row.has_typed_title();
+    let songs = songs.iter().map(|song| &song.row);
+    let songs = songs.filter(|song| named.is_none() || is_title(song));
+    let songs: Vec<Known> = songs.map(|song| Known::new(Table::Songs, song)).collect();
+    let albums = albums.iter().filter(is_title).take(SPEAKING_SONGS);
+    let albums: Vec<Known> = albums
+        .map(|album| Known::new(Table::Albums, album))
+        .collect();
+    let best = albums.iter().chain(&songs).map(|known| known.place).min();
+    let is_heard = |known: &Known| {
+        let is_only_answer = named.is_none() && known.table == Table::Songs;
+        is_only_answer || best.is_some_and(|best| known.place / FAR < best)
+    };
+    let by_fame = albums
+        .into_iter()
+        .merge_by(songs, |album, song| album.place <= song.place);
+    by_fame.filter(is_heard).collect()
 }
 
 /// Whether less known rows can be left out: as many as are wanted are all of a title or a name.

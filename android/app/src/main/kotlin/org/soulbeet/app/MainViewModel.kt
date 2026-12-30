@@ -6271,6 +6271,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun setRemoteVolume(volume: Float) {
+        if (_uiState.value.playback.castName != null) return mediaRepository.castVolume(volume)
         if (!_uiState.value.isRemoteControlling || saysDeviceIsAway()) return
         val clamped = volume.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1.0f
         _uiState.update {
@@ -6282,7 +6283,11 @@ class MainViewModel @JvmOverloads constructor(
         sendRemoteCommand(FfiConnectCommand.SetVolume(clamped))
     }
 
-    fun toggleRemoteMute() = setRemoteMute(!_uiState.value.effectiveRemoteMuted)
+    fun toggleRemoteMute() {
+        val playback = _uiState.value.playback
+        if (playback.castName != null) return mediaRepository.castMute(!playback.castMuted)
+        setRemoteMute(!_uiState.value.effectiveRemoteMuted)
+    }
 
     private fun setRemoteMute(nextMuted: Boolean) {
         if (!_uiState.value.isRemoteControlling || saysDeviceIsAway()) return
