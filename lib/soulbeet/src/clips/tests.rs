@@ -698,6 +698,13 @@ async fn a_refusal_is_told_from_an_outage() {
 }
 
 #[tokio::test]
+async fn an_answer_without_end_is_given_up() {
+    let padding = " ".repeat(5 * 1024 * 1024);
+    let (found, _) = asked(200, format!("{ROW}{padding}"), typed()).await;
+    assert_eq!(found, Err(ClipError::Unavailable));
+}
+
+#[tokio::test]
 async fn a_redirect_is_not_followed() {
     let (elsewhere, seen_elsewhere) = serve(vec![Reply {
         status: 200,

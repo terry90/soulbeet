@@ -10,6 +10,7 @@ use shared::clips::{ClipAddress, ClipRegion};
 use url::Url;
 
 use super::{ClipError, ClipLookup, ClipRow, Wording};
+use crate::playlist_import::read_bounded_bytes;
 use crate::polite::USER_AGENT;
 use crate::traits::ClipSource;
 
@@ -17,6 +18,8 @@ const API: &str = "https://itunes.apple.com";
 const TIMEOUT: Duration = Duration::from_secs(6);
 /// The most that Apple gives.
 const LIMIT: &str = "200";
+/// About ten times what it sends for that many songs.
+const MAX_ANSWER_BYTES: usize = 4 * 1024 * 1024;
 const CLIP_HOSTS: &[&str] = &[".itunes.apple.com", ".mzstatic.com"];
 
 pub struct Itunes {
@@ -69,7 +72,8 @@ impl ClipSource for Itunes {
         match answer.status() {
             StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS => Err(ClipError::Refused),
             status if status.is_success() => {
-                let mut rows = parse(&answer.bytes().await.map_err(unavailable)?)?;
+                let body = read_bounded_bytes(answer, MAX_ANSWER_BYTES).await;
+                let mut rows = parse(&body.map_err(|_| ClipError::Unavailable)?)?;
                 for row in &mut rows {
                     row.address = row.address.take().filter(is_of_apple);
                 }
