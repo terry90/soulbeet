@@ -50,6 +50,13 @@ const SOUNDING: &[&str] = &[
     "clean",
 ];
 
+/// What a catalog notes of a recording although it sounds like the song that is meant.
+/// Whether it is explicit is a fact of its own.
+const PLAIN_NOTES: &[&str] = &[
+    "studio", "single", "ep", "lp", "radio", "edit", "mix", "master", "dolby", "atmos", "360",
+    "reality", "audio", "digital", "apple", "explicit", "clean", "censored",
+];
+
 /// What a catalog may leave out of a name that the other one has in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Leeway {
@@ -191,16 +198,15 @@ pub(super) fn conflict(
         let is_translated = is_in_another_script(&track.release_title, &row.album);
         return (!is_same_album && !is_translated).then_some(Conflict::Album);
     }
-    let notes = [&track.edition, &track.recording_note]
-        .into_iter()
-        .flatten();
-    let says_edition = |word: &String| is_edition_word(word) && !is_explained(word, &theirs.facts);
+    if !is_note_told(track, row, &theirs) {
+        return Some(Conflict::Version);
+    }
+    let edition = words(track.edition.as_deref().unwrap_or_default());
+    let mut edition = edition.iter().filter(|word| is_edition_word(word));
     if !is_same_album
         || is_various(&credit_text(&track.release_credits))
             != is_various(row.album_artist.as_deref().unwrap_or(&row.artist))
-        || notes
-            .flat_map(|note| words(note))
-            .any(|word| says_edition(&word))
+        || edition.any(|word| !is_plain_note(word) && !is_explained(word, &theirs.facts))
     {
         return Some(Conflict::Album);
     }
@@ -300,6 +306,26 @@ fn unexplained<'a>(part: &'a [String], others: &'a Said) -> impl Iterator<Item =
         let is_named = at > guest && others.names.contains(word);
         (!is_named && !is_explained(word, &others.facts)).then_some(word)
     })
+}
+
+fn is_plain_note(word: &str) -> bool {
+    PLAIN_NOTES.contains(&word)
+}
+
+/// Whether the row tells what sets this recording apart, like "re-recording" or "French version".
+/// The date and place in the note of a concert are left to the album.
+fn is_note_told(track: &TrackOccurrence, row: &ClipRow, theirs: &Said) -> bool {
+    let note = words(track.recording_note.as_deref().unwrap_or_default());
+    let has = |words: &[String], any: &[&str]| words.iter().any(|w| any.contains(&w.as_str()));
+    let in_title = parted(&row.title).1.concat();
+    let is_other_cut = has(&note, &["radio", "single", "edit"]) && has(&in_title, &["album"]);
+    let mut missing = note.iter().filter(|word| {
+        (track.variant == TrackVariantKind::Studio || is_edition_word(word))
+            && !word.is_empty()
+            && !is_plain_note(word)
+            && !is_explained(word, &theirs.facts)
+    });
+    !is_other_cut && missing.next().is_none()
 }
 
 /// Whether the other side tells what follows the name in brackets or after a dash.

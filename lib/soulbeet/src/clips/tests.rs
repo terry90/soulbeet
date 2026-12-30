@@ -612,6 +612,48 @@ fn a_song_recorded_again_is_not_the_first_one() {
 }
 
 #[test]
+fn what_the_catalog_notes_of_a_recording_counts_without_a_barcode() {
+    let rows = answer!("wildest_dreams_us");
+    let noted = |note: &str| TrackOccurrence {
+        recording_note: Some(note.to_string()),
+        is_explicit: (note == "clean").then_some(false),
+        ..track(
+            "Taylor Swift",
+            "Wildest Dreams",
+            "1989",
+            [1, 1, 9, 13],
+            220_440,
+        )
+    };
+    for (note, reason) in [
+        ("re-recording", Some(Conflict::Version)),
+        ("Spanish version", Some(Conflict::Version)),
+        ("alternate mix", Some(Conflict::Version)),
+        ("album version", None),
+        ("Dolby Atmos mix", None),
+        ("clean", None),
+    ] {
+        assert_eq!(
+            why(&noted(note), &rows, 1440936036, &typed()),
+            reason,
+            "{note}"
+        );
+        assert_eq!(why(&noted(note), &rows, 1440936036, &barcode()), None);
+    }
+
+    let mut long = rows.clone();
+    long[0].title = "Wildest Dreams (Album Version)".to_string();
+    assert_eq!(
+        why(&noted("album version"), &long, 1440936036, &typed()),
+        None
+    );
+    assert_eq!(
+        why(&noted("radio edit"), &long, 1440936036, &typed()),
+        Some(Conflict::Version)
+    );
+}
+
+#[test]
 fn a_version_named_in_one_title_alone_is_another_song() {
     let mut rows = answer!("phuket_sunrise_fr");
     let id = rows[0].id;
