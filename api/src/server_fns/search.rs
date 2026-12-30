@@ -32,6 +32,10 @@ pub struct UnifiedSearchQuery {
     pub provider: Option<CatalogProvider>,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// The `stage` the asker already shows, 0 for none, to be answered as soon as there is more.
+    /// Without it the answer comes once, when it is complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<u32>,
 }
 
 /// An artist-only search: the artist's name, and the MBID of the one of that
@@ -52,6 +56,11 @@ pub struct ArtistCatalogQuery {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AlbumQuery {
     pub id: String,
+    /// What the asker knows of the album, to check an id of another catalog against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -133,6 +133,10 @@ pub fn deezer_track_to_catalog(track: DeezerSearchTrack, variant: TrackVariantKi
         cover_url: pick_url(track.album.cover_medium, track.album.cover_big),
         variant_label: variant.label().map(str::to_string),
         provider: CatalogProvider::Deezer,
+        key: None,
+        disc: None,
+        position: None,
+        release_group_mbid: None,
     }
 }
 
@@ -785,6 +789,10 @@ pub fn rank_and_dedup_deezer_albums(
                 release_types: map_record_type(a.record_type.as_deref()),
                 track_count: a.nb_tracks,
                 provider: CatalogProvider::Deezer,
+                release_group_mbid: None,
+                country: None,
+                format: None,
+                edition: None,
             }
         })
         .collect()
@@ -870,6 +878,10 @@ pub fn dedup_and_order_artist_albums(
                 release_types: map_record_type(a.record_type.as_deref()),
                 track_count: None,
                 provider: CatalogProvider::Deezer,
+                release_group_mbid: None,
+                country: None,
+                format: None,
+                edition: None,
             }
         })
         .collect()

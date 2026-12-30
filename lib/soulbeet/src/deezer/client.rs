@@ -584,6 +584,8 @@ impl DeezerClient {
                 albums: Vec::new(),
                 artists: Vec::new(),
                 unanswered: Vec::new(),
+                stage: 0,
+                pending: Vec::new(),
             });
         }
 
@@ -617,6 +619,8 @@ impl DeezerClient {
             albums,
             artists: rank_and_dedup_deezer_artists(trimmed, raw_artists, limit),
             unanswered,
+            stage: 0,
+            pending: Vec::new(),
         })
     }
 
@@ -649,6 +653,10 @@ impl DeezerClient {
             release_types: map_record_type(detail.record_type.as_deref()),
             track_count,
             provider: CatalogProvider::Deezer,
+            release_group_mbid: None,
+            country: None,
+            format: None,
+            edition: None,
         };
 
         let tracks = detail
@@ -677,6 +685,10 @@ impl DeezerClient {
                     cover_url: track_cover.clone(),
                     variant_label: variant.label().map(str::to_string),
                     provider: CatalogProvider::Deezer,
+                    key: None,
+                    disc: None,
+                    position: None,
+                    release_group_mbid: None,
                 }
             })
             .collect();

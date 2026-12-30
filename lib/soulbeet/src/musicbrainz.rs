@@ -1174,6 +1174,8 @@ async fn search_unified_with(
             albums: Vec::new(),
             artists: Vec::new(),
             unanswered: Vec::new(),
+            stage: 0,
+            pending: Vec::new(),
         });
     }
 
@@ -1241,6 +1243,8 @@ async fn search_unified_with(
         albums,
         artists,
         unanswered,
+        stage: 0,
+        pending: Vec::new(),
     })
 }
 
@@ -2034,6 +2038,8 @@ pub(crate) fn editions_from_releases(
             track_count,
             format,
             release_group_id: release_group_id.map(str::to_string),
+            date: r.date.as_ref().map(|d| d.0.clone()),
+            barcode: r.barcode.filter(|b| !b.is_empty()),
         };
 
         match best_by_key.get(&key) {

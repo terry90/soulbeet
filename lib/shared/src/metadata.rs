@@ -159,6 +159,12 @@ pub struct AlbumEdition {
     /// Release group MBID this edition belongs to, when known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_group_id: Option<String>,
+    /// Full release date as far as it is known (YYYY, YYYY-MM or YYYY-MM-DD).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    /// As text, so that leading zeroes stay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub barcode: Option<String>,
 }
 
 /// Which remote catalog provider served a unified search or detail lookup.
@@ -212,6 +218,17 @@ pub struct CatalogTrack {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant_label: Option<String>,
     pub provider: CatalogProvider,
+    /// A `catalog_key::CatalogKey`. The same after a rebuild of the catalog, unlike the place of
+    /// the row in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc: Option<u32>,
+    /// Counts from one on each disc.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_group_mbid: Option<String>,
 }
 
 impl CatalogTrack {
@@ -251,6 +268,10 @@ impl CatalogTrack {
             cover_url,
             variant_label,
             provider: CatalogProvider::Musicbrainz,
+            key: None,
+            disc: None,
+            position: None,
+            release_group_mbid: None,
         }
     }
 }
@@ -276,6 +297,17 @@ pub struct CatalogAlbum {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub track_count: Option<u32>,
     pub provider: CatalogProvider,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_group_mbid: Option<String>,
+    /// ISO-3166 code of the country it came out in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub country: Option<String>,
+    /// Like `AlbumEdition::format`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<String>,
+    /// What tells this edition from the others, like "2009 remaster".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edition: Option<String>,
 }
 
 impl CatalogAlbum {
@@ -311,6 +343,10 @@ impl CatalogAlbum {
             release_types: album.release_types,
             track_count: None,
             provider: CatalogProvider::Musicbrainz,
+            release_group_mbid: None,
+            country: None,
+            format: None,
+            edition: None,
         }
     }
 }
@@ -353,6 +389,16 @@ pub struct UnifiedCatalogSearch {
         skip_serializing_if = "Vec::is_empty"
     )]
     pub unanswered: Vec<CatalogSection>,
+    /// Counts the answers to one search. Rows of an earlier one keep their order in a later one.
+    #[serde(default)]
+    pub stage: u32,
+    /// The kinds of rows still being looked up. Ask again with `stage` as `seen` for them.
+    #[serde(
+        default,
+        deserialize_with = "known_sections",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub pending: Vec<CatalogSection>,
 }
 
 /// A later server can name a kind this app has no rows for, and the rest of its answer still counts.
