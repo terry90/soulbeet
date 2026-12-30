@@ -43,7 +43,7 @@ impl Catalog {
         let generation = signed.manifest.generation;
         self.make_room(signed).await?;
         let done = self.stage(signed).await?;
-        self.download(&signed.manifest, done).await?;
+        self.download(signed, done).await?;
         self.check(&signed.manifest).await?;
         self.promote(generation).await?;
         self.switch_to(generation).await
@@ -79,6 +79,23 @@ impl Catalog {
         // Nothing is given up for a catalog that does not fit anyway.
         self.has_room(signed).await?;
 
+        let old = self.keep_only_active().await?;
+        let deadline = Instant::now() + DRAIN_WAIT;
+        while old.iter().any(|old| old.strong_count() > 0) {
+            if Instant::now() > deadline {
+                return Err(Trouble::StillRead);
+            }
+            self.halts().check()?;
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let kept: Vec<_> = (self.active().iter().map(|active| active.generation)).collect();
+        let store = self.store.clone();
+        blocking(move || store.remove_others(&kept).map_err(Trouble::disk)).await?;
+        self.has_room(signed).await
+    }
+
+    /// Retires every catalog but the active one, and returns those that somebody can still read.
+    async fn keep_only_active(&self) -> Result<Vec<Weak<Snapshot>>, Trouble> {
         let active = self.active();
         let mut tx = self.db.begin().await.map_err(database)?;
         if let Some(active) = &active {
@@ -93,19 +110,7 @@ impl Catalog {
         tx.commit().await.map_err(database)?;
 
         self.set_installed(active.clone(), None);
-        let old = self.retire_all_but(active.as_ref());
-        let deadline = Instant::now() + DRAIN_WAIT;
-        while old.iter().any(|old| old.strong_count() > 0) {
-            if Instant::now() > deadline {
-                return Err(Trouble::StillRead);
-            }
-            self.halts().check()?;
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        let kept: Vec<_> = active.iter().map(|active| active.generation).collect();
-        let store = self.store.clone();
-        blocking(move || store.remove_others(&kept).map_err(Trouble::disk)).await?;
-        self.has_room(signed).await
+        Ok(self.retire_all_but(active.as_ref()))
     }
 
     async fn has_room(&self, signed: &Signed) -> Result<(), Trouble> {
@@ -143,11 +148,14 @@ impl Catalog {
         Ok(done)
     }
 
-    pub(super) async fn download(&self, manifest: &Manifest, done: usize) -> Result<(), Trouble> {
+    pub(super) async fn download(&self, signed: &Signed, done: usize) -> Result<(), Trouble> {
+        let manifest = &signed.manifest;
         let total = manifest.transfer_bytes();
+        // Other files grow while a slow line downloads for hours.
+        let fits = || async { !matches!(self.has_room(signed).await, Err(Trouble::NoRoom)) };
         let progress = |here| self.show_progress(CatalogStep::Downloading, here, total);
         self.source()?
-            .parts(manifest, done, &self.store, &self.halts(), progress)
+            .parts(manifest, done, &self.store, &self.halts(), fits, progress)
             .await
     }
 
@@ -203,6 +211,12 @@ impl Catalog {
     }
 
     async fn open(&self, generation: Generation) -> Result<Arc<Snapshot>, String> {
+        // One per folder, since the last one to go can take the folder with it.
+        let is_open = (lock(&self.opened).iter().filter_map(Weak::upgrade))
+            .find(|s| s.generation == generation && !s.retired.load(Ordering::SeqCst));
+        if let Some(snapshot) = is_open {
+            return Ok(snapshot);
+        }
         let store = self.store.clone();
         let manifest = tokio::task::spawn_blocking(move || store.installed(generation))
             .await
@@ -326,53 +340,101 @@ impl Catalog {
     }
 
     /// An installed copy that does not open stays in view until it is replaced or removed.
-    pub(super) async fn forget_download_failure(&self) -> Result<(), Trouble> {
+    pub(super) fn hide_download_failure(&self) {
         lock(&self.failure).take_if(|f| f.code != FailureCode::MetadataUnavailable);
+    }
+
+    pub(super) async fn forget_download_failure(&self) -> Result<(), Trouble> {
+        self.hide_download_failure();
         AppConfig::delete_in(&self.db, keys::CATALOG_FAILURE)
             .await
             .map_err(Trouble::Database)
     }
 
-    /// Opens what the settings name: the active catalog, else the one before it, else none.
-    pub(super) async fn open_installed(self: &Arc<Self>) {
-        let Ok(_claim) = self.claim() else {
-            return;
-        };
-        let saved = async |key| {
-            let saved = self.setting(key).await.ok().flatten();
-            saved.and_then(|generation| generation.parse::<Generation>().ok())
-        };
-        let last = self.setting(keys::CATALOG_FAILURE).await.ok().flatten();
-        let last = last.and_then(|failure| serde_json::from_str::<Failure>(&failure).ok());
-        let has_failed = last.is_some();
-        *lock(&self.failure) = last;
-
-        let mut usable = Vec::new();
+    /// Makes the catalog active that the settings name, else the one before it. Leaves what is
+    /// open as it is.
+    pub(super) async fn open_named(&self) {
+        let mut named = Vec::new();
         for key in [keys::CATALOG_ACTIVE, keys::CATALOG_PREVIOUS] {
-            let Some(generation) = saved(key).await else {
+            match self.setting(key).await {
+                Ok(saved) => named.push(saved.and_then(|saved| saved.parse().ok())),
+                Err(_) => return,
+            }
+        }
+        if named[0].is_none() {
+            return;
+        }
+        let mut usable = Vec::new();
+        let mut problem = None;
+        for (n, generation) in named.iter().enumerate() {
+            let Some(generation) = *generation else {
                 continue;
             };
             match self.open(generation).await {
                 Ok(snapshot) => usable.push(snapshot),
                 Err(e) => {
                     warn!("The music catalog {generation} cannot be opened: {e}");
-                    if key == keys::CATALOG_ACTIVE {
-                        *lock(&self.failure) = Some(Trouble::Unusable(e).failure());
+                    if n == 0 {
+                        problem = Some(Trouble::Unusable(e).failure());
                     }
                 }
             }
         }
-        let mut usable = usable.into_iter();
-        let active = usable.next();
-        self.set_installed(active.clone(), usable.next());
-        if active.is_some() {
-            (self.reader.activated)(active).await;
+        if usable.is_empty() {
+            if let Some(other) = self.open_unnamed(&named).await {
+                usable.push(other);
+                problem = None;
+            }
+        }
+        match problem {
+            Some(problem) => *lock(&self.failure) = Some(problem),
+            None => {
+                lock(&self.failure).take_if(|f| f.code == FailureCode::MetadataUnavailable);
+            }
         }
 
+        let mut usable = usable.into_iter();
+        let (active, previous) = (usable.next(), usable.next());
+        let generation = |of: &Option<Arc<Snapshot>>| of.as_ref().map(|s| s.generation);
+        let is_new = generation(&active) != generation(&self.active());
+        self.set_installed(active.clone(), previous);
+        if is_new {
+            (self.reader.activated)(active).await;
+        }
+    }
+
+    /// The newest other catalog on the disk that opens. A database from a backup names one that
+    /// an update has replaced since.
+    async fn open_unnamed(&self, named: &[Option<Generation>]) -> Option<Arc<Snapshot>> {
+        let installing = self.setting(keys::CATALOG_INSTALLING).await.ok()?;
+        let installing = installing.and_then(|saved| saved.parse().ok());
+        let kept: Vec<_> = (named.iter().copied().chain([installing]).flatten()).collect();
+        let store = self.store.clone();
+        let mut others = (blocking(move || Ok(store.others(&kept))).await).ok()?;
+        others.sort_unstable();
+        while let Some(newest) = others.pop() {
+            if let Ok(snapshot) = self.open(newest).await {
+                return Some(snapshot);
+            }
+        }
+        None
+    }
+
+    /// The first step after the start of the server.
+    pub(super) async fn open_installed(self: &Arc<Self>) {
+        let Ok(_claim) = self.claim() else {
+            return;
+        };
+        let last = self.setting(keys::CATALOG_FAILURE).await.ok().flatten();
+        let last = last.and_then(|failure| serde_json::from_str::<Failure>(&failure).ok());
+        let has_failed = last.is_some();
+        *lock(&self.failure) = last;
+
+        self.open_named().await;
         self.sweep().await;
         // Parts are kept for an installation that goes on, or that the administrator can retry.
-        let goes_on = saved(keys::CATALOG_INSTALLING).await.is_some();
-        if !goes_on && !has_failed {
+        let ended = matches!(self.setting(keys::CATALOG_INSTALLING).await, Ok(None));
+        if ended && !has_failed {
             if let Err(e) = self.discard_staged().await {
                 warn!("Could not remove an unfinished music catalog: {e:?}");
             }

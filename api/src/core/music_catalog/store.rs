@@ -7,6 +7,7 @@
 
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use soulbeet::local_catalog::manifest::{Generation, Manifest, MANIFEST_FILE, SIGNATURE_SUFFIX};
@@ -52,13 +53,10 @@ impl Store {
 
     /// The manifest of an interrupted installation and its signature.
     pub(super) fn staged(&self) -> Option<(Vec<u8>, String)> {
-        let manifest = self.staging().join(MANIFEST_FILE);
-        let signature = self
-            .staging()
-            .join(format!("{MANIFEST_FILE}{SIGNATURE_SUFFIX}"));
+        let staging = self.staging();
         Some((
-            fs::read(manifest).ok()?,
-            fs::read_to_string(signature).ok()?,
+            fs::read(staging.join(MANIFEST_FILE)).ok()?,
+            fs::read_to_string(staging.join(signature_file())).ok()?,
         ))
     }
 
@@ -87,8 +85,7 @@ impl Store {
             let staging = self.staging();
             fs::create_dir_all(&staging)?;
             sync_dir(&self.dir)?;
-            let signature = format!("{MANIFEST_FILE}{SIGNATURE_SUFFIX}");
-            put(&staging, &signature, signed.signature.as_bytes())?;
+            put(&staging, &signature_file(), signed.signature.as_bytes())?;
             put(&staging, MANIFEST_FILE, &signed.bytes)?;
         }
         Ok(done)
@@ -103,6 +100,10 @@ impl Store {
     }
 
     pub(super) fn discard_staged(&self) -> io::Result<()> {
+        // `stage` writes the signature first. A folder without one is somebody else's.
+        if !self.staging().join(signature_file()).exists() {
+            return Ok(());
+        }
         remove_folder(&self.staging())
     }
 
@@ -157,6 +158,10 @@ impl Store {
     }
 }
 
+fn signature_file() -> String {
+    format!("{MANIFEST_FILE}{SIGNATURE_SUFFIX}")
+}
+
 fn raw_bytes(manifest: &Manifest, parts: usize) -> u64 {
     manifest.parts[..parts]
         .iter()
@@ -164,9 +169,11 @@ fn raw_bytes(manifest: &Manifest, parts: usize) -> u64 {
         .sum()
 }
 
+/// What the files take on the disk, which is less than their length where the file system
+/// compresses.
 fn folder_bytes(folder: &Path) -> u64 {
     (fs::read_dir(folder).into_iter().flatten())
-        .filter_map(|entry| Some(entry.ok()?.metadata().ok()?.len()))
+        .filter_map(|entry| Some(entry.ok()?.metadata().ok()?.blocks() * 512))
         .sum()
 }
 
