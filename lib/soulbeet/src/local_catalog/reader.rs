@@ -412,7 +412,7 @@ impl LocalCatalog {
         let mut songs = files.songs(&NamesOfFiles::new(), &best_known).await?;
         without_twins(&mut songs);
         files.read_albums(&mut songs, &best_known).await?;
-        songs.sort_by_key(|song| song.id);
+        songs.sort_by_key(|song| song.place);
         let homes: HashMap<Id, Option<i64>> =
             songs.iter().map(|song| (song.id, song.home)).collect();
         let top = top_songs(&songs, TOP_TRACKS).into_iter();

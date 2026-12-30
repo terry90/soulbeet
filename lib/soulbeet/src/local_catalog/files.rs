@@ -48,18 +48,25 @@ fn in_order<T>(files: impl Iterator<Item = usize>, parts: Vec<Vec<T>>) -> Vec<T>
     files.filter_map(|file| parts[file].next()).collect()
 }
 
-/// An older song that is on a new album too stays with its older home, if it has one.
+/// An older song that is on a new album too stays with its older home, if it has one. How well
+/// known it is by now, the additions say.
 pub fn without_twins(songs: &mut Vec<Song>) {
     let mut kept: HashMap<Mbid, (bool, Id)> = HashMap::new();
+    let mut latest: HashMap<Mbid, (usize, i64)> = HashMap::new();
     for song in &*songs {
         let standing = (song.home.is_none(), song.id);
         let first = kept.entry(song.mbid).or_insert(standing);
-        let is_better = (standing.0, standing.1.file) < (first.0, first.1.file);
-        if is_better {
+        if (standing.0, standing.1.file) < (first.0, first.1.file) {
             *first = standing;
         }
+        let place = (song.id.file, song.place);
+        let last = latest.entry(song.mbid).or_insert(place);
+        *last = place.max(*last);
     }
     songs.retain(|song| kept[&song.mbid].1 == song.id);
+    for song in songs {
+        song.place = latest[&song.mbid].1;
+    }
 }
 
 impl Files {

@@ -50,6 +50,8 @@ pub struct Name(pub Vec<String>);
 pub struct Song {
     pub id: Id,
     pub mbid: Mbid,
+    /// Its place among all songs, the best known first.
+    pub place: i64,
     /// Of the artist who is named first, so that namesakes stay apart.
     pub artist: Option<Mbid>,
     pub names: Vec<Name>,
@@ -177,7 +179,7 @@ impl Fit {
 impl Pick {
     pub fn of_artist((id, mbid): (Id, Mbid), points: f64, reading: Reading) -> Self {
         let fit = Fit {
-            score: points + prominence(id),
+            score: points + prominence(id.row),
             reading,
             left: Vec::new(),
             version: Version::NotAsked,
@@ -186,8 +188,8 @@ impl Pick {
     }
 }
 
-fn prominence(id: Id) -> f64 {
-    -(id.row.max(1) as f64).ln()
+fn prominence(place: i64) -> f64 {
+    -(place.max(1) as f64).ln()
 }
 
 /// A title in the words of `search_text`.
@@ -388,7 +390,7 @@ pub fn fit_song(asked: &Asked, song: &Song) -> Option<Fit> {
                 }
                 + typing_points(asked, &title, of_title, &after_album)
                 + if song.is_official { 0.0 } else { UNOFFICIAL }
-                + prominence(song.id);
+                + prominence(song.place);
             Some(Fit {
                 score,
                 reading,
@@ -434,7 +436,7 @@ pub fn fit_album(asked: &Asked, album: &Album) -> Option<Fit> {
                 } else {
                     0.0
                 }
-                + prominence(album.id);
+                + prominence(album.id.row);
             Some(Fit {
                 score,
                 reading,
@@ -661,6 +663,7 @@ mod tests {
         Song {
             id: full(id),
             mbid: (id as u128).to_be_bytes(),
+            place: id,
             artist: Some(credit.bytes().map(u128::from).sum::<u128>().to_be_bytes()),
             names: names(credit),
             credit: credit.to_string(),

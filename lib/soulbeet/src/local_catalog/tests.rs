@@ -1046,9 +1046,8 @@ async fn additions_open_only_together_with_the_catalog_that_they_belong_to() {
     }
 }
 
-/// Searches for what is in either file or in both, with corrections, versions and half words. The
-/// new albums change which of two older songs is better known, so none is between two of those.
-const ASKED_OF_BOTH: [&str; 21] = [
+/// Searches for what is in either file or in both, with corrections, versions and half words.
+const ASKED_OF_BOTH: [&str; 22] = [
     "night ferry",
     "marlow quint",
     "marlow quint night ferry",
@@ -1066,6 +1065,8 @@ const ASKED_OF_BOTH: [&str; 21] = [
     "smells like teen spirit lost reels",
     "nirvana drain you",
     "tavares more than a woman",
+    // The new album makes the older one of two better known.
+    "more than a woman",
     "bee gees more than a woman",
     "stayin alive",
     "stayin alive disco forever",

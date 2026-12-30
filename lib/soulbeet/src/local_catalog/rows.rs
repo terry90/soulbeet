@@ -233,6 +233,7 @@ pub async fn songs(
         Song {
             id: Id { row: row.id, file },
             mbid: mbid_of(&row.mbid),
+            place: row.id,
             artist: credits.first_mbid(row.credit),
             names: credits.names(row.credit, typed),
             credit: credits.text(row.credit),
