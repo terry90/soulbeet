@@ -52,10 +52,12 @@ import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.CatalogAsk
 import org.soulbeet.app.CatalogSearch
+import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.TrackAcquireState
 import org.soulbeet.app.acquireTrackKey
 import org.soulbeet.app.catalogAlbum
 import org.soulbeet.app.catalogArtist
+import org.soulbeet.app.catalogRows
 import org.soulbeet.app.catalogSong
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
@@ -67,6 +69,9 @@ import org.soulbeet.app.ui.screens.CatalogActions
 import org.soulbeet.app.ui.screens.SearchMore
 import org.soulbeet.app.ui.screens.SearchScreen
 import org.soulbeet.app.ui.screens.SearchTopBar
+import org.soulbeet.core.FfiCatalogSection.ALBUMS
+import org.soulbeet.core.FfiCatalogSection.ARTISTS
+import org.soulbeet.core.FfiCatalogSection.TRACKS
 import org.soulbeet.core.FfiOnlineTrackMatch
 import org.soulbeet.core.FfiSearchResults
 import org.soulbeet.core.FfiTrack
@@ -390,6 +395,44 @@ class SearchScreenTest {
         }
         assertTrue("the library first", albums[0] < artists[1])
         compose.saveScreen("search-order")
+    }
+
+    @Test
+    fun laterPartsOfTheAnswerStandBelowAndMoveNothing() {
+        query = "static harbor"
+        val songs = listOf("Tidal Memory", "Rust and Salt").map { catalogSong(it) }
+        val asked = CatalogSearch().begin(CatalogAsk(query))
+        val none = found(songs = songs).copy(query = query, onlineAlbums = emptyList(), onlineArtists = emptyList())
+        val part = asked.answered(catalogRows(songs).copy(pending = listOf(TRACKS, ALBUMS, ARTISTS)))
+        state = state.copy(catalog = part, searchResults = none)
+        show()
+        compose.saveScreen("search-part")
+        val places = { listOf("Tidal Memory", "Rust and Salt", "Catalog").map { compose.onNodeWithText(it).box() } }
+        val before = places()
+        val albums = List(8) { catalogAlbum("Album $it").copy(id = "$it") }
+        val more = part.answered(catalogRows(songs, albums).copy(pending = listOf(TRACKS, ARTISTS)))
+        state = state.copy(catalog = more, searchResults = none.copy(onlineAlbums = albums))
+        compose.waitForIdle()
+        assertEquals(before, places())
+        list.performScrollToNode(hasText("Album 5"))
+        val album = compose.onNodeWithText("Album 5").box()
+        val late = songs + catalogSong("Lighthouse Arithmetic")
+        state = state.copy(
+            catalog = more.answered(catalogRows(late, albums, listOf(catalogArtist("Mira Vale")))),
+            searchResults = none.copy(onlineTracks = late, onlineAlbums = albums, onlineArtists = listOf(catalogArtist("Mira Vale"))),
+        )
+        compose.waitForIdle()
+        assertEquals("where the listener reads", album, compose.onNodeWithText("Album 5").box())
+        list.performScrollToNode(hasText("Lighthouse Arithmetic"))
+        compose.onNodeWithText("Mira Vale").assertIsDisplayed()
+        compose.saveScreen("search-late")
+        // Alone under its tab a kind is one list again.
+        state = state.copy(searchFilter = SearchFilter.TRACKS)
+        compose.waitForIdle()
+        list.performScrollToNode(hasText("Tidal Memory"))
+        val tops = late.map { compose.onNodeWithText(it.title).box().top }
+        assertEquals(tops.sorted(), tops)
+        assertEquals("one pitch", tops[1] - tops[0], tops[2] - tops[1], 1f)
     }
 
     @Test

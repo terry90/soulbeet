@@ -3,9 +3,12 @@ package org.soulbeet.app
 import org.soulbeet.core.FfiCatalogEnd
 import org.soulbeet.core.FfiCatalogGap
 import org.soulbeet.core.FfiCatalogMiss
+import org.soulbeet.core.FfiCatalogSection
 import org.soulbeet.core.FfiCatalogTab
 import org.soulbeet.core.FfiCatalogTabs
 import org.soulbeet.core.FfiCatalogWhy
+import org.soulbeet.core.FfiRemoteCatalogResults
+import org.soulbeet.core.FfiSearchResults
 
 internal const val MUSICBRAINZ = "musicbrainz"
 
@@ -34,6 +37,38 @@ data class CatalogCard(
     val askingMusicBrainz: Boolean = false,
 )
 
+/** Rows of one [kind] that came together: those from [from] up to [until] among all of that kind. */
+data class CatalogBlock(val kind: FfiCatalogSection, val from: Int, val until: Int)
+
+private val KindsFromTheTop = listOf(FfiCatalogSection.ARTISTS, FfiCatalogSection.TRACKS, FfiCatalogSection.ALBUMS)
+
+/** The rows in the order of the page. What is new stands below [shown], so that nothing there moves. */
+internal fun arrangedBelow(shown: List<CatalogBlock>, rows: (FfiCatalogSection) -> Int): List<CatalogBlock> {
+    val page = shown.mapNotNull { block ->
+        block.copy(until = minOf(block.until, rows(block.kind))).takeIf { it.from < it.until }
+    }.toMutableList()
+    for (kind in KindsFromTheTop) {
+        val from = page.lastOrNull { it.kind == kind }?.until ?: 0
+        val until = rows(kind)
+        if (from >= until) continue
+        val last = page.lastOrNull()
+        if (last?.kind == kind) page[page.lastIndex] = last.copy(until = until) else page += CatalogBlock(kind, from, until)
+    }
+    return page
+}
+
+internal fun FfiSearchResults?.catalogRowsOf(kind: FfiCatalogSection): Int = when (kind) {
+    FfiCatalogSection.TRACKS -> this?.onlineTracks
+    FfiCatalogSection.ALBUMS -> this?.onlineAlbums
+    FfiCatalogSection.ARTISTS -> this?.onlineArtists
+}?.size ?: 0
+
+private fun FfiRemoteCatalogResults.rowsOf(kind: FfiCatalogSection): Int = when (kind) {
+    FfiCatalogSection.TRACKS -> tracks
+    FfiCatalogSection.ALBUMS -> albums
+    FfiCatalogSection.ARTISTS -> artists
+}.size
+
 /** The catalog half of Search: what was asked, and what the core made of the answer to exactly that. */
 data class CatalogSearch(
     val ask: CatalogAsk? = null,
@@ -42,15 +77,30 @@ data class CatalogSearch(
     private val isRepeat: Boolean = false,
     val tabs: FfiCatalogTabs? = null,
     val miss: FfiCatalogEnd? = null,
+    /** Still looked up. [tabs] says nothing of these kinds. */
+    val pending: List<FfiCatalogSection> = emptyList(),
+    /** The rows as they stand on the page, those of the last answer until the next one is there. */
+    val blocks: List<CatalogBlock> = emptyList(),
 ) {
     val isRunning: Boolean get() = running != null
-    private val isNew: Boolean get() = isRunning && !isRepeat
+
+    /** A part of the answer is there, and the rest on its way. */
+    val isPartlyThere: Boolean get() = pending.isNotEmpty()
+
+    /** Nothing of the answer is there yet. */
+    val isWaiting: Boolean get() = isRunning && !isPartlyThere
+    private val isNew: Boolean get() = isWaiting && !isRepeat
+
+    /** Rows of [tab] may still come. */
+    private fun awaits(tab: SearchFilter): Boolean =
+        if (tab == SearchFilter.ALL) isPartlyThere else tab.kind in pending
 
     /** Asks something new. */
     fun begin(next: CatalogAsk) = CatalogSearch(
         ask = next,
         running = next,
         tabs = tabs.takeIf { ask?.query == next.query },
+        blocks = blocks,
     )
 
     /**
@@ -63,28 +113,48 @@ data class CatalogSearch(
     fun askMusicBrainz(): CatalogSearch? = ask?.let { recover(CatalogAsk(it.query, MUSICBRAINZ)) }
 
     private fun recover(next: CatalogAsk): CatalogSearch? =
-        if (isRunning || miss == null && tabs == null) null else copy(running = next, isRepeat = true)
+        if (isWaiting || miss == null && tabs == null) null else copy(running = next, isRepeat = true, pending = emptyList())
 
-    fun answered(what: FfiCatalogTabs) = CatalogSearch(ask = running ?: ask, tabs = what)
+    /** [found] is the whole answer or the part of it that is there. */
+    fun answered(found: FfiRemoteCatalogResults): CatalogSearch {
+        val asked = running ?: ask
+        return CatalogSearch(
+            ask = asked,
+            running = asked.takeIf { found.pending.isNotEmpty() },
+            tabs = found.tabs,
+            pending = found.pending,
+            blocks = arrangedBelow(if (isNew || tabs == null) emptyList() else blocks, found::rowsOf),
+        )
+    }
 
     /** The card stays as it is when only the other way out of it failed. */
-    fun missed(why: FfiCatalogEnd) = copy(running = null, miss = if (running == ask) why else miss)
+    fun missed(why: FfiCatalogEnd) =
+        copy(running = null, miss = if (running == ask) why else miss, pending = emptyList())
 
     /**
      * Null while there is nothing to say: rows to show, or no answer yet. [hasRows] is false when all
      * that was found stands above already, as part of the library.
      */
     fun card(tab: SearchFilter, hasRows: Boolean = true): CatalogCard? {
-        if (isNew) return null
+        if (isNew || awaits(tab)) return null
         val under = tabs?.under(tab)
         val end = miss ?: (if (hasRows) under?.end else under?.endWhenOwned) ?: return null
-        return CatalogCard(end, asking = isRunning, askingMusicBrainz = isRunning && running != ask)
+        return CatalogCard(end, asking = isWaiting, askingMusicBrainz = isWaiting && running != ask)
     }
 
-    /** The kinds that are missing beside the rows of [tab]. Null while a card says more. */
+    /** The kinds that are missing beside the rows of [tab]. Null while a card says more, or more rows come. */
     fun gap(tab: SearchFilter): FfiCatalogGap? =
-        tabs?.gap?.takeIf { tab == SearchFilter.ALL && miss == null && !isNew }
+        tabs?.gap?.takeIf { tab == SearchFilter.ALL && miss == null && !isNew && !isPartlyThere }
 }
+
+/** The rows it shows. Null for all of them. */
+internal val SearchFilter.kind: FfiCatalogSection?
+    get() = when (this) {
+        SearchFilter.ALL -> null
+        SearchFilter.TRACKS -> FfiCatalogSection.TRACKS
+        SearchFilter.ALBUMS -> FfiCatalogSection.ALBUMS
+        SearchFilter.ARTISTS -> FfiCatalogSection.ARTISTS
+    }
 
 private fun FfiCatalogTabs.under(tab: SearchFilter): FfiCatalogTab = when (tab) {
     SearchFilter.ALL -> all

@@ -47,6 +47,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.CatalogAsk
 import org.soulbeet.app.CatalogSearch
+import org.soulbeet.app.answered
 import org.soulbeet.app.MUSICBRAINZ
 import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.RemoteArtistDetailUi

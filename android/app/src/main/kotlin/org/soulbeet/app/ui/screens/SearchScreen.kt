@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -30,7 +31,6 @@ import androidx.compose.foundation.lazy.LazyItemScope
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
@@ -62,6 +62,7 @@ import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -76,6 +77,9 @@ import coil.request.ImageRequest
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.CatalogCard
 import org.soulbeet.app.CatalogStates
+import org.soulbeet.app.arrangedBelow
+import org.soulbeet.app.catalogRowsOf
+import org.soulbeet.app.kind
 import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.MUSICBRAINZ
 import org.soulbeet.app.R
@@ -102,6 +106,7 @@ import org.soulbeet.app.ui.components.WidePage
 import org.soulbeet.app.ui.components.catalogSpoken
 import org.soulbeet.app.ui.components.gapWords
 import org.soulbeet.app.ui.components.letsGoOfFocus
+import org.soulbeet.app.ui.components.LoadingSongRow
 import org.soulbeet.app.ui.components.offers
 import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.app.ui.components.requestFocusIfPresent
@@ -112,6 +117,7 @@ import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
 import org.soulbeet.core.FfiCatalogGap
+import org.soulbeet.core.FfiCatalogSection
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineArtistMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
@@ -179,7 +185,8 @@ internal fun SearchScreen(
     }
     LaunchedEffect(state.catalog, state.searchFilter, query, isAsking) {
         val (words, press) = pressed ?: return@LaunchedEffect
-        if (words != query || !isAsking) pressed = null
+        // What a later part of the answer adds is below, and moves the focus no more.
+        if (words != query || !isAsking || state.catalog.isPartlyThere) pressed = null
         val isThere = when (press) {
             CatalogPress.MISSED_LINE -> gap != null
             CatalogPress.MUSICBRAINZ_LINE -> offersMusicBrainz
@@ -550,17 +557,38 @@ private fun LibraryRow(name: String, line: String, onClick: () -> Unit, artwork:
     }
 }
 
+/** Rows of one kind that stand together, each with its place among all of that kind. */
+private sealed interface FoundRows {
+    val kind: FfiCatalogSection
+    val size: Int
+
+    class Artists(val rows: List<IndexedValue<FfiOnlineArtistMatch>>) : FoundRows {
+        override val kind get() = FfiCatalogSection.ARTISTS
+        override val size get() = rows.size
+    }
+
+    class Songs(val rows: List<IndexedValue<FfiOnlineTrackMatch>>) : FoundRows {
+        override val kind get() = FfiCatalogSection.TRACKS
+        override val size get() = rows.size
+    }
+
+    class Albums(val rows: List<IndexedValue<FfiOnlineAlbumMatch>>) : FoundRows {
+        override val kind get() = FfiCatalogSection.ALBUMS
+        override val size get() = rows.size
+    }
+}
+
 /** The part of the catalog that is shown under the chosen tab. */
 private class CatalogFound(
-    val artists: List<FfiOnlineArtistMatch>,
-    val songs: List<FfiOnlineTrackMatch>,
-    val albums: List<FfiOnlineAlbumMatch>,
+    val blocks: List<FoundRows>,
+    /** The kinds that are still looked up. */
+    val pending: List<FfiCatalogSection>,
     val provider: String?,
 ) {
-    val rows = artists.size + songs.size + albums.size
+    val rows = blocks.sumOf { it.size }
 
     /** How many of the page's items they take. */
-    val items = (if (artists.isEmpty()) 0 else 2) + listOf(songs, albums).sumOf { if (it.isEmpty()) 0 else it.size + 1 }
+    val items = blocks.sumOf { if (it is FoundRows.Artists) 2 else it.size + 1 } + pending.size
 }
 
 private fun foundInCatalog(
@@ -569,25 +597,29 @@ private fun foundInCatalog(
     library: LibraryFound,
     states: CatalogStates,
 ): CatalogFound {
-    val filter = state.searchFilter
-    val all = filter == SearchFilter.ALL
+    val chosen = state.searchFilter.kind
+    val blocks = when (chosen) {
+        null -> arrangedBelow(state.catalog.blocks) { results.catalogRowsOf(it) }
+        else -> arrangedBelow(emptyList()) { kind -> if (kind == chosen) results.catalogRowsOf(kind) else 0 }
+    }
     // What stands above already is not offered again.
-    val songs = if (all || filter == SearchFilter.TRACKS) {
-        val above = library.tracks.mapTo(HashSet()) { it.id }
-        results?.onlineTracks.orEmpty().filterNot { state.ownedRemoteTrackIds[acquireTrackKey(it)] in above }
-    } else {
-        emptyList()
-    }
-    val albums = if (all || filter == SearchFilter.ALBUMS) {
-        val above = library.albums.mapTo(HashSet()) { it.id }
-        results?.onlineAlbums.orEmpty().filterNot { states.hasWhole(it) && states.inLibrary(it)?.id in above }
-    } else {
-        emptyList()
-    }
+    val songsAbove = library.tracks.mapTo(HashSet()) { it.id }
+    val albumsAbove = library.albums.mapTo(HashSet()) { it.id }
     return CatalogFound(
-        artists = if (all || filter == SearchFilter.ARTISTS) results?.onlineArtists.orEmpty() else emptyList(),
-        songs = songs,
-        albums = albums,
+        blocks = blocks.map { block ->
+            fun <T> List<T>?.ofBlock() = orEmpty().withIndex().toList().subList(block.from, block.until)
+            when (block.kind) {
+                FfiCatalogSection.ARTISTS -> FoundRows.Artists(results?.onlineArtists.ofBlock())
+                FfiCatalogSection.TRACKS -> FoundRows.Songs(
+                    results?.onlineTracks.ofBlock().filterNot { state.ownedRemoteTrackIds[acquireTrackKey(it.value)] in songsAbove },
+                )
+                FfiCatalogSection.ALBUMS -> FoundRows.Albums(
+                    results?.onlineAlbums.ofBlock()
+                        .filterNot { states.hasWhole(it.value) && states.inLibrary(it.value)?.id in albumsAbove },
+                )
+            }
+        }.filter { it.size > 0 },
+        pending = state.catalog.pending.filter { chosen == null || it == chosen },
         provider = results?.remoteProvider?.trim()?.takeIf { it.isNotEmpty() },
     )
 }
@@ -609,7 +641,6 @@ private fun LazyListScope.catalogResults(
     onMissedAgain: () -> Unit,
     noticeActions: CatalogNoticeActions,
 ) {
-    val (artists, songs, albums) = Triple(found.artists, found.songs, found.albums)
     val hasRows = found.rows > 0
 
     if (hasRows || isAsking && card == null) {
@@ -622,41 +653,53 @@ private fun LazyListScope.catalogResults(
             )
         }
     }
-    if (artists.isNotEmpty()) {
-        item(key = "catalog_artists") { CatalogSubheading(stringResource(R.string.android_library_cat_artists)) }
-        item(key = "catalog_artists_row") {
-            // The first tile stands on the margin, the row runs to the edges of the page.
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(horizontal = 16.dp),
-                modifier = Modifier.reachesOver(start = 16.dp, end = 16.dp),
-            ) {
-                itemsIndexed(artists, key = { at, artist -> "rar_${at}_${artist.id}" }) { _, artist ->
-                    RemoteArtistCard(artist = artist, onClick = { actions.openArtist(artist) })
+    val firstSongs = found.blocks.find { it is FoundRows.Songs }
+    val legendOfAlbums = found.blocks.find { it is FoundRows.Albums }.takeIf { firstSongs == null }
+    found.blocks.forEachIndexed { nth, block ->
+        when (block) {
+            is FoundRows.Artists -> {
+                item(key = "catalog_artists_$nth") { CatalogSubheading(stringResource(R.string.android_library_cat_artists)) }
+                item(key = "catalog_artists_row_$nth") {
+                    // The first tile stands on the margin, the row runs to the edges of the page.
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        contentPadding = PaddingValues(horizontal = 16.dp),
+                        modifier = Modifier.reachesOver(start = 16.dp, end = 16.dp),
+                    ) {
+                        items(block.rows, key = { (at, artist) -> "rar_${at}_${artist.id}" }) { (_, artist) ->
+                            RemoteArtistCard(artist = artist, onClick = { actions.openArtist(artist) })
+                        }
+                    }
+                }
+            }
+            is FoundRows.Songs -> {
+                item(key = "catalog_songs_$nth") {
+                    CatalogSubheading(stringResource(R.string.android_library_cat_tracks)) {
+                        if (block === firstSongs) CatalogLegend(state.folder, actions)
+                    }
+                }
+                items(block.rows, key = { (at, song) -> "rtr_${at}_${acquireTrackKey(song)}" }) { (_, song) ->
+                    CatalogSong(song, states.of(song), state.folder, actions, wide = wide, listed = states.isListed(song))
+                }
+            }
+            is FoundRows.Albums -> {
+                item(key = "catalog_albums_$nth") {
+                    CatalogSubheading(stringResource(R.string.android_library_cat_albums)) {
+                        if (block === legendOfAlbums) CatalogLegend(state.folder, actions, songs = false)
+                    }
+                }
+                items(block.rows, key = { (at, album) -> "ral_${at}_${album.id}" }) { (_, album) ->
+                    CatalogAlbum(album, states.of(album), state.folder, actions, listed = states.isListed(album))
                 }
             }
         }
     }
-    if (songs.isNotEmpty()) {
-        item(key = "catalog_songs") {
-            CatalogSubheading(stringResource(R.string.android_library_cat_tracks)) { CatalogLegend(state.folder, actions) }
-        }
-        itemsIndexed(songs, key = { at, song -> "rtr_${at}_${acquireTrackKey(song)}" }) { _, song ->
-            CatalogSong(song, states.of(song), state.folder, actions, wide = wide, listed = states.isListed(song))
-        }
-    }
-    if (albums.isNotEmpty()) {
-        item(key = "catalog_albums") {
-            CatalogSubheading(stringResource(R.string.android_library_cat_albums)) {
-                if (songs.isEmpty()) CatalogLegend(state.folder, actions, songs = false)
-            }
-        }
-        itemsIndexed(albums, key = { at, album -> "ral_${at}_${album.id}" }) { _, album ->
-            CatalogAlbum(album, states.of(album), state.folder, actions, listed = states.isListed(album))
-        }
+    items(found.pending, key = { "pending_$it" }) { kind ->
+        val goesOn = kind == found.pending.first() && kind == found.blocks.lastOrNull()?.kind
+        CatalogPlace(kind, isNamed = !goesOn)
     }
     if (gap != null) {
-        item(key = "missed") { MissedLine(gapWords(gap), isWorking = isAsking, onTryAgain = onMissedAgain) }
+        item(key = "missed") { MissedLine(gapWords(gap), isWorking = state.catalog.isWaiting, onTryAgain = onMissedAgain) }
     }
     if (offersMusicBrainz) {
         item(key = "musicbrainz") { SearchMusicBrainz(onSearchMusicBrainz) }
@@ -673,6 +716,34 @@ private fun LazyListScope.catalogResults(
         }
     }
 }
+
+/** Where rows of [kind] may still come, as high whatever is looked for. It follows rows of its kind without a name. */
+@Composable
+private fun CatalogPlace(kind: FfiCatalogSection, isNamed: Boolean) {
+    val colors = LocalSoulbeetColors.current
+    val name = when (kind) {
+        FfiCatalogSection.ARTISTS -> R.string.android_library_cat_artists
+        FfiCatalogSection.TRACKS -> R.string.android_library_cat_tracks
+        FfiCatalogSection.ALBUMS -> R.string.android_library_cat_albums
+    }
+    Column(Modifier.clearAndSetSemantics {}, verticalArrangement = Arrangement.spacedBy(SongGap)) {
+        if (isNamed) CatalogSubheading(stringResource(name))
+        if (kind == FfiCatalogSection.ARTISTS) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.height(PlaceRows).padding(top = 6.dp),
+            ) {
+                repeat(3) { Box(Modifier.size(76.dp).background(colors.surfaceHigh, SoulbeetShapes.full)) }
+            }
+        } else {
+            Column(Modifier.height(PlaceRows), verticalArrangement = Arrangement.spacedBy(SongGap)) {
+                repeat(2) { LoadingSongRow(Modifier.songRow(SongGap, last = false)) }
+            }
+        }
+    }
+}
+
+private val PlaceRows = SongHeight * 2 + SongGap
 
 /** The same with [note] before each press. */
 private fun CatalogNoticeActions.pressing(note: (CatalogPress) -> Unit) = CatalogNoticeActions(

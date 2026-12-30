@@ -24,6 +24,7 @@ import org.soulbeet.app.data.formatShareError
 import org.soulbeet.app.data.formatShareLinkMode
 import org.soulbeet.app.data.formatShareScanStatus
 import org.soulbeet.app.data.formatShareTimestamp
+import org.soulbeet.core.CatalogSearchListener
 import org.soulbeet.core.CoreEventListener
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
@@ -1220,7 +1221,8 @@ class ShareViewModelTest {
         override suspend fun savePlaybackSession(session: FfiPersistedPlaybackSession) = Unit
         override suspend fun search(query: String, limit: UInt): FfiSearchResults = throw UnsupportedOperationException()
         override suspend fun searchLocal(query: String, limit: UInt): FfiSearchResults = throw UnsupportedOperationException()
-        override suspend fun searchRemote(query: String, provider: String?, limit: UInt, seen: UInt?): FfiRemoteCatalogResults = throw UnsupportedOperationException()
+        override suspend fun searchRemote(query: String, provider: String?, limit: UInt, more: CatalogSearchListener): FfiRemoteCatalogResults = throw UnsupportedOperationException()
+        override suspend fun catalogCover(releaseMbid: String, releaseGroupMbid: String?): ByteArray? = null
         override suspend fun setCachePolicy(policy: FfiCachePolicy) = Unit
         override fun setSharedAudioStorage(storage: org.soulbeet.core.SharedAudioStorage) = Unit
         override fun setEventListener(listener: CoreEventListener) = Unit

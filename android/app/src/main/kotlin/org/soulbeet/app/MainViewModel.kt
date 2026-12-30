@@ -20,14 +20,18 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -36,6 +40,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
@@ -160,6 +165,7 @@ import org.soulbeet.app.ui.screens.isCleartextNonPrivateUrl
 import org.soulbeet.app.ui.screens.notice
 import org.soulbeet.app.ui.screens.openWord
 import org.soulbeet.app.ui.screens.problemText
+import org.soulbeet.core.CatalogSearchListener
 import org.soulbeet.core.FfiAcquireAndPlayEvent
 import org.soulbeet.core.FfiAcquireAndPlayStage
 import org.soulbeet.core.FfiAcquireChoiceCandidate
@@ -8224,27 +8230,36 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Every part of the answer, then the whole. One that nobody took in time is passed over. */
+    private fun partsOf(core: CoreClient, ask: CatalogAsk): Flow<FfiRemoteCatalogResults> = channelFlow {
+        val more = object : CatalogSearchListener {
+            override fun onPart(found: FfiRemoteCatalogResults) {
+                trySend(found)
+            }
+        }
+        send(core.searchRemote(query = ask.query, provider = ask.provider, limit = 20u, more = more))
+    }.buffer(Channel.CONFLATED).flowOn(ioDispatcher)
+
     private suspend fun runRemoteSearch(ask: CatalogAsk, gen: Long) {
         try {
             val core = checkNotNull(coreClientProvider())
-            val remote = withContext(ioDispatcher) {
-                core.searchRemote(query = ask.query, provider = ask.provider, limit = 20u)
-            }
-            awaitLibraryAnswer()
-            val resolvedOwned = withContext(ioDispatcher) {
-                resolveOwnedRemoteTracks(core, remote.tracks, _uiState.value.searchResults?.localTracks.orEmpty())
-            }
-            if (remoteSearchGen.get() != gen) return
-            _uiState.update { state ->
-                state.copy(
-                    searchResults = mergeRemoteCatalogResults(
-                        current = state.searchResults,
-                        query = ask.query,
-                        remote = remote,
-                    ),
-                    ownedRemoteTrackIds = state.ownedRemoteTrackIds + resolvedOwned,
-                    catalog = state.catalog.answered(remote.tabs),
-                )
+            partsOf(core, ask).collect { found ->
+                awaitLibraryAnswer()
+                val resolvedOwned = withContext(ioDispatcher) {
+                    resolveOwnedRemoteTracks(core, found.tracks, _uiState.value.searchResults?.localTracks.orEmpty())
+                }
+                if (remoteSearchGen.get() != gen) return@collect
+                _uiState.update { state ->
+                    state.copy(
+                        searchResults = mergeRemoteCatalogResults(
+                            current = state.searchResults,
+                            query = ask.query,
+                            remote = found,
+                        ),
+                        ownedRemoteTrackIds = state.ownedRemoteTrackIds + resolvedOwned,
+                        catalog = state.catalog.answered(found),
+                    )
+                }
             }
         } catch (e: CancellationException) {
             throw e

@@ -24,7 +24,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.soulbeet.app.data.AppPreferencesStore
+import org.soulbeet.core.CatalogSearchListener
 import org.soulbeet.core.FfiCatalogMiss
+import org.soulbeet.core.FfiCatalogSection
 import org.soulbeet.core.FfiCatalogWhy
 import org.soulbeet.core.FfiDirectScope
 import org.soulbeet.core.FfiDirectService
@@ -40,8 +42,14 @@ import java.io.IOException
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], application = Application::class)
 class CatalogSearchViewModelTest {
-    private class Question(val query: String, val provider: String?) {
+    private class Question(val query: String, val provider: String?, val more: CatalogSearchListener) {
         val answer = CompletableDeferred<FfiRemoteCatalogResults>()
+
+        /** The catalog still looks for [pending]. */
+        fun findsFirst(rows: FfiRemoteCatalogResults, vararg pending: FfiCatalogSection) =
+            more.onPart(rows.copy(query = query, pending = pending.toList()))
+
+        fun finds(rows: FfiRemoteCatalogResults) = answer.complete(rows.copy(query = query))
 
         fun misses(why: FfiCatalogMiss) = answer.completeExceptionally(why)
 
@@ -66,8 +74,8 @@ class CatalogSearchViewModelTest {
     private val stub = ConnectRemoteControlTest.StubCoreClient(emptyMap())
     private val core = object : CoreClient by stub {
         // Answers even when nobody waits for it any more, as the core can.
-        override suspend fun searchRemote(query: String, provider: String?, limit: UInt, seen: UInt?) =
-            Question(query, provider).also(questions::add).answer.await()
+        override suspend fun searchRemote(query: String, provider: String?, limit: UInt, more: CatalogSearchListener) =
+            Question(query, provider, more).also(questions::add).answer.await()
 
         override suspend fun getRemoteAlbum(albumId: String, title: String) =
             CompletableDeferred<FfiRemoteAlbumDetail>().also(albumAnswers::add).await()
@@ -206,6 +214,54 @@ class CatalogSearchViewModelTest {
         model.setOfflineOnly(false).join()
         advanceUntilIdle()
         assertEquals("harbor", questions.drop(before).single().query)
+    }
+
+    @Test
+    fun eachPartIsShownAndTheNextOneOnlyAddsToIt() = test { model ->
+        val question = search(model, "driftwood")
+        val songs = listOf(catalogSong("Tidal Memory"))
+        question.findsFirst(catalogRows(songs), FfiCatalogSection.ALBUMS, FfiCatalogSection.ARTISTS)
+        advanceUntilIdle()
+        val first = model.uiState.value
+        assertEquals(songs, first.searchResults?.onlineTracks)
+        assertTrue("the rest is on its way", first.catalog.isRunning)
+        assertEquals(listOf(FfiCatalogSection.ALBUMS, FfiCatalogSection.ARTISTS), first.catalog.pending)
+
+        question.findsFirst(catalogRows(songs, listOf(album)), FfiCatalogSection.ARTISTS)
+        advanceUntilIdle()
+        question.finds(catalogRows(songs, listOf(album), listOf(catalogArtist("Static Harbor"))))
+        advanceUntilIdle()
+        val whole = model.uiState.value.catalog
+        assertFalse(whole.isRunning)
+        assertEquals(first.catalog.blocks, whole.blocks.take(1))
+        assertEquals(
+            listOf(FfiCatalogSection.TRACKS, FfiCatalogSection.ALBUMS, FfiCatalogSection.ARTISTS),
+            whole.blocks.map { it.kind },
+        )
+        assertEquals("one question", 1, questions.size)
+    }
+
+    @Test
+    fun aPartOfASearchThatWasReplacedNeverLands() = test { model ->
+        val old = search(model, "driftwood")
+        val next = search(model, "codes")
+        old.findsFirst(catalogRows(listOf(catalogSong("Tidal Memory"))), FfiCatalogSection.ALBUMS)
+        advanceUntilIdle()
+        assertNull(model.uiState.value.searchResults?.onlineTracks?.firstOrNull())
+        next.finds(album)
+        advanceUntilIdle()
+        old.findsFirst(catalogRows(listOf(catalogSong("Tidal Memory"))), FfiCatalogSection.ALBUMS)
+        advanceUntilIdle()
+        assertEquals(listOf(album), model.albums)
+        assertFalse(model.uiState.value.catalog.isRunning)
+
+        val same = search(model, "codes")
+        same.findsFirst(catalogRows(albums = listOf(album)), FfiCatalogSection.TRACKS)
+        model.setOfflineOnly(true).join()
+        advanceUntilIdle()
+        assertEquals("Offline Only lets go of it", CatalogSearch(), model.uiState.value.catalog)
+        model.setOfflineOnly(false).join()
+        advanceUntilIdle()
     }
 
     @Test
