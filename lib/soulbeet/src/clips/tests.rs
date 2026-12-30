@@ -742,6 +742,33 @@ fn an_album_in_mono_and_stereo_tells_neither_of_a_song() {
 }
 
 #[test]
+fn a_version_named_by_the_recording_alone_is_not_the_song_of_the_album() {
+    let named = |recording: &str| TrackOccurrence {
+        date: Some("2015-12-04".to_string()),
+        edition: Some("deluxe edition".to_string()),
+        recording_title: recording.to_string(),
+        ..track("Fleetwood Mac", "Storms", "Tusk", [3, 5, 7, 20], 331_600)
+    };
+    let found = |recording: &str| {
+        let track = named(recording);
+        let rows = sold(&track, "Storms", "Tusk (Remastered)", "1979");
+        picked(&track, &rows, "FR", &typed()).is_ok()
+    };
+    assert!(!found("Storms (6/2/79 version)"));
+    assert!(!found("Storms (alternate take)"));
+    assert!(found("Storms"));
+    assert!(found("Storms (2015 remaster)"));
+    assert!(found("Storms (single edit)"));
+    let told = TrackOccurrence {
+        title: "Storms (demo)".to_string(),
+        variant: TrackVariantKind::Demo,
+        ..named("Storms (sketch)")
+    };
+    let rows = sold(&told, "Storms (Demo)", "Tusk (Remastered)", "1979");
+    assert!(picked(&told, &rows, "FR", &typed()).is_ok());
+}
+
+#[test]
 fn an_edition_behind_the_same_barcode_is_told_by_its_tracks() {
     let rows = answer!("riptide_barcode_us");
     let track = track(

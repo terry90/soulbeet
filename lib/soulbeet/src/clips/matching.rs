@@ -290,7 +290,10 @@ fn conflict_elsewhere(
     let is_same_title = titles
         .iter()
         .any(|title| is_same_name(title, &ours, &row.title, &theirs, Leeway::Remaster));
-    if !is_same_title || !is_version_told(&track.title, &theirs, Leeway::Remaster) {
+    if !is_same_title
+        || !is_version_told(&track.title, &theirs, Leeway::Remaster)
+        || !is_recording_told(track, &theirs)
+    {
         return Some(Conflict::Title);
     }
     if !is_same_artist(track, row, false) || !is_release_artist_named(track, row) {
@@ -578,6 +581,16 @@ fn is_version_told(name: &str, others: &Said, leeway: Leeway) -> bool {
     let said = rest.concat();
     let mut missing = rest.iter().flat_map(|part| unexplained(part, others));
     missing.all(|word| leeway.allows(word, &said))
+}
+
+/// Whether the row tells the version that only the recording is named by, like "6/2/79 version".
+fn is_recording_told(track: &TrackOccurrence, theirs: &Said) -> bool {
+    let is_told_by_title = !parted(&track.title).1.is_empty();
+    let (_, rest) = parted(&track.recording_title);
+    let said = rest.concat();
+    let mut missing = rest.iter().flat_map(|part| unexplained(part, theirs));
+    is_told_by_title
+        || missing.all(|word| is_plain_note(word) || Leeway::Remaster.allows(word, &said))
 }
 
 /// Whether two names are one, and what either adds is known of the other.
