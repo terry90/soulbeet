@@ -77,7 +77,7 @@ fn remove_signature(manifest: &Path) -> Result<()> {
 /// Lists `generation` as withdrawn in `manifest`, which has to be signed again.
 pub fn withdraw(manifest: &Path, generation: Generation) -> Result<()> {
     let bytes = fs::read(manifest).map_err(BuildError::file(manifest))?;
-    let mut changed = Manifest::parse(&bytes)?;
+    let mut changed = Manifest::parse_whole(&bytes)?;
     changed.withdraw(generation, unix_time());
     remove_signature(manifest)?;
     let bytes = serde_json::to_vec_pretty(&changed).expect("a manifest is plain data");
@@ -125,7 +125,7 @@ pub fn sign(manifest: &Path, key: &str) -> Result<PathBuf> {
         .and_then(|raw| <[u8; 32]>::try_from(raw).ok())
         .ok_or(BuildError::Key)?;
     let bytes = fs::read(manifest).map_err(BuildError::file(manifest))?;
-    Manifest::parse(&bytes)?;
+    Manifest::parse_whole(&bytes)?;
     let signature = signature_of(manifest);
     let signed = manifest::sign(&bytes, &SigningKey::from_bytes(&seed));
     fs::write(&signature, signed).map_err(BuildError::file(&signature))?;

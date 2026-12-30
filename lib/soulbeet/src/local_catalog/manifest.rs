@@ -14,6 +14,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chrono::NaiveDate;
 use ed25519_dalek::{Signature, Signer};
 pub use ed25519_dalek::{SigningKey, VerifyingKey};
+use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
@@ -129,8 +130,20 @@ pub struct Manifest {
     /// The highest number of a release group in its export. Later ones are in the additions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_album: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "if_readable",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub additions: Option<Additions>,
+}
+
+/// None in place of an entry that is not what this version knows.
+fn if_readable<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    from: D,
+) -> Result<Option<T>, D::Error> {
+    let entry = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(entry).ok())
 }
 
 /// A small second file with the albums that are newer than the full catalog. Each one replaces
@@ -218,8 +231,35 @@ impl Manifest {
         Self::parse(bytes)
     }
 
-    /// Reads a manifest whose signature was checked before.
+    /// Reads a manifest whose signature was checked before. Additions that are of no use are left
+    /// out, as the full catalog does not need them.
     pub fn parse(bytes: &[u8]) -> Result<Self, ManifestError> {
+        let mut manifest = Self::read(bytes)?;
+        manifest.check_full()?;
+        if manifest.check().is_err() {
+            manifest.additions = None;
+        }
+        Ok(manifest)
+    }
+
+    /// The same for whoever publishes it, who has to hear of such additions.
+    pub fn parse_whole(bytes: &[u8]) -> Result<Self, ManifestError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            additions: Option<IgnoredAny>,
+        }
+        let manifest = Self::read(bytes)?;
+        manifest.check()?;
+        let listed: Listed =
+            serde_json::from_slice(bytes).map_err(|_| ManifestError::Invalid("additions"))?;
+        valid(
+            listed.additions.is_some() == manifest.additions.is_some(),
+            "additions",
+        )?;
+        Ok(manifest)
+    }
+
+    fn read(bytes: &[u8]) -> Result<Self, ManifestError> {
         // A later format can look different, so the versions are read on their own first.
         let versions: Versions =
             serde_json::from_slice(bytes).map_err(|_| ManifestError::Invalid("versions"))?;
@@ -232,13 +272,11 @@ impl Manifest {
             }
             (Ordering::Equal, Ok(())) => {}
         }
-        let manifest: Self =
-            serde_json::from_slice(bytes).map_err(|_| ManifestError::Invalid("fields"))?;
-        manifest.check()?;
-        Ok(manifest)
+        serde_json::from_slice(bytes).map_err(|_| ManifestError::Invalid("fields"))
     }
 
-    fn check(&self) -> Result<(), ManifestError> {
+    /// Returns the names of its parts.
+    fn check_full(&self) -> Result<HashSet<String>, ManifestError> {
         valid(self.withdrawn.len() <= MAX_WITHDRAWN, "withdrawn")?;
         valid(self.issue <= MAX_ISSUE, "issue")?;
         valid(
@@ -247,6 +285,11 @@ impl Manifest {
         )?;
         let mut names = HashSet::new();
         check_file(self.full(), &self.counts, &mut names)?;
+        Ok(names)
+    }
+
+    fn check(&self) -> Result<(), ManifestError> {
+        let mut names = self.check_full()?;
         let Some(additions) = &self.additions else {
             return Ok(());
         };
@@ -795,9 +838,10 @@ mod tests {
     }
 
     #[test]
-    fn additions_that_do_not_belong_to_their_catalog_are_refused() {
+    fn additions_that_do_not_belong_to_their_catalog_are_left_out() {
         type Change = fn(&mut Value);
-        let changes: [(&str, Change); 12] = [
+        let changes: [(&str, Change); 13] = [
+            ("additions", |m| m["additions"] = json!("another kind")),
             ("additions base", |m| {
                 m["additions"]["base"] = json!("20261230-002619-2")
             }),
@@ -827,15 +871,24 @@ mod tests {
             }),
             ("file_sha256", |m| m["additions"]["sha256"] = json!("AB")),
             ("parts", |m| m["additions"]["parts"] = json!([])),
-            ("fields", |m| {
+            ("additions", |m| {
                 m["additions"].as_object_mut().unwrap().remove("base");
             }),
         ];
-        assert!(read(&additions_json()).is_ok());
+        let whole = |json: &Value| Manifest::parse_whole(json.to_string().as_bytes());
+        let right = additions_json();
+        assert!(read(&right).unwrap().additions.is_some());
+        assert_eq!(whole(&right), read(&right));
+        assert!(whole(&manifest_json()).is_ok());
         for (what, change) in changes {
             let mut json = additions_json();
             change(&mut json);
-            assert_eq!(read(&json), Err(ManifestError::Invalid(what)), "{json}");
+            let full = Manifest {
+                additions: None,
+                ..read(&right).unwrap()
+            };
+            assert_eq!(read(&json), Ok(full), "{json}");
+            assert_eq!(whole(&json), Err(ManifestError::Invalid(what)), "{json}");
         }
     }
 

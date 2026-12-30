@@ -1980,6 +1980,34 @@ async fn broken_additions_never_take_the_full_catalog_away() {
 }
 
 #[tokio::test]
+async fn additions_that_a_manifest_lists_wrongly_do_not_hold_up_the_full_catalog() {
+    let world = World::new().await;
+    let catalog = world.with_additions().await;
+    world.publish_additions(A2).await;
+    let wrong = |m: &mut Value| m["additions"]["base"] = json!(V1);
+    world.change_manifest(wrong);
+    install(&catalog).await.unwrap();
+    let status = catalog.status().await.unwrap();
+    assert_eq!((status.offer, status.last_failure), (None, None));
+    assert_eq!(active_of(&catalog), Some(with(V2, A1)));
+
+    // What it withdraws counts too.
+    world.withdraw(3000, &[V2]);
+    catalog.update().await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V1));
+
+    let world = World::new().await;
+    world.publish(V2).await;
+    world.publish_additions(A1).await;
+    world.change_manifest(wrong);
+    let catalog = world.started().await;
+    install(&catalog).await.unwrap();
+    drop(catalog);
+    let catalog = world.started().await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+}
+
+#[tokio::test]
 async fn additions_that_are_damaged_or_gone_from_the_disk_are_fetched_again() {
     for is_gone in [false, true] {
         let world = World::new().await;
