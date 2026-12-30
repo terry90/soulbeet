@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # sign.sh <manifest.json> <public keys>
 # Signs a catalog manifest with the key in CATALOG_SIGNING_KEY (32 bytes in base64) and writes
-# <manifest.json>.sig when one of the public keys accepts the signature. Needs openssl alone, so
-# that nothing else runs where the key is.
+# <manifest.json>.sig, which names the public key, when that is a listed one. Needs openssl alone,
+# so that nothing else runs where the key is.
 set -euo pipefail
 
 manifest=$1 keys=$2
@@ -20,25 +20,18 @@ trap 'rm -rf "$work"' EXIT
   cat "$manifest"
 } >"$work/signed"
 
-# The fixed bytes make a raw Ed25519 key into what openssl reads. The private key stays in the pipe.
-{
+# The fixed bytes make a raw Ed25519 key into what openssl reads. It stays in the pipe.
+private() {
   printf '\x30\x2e\x02\x01\x00\x30\x05\x06\x03\x2b\x65\x70\x04\x22\x04\x20'
   printf '%s' "$key" | base64 -d
-} | openssl pkeyutl -sign -rawin -keyform DER -inkey /dev/stdin \
+}
+private | openssl pkeyutl -sign -rawin -keyform DER -inkey /dev/stdin \
   -in "$work/signed" -out "$work/signature"
+public=$(private | openssl pkey -inform DER -in /dev/stdin -pubout -outform DER |
+  tail -c 32 | base64 -w0)
+printf '%s %s\n' "$public" "$(base64 -w0 "$work/signature")" >"$manifest.sig"
 
-while read -r public || [ -n "$public" ]; do
-  case $public in '' | '#'*) continue ;; esac
-  {
-    printf '\x30\x2a\x30\x05\x06\x03\x2b\x65\x70\x03\x21\x00'
-    printf '%s' "$public" | base64 -d
-  } >"$work/public.der"
-  if openssl pkeyutl -verify -rawin -pubin -keyform DER -inkey "$work/public.der" \
-    -in "$work/signed" -sigfile "$work/signature" >/dev/null 2>&1; then
-    base64 -w0 "$work/signature" >"$manifest.sig"
-    exit 0
-  fi
-done <"$keys"
-
-echo "The signing key does not belong to a public key in $keys." >&2
-exit 1
+bash "$(dirname "$0")/verify.sh" "$manifest" "$keys" || {
+  rm "$manifest.sig"
+  exit 1
+}

@@ -1,10 +1,12 @@
 """The scripts of the catalog workflow, against a loopback download server and a stand-in for gh."""
 
+import base64
 import hashlib
 import http.server
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -189,7 +191,7 @@ class FetchExport(unittest.TestCase):
 GH = textwrap.dedent(
     """\
     #!/usr/bin/env python3
-    import fnmatch, json, os, shutil, sys
+    import json, os, shutil, subprocess, sys
     from pathlib import Path
 
     release = Path(os.environ["RELEASE"])
@@ -198,14 +200,14 @@ GH = textwrap.dedent(
     with log.open("a") as out:
         out.write(" ".join(Path(a).name if "/" in a else a for a in args) + "\\n")
     command, tag, rest = args[1], args[2], args[3:]
-    assert args[0] == "release" and tag == "catalog", args
+    assert args[0] == "release" and tag == "catalog-1", args
 
     def check():
         manifest, signature = release / "manifest.json", release / "manifest.json.sig"
         if manifest.exists() and signature.exists():
-            listed = json.loads(manifest.read_text())
-            assert signature.read_text() == "signature of " + listed["generation"], "mismatched"
-            for part in listed["parts"]:
+            verify = ["bash", os.environ["VERIFY"], str(manifest), os.environ["KEYS"]]
+            subprocess.run(verify, check=True)
+            for part in json.loads(manifest.read_text())["parts"]:
                 assert (release / part["name"]).read_text() == part["name"], "part missing"
 
     if command == "view":
@@ -251,31 +253,71 @@ class Upload(unittest.TestCase):
             PATH=f"{bin}{os.pathsep}{os.environ['PATH']}",
             RELEASE=str(self.release),
             GH_LOG=str(self.folder / "log"),
+            VERIFY=str(HERE / "verify.sh"),
+            KEYS=str(self.folder / "public-keys"),
         )
+        self.env["CATALOG_SIGNING_KEY"], used = self.new_key()
+        _, spare = self.new_key()
+        (self.folder / "public-keys").write_text(f"# keys\n{used}\n{spare}\n")
+        self.withdrawn = self.folder / "withdrawn"
+        self.withdrawn.write_text("# none\n")
+
+    def new_key(self):
+        seed = os.urandom(32)
+        der = bytes.fromhex("302e020100300506032b657004220420") + seed
+        openssl = ["openssl", "pkey", "-inform", "DER", "-pubout", "-outform", "DER"]
+        public = subprocess.run(openssl, input=der, check=True, capture_output=True).stdout[-32:]
+        return base64.b64encode(seed).decode(), base64.b64encode(public).decode()
+
+    def run_steps(self, folder, **env):
+        """What the jobs of the workflow run, up to the first that fails."""
+        manifest = folder / "manifest.json"
+        for step in [
+            ["stamp.sh", folder, self.withdrawn, self.env["KEYS"]],
+            ["sign.sh", manifest, self.env["KEYS"]],
+            ["upload.sh", folder],
+        ]:
+            ran = subprocess.run(
+                ["bash", str(HERE / step[0]), *map(str, step[1:])],
+                env=dict(self.env, **env),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            if ran.returncode:
+                break
+        return ran
+
+    def withdraw(self, *generations, **env):
+        self.withdrawn.write_text("# reasons\n\n" + "".join(f"{g}\n" for g in generations))
+        folder = Path(tempfile.mkdtemp(dir=self.folder))
+        return self.run_steps(folder, **env)
+
+    def manifest(self):
+        return json.loads((self.release / "manifest.json").read_text())
 
     def upload(self, generation, built_from=NAME, **env):
         built = self.folder / generation
-        built.mkdir(exist_ok=True)
+        shutil.rmtree(built, ignore_errors=True)
+        built.mkdir()
         parts = [f"catalog-{generation}-{n:04}.zst" for n in range(2)]
         for part in parts:
             (built / part).write_text(part)
         manifest = {
+            "schema": 1,
+            "issue": 1,
+            "file_bytes": 8721670144,
+            "withdrawn": [],
             "generation": generation,
             "built_from": built_from,
             "parts": [{"name": part} for part in parts],
         }
         (built / "manifest.json").write_text(json.dumps(manifest))
-        (built / "manifest.json.sig").write_text("signature of " + generation)
-        return subprocess.run(
-            ["bash", str(HERE / "upload.sh"), str(built)],
-            env=dict(self.env, **env),
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+        return self.run_steps(built, **env)
 
     def published(self):
-        return sorted(path.name for path in self.release.iterdir())
+        names = sorted(path.name for path in self.release.iterdir())
+        return [name for name in names if not name.startswith("manifest-before")]
 
     def files(self, *generations):
         parts = [f"catalog-{g}-{n:04}.zst" for g in generations for n in range(2)]
@@ -316,8 +358,80 @@ class Upload(unittest.TestCase):
         self.upload("20261230-002619-1")
         ran = self.upload("20261230-002619-1", built_from="another run")
         self.assertNotEqual(ran.returncode, 0)
-        manifest = json.loads((self.release / "manifest.json").read_text())
-        self.assertEqual(manifest["built_from"], NAME)
+        self.assertEqual(self.manifest()["built_from"], NAME)
+
+    def test_a_catalog_can_be_withdrawn_without_building_another(self):
+        self.upload("20261030-002619-1")
+        self.upload("20261230-002619-1")
+        before, files = self.manifest(), self.published()
+        ran = self.withdraw("20261230-002619-1")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        after = self.manifest()
+        self.assertEqual(after["withdrawn"], ["20261230-002619-1"])
+        self.assertGreater(after["issue"], before["issue"])
+        self.assertEqual(self.published(), files)
+        same = set(before) - {"withdrawn", "issue"}
+        self.assertEqual({k: after[k] for k in same}, {k: before[k] for k in same})
+
+        # The same catalog is not published again, and a new one goes on listing it.
+        self.assertNotEqual(self.upload("20261230-002619-1").returncode, 0)
+        ran = self.upload("20270330-002619-1")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(self.manifest()["withdrawn"], ["20261230-002619-1"])
+        self.assertGreater(self.manifest()["issue"], after["issue"])
+
+    def test_a_withdrawal_that_failed_midway_can_be_run_again(self):
+        self.upload("20261230-002619-1")
+        for stops_at in [
+            "manifest-before.json",
+            "manifest-before.json.sig",
+            "manifest.json",
+            "manifest.json.sig",
+        ]:
+            self.upload(f"2027{len(self.manifest()['withdrawn']) + 1:02}30-002619-1")
+            generation = self.manifest()["generation"]
+            listed = self.manifest()["withdrawn"] + [generation]
+            failed = self.withdraw(*listed, GH_FAILS_AT=stops_at)
+            self.assertNotEqual(failed.returncode, 0, stops_at)
+            again = self.withdraw(*listed)
+            self.assertEqual(again.returncode, 0, again.stderr)
+            self.assertEqual(self.manifest()["withdrawn"], listed)
+            self.assertTrue((self.release / "manifest.json.sig").exists())
+
+    def test_only_a_manifest_with_a_listed_signature_is_signed_again(self):
+        self.upload("20261230-002619-1")
+        manifest = self.release / "manifest.json"
+        manifest.write_text(manifest.read_text().replace(NAME, "tampered"))
+        ran = self.withdraw("20261230-002619-1")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("no signed manifest", ran.stderr)
+
+    def test_a_list_with_something_else_in_it_is_refused(self):
+        self.upload("20261230-002619-1")
+        ran = self.withdraw("the last one")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertEqual(self.manifest()["withdrawn"], [])
+
+    def test_a_manifest_published_meanwhile_is_not_undone(self):
+        self.upload("20261230-002619-1")
+        waiting = Path(tempfile.mkdtemp(dir=self.folder))
+        shutil.copy(self.release / "manifest.json", waiting)
+        self.withdraw("20261230-002619-1")
+        ran = subprocess.run(
+            ["bash", str(HERE / "upload.sh"), str(waiting)],
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertEqual(self.manifest()["withdrawn"], ["20261230-002619-1"])
+
+    def test_the_release_is_the_one_of_the_layout_in_this_tree(self):
+        ran = subprocess.run(
+            ["bash", str(HERE / "release.sh")], capture_output=True, text=True, timeout=60
+        )
+        self.assertRegex(ran.stdout, r"^catalog-[0-9]+\n$")
 
 
 if __name__ == "__main__":

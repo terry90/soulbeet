@@ -1,7 +1,11 @@
 name: Music catalog
+run-name: ${{ inputs.withdraw && 'Withdraw a music catalog' || 'Music catalog' }}
 
-# Builds the catalog that servers download from a MusicBrainz export, and publishes it when asked.
+# Builds the catalog that servers download from a MusicBrainz export. Publishing one, or the list of
+# withdrawn ones, always waits for the approval of the environment.
 on:
+  schedule:
+    - cron: '17 4 6 1,4,7,10 *'
   workflow_dispatch:
     inputs:
       export:
@@ -10,6 +14,10 @@ on:
         default: ''
       publish:
         description: Publish to the catalog release after approval
+        type: boolean
+        default: false
+      withdraw:
+        description: Build nothing, publish the list in scripts/catalog/withdrawn after approval
         type: boolean
         default: false
 
@@ -21,7 +29,10 @@ env:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/master'
+    # The timer does nothing in forks.
+    if: >-
+      github.ref == 'refs/heads/master' && !inputs.withdraw &&
+      (github.event_name != 'schedule' || github.repository == 'terry90/soulbeet')
     runs-on: ubuntu-latest
     # The export server sends about 1 MB/s, so the download alone takes over two hours.
     timeout-minutes: 360
@@ -36,20 +47,22 @@ jobs:
         id: choose
         env:
           ASKED: ${{ inputs.export }}
-          PUBLISH: ${{ inputs.publish }}
+          PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
         run: |
           set -euo pipefail
-          if $PUBLISH && ! grep -qvE '^(#|$)' scripts/catalog/public-keys; then
-            echo '::error::Add the public key to scripts/catalog/public-keys before publishing.'
+          # A server accepts only the keys it was released with, so the spare has to be in it too.
+          if $PUBLISH && (($(grep -cvE '^(#|$)' scripts/catalog/public-keys) < 2)); then
+            echo '::error::Add the public key and the spare one to scripts/catalog/public-keys before publishing.'
             exit 1
           fi
+          release=$(bash scripts/catalog/release.sh)
           name=${ASKED:-$(curl -fsS --retry 5 "$EXPORTS/LATEST")}
           [[ $name =~ ^[0-9]{8}-[0-9]{6}$ ]] || { echo "::error::$name is not an export."; exit 1; }
 
           # A later build of the published export needs a higher number.
           number=1
           status=$(curl -sSL --retry 5 -o "$RUNNER_TEMP/published.json" -w '%{http_code}' \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/catalog/manifest.json")
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/$release/manifest.json")
           case $status in
             404) ;;
             200)
@@ -151,7 +164,8 @@ jobs:
         with:
           name: music-catalog
           path: ${{ runner.temp }}/pack
-          retention-days: 3
+          # As long as an approval can wait.
+          retention-days: 30
           # The parts are compressed already.
           compression-level: 0
           if-no-files-found: error
@@ -159,7 +173,7 @@ jobs:
   # Only this fresh runner can access the key. It builds and runs no product code: openssl signs.
   publish:
     needs: build
-    if: inputs.publish && github.ref == 'refs/heads/master'
+    if: (github.event_name == 'schedule' || inputs.publish) && github.ref == 'refs/heads/master'
     environment: music-catalog
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -171,6 +185,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # As it is now: a catalog can be withdrawn while this waits for its approval.
+          ref: master
           sparse-checkout: scripts/catalog
           persist-credentials: false
 
@@ -190,13 +206,46 @@ jobs:
             manifest.json >/dev/null
           jq -r '.parts[] | "\(.sha256)  \(.name)"' manifest.json | sha256sum --strict --quiet -c -
 
-      - name: Sign the manifest
+      - &stamp
+        name: Number the manifest and list the withdrawn catalogs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/catalog"
+          bash scripts/catalog/stamp.sh "$RUNNER_TEMP/catalog" scripts/catalog/withdrawn \
+            scripts/catalog/public-keys
+
+      - &sign
+        name: Sign the manifest
         env:
           CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
         run: bash scripts/catalog/sign.sh "$RUNNER_TEMP/catalog/manifest.json" scripts/catalog/public-keys
 
-      - name: Publish to the catalog release
+      - &upload
+        name: Publish to the catalog release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: bash scripts/catalog/upload.sh "$RUNNER_TEMP/catalog"
+
+  # Shares no concurrency group with `publish`, which would hold it up while that waits.
+  withdraw:
+    if: inputs.withdraw && github.ref == 'refs/heads/master'
+    environment: music-catalog
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: master
+          sparse-checkout: |
+            scripts/catalog
+            lib/soulbeet/src/local_catalog
+          persist-credentials: false
+      - *stamp
+      - *sign
+      - *upload
