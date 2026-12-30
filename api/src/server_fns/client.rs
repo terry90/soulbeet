@@ -367,6 +367,7 @@ pub(crate) async fn build_client_bootstrap_for_user(
         active_seasonal_packs,
         locale: settings.locale,
         account_key,
+        clips: crate::core::clips::are_on().await,
     })
 }
 

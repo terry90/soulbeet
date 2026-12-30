@@ -29,6 +29,9 @@ pub struct ClientBootstrap {
     /// Names this user of this server, the same at every address. It can only be compared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account_key: Option<String>,
+    /// Songs outside the library can have a clip, see `POST /api/clips`.
+    #[serde(default)]
+    pub clips: bool,
 }
 
 /// One qualifying preview listen. Keep the payload unchanged through handoffs and retries.
@@ -821,6 +824,7 @@ mod tests {
         assert_eq!(session.scrobble_discovery_previews, None);
         assert_eq!(session.scrobble_discovery_generation, None);
         assert_eq!(session.account_key, None);
+        assert!(!session.clips);
     }
 
     fn base_snapshot(is_playing: bool) -> PlaybackSnapshot {

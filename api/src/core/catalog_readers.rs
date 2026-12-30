@@ -57,6 +57,7 @@ async fn activate(snapshot: Option<Arc<Snapshot>>) {
         None => None,
     };
     services::set_local_catalog(opened);
+    super::clips::forget();
 }
 
 /// Tells whether `file` can be used: it is what the manifest beside it says, and the pages of what
