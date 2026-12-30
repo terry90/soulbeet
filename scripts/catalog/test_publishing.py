@@ -593,6 +593,34 @@ class Upload(unittest.TestCase):
         self.assertNotEqual(ran.returncode, 0)
         self.assertIn("withdrawn", ran.stderr)
 
+    def published_in(self, folder, **env):
+        return subprocess.run(
+            ["bash", str(HERE / "published.sh"), "catalog-1", str(folder)],
+            env=dict(self.env, **env),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def test_a_build_goes_on_from_what_servers_have_after_a_publication_was_cut_off(self):
+        folder = Path(tempfile.mkdtemp(dir=self.folder))
+        ran = self.published_in(folder)
+        self.assertEqual((ran.returncode, list(folder.iterdir())), (0, []), ran.stderr)
+        self.upload("20261230-002619-1")
+        self.upload("20270330-002619-1", GH_FAILS_AT="manifest.json.sig")
+        ran = self.published_in(folder)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        manifest = folder / "manifest.json"
+        self.assertEqual(json.loads(manifest.read_text())["generation"], "20261230-002619-1")
+        verify = ["bash", str(HERE / "verify.sh"), str(manifest), self.env["KEYS"]]
+        subprocess.run(verify, check=True, capture_output=True)
+
+    def test_a_build_does_not_take_a_failure_of_github_for_nothing_published(self):
+        self.upload("20261230-002619-1")
+        ran = self.published_in(Path(tempfile.mkdtemp(dir=self.folder)), GH_IS_DOWN="yes")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("error connecting", ran.stderr)
+
     def test_nothing_is_published_where_nobody_has_to_approve_it(self):
         def ends(rules):
             ran = subprocess.run(

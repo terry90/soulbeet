@@ -53,6 +53,8 @@ jobs:
       - name: Choose what to build from which export
         id: choose
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           KIND: ${{ inputs.kind != 'by month' && inputs.kind || '' }}
           ASKED: ${{ inputs.export }}
           PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
@@ -66,15 +68,7 @@ jobs:
           release=$(bash scripts/catalog/release.sh)
           name=${ASKED:-$(curl -fsS --retry 5 "$EXPORTS/LATEST")}
           mkdir "$RUNNER_TEMP/published"
-          for file in manifest.json manifest.json.sig; do
-            status=$(curl -sSL --retry 5 -o "$RUNNER_TEMP/published/$file" -w '%{http_code}' \
-              "https://github.com/$GITHUB_REPOSITORY/releases/download/$release/$file")
-            case $status in
-              200) ;;
-              404) rm "$RUNNER_TEMP/published/$file" ;;
-              *) echo "::error::The published catalog could not be read ($status)."; exit 1 ;;
-            esac
-          done
+          bash scripts/catalog/published.sh "$release" "$RUNNER_TEMP/published"
           bash scripts/catalog/choose.sh "$KIND" "$name" "$RUNNER_TEMP/published/manifest.json" \
             >"$RUNNER_TEMP/chosen"
           # Additions are built on what this manifest says about the full catalog.

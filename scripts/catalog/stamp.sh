@@ -13,24 +13,21 @@ withdrawn=$(sed -E '/^(#|$)/d' "$2" | jq -Rn --arg name "^$name\$" \
 
 if [ -e "$manifest" ]; then
   release=catalog-$(jq -r .schema "$manifest")
+elif [ -n "${LAYOUT:-}" ]; then
+  [[ $LAYOUT =~ ^[0-9]+$ ]] || {
+    echo "$LAYOUT is not a layout." >&2
+    exit 1
+  }
+  release=catalog-$LAYOUT
 else
   release=$(bash "$here/release.sh")
 fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
-assets=$(gh release view "$release" --json assets --jq '.assets[].name') || assets=
+bash "$here/published.sh" "$release" "$work" "$keys"
 published=
-# upload.sh leaves the second one for when it was cut off between a manifest and its signature.
-for from in manifest.json manifest-before.json; do
-  [ "$(grep -cxF -e "$from" -e "$from.sig" <<<"$assets")" = 2 ] || continue
-  gh release download "$release" --pattern "$from" --output - >"$work/$from"
-  gh release download "$release" --pattern "$from.sig" --output - >"$work/$from.sig"
-  if bash "$here/verify.sh" "$work/$from" "$keys"; then
-    published=$work/$from
-    break
-  fi
-done
+[ ! -e "$work/manifest.json" ] || published=$work/manifest.json
 
 if [ ! -e "$manifest" ]; then
   [ -n "$published" ] || {
