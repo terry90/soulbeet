@@ -20,7 +20,7 @@ use super::catalog_readers::Readers;
 
 /// How long a busy MusicBrainz is left alone.
 const REST: Duration = Duration::from_secs(10 * 60);
-/// Until an artist whose question it refused is asked for again.
+/// Until an artist whose question it refused, or whose answer was of no use, is asked for again.
 const REFUSED: Duration = Duration::from_secs(60 * 60);
 /// It counts as busy when it takes longer for one artist.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -151,7 +151,7 @@ impl LateAlbums {
     async fn look_up(
         &self,
         key: &str,
-        ask: impl Future<Output = Result<Vec<CatalogAlbum>, MetadataError>> + Send + 'static,
+        ask: impl Future<Output = Result<Vec<CatalogAlbum>, Trouble>> + Send + 'static,
     ) -> Option<Vec<CatalogAlbum>> {
         let _turn = self.turn.acquire().await.ok()?;
         if let Some(kept) = self.kept(key).await {
@@ -167,12 +167,12 @@ impl LateAlbums {
                 self.keep(key, &found, DAY).await;
                 return Some(found);
             }
-            Ok(Ok(Err(e))) if !is_busy(&e) => {
-                warn!("MusicBrainz refused to tell the late albums of an artist: {e}");
+            Ok(Ok(Err(Trouble::Busy(e)))) => e.to_string(),
+            Ok(Ok(Err(Trouble::Other(e)))) => {
+                warn!("Could not tell the late albums of an artist: {e}");
                 self.keep(key, &Vec::new(), REFUSED).await;
                 return None;
             }
-            Ok(Ok(Err(e))) => e.to_string(),
             Ok(Err(_)) => format!("no answer within {} s", PATIENCE.as_secs()),
             Err(e) => e.to_string(),
         };
@@ -188,24 +188,36 @@ impl LateAlbums {
     }
 }
 
-fn is_busy(e: &MetadataError) -> bool {
-    matches!(
-        e,
-        MetadataError::RateLimited { .. } | MetadataError::Unavailable { .. }
-    )
+/// Why the late albums of an artist are not known.
+enum Trouble {
+    /// MusicBrainz did not answer.
+    Busy(MetadataError),
+    /// It refused, or the catalog here could not be read.
+    Other(MetadataError),
+}
+
+impl Trouble {
+    fn of_musicbrainz(e: MetadataError) -> Self {
+        match e {
+            MetadataError::RateLimited { .. } | MetadataError::Unavailable { .. } => Self::Busy(e),
+            _ => Self::Other(e),
+        }
+    }
 }
 
 async fn ask(
     readers: Readers,
     artist: String,
     known: Vec<String>,
-) -> Result<Vec<CatalogAlbum>, MetadataError> {
+) -> Result<Vec<CatalogAlbum>, Trouble> {
     let Some(local) = &readers.local else {
         return Ok(Vec::new());
     };
     let mut late = Vec::new();
-    for found in readers.live.late_albums(&artist, &known).await? {
-        if !local.catalog.has_any_release(&found.releases).await? {
+    let all = readers.live.late_albums(&artist, &known).await;
+    for found in all.map_err(Trouble::of_musicbrainz)? {
+        let is_here = local.catalog.has_any_release(&found.releases).await;
+        if !is_here.map_err(Trouble::Other)? {
             late.push(found.album);
         }
     }
@@ -238,7 +250,7 @@ mod tests {
 
     use super::*;
     use crate::core::catalog_readers::test_readers::{
-        artist, mbid, with_catalog, without_catalog, FakeLive,
+        artist, damaged_catalog, mbid, with_catalog, without_catalog, FakeLive,
     };
     use crate::db::test_db;
     use crate::models::knowledge_cache::SqliteKnowledgeCache;
@@ -385,6 +397,25 @@ mod tests {
         tokio::time::resume();
         let again = late.stage(&readers, page, 0, SOON).await;
         assert_eq!(again.pending, [CatalogSection::Albums]);
+    }
+
+    #[tokio::test]
+    async fn a_catalog_that_cannot_be_read_is_no_busy_musicbrainz() {
+        let (readers, live) = without_catalog(some_late());
+        // What the lookup of a release needs that is not here.
+        let local = Some(damaged_catalog("DROP TABLE redirect").await);
+        let readers = Readers { local, ..readers };
+        let late = late_albums().await;
+        let page = nirvana(&readers).await;
+        for _ in 0..2 {
+            let shown = late.stage(&readers, page.clone(), 1, SOON).await;
+            assert_eq!(titles(&shown), titles(&page));
+        }
+        assert_eq!(live.asked(), ["late"], "not at each view");
+        let mut other = page.clone();
+        other.artist.id = mbid('a', 2);
+        let other = late.stage(&readers, other, 0, SOON).await;
+        assert_eq!(other.pending, [CatalogSection::Albums]);
     }
 
     #[tokio::test]

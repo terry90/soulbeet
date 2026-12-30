@@ -174,6 +174,7 @@ impl Readers {
 #[cfg(test)]
 pub(crate) mod test_readers {
     use std::collections::HashSet;
+    use std::path::Path;
     use std::sync::Mutex;
     use std::time::Duration;
 
@@ -184,6 +185,8 @@ pub(crate) mod test_readers {
         AlbumEdition, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist, CatalogTrack,
     };
     use soulbeet::catalog_track::{DeezerId, LateAlbum, LinkedToDeezer};
+    use sqlx::sqlite::SqliteConnectOptions;
+    use sqlx::{ConnectOptions, Connection};
 
     use super::*;
 
@@ -216,13 +219,26 @@ pub(crate) mod test_readers {
 
     /// The builder's small catalog, opened.
     pub async fn small_catalog() -> Arc<OpenCatalog> {
+        damaged_catalog("").await
+    }
+
+    /// The same after `damage`, which is SQL.
+    pub async fn damaged_catalog(damage: &str) -> Arc<OpenCatalog> {
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("catalog.db");
         catalog_builder::fixture::build_snapshot(&file).unwrap();
+        change(&file, damage).await;
         Arc::new(OpenCatalog {
             catalog: LocalCatalog::open(&file).await.unwrap(),
             _file: Arc::new(dir),
         })
+    }
+
+    pub async fn change(file: &Path, sql: &str) {
+        let options = SqliteConnectOptions::new().filename(file);
+        let mut db = options.connect().await.unwrap();
+        sqlx::raw_sql(sql).execute(&mut db).await.unwrap();
+        db.close().await.unwrap();
     }
 
     /// A MusicBrainz that knows what a test gave it and notes what it is asked.
