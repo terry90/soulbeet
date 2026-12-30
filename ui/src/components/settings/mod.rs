@@ -2,6 +2,7 @@ mod app_config;
 mod backends;
 mod catalog;
 mod choose_password;
+mod clips;
 mod connected_apps;
 mod connection_status_row;
 mod deletion_checks;

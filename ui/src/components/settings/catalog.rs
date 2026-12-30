@@ -9,6 +9,7 @@ use shared::failure::FailureCode;
 use soulbeet_i18n::format::{format_disk_space, format_short_iso_date};
 use soulbeet_i18n::{use_i18n, Translator};
 
+use super::clips::ClipSwitch;
 use super::folder_manager::{DETAIL, TITLE};
 use super::panel::{
     LoadError, Loading, SettingList, SettingRow, SettingsSection, PRIMARY_BUTTON_CLASS,
@@ -95,6 +96,10 @@ pub fn CatalogPanel() -> Element {
                         asked: asked(),
                         refused: refused(),
                         on_control: control,
+                    }
+                    // Without the catalog nothing is known well enough to find its preview.
+                    if status.active.is_some() {
+                        ClipSwitch {}
                     }
                 },
             }
