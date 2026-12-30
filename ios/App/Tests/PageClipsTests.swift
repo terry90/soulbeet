@@ -54,6 +54,14 @@ final class PageClipsTests {
         #expect(asked.last?.keys == ["d"])
     }
 
+    @Test func knowsWhichOtherEditionAPreviewIsFrom() async throws {
+        page.look(at: sight(["a", "other"]))
+        for key in ["a", "other"] { page.row(key, isSeen: true) }
+        try await time.pass(400)
+        try await eventually { page.state(of: "other") == .ready }
+        #expect(page.clip("a")?.otherEdition() == nil && page.clip("other")?.otherEdition() == "Morning Light (Deluxe)")
+    }
+
     @Test func aSongThatIsThereTwiceIsSeenUntilBothAreGone() async throws {
         page.look(at: sight(["a", "a"]))
         page.row("a", isSeen: true)
@@ -132,5 +140,6 @@ struct ClipWordsTests {
         for phase in [FfiClipPhase.starting, .busy, .playing] {
             #expect(clipLabel(.ready, phase, title: "Tide") == "Stop preview of Tide")
         }
+        #expect(clipNotice("Tide (Deluxe)") == "Preview from another edition: Tide (Deluxe)")
     }
 }

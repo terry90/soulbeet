@@ -85,6 +85,7 @@ struct CatalogSongRow: View {
             title: song.title, line: [song.artist, variant].compactMap { $0 }.joined(separator: " · "),
             picture: services.covers.source(of: song), number: number, slot: slot, isSong: true,
             clip: clips.map { ClipButton(key: song.key, title: song.title, page: $0) },
+            clipNote: services.clips.edition(of: song.key).map(clipNotice),
             open: album.map { album in { navigator.open(.onlineAlbum(album)) } }
         ) {
             services.requests.press(song)
@@ -176,6 +177,8 @@ private struct CatalogRow<Menu: View>: View {
     let slot: CatalogSlot
     let isSong: Bool
     var clip: ClipButton?
+    /// In the place of `line`, for as long as a preview is heard.
+    var clipNote: String?
     let open: (() -> Void)?
     let press: () -> Void
     @ViewBuilder let menu: Menu
@@ -210,7 +213,15 @@ private struct CatalogRow<Menu: View>: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).role(.body).foregroundStyle(Palette.text).lineLimit(isLarge ? 4 : 2)
-                SlotText(slot: slot, line: line).lineLimit(isLarge ? 3 : 1)
+                ZStack(alignment: .topLeading) {
+                    SlotText(slot: slot, line: line).lineLimit(isLarge ? 3 : 1)
+                        .opacity(clipNote == nil ? 1 : 0).accessibilityHidden(clipNote != nil)
+                    if let clipNote {
+                        // Takes no height, so that nothing moves, whatever letters it has.
+                        Text(clipNote).role(.small).foregroundStyle(Palette.textSecondary).lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true).frame(height: 0, alignment: .top)
+                    }
+                }
             }
             Spacer(minLength: 0)
         }

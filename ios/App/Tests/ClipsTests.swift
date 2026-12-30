@@ -139,6 +139,23 @@ final class ClipsTests {
         #expect(clips.part == 0)
     }
 
+    /// The page can forget it meanwhile.
+    @Test func namesTheOtherEditionFromTheTapToTheEnd() {
+        clips.press("a", FakeClip(from: "Tide (Deluxe)"))
+        #expect(clips.edition(of: "a") == "Tide (Deluxe)" && clips.edition(of: "b") == nil && clips.edition(of: nil) == nil)
+        output.onReport(1, .ready)
+        output.onReport(1, .sounding)
+        #expect(clips.edition(of: "a") == "Tide (Deluxe)")
+        output.onReport(1, .ended)
+        #expect(clips.edition(of: "a") == nil)
+        hear("a", attempt: 2)
+        #expect(clips.edition(of: "a") == nil)
+        clips.press("b", FakeClip(from: "Tide (Live)"))
+        #expect(clips.edition(of: "a") == nil && clips.edition(of: "b") == "Tide (Live)")
+        clips.press("b", FakeClip(from: "Tide (Live)"))
+        #expect(clips.edition(of: "b") == nil)
+    }
+
     @Test func onlySafeAddressesAreOpened() {
         for address in ["http://clips.invalid/a", "file:///a", "", "nonsense"] { clips.press("a", FakeClip(address)) }
         clips.press("a", nil)
