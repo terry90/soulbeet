@@ -944,8 +944,8 @@ mod tests {
             albums: vec![],
             artists: vec![],
             unanswered: vec![],
+            pending: Vec::new(),
             stage: 0,
-            pending: vec![],
         }
     }
 
