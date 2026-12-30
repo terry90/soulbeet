@@ -84,6 +84,48 @@ The player sends qualifying previews to Soulbeet even with direct streaming. The
 - With a preview queued offline, turn history off and on from another device. Reconnect twice. The old play must stay unsent and a simultaneous favorite or rating must sync. Check `pending_discovery_plays` separately from `mutation_outbox`. Repeat with a different login and an older server.
 - On Android, try metered Wi-Fi and a full audio cache. Attempt to lower the limit below the size of manual downloads. Verify the app rejects the reduction and leaves the previous limit in place. Upgrade a device already over budget and check that downloads pause while saved songs remain playable. Include a shared folder containing an unrelated file.
 
+## Music catalog
+
+The [music catalog](music-catalog.md) is a SQLite file that `tools/catalog-builder` makes from the MusicBrainz export `mbdump.tar.bz2`. Its tables are described in `lib/soulbeet/src/local_catalog/schema.rs`, and the parts and manifest that servers download in `manifest.rs` next to it.
+
+### Building one
+
+The build needs Python 3, GnuPG, tar, bzip2, jq, about 25 GB of free disk and 11 GB of memory. Run it on a disk, not on a `/tmp` that is held in memory.
+
+```bash
+name=$(curl -fsS https://data.metabrainz.org/pub/musicbrainz/data/fullexport/LATEST)
+python3 scripts/catalog/fetch_export.py "$name" export TIMESTAMP SCHEMA_SEQUENCE \
+  $(cd tools/catalog-builder/fixtures && ls -d mbdump/*)
+
+cargo run --release -p catalog-builder -- --export export --out catalog.db \
+  --generation "$name-1" --report --remove-export > report.json
+CATALOG="$PWD/catalog.db" cargo test --release -p soulbeet --test live_search_benchmark \
+  -- --ignored --nocapture catalog_on_disk
+
+cargo run --release -p catalog-builder -- pack --file catalog.db --out pack \
+  --generation "$name-1" --source-date "$(jq -r .meta.source_date report.json)"
+CATALOG_SIGNING_KEY=$(cat catalog.key) \
+  cargo run --release -p catalog-builder -- sign --manifest pack/manifest.json
+```
+
+`fetch_export.py` checks the export against the list of checksums that MetaBrainz signed and unpacks only the tables the builder reads, without keeping the archive. The server sends about 1 MB/s, so this takes about two hours.
+
+A generation is the name of the export and a number that rises with each build of it. `--listeners <file>` adds listener counts, one MusicBrainz ID, a tab and a number per line. [Hosting your own](music-catalog.md#hosting-your-own) explains the key and how to serve the folder `pack`.
+
+### Publishing
+
+The **Music catalog** workflow (`.github/workflows/catalog.yml`) is started by hand from `master`. It builds, checks and packs the catalog and saves it as an artifact. With **publish** on, a second job waits for approval in the `music-catalog` environment, signs the manifest with openssl and uploads to the release named `catalog`. Read the sizes and search scores in the run's summary before approving. The release holds the published catalog and the one before it.
+
+Before the first publication:
+
+1. Make a key pair with `catalog-builder keygen --out catalog.key`.
+2. Add the public key to `scripts/catalog/public-keys`, in base64, and to `TRUSTED_KEYS` in `lib/soulbeet/src/local_catalog/manifest.rs`, as bytes. A test keeps the two the same. Servers accept the catalog from the release that contains the key.
+3. Create the environment `music-catalog` with a required reviewer, limited to `master`, and add the private key to it as the secret `CATALOG_SIGNING_KEY`.
+
+To replace a key, add the new one next to the old one, release, then publish with the new key once servers have updated.
+
+After changing the builder, the packing or these scripts, run `cargo test --locked -p catalog-builder` and `python3 -m unittest scripts/catalog/test_publishing.py`.
+
 ## Running the server and web UI from source
 
 1. Install Rust, the Dioxus CLI (`dioxus-cli`), Node.js and npm.
