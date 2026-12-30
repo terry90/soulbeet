@@ -382,6 +382,27 @@ test.describe('an answer that comes in parts', () => {
     });
   }
 
+  test('no row moves when the same words are sent again', async ({ context, page }) => {
+    const all = { tracks: many(6), albums: [album('Glasshouse')], artists: [artist('Low Tide')] };
+    const asked = await answerCatalog(
+      page, { ...all, tracks: many(3), pending: ['tracks'], stage: 1 }, { ...all, stage: 2 },
+      { ...all, tracks: many(3), pending: ['tracks'], stage: 1 }, { ...all, stage: 2 }, all,
+    );
+    await freshSession(context, page, 'rows-same-words');
+    await openSoulseekSearch(page);
+    await field(page).fill('wave');
+    const places = ['Artists: Low Tide +0', 'Tracks: Wave 0 +2', 'Albums: Glasshouse +0', 'Tracks: Wave 3 +2'];
+    await expect.poll(async () => outline(await standing(page))).toEqual(places);
+    const before = await standing(page);
+    for (const count of [4, 5]) {
+      await field(page).press('Enter');
+      await expect.poll(() => asked.length).toBe(count);
+      await expect(choice(page, 'Music')).toBeChecked();
+      await page.waitForTimeout(300);
+      expect(await standing(page)).toEqual(before);
+    }
+  });
+
   test('a part that failed is asked again in its place', async ({ context, page }) => {
     const songs = { tracks: many(2) };
     const asked = await answerCatalog(

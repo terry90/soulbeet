@@ -610,6 +610,8 @@ pub struct CatalogSearch<A> {
     is_partly_there: bool,
     /// The round that asked for `answer` first.
     question: u64,
+    /// What `answer` is to.
+    answered: Option<CatalogAsk>,
     answer: Option<A>,
     miss: Option<CatalogMiss>,
 }
@@ -623,6 +625,7 @@ impl<A> Default for CatalogSearch<A> {
             is_repeat: false,
             is_partly_there: false,
             question: 0,
+            answered: None,
             answer: None,
             miss: None,
         }
@@ -672,13 +675,13 @@ impl<A> CatalogSearch<A> {
 
     /// Shows the first part of the answer of `round`, which goes on. False when it came too late.
     pub fn show(&mut self, round: u64, answer: A) -> bool {
-        if !self.waits_for(round) {
+        let Some(asked) = self.running.clone().filter(|_| self.round == round) else {
             return false;
-        }
-        self.note_question();
+        };
+        self.note_question(&asked);
         self.answer = Some(answer);
         self.miss = None;
-        self.ask.clone_from(&self.running);
+        self.ask = Some(asked);
         self.is_partly_there = true;
         true
     }
@@ -693,7 +696,7 @@ impl<A> CatalogSearch<A> {
         };
         match result {
             Ok(answer) => {
-                self.note_question();
+                self.note_question(&asked);
                 self.answer = Some(answer);
                 self.miss = None;
                 self.ask = Some(asked);
@@ -705,11 +708,11 @@ impl<A> CatalogSearch<A> {
         true
     }
 
-    /// The next answer takes the place of the one before, unless it goes on with it.
-    fn note_question(&mut self) {
-        let goes_on = self.is_repeat || self.is_partly_there;
-        if !goes_on || self.answer.is_none() {
+    /// The next answer takes the place of the one before, unless it is to the same question.
+    fn note_question(&mut self, asked: &CatalogAsk) {
+        if self.answer.is_none() || self.answered.as_ref() != Some(asked) {
             self.question = self.round;
+            self.answered = Some(asked.clone());
         }
     }
 
@@ -1287,14 +1290,21 @@ mod tests {
         search.settle(again, Ok("all of it"));
         assert_eq!(search.question(), first);
 
-        let deeper = search.begin(CatalogAsk {
+        let pressed = search.begin(ask("salt"));
+        search.show(pressed, "some");
+        let pressed = search.begin(ask("salt"));
+        search.settle(pressed, Ok("all"));
+        assert_eq!(search.question(), first, "the same words were sent again");
+
+        let deeper = CatalogAsk {
             provider: Some(CatalogProvider::Musicbrainz),
             ..ask("salt")
-        });
+        };
+        let missed = search.begin(deeper.clone());
         assert_eq!(search.question(), first, "its rows are still there");
-        search.settle(deeper, Err(CatalogMiss::new(CatalogTrouble::Failed)));
+        search.settle(missed, Err(CatalogMiss::new(CatalogTrouble::Failed)));
         assert_eq!(search.question(), first, "and stay");
-        let deeper = search.begin(ask("salt"));
+        let deeper = search.begin(deeper);
         search.show(deeper, "some");
         assert_eq!(search.question(), deeper);
         search.settle(deeper, Ok("all"));
