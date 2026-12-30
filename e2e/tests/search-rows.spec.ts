@@ -302,6 +302,7 @@ test.describe('later rows stand below all that are there', () => {
         await expect(record).toBeInViewport({ ratio: 1 });
         await page.getByRole('main').evaluate((main, to) => { main.scrollTop = to; }, top);
         await expect.poll(() => standing(page)).toEqual(left);
+        await page.waitForTimeout(100);
         await choice(page, 'Sources').evaluate((radio) => (radio as HTMLElement).click());
         await expect(catalogRow(page, 'Record 1')).toBeHidden();
         await choice(page, 'Music').evaluate((radio) => (radio as HTMLElement).click());
