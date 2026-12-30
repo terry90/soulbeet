@@ -11,7 +11,7 @@ use tokio::sync::{broadcast, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use crate::cache::PendingPin;
-use crate::catalog::{catalog_miss, FfiCatalogMiss, FfiCatalogTabs};
+use crate::catalog::{catalog_miss, FfiCatalogMiss, FfiCatalogSection, FfiCatalogTabs};
 use crate::connect::ConnectState;
 use crate::diagnosis::FfiDiagnosis;
 use crate::endless::{EndlessSettings, FfiEndlessSync};
@@ -1229,6 +1229,15 @@ pub struct FfiOnlineTrackMatch {
     /// Finds it in `FfiOnItsWay.songs`.
     #[uniffi(default = None)]
     pub name_key: Option<String>,
+    /// The same after a rebuild of the catalog, see `CatalogTrack`.
+    #[uniffi(default = None)]
+    pub key: Option<String>,
+    #[uniffi(default = None)]
+    pub disc: Option<u32>,
+    #[uniffi(default = None)]
+    pub position: Option<u32>,
+    #[uniffi(default = None)]
+    pub release_group_mbid: Option<String>,
 }
 
 impl From<RemoteCatalogTrack> for FfiOnlineTrackMatch {
@@ -1248,6 +1257,10 @@ impl From<RemoteCatalogTrack> for FfiOnlineTrackMatch {
             cover_url: v.cover_url,
             variant_label: v.variant_label,
             provider: v.provider,
+            key: v.key,
+            disc: v.disc,
+            position: v.position,
+            release_group_mbid: v.release_group_mbid,
         }
     }
 }
@@ -1270,6 +1283,15 @@ pub struct FfiOnlineAlbumMatch {
     /// Finds any edition of it in the library, see `FfiAlbum`.
     #[uniffi(default = None)]
     pub library_key: Option<String>,
+    #[uniffi(default = None)]
+    pub release_group_mbid: Option<String>,
+    #[uniffi(default = None)]
+    pub country: Option<String>,
+    #[uniffi(default = None)]
+    pub format: Option<String>,
+    /// What tells this edition from the others.
+    #[uniffi(default = None)]
+    pub edition: Option<String>,
 }
 
 /// `album` with the keys it is found by, for one put together outside the core.
@@ -1293,6 +1315,10 @@ impl From<RemoteCatalogAlbum> for FfiOnlineAlbumMatch {
             release_types: v.release_types,
             track_count: v.track_count,
             provider: v.provider,
+            release_group_mbid: v.release_group_mbid,
+            country: v.country,
+            format: v.format,
+            edition: v.edition,
         }
     }
 }
@@ -1310,6 +1336,10 @@ impl From<FfiOnlineAlbumMatch> for RemoteCatalogAlbum {
             release_types: v.release_types,
             track_count: v.track_count,
             provider: v.provider,
+            release_group_mbid: v.release_group_mbid,
+            country: v.country,
+            format: v.format,
+            edition: v.edition,
         }
     }
 }
@@ -1348,6 +1378,12 @@ pub struct FfiRemoteCatalogResults {
     pub albums: Vec<FfiOnlineAlbumMatch>,
     pub artists: Vec<FfiOnlineArtistMatch>,
     pub tabs: FfiCatalogTabs,
+    /// Ask again with this as `seen` while something is `pending`.
+    #[uniffi(default = 0)]
+    pub stage: u32,
+    /// The kinds of rows still being looked up, which `tabs` cannot tell of yet.
+    #[uniffi(default = [])]
+    pub pending: Vec<FfiCatalogSection>,
 }
 
 impl FfiRemoteCatalogResults {
@@ -1360,6 +1396,8 @@ impl FfiRemoteCatalogResults {
             tracks: v.tracks.into_iter().map(Into::into).collect(),
             albums: v.albums.into_iter().map(Into::into).collect(),
             artists: v.artists.into_iter().map(Into::into).collect(),
+            stage: v.stage,
+            pending: v.pending.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -5826,11 +5864,14 @@ impl SoulbeetCoreHandle {
         .await
     }
 
+    /// `seen` is the `stage` already shown, to be answered as soon as there is more.
+    #[uniffi::method(default(seen = None))]
     pub async fn search_remote(
         &self,
         query: String,
         provider: Option<String>,
         limit: u32,
+        seen: Option<u32>,
     ) -> Result<FfiRemoteCatalogResults, FfiCatalogMiss> {
         let ask = CatalogAsk {
             query: query.trim().to_string(),
@@ -5838,7 +5879,7 @@ impl SoulbeetCoreHandle {
         };
         let core = self.core.clone();
         let answer = self.ask_catalog(&ask, async move {
-            core.search_remote(&query, provider.as_deref(), limit as usize)
+            core.search_remote(&query, provider.as_deref(), limit as usize, seen)
                 .await
         });
         Ok(FfiRemoteCatalogResults::new(&ask, answer.await?))
@@ -6569,6 +6610,61 @@ impl SoulbeetCoreHandle {
 mod tests {
     use super::*;
     use soulbeet_i18n::Locale;
+    use shared::catalog_search::CatalogSection;
+
+    #[test]
+    fn the_apps_get_the_place_of_each_row_and_what_is_still_looked_up() {
+        let song = RemoteCatalogTrack::from(shared::metadata::CatalogTrack {
+            key: Some("mb:track:r:t".into()),
+            disc: Some(2),
+            position: Some(7),
+            release_group_mbid: Some("group".into()),
+            ..serde_json::from_value(serde_json::json!({
+                "id": "1", "title": "Salt Choir", "artist": "Nora Vance", "provider": "musicbrainz"
+            }))
+            .unwrap()
+        });
+        let album = RemoteCatalogAlbum {
+            id: "a1".into(),
+            title: "Harbor".into(),
+            artist: "Nora Vance".into(),
+            artist_id: None,
+            release_date: None,
+            cover_url: None,
+            mbid: None,
+            release_types: Vec::new(),
+            track_count: None,
+            provider: "musicbrainz".into(),
+            release_group_mbid: Some("group".into()),
+            country: Some("FR".into()),
+            format: Some("CD".into()),
+            edition: Some("2009 remaster".into()),
+        };
+        let ask = CatalogAsk {
+            query: "salt".into(),
+            provider: None,
+        };
+        let results = RemoteCatalogResults {
+            query: "salt".into(),
+            provider: "musicbrainz".into(),
+            fallback_used: false,
+            tracks: vec![song],
+            albums: vec![album.clone()],
+            artists: Vec::new(),
+            owned_tracks: 0,
+            owned_albums: 0,
+            unanswered: Vec::new(),
+            stage: 1,
+            pending: vec![CatalogSection::Artists],
+        };
+        let shown = FfiRemoteCatalogResults::new(&ask, results);
+        assert_eq!((shown.stage, shown.pending), (1, vec![FfiCatalogSection::Artists]));
+        let track = &shown.tracks[0];
+        assert_eq!(track.key.as_deref(), Some("mb:track:r:t"));
+        assert_eq!((track.disc, track.position), (Some(2), Some(7)));
+        assert_eq!(track.release_group_mbid.as_deref(), Some("group"));
+        assert_eq!(RemoteCatalogAlbum::from(keyed_album(shown.albums[0].clone())), album);
+    }
 
     #[test]
     fn what_waits_for_a_source_comes_first_and_is_held_while_the_list_is_old() {
@@ -6582,6 +6678,9 @@ mod tests {
             duration: Some("3:34".into()),
             mbid: None,
             release_mbid: None,
+            disc: None,
+            key: None,
+            position: None,
         };
         let listed = |freshness| {
             let list = TransferSnapshot {
@@ -6608,6 +6707,9 @@ mod tests {
             album: Some("Harbor".into()),
             recording_mbid: None,
             seconds: Some(214),
+            disc: None,
+            key: None,
+            position: None,
         };
         assert_eq!(waiting.target, song);
         let held = [

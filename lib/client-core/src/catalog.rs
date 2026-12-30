@@ -103,6 +103,24 @@ impl FfiCatalogMiss {
     }
 }
 
+/// One kind of row the catalog answers with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum FfiCatalogSection {
+    Tracks,
+    Albums,
+    Artists,
+}
+
+impl From<CatalogSection> for FfiCatalogSection {
+    fn from(section: CatalogSection) -> Self {
+        match section {
+            CatalogSection::Tracks => Self::Tracks,
+            CatalogSection::Albums => Self::Albums,
+            CatalogSection::Artists => Self::Artists,
+        }
+    }
+}
+
 /// The kinds of rows that could not be asked for, beside others that were found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum FfiCatalogGap {
@@ -220,7 +238,7 @@ mod tests {
     }
 
     async fn ask(engine: &SearchEngine) -> CoreResult<RemoteCatalogResults> {
-        engine.search_remote("driftwood", None, 20, false).await
+        engine.search_remote("driftwood", None, 20, false, None).await
     }
 
     fn trouble(answer: CoreResult<RemoteCatalogResults>) -> CatalogTrouble {
@@ -264,9 +282,9 @@ mod tests {
             CatalogTrouble::NotConnected
         );
 
-        let offline = nowhere.search_remote("driftwood", None, 20, true).await;
+        let offline = nowhere.search_remote("driftwood", None, 20, true, None).await;
         assert_eq!(trouble(offline), CatalogTrouble::Offline);
-        let blank = nowhere.search_remote("  ", None, 20, false).await.unwrap();
+        let blank = nowhere.search_remote("  ", None, 20, false, None).await.unwrap();
         assert!(blank.tracks.is_empty());
     }
 

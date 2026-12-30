@@ -123,12 +123,16 @@ impl SearchEngine {
     ///
     /// Empty only for a blank query and when the catalog has nothing: without a server or in
     /// Offline Only it is an error.
+    ///
+    /// With `seen`, the `stage` already shown, the server may answer before everything is looked
+    /// up.
     pub async fn search_remote(
         &self,
         raw_query: &str,
         provider: Option<CatalogProvider>,
         limit: usize,
         offline_only: bool,
+        seen: Option<u32>,
     ) -> CoreResult<RemoteCatalogResults> {
         let trimmed = raw_query.trim();
         if offline_only {
@@ -145,6 +149,8 @@ impl SearchEngine {
                 owned_tracks: 0,
                 owned_albums: 0,
                 unanswered: Vec::new(),
+                stage: 0,
+                pending: Vec::new(),
             });
         }
         let base = self
@@ -170,6 +176,7 @@ impl SearchEngine {
                     "query": trimmed,
                     "provider": provider,
                     "limit": cap,
+                    "seen": seen,
                 }
             }))
             .send()
@@ -218,6 +225,8 @@ impl SearchEngine {
             owned_tracks,
             owned_albums,
             unanswered: payload.unanswered,
+            stage: payload.stage,
+            pending: payload.pending,
         })
     }
 
@@ -236,7 +245,8 @@ impl SearchEngine {
         }
 
         if !offline_only {
-            match self.search_remote(&results.query, None, limit, false).await {
+            let remote = self.search_remote(&results.query, None, limit, false, None);
+            match remote.await {
                 Ok(remote) => {
                     results.remote_tracks = remote.tracks;
                     results.remote_albums = remote.albums;
@@ -656,6 +666,10 @@ impl From<CatalogTrack> for RemoteCatalogTrack {
             cover_url: t.cover_url,
             variant_label: t.variant_label,
             provider: t.provider.as_str().to_string(),
+            key: t.key,
+            disc: t.disc,
+            position: t.position,
+            release_group_mbid: t.release_group_mbid,
         }
     }
 }
@@ -673,6 +687,10 @@ impl From<CatalogAlbum> for RemoteCatalogAlbum {
             release_types: a.release_types.unwrap_or_default(),
             track_count: a.track_count,
             provider: a.provider.as_str().to_string(),
+            release_group_mbid: a.release_group_mbid,
+            country: a.country,
+            format: a.format,
+            edition: a.edition,
         }
     }
 }
@@ -732,6 +750,10 @@ impl From<RemoteCatalogTrack> for CatalogTrack {
             cover_url: t.cover_url,
             variant_label: t.variant_label,
             provider: provider_of(&t.provider),
+            key: t.key,
+            disc: t.disc,
+            position: t.position,
+            release_group_mbid: t.release_group_mbid,
         }
     }
 }
@@ -750,6 +772,10 @@ impl From<RemoteCatalogAlbum> for CatalogAlbum {
             release_types: Some(a.release_types).filter(|kinds| !kinds.is_empty()),
             track_count: a.track_count,
             provider: provider_of(&a.provider),
+            release_group_mbid: a.release_group_mbid,
+            country: a.country,
+            format: a.format,
+            edition: a.edition,
         }
     }
 }
@@ -781,6 +807,8 @@ impl From<RemoteCatalogResults> for CatalogAnswer {
                 albums: answer.albums.into_iter().map(Into::into).collect(),
                 artists: answer.artists.into_iter().map(Into::into).collect(),
                 unanswered: answer.unanswered,
+                stage: answer.stage,
+                pending: answer.pending,
             },
         }
     }
@@ -901,6 +929,7 @@ fn deduplicate_albums_against_owned(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use shared::catalog_search::CatalogSection;
 
     fn sample_remote_track(
         artist: &str,
@@ -921,6 +950,10 @@ mod tests {
             cover_url: None,
             variant_label: variant_label.map(str::to_string),
             provider: "deezer".to_string(),
+            key: None,
+            disc: None,
+            position: None,
+            release_group_mbid: None,
         }
     }
 
@@ -931,6 +964,10 @@ mod tests {
             album_id: Some("7".into()),
             cover_url: Some("https://covers.example/7.jpg".into()),
             provider: "musicbrainz".into(),
+            key: Some("mb:track:release:track".into()),
+            disc: Some(2),
+            position: Some(7),
+            release_group_mbid: Some("group".into()),
             ..sample_remote_track("Low Tide Choir", "Tidal Memory", Some("Live"))
         };
         let shown = CatalogTrack::from(song.clone());
@@ -949,6 +986,10 @@ mod tests {
             release_types: vec!["Album".into()],
             track_count: Some(1),
             provider: "deezer".into(),
+            release_group_mbid: Some("group".into()),
+            country: Some("FR".into()),
+            format: Some("2xCD".into()),
+            edition: Some("2009 remaster".into()),
         };
         assert_eq!(RemoteCatalogAlbum::from(CatalogAlbum::from(album.clone())), album);
         let bare = RemoteCatalogTrack {
@@ -962,6 +1003,75 @@ mod tests {
         });
         assert_eq!(page.tracks[0].album_title.as_deref(), Some("Salt Lines"));
         assert_eq!(page.tracks[0].cover_url, song.cover_url);
+    }
+
+    /// A search of a server that says `answer`, and what it was asked.
+    async fn searched(answer: Value, seen: Option<u32>) -> (RemoteCatalogResults, Value) {
+        use axum::{routing::post, Json, Router};
+        let asked = Arc::new(std::sync::Mutex::new(Value::Null));
+        let kept = asked.clone();
+        let app = Router::new().route(
+            "/api/metadata/search/unified",
+            post(move |Json(body): Json<Value>| async move {
+                *kept.lock().unwrap() = body;
+                Json(answer)
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let search = SearchEngine::new(
+            crate::db::open_pool(std::path::Path::new(":memory:"))
+                .await
+                .unwrap(),
+            crate::test_http_client(),
+            Some(format!("http://{addr}")),
+            Arc::new(RwLock::new(Some(SoulbeetAuth::Bearer("t".into())))),
+        );
+        let found = search.search_remote("salt", None, 20, false, seen).await;
+        server.abort();
+        let asked = asked.lock().unwrap().clone();
+        (found.unwrap(), asked)
+    }
+
+    #[tokio::test]
+    async fn an_older_server_answers_once_and_in_full() {
+        let row = json!({
+            "id": "1", "title": "Salt Choir", "artist": "Nora Vance", "provider": "musicbrainz"
+        });
+        let old = json!({
+            "query": "salt", "provider": "musicbrainz", "tracks": [row], "albums": [row]
+        });
+        let (found, asked) = searched(old, Some(0)).await;
+        assert_eq!(asked["input"]["seen"], 0);
+        assert_eq!((found.stage, found.pending), (0, vec![]));
+        let track = &found.tracks[0];
+        assert_eq!((&track.key, track.disc, track.position), (&None, None, None));
+        assert_eq!(found.albums[0].country, None);
+    }
+
+    #[tokio::test]
+    async fn an_answer_in_stages_says_what_is_still_looked_up() {
+        let row = json!({
+            "id": "1", "title": "Salt Choir", "artist": "Nora Vance", "provider": "musicbrainz",
+            "key": "mb:track:r:t", "disc": 2, "position": 7, "mood": "calm"
+        });
+        let new = json!({
+            "query": "salt", "provider": "musicbrainz", "tracks": [row], "stage": 1,
+            "pending": ["videos", "albums"], "unanswered": ["lyrics"], "took_ms": 3
+        });
+        let (found, asked) = searched(new, None).await;
+        assert!(asked["input"]["seen"].is_null());
+        assert_eq!(
+            (found.stage, found.pending.as_slice()),
+            (1, [CatalogSection::Albums].as_slice())
+        );
+        assert!(found.unanswered.is_empty());
+        let track = &found.tracks[0];
+        assert_eq!(track.key.as_deref(), Some("mb:track:r:t"));
+        assert_eq!((track.disc, track.position), (Some(2), Some(7)));
+        let shared = CatalogAnswer::from(found).found;
+        assert_eq!((shared.stage, shared.pending), (1, vec![CatalogSection::Albums]));
     }
 
     #[tokio::test]
@@ -999,6 +1109,10 @@ mod tests {
             release_types: Vec::new(),
             track_count: None,
             provider: "deezer".into(),
+            release_group_mbid: None,
+            country: None,
+            format: None,
+            edition: None,
         };
         let refused = search.download_remote_album(&album).await;
         server.abort();
@@ -1063,6 +1177,10 @@ mod tests {
                 release_types: vec!["Album".to_string()],
                 track_count: Some(10),
                 provider: "deezer".to_string(),
+                release_group_mbid: None,
+                country: None,
+                format: None,
+                edition: None,
             },
             RemoteCatalogAlbum {
                 id: "a2".to_string(),
@@ -1075,6 +1193,10 @@ mod tests {
                 release_types: vec!["Album".to_string()],
                 track_count: Some(9),
                 provider: "deezer".to_string(),
+                release_group_mbid: None,
+                country: None,
+                format: None,
+                edition: None,
             },
         ];
 

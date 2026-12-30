@@ -1084,10 +1084,12 @@ impl SoulbeetCore {
         query: &str,
         provider: Option<&str>,
         limit: usize,
+        seen: Option<u32>,
     ) -> CoreResult<RemoteCatalogResults> {
         let parsed_provider = parse_catalog_provider(provider)?;
+        let offline_only = self.is_offline_only();
         self.search
-            .search_remote(query, parsed_provider, limit, self.is_offline_only())
+            .search_remote(query, parsed_provider, limit, offline_only, seen)
             .await
     }
 

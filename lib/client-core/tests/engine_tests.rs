@@ -317,6 +317,10 @@ async fn handle_remote_search(
                 cover_url: Some("https://cdn.example.com/ram.jpg".to_string()),
                 variant_label: None,
                 provider,
+                key: None,
+                disc: None,
+                position: None,
+                release_group_mbid: None,
             },
             CatalogTrack {
                 id: "dz-unowned-instant-crush".to_string(),
@@ -333,6 +337,10 @@ async fn handle_remote_search(
                 cover_url: Some("https://cdn.example.com/ram.jpg".to_string()),
                 variant_label: None,
                 provider,
+                key: None,
+                disc: None,
+                position: None,
+                release_group_mbid: None,
             },
             CatalogTrack {
                 id: "dz-reaper".to_string(),
@@ -349,6 +357,10 @@ async fn handle_remote_search(
                 cover_url: None,
                 variant_label: None,
                 provider,
+                key: None,
+                disc: None,
+                position: None,
+                release_group_mbid: None,
             },
             CatalogTrack {
                 id: "dz-whats-up".to_string(),
@@ -365,6 +377,10 @@ async fn handle_remote_search(
                 cover_url: None,
                 variant_label: None,
                 provider,
+                key: None,
+                disc: None,
+                position: None,
+                release_group_mbid: None,
             },
         ],
         albums: vec![
@@ -381,6 +397,10 @@ async fn handle_remote_search(
                 // As many as the library has of it.
                 track_count: Some(2),
                 provider,
+                release_group_mbid: None,
+                country: None,
+                format: None,
+                edition: None,
             },
             CatalogAlbum {
                 id: "dz-al-hw".to_string(),
@@ -394,6 +414,10 @@ async fn handle_remote_search(
                 release_types: Some(vec!["Album".to_string()]),
                 track_count: Some(16),
                 provider,
+                release_group_mbid: None,
+                country: None,
+                format: None,
+                edition: None,
             },
         ],
         artists: vec![CatalogArtist {
@@ -406,6 +430,8 @@ async fn handle_remote_search(
             provider,
         }],
         unanswered: vec![],
+        pending: Vec::new(),
+        stage: 0,
     };
     (StatusCode::OK, Json(serde_json::to_value(payload).unwrap()))
 }
@@ -444,6 +470,10 @@ async fn handle_remote_album_detail(
             release_types: Some(vec!["Album".to_string()]),
             track_count: Some(2),
             provider: CatalogProvider::Deezer,
+            release_group_mbid: None,
+            country: None,
+            format: None,
+            edition: None,
         },
         tracks: vec![
             CatalogTrack {
@@ -461,6 +491,10 @@ async fn handle_remote_album_detail(
                 cover_url: Some("https://cdn.example.com/hw.jpg".to_string()),
                 variant_label: None,
                 provider: CatalogProvider::Deezer,
+                key: None,
+                disc: None,
+                position: None,
+                release_group_mbid: None,
             },
             CatalogTrack {
                 id: "dz-t-2".to_string(),
@@ -477,6 +511,10 @@ async fn handle_remote_album_detail(
                 cover_url: Some("https://cdn.example.com/hw.jpg".to_string()),
                 variant_label: None,
                 provider: CatalogProvider::Deezer,
+                key: None,
+                disc: None,
+                position: None,
+                release_group_mbid: None,
             },
         ],
     };
@@ -540,6 +578,10 @@ async fn handle_remote_artist_detail(
             cover_url: Some("https://cdn.example.com/ram.jpg".to_string()),
             variant_label: None,
             provider: CatalogProvider::Deezer,
+            key: None,
+            disc: None,
+            position: None,
+            release_group_mbid: None,
         }],
         albums: vec![CatalogAlbum {
             id: "dz-al-hw".to_string(),
@@ -553,6 +595,10 @@ async fn handle_remote_artist_detail(
             release_types: Some(vec!["Album".to_string()]),
             track_count: Some(16),
             provider: CatalogProvider::Deezer,
+            release_group_mbid: None,
+            country: None,
+            format: None,
+            edition: None,
         }],
         albums_complete: true,
         singles_complete: true,
@@ -2714,9 +2760,9 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
     assert_eq!(online.remote_artists[0].fan_count, Some(4_500_000));
     assert_eq!(state.remote_search_hits.load(Ordering::SeqCst), 1);
 
-    // Explicit provider override via search_remote("...", Some("musicbrainz"), 20)
+    // Explicit provider override via search_remote("...", Some("musicbrainz"), 20, None)
     let mb_remote = core
-        .search_remote("Daft Punk", Some("musicbrainz"), 20)
+        .search_remote("Daft Punk", Some("musicbrainz"), 20, None)
         .await
         .unwrap();
     assert_eq!(mb_remote.provider, "musicbrainz");
@@ -2802,7 +2848,7 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
     assert!(offline_hit.remote_albums.is_empty());
     assert!(offline_hit.remote_artists.is_empty());
     assert!(matches!(
-        core.search_remote("Daft Punk", None, 10).await,
+        core.search_remote("Daft Punk", None, 10, None).await,
         Err(CoreError::Offline(_))
     ));
     assert!(matches!(
@@ -2825,6 +2871,10 @@ async fn fts5_search_is_sub_20ms_handles_diacritics_uses_real_metadata_endpoint_
             release_types: vec![],
             track_count: None,
             provider: "deezer".to_string(),
+            release_group_mbid: None,
+            country: None,
+            format: None,
+            edition: None,
         })
         .await,
         Err(CoreError::Offline(_))

@@ -660,6 +660,10 @@ pub struct RemoteCatalogTrack {
     pub cover_url: Option<String>,
     pub variant_label: Option<String>,
     pub provider: String,
+    pub key: Option<String>,
+    pub disc: Option<u32>,
+    pub position: Option<u32>,
+    pub release_group_mbid: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -674,6 +678,10 @@ pub struct RemoteCatalogAlbum {
     pub release_types: Vec<String>,
     pub track_count: Option<u32>,
     pub provider: String,
+    pub release_group_mbid: Option<String>,
+    pub country: Option<String>,
+    pub format: Option<String>,
+    pub edition: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -699,6 +707,9 @@ pub struct RemoteCatalogResults {
     pub owned_tracks: usize,
     pub owned_albums: usize,
     pub unanswered: Vec<CatalogSection>,
+    /// See `UnifiedCatalogSearch`.
+    pub stage: u32,
+    pub pending: Vec<CatalogSection>,
 }
 
 impl RemoteCatalogResults {
