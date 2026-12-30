@@ -581,6 +581,24 @@ mod tests {
     }
 
     #[test]
+    fn a_manifest_that_says_something_twice_is_refused() {
+        let text = manifest_json().to_string();
+        for (once, twice) in [
+            ("\"format\":1", "\"format\":1,\"format\":1"),
+            ("\"min_reader\":1", "\"min_reader\":1,\"min_reader\":1"),
+            (
+                "\"file_bytes\":2500",
+                "\"file_bytes\":1,\"file_bytes\":2500",
+            ),
+            ("\"offset\":0", "\"offset\":0,\"offset\":0"),
+        ] {
+            assert!(text.contains(once), "{once}");
+            let changed = text.replacen(once, twice, 1);
+            assert!(Manifest::parse(changed.as_bytes()).is_err(), "{twice}");
+        }
+    }
+
+    #[test]
     fn a_catalog_of_another_time_is_told_apart_from_a_broken_one() {
         let with = |field: &str, version: u32| {
             let mut json = manifest_json();
