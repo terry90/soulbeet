@@ -30,6 +30,12 @@ The catalog is kept in `catalog` next to the database. To put it on another disk
 
 Every download is checked against a signature. A new catalog replaces the one in use only after all of it has arrived and passed its checks.
 
+## New music between updates
+
+A catalog knows what MusicBrainz had on the day it was built. When you open an artist, the albums from the catalog are there at once. Soulbeet then asks MusicBrainz which albums, EPs and singles of that artist it has beside them, usually with one or two requests, and keeps the answer for a day. If they arrive while you are already looking at the albums, the page offers **Show more** with their number and moves nothing. The next time you open the artist they are in their usual place.
+
+The page never waits for MusicBrainz. If MusicBrainz is busy, the page shows what the catalog has, and Soulbeet leaves it alone for ten minutes before asking again.
+
 ## Updates and going back
 
 Soulbeet looks for a new catalog once a day and installs it. Each update downloads the whole catalog. Turn off **Update automatically** to decide yourself. If an update fails, searches keep using the installed catalog and the panel says why.
