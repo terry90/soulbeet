@@ -257,14 +257,11 @@ impl Files {
         Ok(artists.unique_by(|artist| artist.id.clone()).collect())
     }
 
-    /// The artists in the credits of the recordings `ids`, in their order.
-    pub async fn artists_of_songs(&mut self, ids: &[Id]) -> sqlx::Result<Vec<Id>> {
-        let mut found = Vec::new();
-        for (file, own) in neighbours(ids) {
-            let artists = rows::artists_of_songs(self.of(file), &own).await?;
-            found.extend(artists.into_iter().map(|row| Id { row, file }));
-        }
-        Ok(found)
+    /// See `rows::artists_of`.
+    pub async fn artists_of(&mut self, table: &str, id: Id) -> sqlx::Result<Vec<Id>> {
+        let file = id.file;
+        let artists = rows::artists_of(self.of(file), table, id.row).await?;
+        Ok(artists.into_iter().map(|row| Id { row, file }).collect())
     }
 
     /// The main editions of the albums that `tracks` are on, each once.
