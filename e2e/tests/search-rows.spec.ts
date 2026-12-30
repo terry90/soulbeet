@@ -484,6 +484,31 @@ test.describe('an answer that comes in parts', () => {
     }
   });
 
+  for (const [name, end] of [['comes', {}], ['fails', { albums: [], artists: [], unanswered: ['albums', 'artists'] }]] as const) {
+    test(`rows that are asked for again stay until the slow part ${name}`, async ({ context, page }) => {
+      const all = { tracks: many(12), albums: [album('Glasshouse')], artists: [artist('Low Tide')] };
+      const [held, letItCome] = gate();
+      const asked = await answerCatalog(
+        page, all, { tracks: many(12), pending: ['albums', 'artists'], stage: 1 }, late(held, { ...all, stage: 2, ...end }),
+      );
+      await freshSession(context, page, 'rows-again');
+      await performSearch(page, 'wave', 'ALL');
+      await expect(catalogRow(page, 'Glasshouse')).toBeVisible();
+      await page.getByRole('main').evaluate((main) => { main.scrollTop = main.scrollHeight; });
+      await page.waitForTimeout(100);
+      const [before, place] = [outline(await standing(page)), await placeOf(page, 'Glasshouse')];
+      await field(page).evaluate((input) => input.focus({ preventScroll: true }));
+      await page.keyboard.press('Enter');
+      await expect.poll(() => asked.length).toBe(3);
+      await page.waitForTimeout(200);
+      expect([outline(await standing(page)), await placeOf(page, 'Glasshouse')]).toEqual([before, place]);
+      letItCome();
+      await expect(page.getByRole('tabpanel').locator('.animate-pulse')).toHaveCount(0);
+      await page.waitForTimeout(200);
+      expect([outline(await standing(page)), await placeOf(page, 'Glasshouse')]).toEqual([before, place]);
+    });
+  }
+
   test('a part that failed is asked again in its place', async ({ context, page }) => {
     const songs = { tracks: many(20) };
     const [held, letItCome] = gate();

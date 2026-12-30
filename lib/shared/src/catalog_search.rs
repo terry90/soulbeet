@@ -258,6 +258,9 @@ pub trait Staged {
     fn is_complete(&self) -> bool;
     /// What was still looked up goes unanswered.
     fn give_up(&mut self);
+    /// `shown` is an earlier answer to the same question. Its rows stay where this one could not look
+    /// for them, or not yet.
+    fn keep_rows(&mut self, _shown: &Self) {}
 }
 
 impl Staged for UnifiedCatalogSearch {
@@ -482,6 +485,30 @@ impl Staged for CatalogAnswer {
 
     fn give_up(&mut self) {
         self.found.give_up();
+    }
+
+    fn keep_rows(&mut self, shown: &Self) {
+        use CatalogSection::*;
+        let (found, old) = (&mut self.found, &shown.found);
+        let is_open = |kind| found.pending.contains(&kind) || found.unanswered.contains(&kind);
+        let tracks = (&mut found.tracks, &mut self.owned_tracks);
+        keep_rows(is_open(Tracks), tracks, (&old.tracks, shown.owned_tracks));
+        let albums = (&mut found.albums, &mut self.owned_albums);
+        keep_rows(is_open(Albums), albums, (&old.albums, shown.owned_albums));
+        let artists = (&mut found.artists, &mut 0);
+        keep_rows(is_open(Artists), artists, (&old.artists, 0));
+    }
+}
+
+/// One kind of row, each time with how many were left out because the library has them.
+pub fn keep_rows<T: Clone>(
+    is_open: bool,
+    (rows, owned): (&mut Vec<T>, &mut usize),
+    (old, old_owned): (&[T], usize),
+) {
+    if is_open && rows.len() + *owned < old.len() + old_owned {
+        *rows = old.to_vec();
+        *owned = old_owned;
     }
 }
 
@@ -710,7 +737,7 @@ impl<A> CatalogSearch<A> {
 
     /// The next answer takes the place of the one before, unless it is to the same question.
     fn note_question(&mut self, asked: &CatalogAsk) {
-        if self.answer.is_none() || self.answered.as_ref() != Some(asked) {
+        if self.answer_to(asked).is_none() {
             self.question = self.round;
             self.answered = Some(asked.clone());
         }
@@ -753,6 +780,12 @@ impl<A> CatalogSearch<A> {
 
     pub fn answer(&self) -> Option<&A> {
         self.answer.as_ref()
+    }
+
+    /// What is shown, when it is an answer to `ask`.
+    pub fn answer_to(&self, ask: &CatalogAsk) -> Option<&A> {
+        let is_same = self.answered.as_ref() == Some(ask);
+        self.answer.as_ref().filter(|_| is_same)
     }
 
     /// Which question the answer is to. It stays the same when it was asked again.
@@ -1231,6 +1264,25 @@ mod tests {
         }
         let (done, seen, _) = asked_in_stages(vec![Err("down")]);
         assert_eq!((done, seen), (Err("down"), vec![0]));
+    }
+
+    #[test]
+    fn an_answer_to_the_same_question_keeps_the_rows_it_does_not_know_about() {
+        use CatalogSection::*;
+        let shown = CatalogAnswer {
+            owned_tracks: 2,
+            ..staged(2, 3, &[]).into()
+        };
+        let asked_again = |mut answer: CatalogAnswer| {
+            answer.keep_rows(&shown);
+            (answer.found.tracks.len(), answer.owned_tracks)
+        };
+        assert_eq!(asked_again(staged(1, 1, &[Tracks]).into()), (3, 2));
+        assert_eq!(asked_again(staged(1, 6, &[Tracks]).into()), (6, 0), "there are more");
+        assert_eq!(asked_again(staged(2, 1, &[Albums]).into()), (1, 0), "it knows");
+        let mut failed = CatalogAnswer::from(staged(2, 0, &[Tracks]));
+        failed.give_up();
+        assert_eq!(asked_again(failed), (3, 2));
     }
 
     #[test]
