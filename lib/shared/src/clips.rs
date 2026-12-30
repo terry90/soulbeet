@@ -322,6 +322,21 @@ const REGIONS: &[(&str, &str, &str)] = &[
     ("KR", "KOR", "대한민국"),
 ];
 
+/// The country in the languages of a device, `fr-CH` or `pt_BR.UTF-8`, the preferred one first. One
+/// that comes with another language than the first says little about where the listener lives.
+pub fn region_of_languages<'a>(languages: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    let mut spoken = None;
+    languages.into_iter().find_map(|tag| {
+        let tag = tag.split(['.', '@']).next()?;
+        let mut parts = tag.split(['-', '_']);
+        let language = parts.next()?.to_ascii_lowercase();
+        if *spoken.get_or_insert_with(|| language.clone()) != language {
+            return None;
+        }
+        parts.find_map(ClipRegion::parse).map(|region| region.code().to_string())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -358,6 +373,23 @@ mod tests {
         codes.sort_unstable();
         codes.dedup();
         assert_eq!(codes.len(), all);
+    }
+
+    #[test]
+    fn a_device_lives_where_its_first_language_is_spoken() {
+        for (languages, region) in [
+            (vec!["fr-CH", "en-US"], Some("CH")),
+            (vec!["fr", "en-US", "fr-FR"], Some("FR")),
+            (vec!["fr", "en-US"], None),
+            (vec!["zh-Hant-TW"], Some("TW")),
+            (vec!["pt_BR.UTF-8"], Some("BR")),
+            (vec!["de_AT@euro"], Some("AT")),
+            (vec!["C.UTF-8"], None),
+            (vec!["en-150"], None),
+            (vec![], None),
+        ] {
+            assert_eq!(region_of_languages(languages.clone()).as_deref(), region, "{languages:?}");
+        }
     }
 
     #[test]

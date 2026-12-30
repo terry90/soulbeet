@@ -2,6 +2,7 @@
 //! Acquire & Play live handoff manager, OpenSubsonic scrobble tracker, and unified
 //! curation/discovery state context.
 
+mod clips;
 mod connect;
 mod curation;
 mod device_moves;
@@ -420,9 +421,10 @@ pub fn WebStudioProvider(children: Element) -> Element {
         local_vol_publish_gen,
     };
 
+    let clip_slot = use_hook(clips::ClipSlot::default);
     #[cfg(feature = "web")]
     let (dispatcher_slot, audio_handle) =
-        player_host::use_web_audio_engine(auth, studio, playback, initial_pending_restore);
+        player_host::use_web_audio_engine(auth, studio, playback, initial_pending_restore, clip_slot.clone());
 
     #[cfg(feature = "web")]
     player_host::use_replay_gain_source_effect(playback, &audio_handle);
@@ -468,6 +470,15 @@ pub fn WebStudioProvider(children: Element) -> Element {
         dispatcher,
     )
     .with_queue_notices(notices, controlled_device_id);
+
+    clips::use_clips(
+        auth,
+        studio,
+        player_ctx,
+        clip_slot,
+        #[cfg(feature = "web")]
+        &audio_handle,
+    );
 
     favorites::use_favorites(auth, studio, player_ctx);
     ui::use_queue_undo_host(player_ctx, undo);
