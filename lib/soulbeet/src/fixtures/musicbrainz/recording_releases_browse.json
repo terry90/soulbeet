@@ -1,0 +1,230 @@
+{
+ "release-count": 3,
+ "release-offset": 0,
+ "releases": [
+  {
+   "id": "b0000001-1111-4111-8111-111111111111",
+   "title": "Ten Years Out",
+   "status": "Official",
+   "date": "2010-05-05",
+   "country": "GB",
+   "artist-credit": [
+    {
+     "name": "Marrow Choir",
+     "joinphrase": "",
+     "artist": {
+      "id": "a0000001-2222-4222-8222-222222222222",
+      "name": "Marrow Choir",
+      "sort-name": "Marrow Choir"
+     }
+    }
+   ],
+   "release-group": {
+    "id": "c0000001-5555-4555-8555-555555555555",
+    "title": "Ten Years Out",
+    "primary-type": "Album",
+    "secondary-types": [
+     "Compilation"
+    ]
+   },
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "track-count": 2,
+     "track-offset": 0,
+     "tracks": [
+      {
+       "id": "70000011-3333-4333-8333-333333333333",
+       "number": "1",
+       "position": 1,
+       "title": "Lanterns",
+       "length": 200000,
+       "recording": {
+        "id": "e0000002-4444-4444-8444-444444444444",
+        "title": "Lanterns",
+        "length": 200000,
+        "video": false,
+        "artist-credit": [
+         {
+          "name": "Marrow Choir",
+          "joinphrase": "",
+          "artist": {
+           "id": "a0000001-2222-4222-8222-222222222222",
+           "name": "Marrow Choir",
+           "sort-name": "Marrow Choir"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "70000012-3333-4333-8333-333333333333",
+       "number": "2",
+       "position": 2,
+       "title": "Slack Tide",
+       "length": 200000,
+       "recording": {
+        "id": "e0000001-4444-4444-8444-444444444444",
+        "title": "Slack Tide",
+        "length": 200000,
+        "video": false,
+        "artist-credit": [
+         {
+          "name": "Marrow Choir",
+          "joinphrase": "",
+          "artist": {
+           "id": "a0000001-2222-4222-8222-222222222222",
+           "name": "Marrow Choir",
+           "sort-name": "Marrow Choir"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "b0000002-1111-4111-8111-111111111111",
+   "title": "Night Ferry",
+   "status": "Official",
+   "date": "2001-03-12",
+   "country": "GB",
+   "artist-credit": [
+    {
+     "name": "Marrow Choir",
+     "joinphrase": "",
+     "artist": {
+      "id": "a0000001-2222-4222-8222-222222222222",
+      "name": "Marrow Choir",
+      "sort-name": "Marrow Choir"
+     }
+    }
+   ],
+   "release-group": {
+    "id": "c0000002-5555-4555-8555-555555555555",
+    "title": "Night Ferry",
+    "primary-type": "Album",
+    "secondary-types": []
+   },
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "track-count": 2,
+     "track-offset": 0,
+     "tracks": [
+      {
+       "id": "70000021-3333-4333-8333-333333333333",
+       "number": "1",
+       "position": 1,
+       "title": "Slack Tide",
+       "length": 200000,
+       "recording": {
+        "id": "e0000001-4444-4444-8444-444444444444",
+        "title": "Slack Tide",
+        "length": 200000,
+        "video": false,
+        "artist-credit": [
+         {
+          "name": "Marrow Choir",
+          "joinphrase": "",
+          "artist": {
+           "id": "a0000001-2222-4222-8222-222222222222",
+           "name": "Marrow Choir",
+           "sort-name": "Marrow Choir"
+          }
+         }
+        ]
+       }
+      },
+      {
+       "id": "70000022-3333-4333-8333-333333333333",
+       "number": "2",
+       "position": 2,
+       "title": "Last Boat",
+       "length": 200000,
+       "recording": {
+        "id": "e0000003-4444-4444-8444-444444444444",
+        "title": "Last Boat",
+        "length": 200000,
+        "video": false,
+        "artist-credit": [
+         {
+          "name": "Marrow Choir",
+          "joinphrase": "",
+          "artist": {
+           "id": "a0000001-2222-4222-8222-222222222222",
+           "name": "Marrow Choir",
+           "sort-name": "Marrow Choir"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "b0000003-1111-4111-8111-111111111111",
+   "title": "Slack Tide",
+   "status": "Official",
+   "date": "2000-11-01",
+   "country": "GB",
+   "artist-credit": [
+    {
+     "name": "Marrow Choir",
+     "joinphrase": "",
+     "artist": {
+      "id": "a0000001-2222-4222-8222-222222222222",
+      "name": "Marrow Choir",
+      "sort-name": "Marrow Choir"
+     }
+    }
+   ],
+   "release-group": {
+    "id": "c0000003-5555-4555-8555-555555555555",
+    "title": "Slack Tide",
+    "primary-type": "Single",
+    "secondary-types": []
+   },
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "track-count": 1,
+     "track-offset": 0,
+     "tracks": [
+      {
+       "id": "70000031-3333-4333-8333-333333333333",
+       "number": "1",
+       "position": 1,
+       "title": "Slack Tide",
+       "length": 200000,
+       "recording": {
+        "id": "e0000001-4444-4444-8444-444444444444",
+        "title": "Slack Tide",
+        "length": 200000,
+        "video": false,
+        "artist-credit": [
+         {
+          "name": "Marrow Choir",
+          "joinphrase": "",
+          "artist": {
+           "id": "a0000001-2222-4222-8222-222222222222",
+           "name": "Marrow Choir",
+           "sort-name": "Marrow Choir"
+          }
+         }
+        ]
+       }
+      }
+     ]
+    }
+   ]
+  }
+ ]
+}

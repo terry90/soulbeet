@@ -3,13 +3,15 @@ use musicbrainz_rs::{
         artist::{Artist, ArtistType},
         artist_credit::ArtistCredit,
         recording::Recording,
-        release::{Media, Release, ReleaseStatus},
+        release::{Media, Release, ReleaseStatus, Track as MediaTrack},
         release_group::{ReleaseGroup, ReleaseGroupPrimaryType, ReleaseGroupSecondaryType},
+        search::SearchResult as SearchPage,
         BrowseResult,
     },
-    Browse, Fetch, MusicBrainzClient, Search,
+    ApiRequest, Browse, BrowseQuery, Fetch, MusicBrainzClient, Search,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use shared::catalog_key::CatalogKey;
 use shared::catalog_search::CatalogSection;
 use shared::failure::{cut_chars, Service, RAW_MAX_CHARS};
 use shared::metadata::{
@@ -25,18 +27,20 @@ use shared::search_norm::{
     TrackVariantKind,
 };
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     future::Future,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 use tokio::time::sleep;
 use tracing::{info, warn};
 
-use crate::deezer::client::search_cache_fragment;
-use crate::knowledge::{self, TTL_MUSICBRAINZ_SEARCH};
+use crate::knowledge::{self, search_cache_fragment, TTL_MUSICBRAINZ_SEARCH};
 use crate::traits::KnowledgeCache;
 use crate::MetadataError;
+
+mod reader;
 
 /// Timeout for individual MusicBrainz requests (15 seconds)
 const REQUEST_TIMEOUT_SECS: u64 = 15;
@@ -809,42 +813,39 @@ fn rank_and_select_tracks_detailed(
         seen_exact.insert(exact_key);
 
         let artist_mbid = primary_artist_mbid(&candidate.recording.artist_credit);
-        let best_release = best_recording_release(&candidate.recording);
-        let album_id = best_release.map(|r| r.id.clone());
-        let album_title = best_release.map(|r| r.title.clone());
-        let release_mbid = album_id.clone();
-        let release_date = best_release
-            .and_then(|r| r.date.as_ref().map(|d| d.0.clone()))
-            .filter(|d| !d.is_empty())
-            .or_else(|| {
-                candidate
-                    .recording
-                    .first_release_date
-                    .as_ref()
-                    .map(|d| d.0.clone())
-                    .filter(|d| !d.is_empty())
-            });
-
-        let track = Track {
-            id: candidate.recording.id.clone(),
-            title: candidate.recording.title,
-            artist: candidate.artist_name,
-            album_id,
-            album_title,
-            release_date,
-            duration: format_duration(&candidate.recording.length),
-            mbid: Some(candidate.recording.id),
-            release_mbid,
-            key: None,
-            disc: None,
-            position: None,
-        };
-
+        let track = track_of(candidate.recording, candidate.artist_name);
         selected.push((track, candidate.variant, artist_mbid));
     }
 
     selected
 }
+
+/// `recording` as shown on the release it is best known from.
+fn track_of(recording: Recording, artist: String) -> Track {
+    let release = best_recording_release(&recording);
+    let album_id = release.map(|r| r.id.clone());
+    let album_title = release.map(|r| r.title.clone());
+    let release_date = release
+        .and_then(|r| given(r.date.as_ref().map(|d| d.0.clone())))
+        .or_else(|| given(recording.first_release_date.as_ref().map(|d| d.0.clone())));
+    Track {
+        id: recording.id.clone(),
+        title: recording.title,
+        artist,
+        release_mbid: album_id.clone(),
+        album_id,
+        album_title,
+        release_date,
+        duration: format_duration(&recording.length),
+        mbid: Some(recording.id),
+        key: None,
+        disc: None,
+        position: None,
+    }
+}
+
+/// An album row with the MBIDs of its first artist and of its release group.
+type RankedAlbum = (Album, Option<String>, String);
 
 /// Ranks MusicBrainz release groups canonically for album search, preferring
 /// studio albums/EPs over compilations/live/remixes and deduplicating by
@@ -854,14 +855,14 @@ fn rank_and_select_albums(
     query: &str,
     artist_filter: Option<&str>,
     limit: usize,
-) -> Vec<(Album, Option<String>)> {
+) -> Vec<RankedAlbum> {
     if limit == 0 || release_groups.is_empty() {
         return Vec::new();
     }
 
     let intent = QueryVariantIntent::from_query(query);
     let edition_tokens = crate::catalog_rank::query_edition_tokens(query);
-    let mut scored: Vec<(usize, Album, Option<String>, f64, String, usize)> = Vec::new();
+    let mut scored: Vec<(usize, RankedAlbum, f64, String, usize)> = Vec::new();
 
     for (idx, group) in release_groups.into_iter().enumerate() {
         let Some(album) = album_result(&group) else {
@@ -932,18 +933,20 @@ fn rank_and_select_albums(
             .filter(|d| !d.is_empty())
             .unwrap_or_else(|| "9999".to_string());
 
-        scored.push((idx, album, artist_mbid, score, date, edition_matches));
+        let row = (album, artist_mbid, group.id);
+        scored.push((idx, row, score, date, edition_matches));
     }
 
     scored.sort_by(|a, b| {
-        b.3.total_cmp(&a.3)
-            .then_with(|| a.4.cmp(&b.4))
+        b.2.total_cmp(&a.2)
+            .then_with(|| a.3.cmp(&b.3))
             .then_with(|| a.0.cmp(&b.0))
     });
 
     let mut seen: HashSet<(String, String)> = HashSet::new();
     let mut selected = Vec::with_capacity(limit.min(scored.len()));
-    for (_, album, artist_mbid, _, _, edition_matches) in scored {
+    for (_, row, _, _, edition_matches) in scored {
+        let album = &row.0;
         if selected.len() >= limit {
             break;
         }
@@ -954,7 +957,7 @@ fn rank_and_select_albums(
         };
         let key = (canonical_artist_key(&album.artist), title_key);
         if seen.insert(key) {
-            selected.push((album, artist_mbid));
+            selected.push(row);
         }
     }
 
@@ -981,6 +984,67 @@ fn retain_studio_releases(recording: &mut Recording) -> bool {
     !releases.is_empty()
 }
 
+/// Where a search answer says each recording is, by recording MBID. musicbrainz_rs does not read
+/// this: a search names the tracks of a medium `track`, not `tracks`.
+type Places = HashMap<String, Vec<PlacedRelease>>;
+
+#[derive(Deserialize)]
+struct PlacedRecording {
+    id: String,
+    #[serde(default)]
+    releases: Vec<PlacedRelease>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct PlacedRelease {
+    id: String,
+    release_group: Option<PlacedId>,
+    #[serde(default)]
+    media: Vec<PlacedMedium>,
+}
+
+#[derive(Deserialize)]
+struct PlacedMedium {
+    #[serde(default, rename = "track")]
+    tracks: Vec<PlacedId>,
+}
+
+#[derive(Deserialize)]
+struct PlacedId {
+    id: String,
+}
+
+async fn recording_search(
+    client: &MusicBrainzClient,
+    lucene: String,
+    limit: u8,
+) -> Result<(Vec<Recording>, Places), MetadataError> {
+    with_retry("MusicBrainz track search", || {
+        let request = Recording::search(lucene.clone())
+            .limit(limit)
+            .with_releases()
+            .as_api_request(client);
+        async move {
+            let url = request.url.clone();
+            let answer = request.get_json(client).await?;
+            let places = Vec::<PlacedRecording>::deserialize(&answer["recordings"])
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| (r.id, r.releases))
+                .collect();
+            let found: SearchPage<Recording> = ApiRequest::parse_json(answer, &url)?;
+            Ok((found.entities, places))
+        }
+    })
+    .await
+}
+
+/// Recordings asked for, to rank `limit` rows out of them.
+fn track_pool(limit: u8) -> u8 {
+    (u16::from(limit.max(1)) * 4).clamp(60, 100) as u8
+}
+
 async fn search_tracks_with(
     client: &MusicBrainzClient,
     query: &str,
@@ -991,24 +1055,14 @@ async fn search_tracks_with(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let fetch_limit = (limit.max(1) as u16 * 4).clamp(60, 100) as u8;
-    let mut search_results = with_retry("MusicBrainz track search", || {
-        let search_query = titled_query("recording", query, "artistname", by_artist);
-        async move {
-            Recording::search(search_query)
-                .limit(fetch_limit)
-                .with_releases()
-                .execute_with_client(client)
-                .await
-        }
-    })
-    .await?;
+    let lucene = titled_query("recording", query, "artistname", by_artist);
+    let (mut recordings, _) = recording_search(client, lucene, track_pool(limit)).await?;
 
     if skip_live_recordings {
-        search_results.entities.retain_mut(retain_studio_releases);
+        recordings.retain_mut(retain_studio_releases);
     }
     Ok(rank_and_select_tracks_detailed(
-        search_results.entities,
+        recordings,
         query,
         by_artist.map(|(name, _)| name),
         limit as usize,
@@ -1020,7 +1074,7 @@ async fn search_albums_with(
     query: &str,
     by_artist: Option<(&str, &[ArtistMatch])>,
     limit: u8,
-) -> Result<Vec<(Album, Option<String>)>, MetadataError> {
+) -> Result<Vec<RankedAlbum>, MetadataError> {
     if limit == 0 {
         return Ok(Vec::new());
     }
@@ -1091,7 +1145,7 @@ async fn search_with_options(
         SearchType::Album => search_albums_with(client, query, by_artist, limit)
             .await?
             .into_iter()
-            .map(|(album, _)| SearchResult::Album(album))
+            .map(|(album, _, _)| SearchResult::Album(album))
             .collect(),
     };
 
@@ -1142,24 +1196,12 @@ pub async fn kept_search(
 ) -> Result<UnifiedCatalogSearch, MetadataError> {
     let words = search_cache_fragment(query);
     let key = format!("kc1:musicbrainz:search:{words}:{limit}");
-    match knowledge::read::<UnifiedCatalogSearch>(cache, &key).await {
-        Ok(Some(kept)) => {
-            return Ok(UnifiedCatalogSearch {
-                query: query.to_string(),
-                ..kept
-            })
-        }
-        Ok(None) => {}
-        Err(e) => warn!("Could not look for an earlier MusicBrainz search: {e}"),
-    }
-    let found = ask.await?;
-    if found.unanswered.is_empty() {
-        let kept = knowledge::store(cache, &key, &found, TTL_MUSICBRAINZ_SEARCH);
-        if let Err(e) = kept.await {
-            warn!("Could not keep a MusicBrainz search: {e}");
-        }
-    }
-    Ok(found)
+    let whole = |found: &UnifiedCatalogSearch| found.unanswered.is_empty();
+    let found = reader::remembered(cache, &key, whole, ask).await?;
+    Ok(UnifiedCatalogSearch {
+        query: query.to_string(),
+        ..found
+    })
 }
 
 async fn search_unified_with(
@@ -1168,45 +1210,11 @@ async fn search_unified_with(
     limit: usize,
 ) -> Result<UnifiedCatalogSearch, MetadataError> {
     let trimmed = bound_query(query);
-    if trimmed.is_empty() || limit == 0 {
-        return Ok(UnifiedCatalogSearch {
-            query: trimmed.to_string(),
-            provider: CatalogProvider::Musicbrainz,
-            fallback_used: false,
-            tracks: Vec::new(),
-            albums: Vec::new(),
-            artists: Vec::new(),
-            unanswered: Vec::new(),
-            stage: 0,
-            pending: Vec::new(),
-        });
-    }
-
-    let intent = QueryVariantIntent::from_query(trimmed);
-    let page_limit = limit.min(100) as u8;
-
-    let tracks: Vec<CatalogTrack> = search_tracks_with(client, trimmed, None, page_limit, false)
-        .await?
-        .into_iter()
-        .map(|(track, variant, artist_mbid)| {
-            let mut ct =
-                CatalogTrack::from_mb_track(track, variant.label().map(str::to_string));
-            ct.artist_id = artist_mbid;
-            ct
-        })
-        .collect();
+    let tracks = reader::track_rows(client, trimmed, limit).await?;
 
     let mut unanswered = Vec::new();
-    let albums: Vec<CatalogAlbum> = match search_albums_with(client, trimmed, None, page_limit).await
-    {
-        Ok(list) => list
-            .into_iter()
-            .map(|(album, artist_mbid)| {
-                let mut ca = CatalogAlbum::from_mb_album(album);
-                ca.artist_id = artist_mbid;
-                ca
-            })
-            .collect(),
+    let albums = match reader::album_rows(client, trimmed, limit).await {
+        Ok(rows) => rows,
         Err(e) if tracks.is_empty() => return Err(e),
         Err(e) => {
             warn!("MusicBrainz unified album search failed after tracks succeeded: {e}");
@@ -1215,21 +1223,8 @@ async fn search_unified_with(
         }
     };
 
-    let artists: Vec<CatalogArtist> = match search_artists_with(client, trimmed, page_limit).await {
-        Ok(list) => {
-            let mut seen_ids = HashSet::new();
-            list.into_iter()
-                .filter(|a| {
-                    (intent.karaoke
-                        || intent.cover
-                        || query_targets_artist(trimmed, &a.name)
-                        || !is_karaoke_or_tribute_artist(&a.name))
-                        && seen_ids.insert(a.mbid.clone())
-                })
-                .take(limit)
-                .map(catalog_artist_from_match)
-                .collect()
-        }
+    let artists = match reader::artist_rows(client, trimmed, limit).await {
+        Ok(rows) => rows,
         Err(e) if tracks.is_empty() && albums.is_empty() => return Err(e),
         Err(e) => {
             warn!("MusicBrainz unified artist search failed after other sections succeeded: {e}");
@@ -1321,26 +1316,33 @@ async fn artist_catalog_by_mbid_with(
         return Ok(None);
     };
     let canonical_mbid = parsed.hyphenated().to_string();
-    let fetched = with_retry("MusicBrainz artist fetch", || {
-        let id = canonical_mbid.clone();
-        async move { Artist::fetch().id(&id).execute_with_client(client).await }
-    })
-    .await;
-    let artist = match fetched {
-        Ok(a) => {
-            // musicbrainz_rs deserializes MusicbrainzResult<Artist> as #[serde(untagged)]
-            // with #[serde(default)] on Artist, so a 404 {"error":"Not Found"} body can
-            // deserialize as an empty Artist instead of Err(NotFound).
-            if a.id.trim().is_empty() || a.name.trim().is_empty() {
-                return Ok(None);
-            }
-            artist_match(a)
-        }
+    let artist = match fetch_artist(client, &canonical_mbid).await {
+        Ok(artist) => artist,
         Err(MetadataError::NotFound { .. }) => return Ok(None),
         Err(e) => return Err(e),
     };
     let discog = load_artist_discography(client, artist, Vec::new(), limit).await?;
     Ok(Some(discography_to_catalog(discog)))
+}
+
+async fn fetch_artist(
+    client: &MusicBrainzClient,
+    mbid: &str,
+) -> Result<ArtistMatch, MetadataError> {
+    let artist = with_retry("MusicBrainz artist fetch", || async {
+        Artist::fetch().id(mbid).execute_with_client(client).await
+    })
+    .await?;
+    // musicbrainz_rs deserializes MusicbrainzResult<Artist> as #[serde(untagged)] with
+    // #[serde(default)] on Artist, so a 404 {"error":"Not Found"} body can read as an empty one.
+    if artist.id.trim().is_empty() || artist.name.trim().is_empty() {
+        return Err(MetadataError::NotFound {
+            service: Service::Musicbrainz,
+            status: None,
+            raw: format!("no artist {mbid}"),
+        });
+    }
+    Ok(artist_match(artist))
 }
 
 /// The album an album search shows for `group`: None unless the group is an
@@ -1699,6 +1701,21 @@ async fn fetch_release(
             .with_recordings()
             .with_artist_credits()
             .with_release_groups()
+            .with_isrcs()
+            .execute_with_client(client)
+            .await
+    })
+    .await
+}
+
+async fn fetch_recording(
+    client: &MusicBrainzClient,
+    mbid: &str,
+) -> Result<Recording, MetadataError> {
+    with_retry("MusicBrainz recording fetch", || async {
+        Recording::fetch()
+            .id(mbid)
+            .with_artists()
             .execute_with_client(client)
             .await
     })
@@ -1774,106 +1791,127 @@ pub(crate) fn is_audio_recording(video: Option<bool>) -> bool {
     video != Some(true)
 }
 
-/// Extracts audio-only tracks and their primary artist MBIDs from `release`,
-/// skipping non-audio media formats (e.g. bonus DVD-Video discs) and individual
-/// recordings flagged with `video == Some(true)`.
-fn extract_audio_tracks_with_artist_mbids(release: &Release) -> Vec<(Track, Option<String>)> {
-    let release_artist_mbid = primary_artist_mbid(&release.artist_credit);
-    let mut out = Vec::new();
+/// One audio track of a release and the disc it is on.
+struct Placed<'a> {
+    disc: u32,
+    track: &'a MediaTrack,
+    recording: &'a Recording,
+}
 
-    if let Some(media) = &release.media {
-        for medium in media {
-            if is_non_audio_medium_format(medium.format.as_deref()) {
-                continue;
-            }
-            if let Some(release_tracks) = &medium.tracks {
-                for track in release_tracks {
-                    if let Some(recording) = &track.recording {
-                        if !is_audio_recording(recording.video) {
-                            continue;
-                        }
-                        let artist_mbid = primary_artist_mbid(&recording.artist_credit)
-                            .or_else(|| release_artist_mbid.clone());
-                        out.push((
-                            Track {
-                                id: recording.id.clone(),
-                                title: recording.title.clone(),
-                                artist: credited_artist(&recording.artist_credit),
-                                album_id: Some(release.id.clone()),
-                                album_title: Some(release.title.clone()),
-                                release_date: release.date.as_ref().map(|d| d.0.clone()),
-                                duration: format_duration(&recording.length),
-                                mbid: Some(recording.id.clone()),
-                                release_mbid: Some(release.id.clone()),
-                                key: None,
-                                disc: None,
-                                position: None,
-                            },
-                            artist_mbid,
-                        ));
-                    }
-                }
-            }
+impl<'a> Placed<'a> {
+    /// As printed on the release, else as the recording is called.
+    fn title(&self) -> &'a str {
+        match self.track.title.as_str() {
+            "" => &self.recording.title,
+            printed => printed,
         }
     }
 
-    out
+    fn credit(&self, release: &'a Release) -> &'a Option<Vec<ArtistCredit>> {
+        let given = |credit: &&Option<Vec<ArtistCredit>>| credit.iter().any(|c| !c.is_empty());
+        [&self.track.artist_credit, &self.recording.artist_credit]
+            .into_iter()
+            .find(given)
+            .unwrap_or(&release.artist_credit)
+    }
+
+    fn length(&self) -> Option<u32> {
+        self.track.length.or(self.recording.length)
+    }
+}
+
+/// The audio tracks of `release` by disc and position. Video discs, data discs and video
+/// recordings are left out.
+fn audio_tracks(release: &Release) -> Vec<Placed<'_>> {
+    let mut tracks: Vec<Placed> = (release.media.iter().flatten().enumerate())
+        .filter(|(_, medium)| !is_non_audio_medium_format(medium.format.as_deref()))
+        .flat_map(|(at, medium)| {
+            let disc = medium.position.unwrap_or(at as u32 + 1);
+            (medium.tracks.iter().flatten()).filter_map(move |track| {
+                let recording = track.recording.as_ref()?;
+                is_audio_recording(recording.video).then_some(Placed {
+                    disc,
+                    track,
+                    recording,
+                })
+            })
+        })
+        .collect();
+    tracks.sort_by_key(|placed| (placed.disc, placed.track.position));
+    tracks
+}
+
+/// The row of one track of `release`, and the MBID of its first artist.
+fn release_track(release: &Release, placed: &Placed) -> (Track, Option<String>) {
+    let credit = placed.credit(release);
+    let track = Track {
+        id: placed.recording.id.clone(),
+        title: placed.title().to_string(),
+        artist: credited_artist(credit),
+        album_id: Some(release.id.clone()),
+        album_title: Some(release.title.clone()),
+        release_date: release.date.as_ref().map(|d| d.0.clone()),
+        duration: format_duration(&placed.length()),
+        mbid: Some(placed.recording.id.clone()),
+        release_mbid: Some(release.id.clone()),
+        key: CatalogKey::track(&release.id, &placed.track.id).map(|key| key.to_string()),
+        disc: Some(placed.disc),
+        position: Some(placed.track.position),
+    };
+    (track, primary_artist_mbid(credit))
+}
+
+fn release_album(release: &Release) -> Album {
+    let group = release.release_group.as_ref();
+    Album {
+        id: release.id.clone(),
+        title: release.title.clone(),
+        artist: credited_artist(&release.artist_credit),
+        release_date: release.date.as_ref().map(|d| d.0.clone()),
+        mbid: Some(release.id.clone()),
+        cover_url: None,
+        release_types: group.and_then(release_types),
+        first_release_date: group
+            .and_then(|g| given(g.first_release_date.as_ref().map(|d| d.0.clone()))),
+    }
 }
 
 fn catalog_album_detail_from_release(release: Release) -> CatalogAlbumDetail {
-    let release_artist_mbid = primary_artist_mbid(&release.artist_credit);
-    let extracted = extract_audio_tracks_with_artist_mbids(&release);
-    let album_model = Album {
-        id: release.id.clone(),
-        title: release.title,
-        artist: credited_artist(&release.artist_credit),
-        release_date: release.date.map(|d| d.0),
-        mbid: Some(release.id),
-        cover_url: None,
-        release_types: release.release_group.as_ref().and_then(release_types),
-        first_release_date: release
-            .release_group
-            .and_then(|g| given(g.first_release_date.map(|d| d.0))),
-    };
-
-    let mut album = CatalogAlbum::from_mb_album(album_model);
-    album.artist_id = release_artist_mbid;
-    if !extracted.is_empty() {
-        album.track_count = Some(extracted.len() as u32);
-    }
-    let tracks = extracted
-        .into_iter()
-        .map(|(track, artist_id)| {
-            let mut ct = CatalogTrack::from_mb_track(track, None);
-            ct.artist_id = artist_id;
-            ct
+    let group_mbid = release
+        .release_group
+        .as_ref()
+        .and_then(|g| given(Some(g.id.clone())));
+    let tracks: Vec<CatalogTrack> = audio_tracks(&release)
+        .iter()
+        .map(|placed| {
+            let (track, artist_id) = release_track(&release, placed);
+            let mut row = CatalogTrack::from_mb_track(track, None);
+            row.artist_id = artist_id;
+            row.release_group_mbid = group_mbid.clone();
+            row
         })
         .collect();
+
+    let mut album = CatalogAlbum::from_mb_album(release_album(&release));
+    album.artist_id = primary_artist_mbid(&release.artist_credit);
+    album.track_count = (!tracks.is_empty()).then_some(tracks.len() as u32);
+    album.release_group_mbid = group_mbid;
+    album.format = format_audio_media_summary(&audio_media(&release));
+    album.country = trimmed(release.country);
+    album.edition = trimmed(release.disambiguation);
     CatalogAlbumDetail { album, tracks }
 }
 
 /// `find_album`'s answer from the release it fetched.
 fn album_from_release(release: Release) -> AlbumWithTracks {
-    let tracks: Vec<Track> = extract_audio_tracks_with_artist_mbids(&release)
-        .into_iter()
-        .map(|(track, _)| track)
+    let tracks = audio_tracks(&release)
+        .iter()
+        .map(|placed| release_track(&release, placed).0)
         .collect();
-
-    // Create the standalone Album object.
-    let album = Album {
-        id: release.id.clone(),
-        title: release.title,
-        artist: credited_artist(&release.artist_credit),
-        release_date: release.date.map(|d| d.0),
-        mbid: Some(release.id),
-        cover_url: None,
-        release_types: release.release_group.as_ref().and_then(release_types),
-        first_release_date: release
-            .release_group
-            .and_then(|g| given(g.first_release_date.map(|d| d.0))),
-    };
-
-    AlbumWithTracks { album, tracks }
+    AlbumWithTracks {
+        album: release_album(&release),
+        tracks,
+    }
 }
 
 /// Extracts a 4-digit release year (`YYYY`) from a MusicBrainz date string.
@@ -1954,13 +1992,10 @@ fn country_preference_rank(country: Option<&str>) -> u8 {
     }
 }
 
-/// Converts MusicBrainz release-group releases into deduplicated, sorted audio-only
-/// `AlbumEdition` entries. Keeps official audio releases when present (falling back
-/// to status-less releases if no official release exists, never bootlegs/promos),
-/// excludes DVD-Video/Blu-ray/data discs, deduplicates by
-/// `(title, disambiguation, track_count, year)`, and sorts earliest year + standard
-/// track count first.
-pub(crate) fn editions_from_releases(
+/// The official audio pressings among `releases`, best match first: earliest year, then fewest
+/// tracks. Releases with no status count only when none is official, bootlegs and promotions
+/// never. Video and data discs are not counted. Releases that show the same facts are one.
+fn editions_from_releases(
     releases: Vec<Release>,
     release_group_id: Option<&str>,
 ) -> Vec<AlbumEdition> {
@@ -1975,105 +2010,111 @@ pub(crate) fn editions_from_releases(
                 > 0
     });
 
-    type DedupKey = (String, String, u32, String);
-    type EditionRank = (u8, u8, bool, String);
-    let mut best_by_key: HashMap<DedupKey, (EditionRank, AlbumEdition)> = HashMap::new();
-
-    for r in releases {
-        let status_ok = if any_official_audio {
-            r.status == Some(ReleaseStatus::Official)
-        } else {
-            r.status.is_none() || r.status == Some(ReleaseStatus::Official)
-        };
-        if !status_ok {
-            continue;
-        }
-
-        let media = r.media.as_deref().unwrap_or(&[]);
-        let audio_media: Vec<&Media> = media
-            .iter()
-            .filter(|m| !is_non_audio_medium_format(m.format.as_deref()))
-            .collect();
-        let track_count: u32 = audio_media.iter().map(|m| audio_track_count_for_medium(m)).sum();
-        if track_count == 0 {
-            continue;
-        }
-
-        let title = r.title.trim().to_string();
-        if title.is_empty() {
-            continue;
-        }
-        let year = extract_year(r.date.as_ref().map(|d| d.0.as_str()));
-        let country = r
-            .country
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let disambiguation = r
-            .disambiguation
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let format = format_audio_media_summary(&audio_media);
-
-        let key: DedupKey = (
-            fold_search_text(&title),
-            disambiguation
-                .as_deref()
-                .map(fold_search_text)
-                .unwrap_or_default(),
-            track_count,
-            year.clone().unwrap_or_default(),
-        );
-
-        let rank = (
-            format_preference_rank(format.as_deref()),
-            country_preference_rank(country.as_deref()),
-            r.date.is_none(),
-            r.id.clone(),
-        );
-
-        let edition = AlbumEdition {
-            id: r.id,
-            title,
-            year,
-            country,
-            disambiguation,
-            track_count,
-            format,
-            release_group_id: release_group_id.map(str::to_string),
-            date: r.date.as_ref().map(|d| d.0.clone()),
-            barcode: r.barcode.filter(|b| !b.is_empty()),
-        };
-
-        match best_by_key.get(&key) {
-            Some((existing_rank, _)) if *existing_rank <= rank => {}
-            _ => {
-                best_by_key.insert(key, (rank, edition));
+    let mut editions: Vec<AlbumEdition> = releases
+        .into_iter()
+        .filter_map(|r| {
+            let status_ok = r.status == Some(ReleaseStatus::Official)
+                || (!any_official_audio && r.status.is_none());
+            let audio_media = audio_media(&r);
+            let track_count: u32 = audio_media
+                .iter()
+                .map(|m| audio_track_count_for_medium(m))
+                .sum();
+            let title = r.title.trim().to_string();
+            if !status_ok || track_count == 0 || title.is_empty() {
+                return None;
             }
-        }
-    }
-
-    let mut editions: Vec<AlbumEdition> = best_by_key
-        .into_values()
-        .map(|(_, edition)| edition)
+            let format = format_audio_media_summary(&audio_media);
+            Some(AlbumEdition {
+                id: r.id,
+                title,
+                year: extract_year(r.date.as_ref().map(|d| d.0.as_str())),
+                country: trimmed(r.country),
+                disambiguation: trimmed(r.disambiguation),
+                track_count,
+                format,
+                release_group_id: release_group_id.map(str::to_string),
+                date: trimmed(r.date.map(|d| d.0)),
+                barcode: trimmed(r.barcode),
+            })
+        })
         .collect();
 
-    editions.sort_by(|a, b| {
-        let a_no_year = a.year.is_none();
-        let b_no_year = b.year.is_none();
-        a_no_year
-            .cmp(&b_no_year)
-            .then_with(|| a.year.cmp(&b.year))
-            .then_with(|| a.track_count.cmp(&b.track_count))
-            .then_with(|| a.disambiguation.is_some().cmp(&b.disambiguation.is_some()))
-            .then_with(|| fold_search_text(&a.title).cmp(&fold_search_text(&b.title)))
-            .then_with(|| a.id.cmp(&b.id))
+    editions.sort_by_cached_key(|e| {
+        (
+            e.year.is_none(),
+            e.year.clone(),
+            e.track_count,
+            e.disambiguation.is_some(),
+            fold_search_text(&e.title),
+            format_preference_rank(e.format.as_deref()),
+            country_preference_rank(e.country.as_deref()),
+            e.date.is_none(),
+            e.date.clone(),
+            e.id.clone(),
+        )
     });
-
+    let mut shown = HashSet::new();
+    editions.retain(|e| {
+        shown.insert((
+            e.title.clone(),
+            e.date.clone(),
+            e.country.clone(),
+            e.format.clone(),
+            e.barcode.clone(),
+            e.disambiguation.clone(),
+            e.track_count,
+        ))
+    });
     editions
+}
+
+/// The discs of `release` that hold music.
+fn audio_media(release: &Release) -> Vec<&Media> {
+    release
+        .media
+        .iter()
+        .flatten()
+        .filter(|m| !is_non_audio_medium_format(m.format.as_deref()))
+        .collect()
+}
+
+/// None for a text MusicBrainz leaves empty or blank.
+fn trimmed(text: Option<String>) -> Option<String> {
+    given(text.map(|t| t.trim().to_string()))
+}
+
+/// Pages of releases read for the pressings of one album, 100 releases at most on each.
+const EDITION_PAGES: usize = 5;
+
+/// Up to `pages` pages of the releases `query` browses, and whether that is all of them.
+async fn browse_releases(
+    client: &MusicBrainzClient,
+    operation_name: &str,
+    pages: usize,
+    query: &BrowseQuery<Release>,
+) -> Result<(Vec<Release>, bool), MetadataError> {
+    let mut releases = Vec::new();
+    for _ in 0..pages {
+        let offset = u16::try_from(releases.len()).expect("a few pages fit an offset");
+        let page = with_retry(operation_name, || {
+            let mut query = query.clone();
+            async move {
+                query
+                    .limit(100)
+                    .offset(offset)
+                    .execute_with_client(client)
+                    .await
+            }
+        })
+        .await?;
+        let empty = page.entities.is_empty();
+        releases.extend(page.entities);
+        if empty || releases.len() >= usize::try_from(page.count).unwrap_or(0) {
+            return Ok((releases, true));
+        }
+    }
+    Ok((releases, false))
 }
 
 /// Fetches available official audio editions from MusicBrainz for `id` (which may be
@@ -2120,23 +2161,17 @@ async fn find_album_editions_for_release_group_with(
     client: &MusicBrainzClient,
     release_group_id: &str,
 ) -> Result<Vec<AlbumEdition>, MetadataError> {
-    let page = with_retry("MusicBrainz release-group editions", || {
-        let rg = release_group_id.to_string();
-        async move {
-            Release::browse()
-                .by_release_group(&rg)
-                .with_medias()
-                .limit(100)
-                .execute_with_client(client)
-                .await
-        }
-    })
+    let mut query = Release::browse();
+    query.by_release_group(release_group_id).with_medias();
+    let (releases, _) = browse_releases(
+        client,
+        "MusicBrainz release-group editions",
+        EDITION_PAGES,
+        &query,
+    )
     .await?;
 
-    Ok(editions_from_releases(
-        page.entities,
-        Some(release_group_id),
-    ))
+    Ok(editions_from_releases(releases, Some(release_group_id)))
 }
 
 /// Resolves a MusicBrainz release group by `artist` and `title` (useful for Deezer
@@ -2497,14 +2532,7 @@ pub async fn recording_releases(
     limit: u8,
 ) -> Result<RecordingReleases, MetadataError> {
     let client = musicbrainz_client();
-    let recording = with_retry("MusicBrainz recording fetch", || async {
-        Recording::fetch()
-            .id(mbid)
-            .with_artists()
-            .execute_with_client(client)
-            .await
-    })
-    .await?;
+    let recording = fetch_recording(client, mbid).await?;
     let page = with_retry("MusicBrainz recording releases", || async {
         Release::browse()
             .by_recording(mbid)
@@ -2628,11 +2656,17 @@ fn given(text: Option<String>) -> Option<String> {
     text.filter(|t| !t.is_empty())
 }
 
-pub struct MusicBrainzProvider;
+pub struct MusicBrainzProvider {
+    client: Cow<'static, MusicBrainzClient>,
+    cache: Option<Arc<dyn KnowledgeCache>>,
+}
 
 impl MusicBrainzProvider {
     pub fn new() -> Self {
-        Self
+        Self {
+            client: Cow::Borrowed(musicbrainz_client()),
+            cache: None,
+        }
     }
 }
 
@@ -3270,7 +3304,7 @@ mod tests {
     }
 
     /// The client for the stub server at `base`, which needs no rate limit.
-    fn stub_client(base: &str) -> MusicBrainzClient {
+    pub(super) fn stub_client(base: &str) -> MusicBrainzClient {
         let mut client = new_client(Some(base.trim_start_matches("http://")));
         client.drop_ratelimit();
         client
@@ -4478,6 +4512,61 @@ mod tests {
     }
 
     #[test]
+    fn an_album_lists_its_discs_in_order_with_what_is_printed_on_them() {
+        let release: Release =
+            serde_json::from_str(include_str!("fixtures/musicbrainz/release_two_discs.json"))
+                .unwrap();
+        let detail = catalog_album_detail_from_release(release.clone());
+
+        let album = &detail.album;
+        assert_eq!(
+            album.release_group_mbid.as_deref(),
+            Some("c0000001-5555-4555-8555-555555555555")
+        );
+        assert_eq!(album.country.as_deref(), Some("GB"));
+        assert_eq!(album.format.as_deref(), Some("2xCD"));
+        assert_eq!(album.edition.as_deref(), Some("remastered"));
+        assert_eq!(album.track_count, Some(4));
+
+        let rows: Vec<_> = (detail.tracks.iter())
+            .map(|t| {
+                let (disc, position) = (t.disc.unwrap(), t.position.unwrap());
+                let duration = t.duration.as_deref().unwrap();
+                (disc, position, t.title.as_str(), duration)
+            })
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                (1, 1, "Slack Tide", "04:14"),
+                (1, 3, "Lanterns", "03:00"),
+                (2, 1, "Harbour (acoustic)", "03:21"),
+                (2, 2, "Last Boat", "03:07"),
+            ]
+        );
+        let first = &detail.tracks[0];
+        assert_eq!(first.artist, "Marrow Choir, Ilse Vant");
+        assert_eq!(
+            first.mbid.as_deref(),
+            Some("e0000001-4444-4444-8444-444444444444")
+        );
+        assert_eq!(
+            first.release_group_mbid.as_deref(),
+            album.release_group_mbid.as_deref()
+        );
+        assert_eq!(
+            first.key.as_deref(),
+            Some("mb:track:b0000001-1111-4111-8111-111111111111:70000001-3333-4333-8333-333333333333")
+        );
+
+        // What a download asks for is what the page shows.
+        let hydrated = album_from_release(release);
+        let titles = |rows: &[Track]| rows.iter().map(|t| t.title.clone()).collect::<Vec<_>>();
+        let shown: Vec<Track> = detail.tracks.iter().map(CatalogTrack::to_track).collect();
+        assert_eq!(titles(&hydrated.tracks), titles(&shown));
+    }
+
+    #[test]
     fn catalog_album_detail_from_release_populates_artist_ids() {
         let detail = catalog_album_detail_from_release(serde_json::from_str(RELEASE).unwrap());
         assert_eq!(
@@ -4692,7 +4781,7 @@ mod tests {
     }
 
     #[test]
-    fn editions_from_releases_filters_non_audio_deduplicates_and_sorts() {
+    fn editions_from_releases_filters_non_audio_and_sorts() {
         let releases: Vec<Release> = serde_json::from_value(serde_json::json!([
             {
                 "id": "rel-std-jp",
@@ -4757,9 +4846,9 @@ mod tests {
         .unwrap();
 
         let editions = editions_from_releases(releases, Some("rg-abbey"));
-        assert_eq!(editions.len(), 3, "DVD-only, bootleg, and duplicate 1969 pressing removed");
-
-        // 1969 standard pressing prefers CD/GB over Vinyl/JP on dedup tie-break
+        assert_eq!(editions.len(), 4, "no DVD-only disc and no bootleg");
+        // Of the two 1969 pressings, CD from GB comes before vinyl from JP.
+        assert_eq!(editions[1].id, "rel-std-jp");
         assert_eq!(editions[0].id, "rel-std-gb");
         assert_eq!(editions[0].year.as_deref(), Some("1969"));
         assert_eq!(editions[0].country.as_deref(), Some("GB"));
@@ -4768,20 +4857,66 @@ mod tests {
         assert_eq!(editions[0].release_group_id.as_deref(), Some("rg-abbey"));
 
         // 2009 remaster excludes the 9-track DVD-Video disc
-        assert_eq!(editions[1].id, "rel-remaster-cd-dvd");
-        assert_eq!(editions[1].year.as_deref(), Some("2009"));
+        assert_eq!(editions[2].id, "rel-remaster-cd-dvd");
+        assert_eq!(editions[2].year.as_deref(), Some("2009"));
         assert_eq!(
-            editions[1].disambiguation.as_deref(),
+            editions[2].disambiguation.as_deref(),
             Some("2009 Remastered Edition")
         );
-        assert_eq!(editions[1].track_count, 12);
-        assert_eq!(editions[1].format.as_deref(), Some("CD"));
+        assert_eq!(editions[2].track_count, 12);
+        assert_eq!(editions[2].format.as_deref(), Some("CD"));
 
         // 2019 Deluxe combines 2 CDs into "2xCD" with 18 audio tracks (excluding 15-track Blu-ray)
-        assert_eq!(editions[2].id, "rel-deluxe");
-        assert_eq!(editions[2].year.as_deref(), Some("2019"));
-        assert_eq!(editions[2].track_count, 18);
-        assert_eq!(editions[2].format.as_deref(), Some("2xCD"));
+        assert_eq!(editions[3].id, "rel-deluxe");
+        assert_eq!(editions[3].year.as_deref(), Some("2019"));
+        assert_eq!(editions[3].track_count, 18);
+        assert_eq!(editions[3].format.as_deref(), Some("2xCD"));
+    }
+
+    #[test]
+    fn pressings_that_differ_in_anything_shown_stay_apart() {
+        let page: BrowseResult<Release> = serde_json::from_str(include_str!(
+            "fixtures/musicbrainz/release_browse_pressings.json"
+        ))
+        .unwrap();
+        let editions = editions_from_releases(page.entities, None);
+        let kept: Vec<&str> = editions.iter().map(|e| &e.id[..8]).collect();
+        // The ninth shows what the first shows. Best match first: digital before CD.
+        assert_eq!(
+            kept,
+            [
+                "00000004", "00000001", "00000003", "00000005", "00000002", "00000007", "00000006",
+                "00000008"
+            ]
+        );
+        assert_eq!(editions[1].barcode.as_deref(), Some("0724384960650"));
+    }
+
+    #[tokio::test]
+    async fn every_page_of_pressings_is_read() {
+        use crate::test_http::{serve, Reply};
+        let reply = |body: String| Reply { status: 200, body };
+        let page: serde_json::Value = serde_json::from_str(include_str!(
+            "fixtures/musicbrainz/release_browse_pressings.json"
+        ))
+        .unwrap();
+        let slice = |range: std::ops::Range<usize>| {
+            serde_json::json!({
+                "release-count": 8,
+                "release-offset": range.start,
+                "releases": page["releases"].as_array().unwrap()[range].to_vec(),
+            })
+            .to_string()
+        };
+        let (base, seen) = serve(vec![reply(slice(0..5)), reply(slice(5..8))]);
+        let editions =
+            find_album_editions_for_release_group_with(&stub_client(&base), "a-release-group")
+                .await
+                .unwrap();
+        assert_eq!(editions.len(), 8);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].target.contains("offset=5"), "{}", seen[1].target);
     }
 
     #[tokio::test]

@@ -1,0 +1,48 @@
+{
+ "id": "a00c8627-f541-43ca-8ac6-c4edcc93257c",
+ "relations": [
+  {
+   "attributes": [],
+   "attribute-ids": {},
+   "type": "free streaming",
+   "recording": {
+    "id": "60fa767a-d85d-4991-82bc-4294e0b11ae7",
+    "title": "One More Time",
+    "video": false,
+    "length": 320746,
+    "disambiguation": ""
+   },
+   "direction": "backward",
+   "target-type": "recording",
+   "source-credit": "",
+   "target-credit": "",
+   "ended": false,
+   "begin": null,
+   "type-id": "7e41ef12-a124-4324-afdb-fdbae687a89c",
+   "attribute-values": {},
+   "end": null
+  },
+  {
+   "target-credit": "",
+   "source-credit": "",
+   "ended": false,
+   "begin": null,
+   "direction": "backward",
+   "target-type": "recording",
+   "end": null,
+   "type-id": "7e41ef12-a124-4324-afdb-fdbae687a89c",
+   "attribute-values": {},
+   "type": "free streaming",
+   "attribute-ids": {},
+   "attributes": [],
+   "recording": {
+    "video": false,
+    "length": 170000,
+    "disambiguation": "",
+    "id": "40c6f370-d647-4705-9a62-198c3e3feff3",
+    "title": "Soltera codiciada"
+   }
+  }
+ ],
+ "resource": "https://www.deezer.com/track/3135553"
+}
