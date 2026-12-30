@@ -40,11 +40,19 @@ pub enum MetadataError {
     },
 }
 
-/// The provider as its errors name it.
 fn name(service: Service) -> &'static str {
     match service {
         Service::Musicbrainz => "MusicBrainz",
-        other => unreachable!("only metadata providers give a MetadataError, not {other:?}"),
+        Service::Slskd => "slskd",
+        Service::Beets => "beets",
+        Service::Navidrome => "Navidrome",
+        Service::Filesystem => "The disk",
+        Service::Database => "The database",
+        Service::Soulful => "Soulbeet",
+        Service::InternetArchive => "The Internet Archive",
+        Service::Youtube => "YouTube Music",
+        Service::GdStudio => "GD Studio",
+        Service::Airdcpp => "AirDC++",
     }
 }
 
@@ -102,6 +110,16 @@ impl MetadataError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_names_a_service_that_is_no_catalog() {
+        let e = MetadataError::Unavailable {
+            service: Service::Database,
+            status: None,
+            raw: "disk I/O error".into(),
+        };
+        assert_eq!(e.to_string(), "The database is unavailable: disk I/O error");
+    }
 
     #[test]
     fn metadata_errors_map_to_failure_codes() {
