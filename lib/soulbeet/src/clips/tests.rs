@@ -354,7 +354,7 @@ fn a_demo_and_a_concert_are_not_the_studio_song() {
     let demo = at([2, 2, 2, 18], "Rarities (1969-1988)", 378_867);
     assert_eq!(
         why(&demo, &rows, 1131348299, &barcode()),
-        Some(Conflict::Version)
+        Some(Conflict::Title)
     );
     let demo = TrackOccurrence {
         variant: TrackVariantKind::Demo,
@@ -609,6 +609,38 @@ fn a_song_recorded_again_is_not_the_first_one() {
             assert_eq!(why(track, &rows, id, &lookup), Some(Conflict::Title));
         }
     }
+}
+
+#[test]
+fn a_version_named_in_one_title_alone_is_another_song() {
+    let mut rows = answer!("phuket_sunrise_fr");
+    let id = rows[0].id;
+    let named = |title: &str| TrackOccurrence {
+        title: title.to_string(),
+        ..phuket_sunrise()
+    };
+    for version in ["instrumental", "acoustic", "clean", "extended"] {
+        let track = named(&format!("phuket sunrise ({version})"));
+        for lookup in [typed(), barcode()] {
+            assert_eq!(
+                why(&track, &rows, id, &lookup),
+                Some(Conflict::Title),
+                "{version}"
+            );
+        }
+    }
+    // The recording behind it is often called by the song alone.
+    let french = named("phuket sunrise (French version)");
+    assert_eq!(why(&french, &rows, id, &typed()), Some(Conflict::Title));
+
+    let remastered = named("phuket sunrise (remastered)");
+    assert_eq!(why(&remastered, &rows, id, &barcode()), None);
+    rows[0].title = "phuket sunrise (Mono)".to_string();
+    let stereo = TrackOccurrence {
+        recording_title: "phuket sunrise (stereo)".to_string(),
+        ..named("phuket sunrise (stereo)")
+    };
+    assert_eq!(why(&stereo, &rows, id, &barcode()), Some(Conflict::Title));
 }
 
 #[test]

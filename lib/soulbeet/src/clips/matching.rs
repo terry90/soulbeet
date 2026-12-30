@@ -36,6 +36,40 @@ const SILENT: &[&str] = &[
     "soundtrack",
 ];
 
+/// Words of an edition that also tell how a song is played or worded.
+const SOUNDING: &[&str] = &[
+    "instrumental",
+    "acoustic",
+    "unplugged",
+    "demo",
+    "demos",
+    "session",
+    "sessions",
+    "extended",
+    "explicit",
+    "clean",
+];
+
+/// What a catalog may leave out of a name that the other one has in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Leeway {
+    Nothing,
+    /// Of a song: "remastered" or "mono", but not for "stereo".
+    Pressing,
+    /// Of a release.
+    Edition,
+}
+
+impl Leeway {
+    fn allows(self, word: &str) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Pressing => is_edition_word(word) && !SOUNDING.contains(&word),
+            Self::Edition => is_edition_word(word),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoClip {
     /// No row agrees with everything that is known.
@@ -124,12 +158,19 @@ pub(super) fn conflict(
     let ours = said_of_track(track);
     let theirs = said_of_row(row);
     let titles = [&track.title, &track.recording_title];
+    let (of_title, of_album) = match has_barcode {
+        true => (Leeway::Pressing, Leeway::Edition),
+        false => (Leeway::Nothing, Leeway::Nothing),
+    };
     // Within a barcode, one name in another script is held by the place and the length.
     let is_held = has_barcode && has_length;
     let is_same_title = titles
         .iter()
-        .any(|title| is_same_name(title, &ours, &row.title, &theirs, has_barcode));
-    if !(is_same_title || is_held && is_in_another_script(&track.title, &row.title)) {
+        .any(|title| is_same_name(title, &ours, &row.title, &theirs, of_title));
+    // The recording is often called by the song alone, and the track says which version it is.
+    let is_told = is_version_told(&track.title, &theirs, of_title);
+    let is_translated = is_held && is_in_another_script(&track.title, &row.title);
+    if !(is_same_title && is_told || is_translated) {
         return Some(Conflict::Title);
     }
     let is_translated = is_held && is_same_title && is_artist_in_another_script(track, row);
@@ -144,7 +185,7 @@ pub(super) fn conflict(
         &ours,
         album_name(row),
         &theirs,
-        has_barcode,
+        of_album,
     );
     if has_barcode {
         let is_translated = is_in_another_script(&track.release_title, &row.album);
@@ -261,8 +302,15 @@ fn unexplained<'a>(part: &'a [String], others: &'a Said) -> impl Iterator<Item =
     })
 }
 
+/// Whether the other side tells what follows the name in brackets or after a dash.
+fn is_version_told(name: &str, others: &Said, leeway: Leeway) -> bool {
+    let (_, rest) = parted(name);
+    let mut missing = rest.iter().flat_map(|part| unexplained(part, others));
+    missing.all(|word| leeway.allows(word))
+}
+
 /// Whether two names are one, and what either adds is known of the other.
-fn is_same_name(ours: &str, we: &Said, theirs: &str, they: &Said, has_barcode: bool) -> bool {
+fn is_same_name(ours: &str, we: &Said, theirs: &str, they: &Said, leeway: Leeway) -> bool {
     // "Soundtrack" and "Sound Track".
     if words(ours).concat() == words(theirs).concat() {
         return true;
@@ -277,16 +325,19 @@ fn is_same_name(ours: &str, we: &Said, theirs: &str, they: &Said, has_barcode: b
     let (our_tail, their_tail) = (&our_core[shared..], &their_core[shared..]);
     let mut tails = our_tail.iter().chain(their_tail);
     let is_version = |word: &String| is_silent(word) || is_edition_word(word);
-    let is_told = |tail: &[String], rest: &[Vec<String>], others: &Said| {
+    let missing = |tail: &[String], rest: &[Vec<String>], others: &Said| -> Vec<String> {
         let parts = [tail].into_iter().chain(rest.iter().map(Vec::as_slice));
-        let mut missing = parts.flat_map(|part| unexplained(part, others));
-        missing.all(|word| has_barcode && is_edition_word(word))
+        let missing = parts.flat_map(|part| unexplained(part, others));
+        missing.cloned().collect()
     };
+    let missing_there = missing(our_tail, &our_rest, they);
+    let missing_here = missing(their_tail, &their_rest, we);
+    let mut all = missing_there.iter().chain(&missing_here);
     shared > 0
         && (our_tail.is_empty() || their_tail.is_empty())
         && tails.all(is_version)
-        && is_told(our_tail, &our_rest, they)
-        && is_told(their_tail, &their_rest, we)
+        && all.all(|word| leeway.allows(word))
+        && (leeway != Leeway::Pressing || missing_there.is_empty() || missing_here.is_empty())
 }
 
 /// Without " - Single" or " - EP", which Apple adds.
