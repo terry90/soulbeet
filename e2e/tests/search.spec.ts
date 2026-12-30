@@ -109,7 +109,7 @@ test('filters by tab and opens album tracklists and artist discographies', async
     });
   }
 
-  // The Artists tab leads to the page of an artist with top tracks and releases.
+  // The Artists tab leads to the page of an artist. MusicBrainz knows no top tracks.
   await page.getByRole('tab', { name: 'Artists', exact: true }).click();
   await expect(catalog.getByRole('heading', { name: 'Artists', exact: true })).toBeVisible();
   await catalog.getByRole('button', { name: /Blue Öyster Cult/ }).click();
@@ -117,10 +117,10 @@ test('filters by tab and opens album tracklists and artist discographies', async
   await expect(page.getByRole('heading', { name: 'Blue Öyster Cult', exact: true })).toBeVisible({
     timeout: RESULT_TIMEOUT,
   });
-  await expect(page.getByRole('heading', { name: 'Top Tracks', exact: true })).toBeVisible();
   await expect(
     page.getByRole('heading', { name: 'Albums, EPs & Singles', exact: true }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: RESULT_TIMEOUT });
+  await expect(page.getByRole('heading', { name: 'Top Tracks', exact: true })).toHaveCount(0);
   await expect(page.getByText('Agents of Fortune').first()).toBeVisible();
   await expect(page.getByText('Fire of Unknown Origin').first()).toBeVisible();
 
@@ -195,10 +195,11 @@ test('opens a MusicBrainz artist discography (studio first, singles last) and it
 
   await expect(
     page.getByRole('heading', { name: wirelessOrchards.artist, exact: true }),
-  ).toBeVisible({ timeout: RESULT_TIMEOUT });
+  ).toBeVisible();
+  // The name is there at once, the releases take several questions to MusicBrainz.
   await expect(
     page.getByRole('heading', { name: 'Albums, EPs & Singles', exact: true }),
-  ).toBeVisible();
+  ).toBeVisible({ timeout: RESULT_TIMEOUT });
 
   const releases = page.getByRole('list', { name: 'Albums, EPs & Singles' });
   const releaseRows = releases.getByRole('listitem');
