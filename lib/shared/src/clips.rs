@@ -5,6 +5,12 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+mod attempts;
+mod rows;
+
+pub use attempts::*;
+pub use rows::*;
+
 /// The rows that can be seen now, 25 at most.
 pub const MAX_CLIP_KEYS: usize = 25;
 
