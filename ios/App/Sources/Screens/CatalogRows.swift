@@ -217,9 +217,10 @@ private struct CatalogRow<Menu: View>: View {
                     SlotText(slot: slot, line: line).lineLimit(isLarge ? 3 : 1)
                         .opacity(clipNote == nil ? 1 : 0).accessibilityHidden(clipNote != nil)
                     if let clipNote {
-                        // Takes no height, so that nothing moves, whatever letters it has.
+                        // Takes no height, so that nothing moves, whatever letters it has. The button says it to VoiceOver.
                         Text(clipNote).role(.small).foregroundStyle(Palette.textSecondary).lineLimit(1)
                             .fixedSize(horizontal: false, vertical: true).frame(height: 0, alignment: .top)
+                            .accessibilityHidden(true)
                     }
                 }
             }
