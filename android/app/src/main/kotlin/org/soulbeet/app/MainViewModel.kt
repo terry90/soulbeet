@@ -20,14 +20,18 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -36,6 +40,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.update
@@ -160,6 +165,7 @@ import org.soulbeet.app.ui.screens.isCleartextNonPrivateUrl
 import org.soulbeet.app.ui.screens.notice
 import org.soulbeet.app.ui.screens.openWord
 import org.soulbeet.app.ui.screens.problemText
+import org.soulbeet.core.CatalogSearchListener
 import org.soulbeet.core.FfiAcquireAndPlayEvent
 import org.soulbeet.core.FfiAcquireAndPlayStage
 import org.soulbeet.core.FfiAcquireChoiceCandidate
@@ -177,6 +183,7 @@ import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiCurationPatch
 import org.soulbeet.core.FfiDiagnosis
+import org.soulbeet.core.FfiDirectScope
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiEndlessSettings
@@ -797,6 +804,8 @@ data class AppUiState(
     val hasMusicFolder: Boolean? = null,
     val config: PersistedAppConfig = PersistedAppConfig(),
     val liveWeatherLocationEnabled: Boolean = false,
+    /** The server keeps the covers of the catalog. Null while it did not say. */
+    val keepsCovers: Boolean? = null,
     /** The button whose sign-in is being set up. */
     val connecting: SignInPlace? = null,
     val failedSignIn: FailedSignIn? = null,
@@ -1426,6 +1435,7 @@ class MainViewModel @JvmOverloads constructor(
     }
     private var localSearchJob: Job? = null
     private var remoteSearchJob: Job? = null
+    private var askingForCovers: Job? = null
     private val localSearchGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val remoteSearchGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var catalogPageTurn = 0L
@@ -1464,6 +1474,7 @@ class MainViewModel @JvmOverloads constructor(
         dispatcher = { ioDispatcher },
         core = { coreClientProvider() },
         isInFront = { _uiState.value.selectedTab == AppTab.SEARCH },
+        canAsk = { !_uiState.value.config.offlineOnly },
         notices = pickNotices,
     )
     val shareInbox = ShareInbox(
@@ -2792,7 +2803,7 @@ class MainViewModel @JvmOverloads constructor(
             givesUp.clear()
             pendingAutoDownloadEvents.clear()
             sourcePicks.clear()
-            direct.clear()
+            direct.goOffline()
             discoveryMetaJob?.cancel()
             discoveryMetaJob = null
             discoverRefreshJob?.cancel()
@@ -2985,6 +2996,7 @@ class MainViewModel @JvmOverloads constructor(
             runCatching { core.fetchBootstrap() }.getOrNull()
         } ?: return null
         if (coreClientProvider() !== core) return null
+        _uiState.update { it.copy(keepsCovers = boot.catalogCovers) }
         val linked = withContext(ioDispatcher) { runCatching { core.hasMusicServer() }.getOrNull() }
         if (linked != null) _uiState.update { it.copy(favorites = it.favorites.copy(linked = linked)) }
         if (backfillRole) {
@@ -8089,32 +8101,23 @@ class MainViewModel @JvmOverloads constructor(
         _uiState.update { it.copy(searchFilter = filter) }
     }
 
-    /** Opens Direct search with the words of Search. */
-    fun openDirectSearch() {
-        if (_uiState.value.config.offlineOnly) return
-        direct.open()
-    }
-
-    /** What is typed on the page of Direct search is not for the catalog. */
-    fun setDirectSearchWords(words: String) {
-        _uiState.update { it.copy(searchQuery = words) }
-        direct.typed()
-    }
-
-    fun clearDirectSearch() {
-        setDirectSearchWords("")
-        direct.search("")
-    }
-
-    fun searchDirect() = direct.search(_uiState.value.searchQuery)
-
-    /** Back with the same words Search still has what was found for them. */
-    fun leaveDirectSearch() {
-        direct.leave()
+    /** Shows the Sources view with the words of Music, and what fits its filter. It asks nobody yet. */
+    fun openSources() {
         val state = _uiState.value
-        val asked = state.catalog.ask?.query.orEmpty()
-        if (asked != state.searchQuery.trim()) onSearchQueryChanged(state.searchQuery)
+        direct.open(
+            words = state.searchQuery,
+            scope = when (state.searchFilter) {
+                SearchFilter.TRACKS -> FfiDirectScope.FILES
+                SearchFilter.ALBUMS -> FfiDirectScope.FOLDERS
+                SearchFilter.ALL, SearchFilter.ARTISTS -> null
+            },
+        )
     }
+
+    fun searchSources() = direct.search()
+
+    /** Music still has its words, rows and place. */
+    fun closeSources() = direct.leave()
 
     fun searchDeepCatalogMusicBrainz() {
         val trimmed = _uiState.value.searchQuery.trim()
@@ -8144,10 +8147,18 @@ class MainViewModel @JvmOverloads constructor(
         remoteSearchJob?.cancel()
         val gen = remoteSearchGen.incrementAndGet()
         _uiState.update { it.copy(catalog = next) }
+        askForCovers()
         remoteSearchJob = viewModelScope.launch {
             if (delayMs > 0L) delay(delayMs)
             runRemoteSearch(ask, gen)
         }
+    }
+
+    /** The server may not have said it, as after a start without a connection. */
+    private fun askForCovers() {
+        if (_uiState.value.keepsCovers != null || askingForCovers?.isActive == true) return
+        val core = coreClientProvider() ?: return
+        askingForCovers = viewModelScope.launch { refreshBootstrapFromCore(core) }
     }
 
     private fun launchSplitSearch(
@@ -8224,27 +8235,36 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** Every part of the answer, then the whole. One that nobody took in time is passed over. */
+    private fun partsOf(core: CoreClient, ask: CatalogAsk): Flow<FfiRemoteCatalogResults> = channelFlow {
+        val more = object : CatalogSearchListener {
+            override fun onPart(found: FfiRemoteCatalogResults) {
+                trySend(found)
+            }
+        }
+        send(core.searchRemote(query = ask.query, provider = ask.provider, limit = 20u, more = more))
+    }.buffer(Channel.CONFLATED).flowOn(ioDispatcher)
+
     private suspend fun runRemoteSearch(ask: CatalogAsk, gen: Long) {
         try {
             val core = checkNotNull(coreClientProvider())
-            val remote = withContext(ioDispatcher) {
-                core.searchRemote(query = ask.query, provider = ask.provider, limit = 20u)
-            }
-            awaitLibraryAnswer()
-            val resolvedOwned = withContext(ioDispatcher) {
-                resolveOwnedRemoteTracks(core, remote.tracks, _uiState.value.searchResults?.localTracks.orEmpty())
-            }
-            if (remoteSearchGen.get() != gen) return
-            _uiState.update { state ->
-                state.copy(
-                    searchResults = mergeRemoteCatalogResults(
-                        current = state.searchResults,
-                        query = ask.query,
-                        remote = remote,
-                    ),
-                    ownedRemoteTrackIds = state.ownedRemoteTrackIds + resolvedOwned,
-                    catalog = state.catalog.answered(remote.tabs),
-                )
+            partsOf(core, ask).collect { found ->
+                awaitLibraryAnswer()
+                val resolvedOwned = withContext(ioDispatcher) {
+                    resolveOwnedRemoteTracks(core, found.tracks, _uiState.value.searchResults?.localTracks.orEmpty())
+                }
+                if (remoteSearchGen.get() != gen) return@collect
+                _uiState.update { state ->
+                    state.copy(
+                        searchResults = mergeRemoteCatalogResults(
+                            current = state.searchResults,
+                            query = ask.query,
+                            remote = found,
+                        ),
+                        ownedRemoteTrackIds = state.ownedRemoteTrackIds + resolvedOwned,
+                        catalog = state.catalog.answered(found),
+                    )
+                }
             }
         } catch (e: CancellationException) {
             throw e

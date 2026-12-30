@@ -19,6 +19,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
+import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasAnySibling
@@ -52,10 +53,12 @@ import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.CatalogAsk
 import org.soulbeet.app.CatalogSearch
+import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.TrackAcquireState
 import org.soulbeet.app.acquireTrackKey
 import org.soulbeet.app.catalogAlbum
 import org.soulbeet.app.catalogArtist
+import org.soulbeet.app.catalogRows
 import org.soulbeet.app.catalogSong
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.CultureSteeringOption
@@ -67,6 +70,11 @@ import org.soulbeet.app.ui.screens.CatalogActions
 import org.soulbeet.app.ui.screens.SearchMore
 import org.soulbeet.app.ui.screens.SearchScreen
 import org.soulbeet.app.ui.screens.SearchTopBar
+import org.soulbeet.app.ui.screens.SearchView
+import org.soulbeet.app.ui.screens.rememberSearchList
+import org.soulbeet.core.FfiCatalogSection.ALBUMS
+import org.soulbeet.core.FfiCatalogSection.ARTISTS
+import org.soulbeet.core.FfiCatalogSection.TRACKS
 import org.soulbeet.core.FfiOnlineTrackMatch
 import org.soulbeet.core.FfiSearchResults
 import org.soulbeet.core.FfiTrack
@@ -89,6 +97,7 @@ class SearchScreenTest {
 
     private var inset by mutableStateOf(56.dp)
     private var query by mutableStateOf("")
+    private var view by mutableStateOf(SearchView.MUSIC)
     private var state by mutableStateOf(AppUiState(folder = FolderCheck.READY))
     private var mixes = emptyList<ContextualMixUi>()
     private val opened = mutableListOf<String>()
@@ -121,17 +130,20 @@ class SearchScreenTest {
                         busy = state.catalog.isRunning,
                         onQueryChange = { query = it },
                         onSubmit = { opened += "submit $it" },
+                        view = view,
+                        onView = { view = it },
                     ) {
                         SearchMore(
                             offline = state.offlineShown, unreadNotifications = 2, activeTransfers = 0,
                             needsAttentionTransfers = 1, showConnectAction = true, isRemoteControlling = false,
-                            onDirectSearch = { opened += "direct" },
                             onOpenConnect = { opened += "devices" }, onOpenNotifications = { opened += "notifications" },
                             onOpenTransfers = { opened += "transfers" }, onGoOnline = { opened += "offline" },
                             onOpenSettings = { opened += "app settings" },
                         )
                     }
-                    SearchScreen(
+                    val place = rememberSearchList(query)
+                    if (view == SearchView.MUSIC) SearchScreen(
+                        list = place,
                         state = state.copy(searchQuery = query, contextualMixes = mixes),
                         artAuthority = "test",
                         bottomContentPadding = PaddingValues(bottom = inset),
@@ -206,18 +218,50 @@ class SearchScreenTest {
     }
 
     @Test
+    fun theChoiceOfTheViewMovesNothingAndTakesNoFocus() {
+        show()
+        fun choice(name: String) = compose.onNode(hasText(name) and isSelectable())
+        choice("Music").assertIsSelected()
+        val places = { listOf(field.box(), choice("Music").box(), choice("Sources").box()) }
+        val before = places()
+        assertEquals("as wide as each other", before[1].width, before[2].width, 1f)
+        assertTrue("below the field", before[1].top >= before[0].bottom)
+        choice("Sources").performClick().assertIsSelected()
+        assertEquals(before, places())
+        field.assertIsNotFocused()
+        assertEquals("nothing is searched for", emptyList<String>(), opened)
+    }
+
+    @Test
+    fun thePageIsWhereItWasAfterSourcesAndAtTheTopForOtherWords() {
+        query = "tidal"
+        state = state.copy(searchResults = found(songs = List(30) { catalogSong("Tidal Memory $it") }))
+        show(height = 500.dp)
+        list.performScrollToNode(hasText("Tidal Memory 20"))
+        val row = compose.onNodeWithText("Tidal Memory 20")
+        val before = row.box()
+        compose.onNode(hasText("Sources") and isSelectable()).performClick()
+        row.assertDoesNotExist()
+        compose.onNode(hasText("Music") and isSelectable()).performClick()
+        assertEquals(before, row.box())
+        query = "tida"
+        state = state.copy(searchResults = found().copy(query = "tida"))
+        tab("All").assertIsDisplayed()
+        compose.onNodeWithText("Tidal Memory").assertIsDisplayed()
+    }
+
+    @Test
     fun theDotsHoldWhatTheOtherTabsShowAtTheTop() {
         show()
-        for (entry in listOf("Direct search", "Transfers", "Notifications", "Devices", "Settings")) {
+        for (entry in listOf("Transfers", "Notifications", "Devices", "Settings")) {
             more().performClick()
             if (entry == "Transfers") compose.saveScreen("search-more")
             compose.onNodeWithText(entry).performClick()
         }
-        assertEquals(listOf("direct", "transfers", "notifications", "devices", "app settings"), opened)
+        assertEquals(listOf("transfers", "notifications", "devices", "app settings"), opened)
         more().performClick()
         compose.onNodeWithText("Go online").assertDoesNotExist()
         state = state.copy(config = PersistedAppConfig(offlineOnly = true))
-        compose.onNodeWithText("Direct search").assertIsNotEnabled()
         compose.onNodeWithText("Go online").performClick()
         assertEquals("offline", opened.last())
     }
@@ -366,7 +410,6 @@ class SearchScreenTest {
         state = state.copy(searchResults = found(songs = listOf(tidal.copy(coverUrl = "https://covers.invalid/7.jpg"), catalogSong("Rust and Salt"))))
         compose.waitForIdle()
         assertEquals(before, places())
-        compose.onNodeWithText("T").assertDoesNotExist()
     }
 
     @Test
@@ -390,6 +433,44 @@ class SearchScreenTest {
         }
         assertTrue("the library first", albums[0] < artists[1])
         compose.saveScreen("search-order")
+    }
+
+    @Test
+    fun laterPartsOfTheAnswerStandBelowAndMoveNothing() {
+        query = "static harbor"
+        val songs = listOf("Tidal Memory", "Rust and Salt").map { catalogSong(it) }
+        val asked = CatalogSearch().begin(CatalogAsk(query))
+        val none = found(songs = songs).copy(query = query, onlineAlbums = emptyList(), onlineArtists = emptyList())
+        val part = asked.answered(catalogRows(songs).copy(pending = listOf(TRACKS, ALBUMS, ARTISTS)))
+        state = state.copy(catalog = part, searchResults = none)
+        show()
+        compose.saveScreen("search-part")
+        val places = { listOf("Tidal Memory", "Rust and Salt", "Catalog").map { compose.onNodeWithText(it).box() } }
+        val before = places()
+        val albums = List(8) { catalogAlbum("Album $it").copy(id = "$it") }
+        val more = part.answered(catalogRows(songs, albums).copy(pending = listOf(TRACKS, ARTISTS)))
+        state = state.copy(catalog = more, searchResults = none.copy(onlineAlbums = albums))
+        compose.waitForIdle()
+        assertEquals(before, places())
+        list.performScrollToNode(hasText("Album 5"))
+        val album = compose.onNodeWithText("Album 5").box()
+        val late = songs + catalogSong("Lighthouse Arithmetic")
+        state = state.copy(
+            catalog = more.answered(catalogRows(late, albums, listOf(catalogArtist("Mira Vale")))),
+            searchResults = none.copy(onlineTracks = late, onlineAlbums = albums, onlineArtists = listOf(catalogArtist("Mira Vale"))),
+        )
+        compose.waitForIdle()
+        assertEquals("where the listener reads", album, compose.onNodeWithText("Album 5").box())
+        list.performScrollToNode(hasText("Lighthouse Arithmetic"))
+        compose.onNodeWithText("Mira Vale").assertIsDisplayed()
+        compose.saveScreen("search-late")
+        // Alone under its tab a kind is one list again.
+        state = state.copy(searchFilter = SearchFilter.TRACKS)
+        compose.waitForIdle()
+        list.performScrollToNode(hasText("Tidal Memory"))
+        val tops = late.map { compose.onNodeWithText(it.title).box().top }
+        assertEquals(tops.sorted(), tops)
+        assertEquals("one pitch", tops[1] - tops[0], tops[2] - tops[1], 1f)
     }
 
     @Test

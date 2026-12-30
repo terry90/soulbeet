@@ -156,6 +156,7 @@ import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
 import org.soulbeet.app.ui.components.TrackArtwork
+import org.soulbeet.app.ui.components.WithCovers
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.LocalOpenOneStarDeletion
 import org.soulbeet.app.ui.components.PageNotices
@@ -195,7 +196,9 @@ import org.soulbeet.app.ui.screens.OnboardingScreen
 import org.soulbeet.app.ui.screens.SearchMore
 import org.soulbeet.app.ui.screens.SearchScreen
 import org.soulbeet.app.ui.screens.SearchTopBar
+import org.soulbeet.app.ui.screens.SearchView
 import org.soulbeet.app.ui.screens.SettingsSheet
+import org.soulbeet.app.ui.screens.rememberSearchList
 import org.soulbeet.app.ui.screens.ShareBottomSheet
 import org.soulbeet.app.ui.screens.ShareCaptureSheet
 import org.soulbeet.app.ui.screens.ShareHistorySheet
@@ -316,11 +319,13 @@ fun SoulbeetApp(
 
             else -> {
                 CompositionLocalProvider(LocalOpenOneStarDeletion provides viewModel::openOneStarSetting) {
-                    MainStudioShell(
-                        state = state,
-                        vibeStudioState = vibeStudioState,
-                        viewModel = viewModel,
-                    )
+                    WithCovers(state.keepsCovers == true, state.config.offlineOnly) {
+                        MainStudioShell(
+                            state = state,
+                            vibeStudioState = vibeStudioState,
+                            viewModel = viewModel,
+                        )
+                    }
                 }
             }
         }
@@ -455,7 +460,15 @@ private fun MainStudioShell(
     // Known before its page opens, so that nothing has to move there.
     val asksServices = state.selectedTab == AppTab.SEARCH && state.config.isConfigured && !state.config.offlineOnly
     LaunchedEffect(asksServices) { if (asksServices) viewModel.direct.lookForServices() }
-    // The bar of Direct search, which nothing may cover.
+    val found by viewModel.direct.picks.shown.collectAsStateWithLifecycle()
+    val searchList = rememberSearchList(state.searchQuery)
+    // The link that was pressed is gone with its page.
+    var triesSources by remember { mutableStateOf(false) }
+    val openSources = { byLink: Boolean ->
+        triesSources = byLink
+        viewModel.openSources()
+    }
+    // The bar of Sources, which nothing may cover.
     var directBar by remember { mutableStateOf(0.dp) }
     var isTyping by remember { mutableStateOf(false) }
     // What is said at the top stands below Undo while that is there.
@@ -544,18 +557,15 @@ private fun MainStudioShell(
             val hasSiblingConnectDevices = !state.config.offlineOnly &&
                 (state.connectState?.devices?.count { it.deviceId != state.config.deviceId } ?: 0) > 0
             val showConnectAction = !state.config.offlineOnly && (state.isRemoteControlling || hasSiblingConnectDevices)
-            if (isDirect) {
-                // The page has its own head.
-                Spacer(Modifier.statusBarsPadding())
-                return@StudioScaffold
-            }
             if (state.selectedTab == AppTab.SEARCH) {
                 SearchTopBar(
-                    query = state.searchQuery,
+                    query = if (isDirect) direct.words else state.searchQuery,
                     offlineOnly = state.config.offlineOnly,
-                    busy = state.isSearching || state.catalog.isRunning,
-                    onQueryChange = viewModel::onSearchQueryChanged,
-                    onSubmit = viewModel::submitSearch,
+                    busy = if (isDirect) found?.view?.searching == true else state.isSearching || state.catalog.isRunning,
+                    onQueryChange = if (isDirect) viewModel.direct::type else viewModel::onSearchQueryChanged,
+                    onSubmit = { words -> if (isDirect) viewModel.searchSources() else viewModel.submitSearch(words) },
+                    view = if (isDirect) SearchView.SOURCES else SearchView.MUSIC,
+                    onView = { if (it == SearchView.SOURCES) openSources(false) else viewModel.closeSources() },
                     onTyping = { isTyping = it },
                 ) {
                     SearchMore(
@@ -565,7 +575,6 @@ private fun MainStudioShell(
                         needsAttentionTransfers = state.needsAttentionTransfersCount,
                         showConnectAction = showConnectAction,
                         isRemoteControlling = state.isRemoteControlling,
-                        onDirectSearch = viewModel::openDirectSearch,
                         onOpenConnect = { viewModel.setShowConnectSheet(true) },
                         onOpenNotifications = viewModel.shareInbox::open,
                         onOpenTransfers = { viewModel.setShowTransfersSheet(true) },
@@ -715,29 +724,29 @@ private fun MainStudioShell(
                 )
 
                 AppTab.SEARCH -> if (isDirect) {
-                    val found by viewModel.direct.picks.shown.collectAsStateWithLifecycle()
                     DisposableEffect(Unit) {
                         viewModel.direct.cameIntoSight()
                         onDispose(viewModel.direct::wentOutOfSight)
                     }
                     DirectSearchPage(
                         direct = direct,
-                        words = state.searchQuery,
                         shown = found,
                         held = whyHeld(state.holdsRequests, state.config.offlineOnly),
+                        offlineOnly = state.config.offlineOnly,
                         isAdmin = state.isAdmin,
                         actions = DirectSearchActions(
-                            onWords = viewModel::setDirectSearchWords,
-                            onClear = viewModel::clearDirectSearch,
-                            onSearch = viewModel::searchDirect,
+                            onSearch = viewModel::searchSources,
                             onScope = viewModel.direct::setScope,
                             onService = viewModel.direct::toggle,
                             onViewTransfers = viewTransfers,
-                            onBack = viewModel::leaveDirectSearch,
+                            onGoOnline = { viewModel.setOfflineOnly(false) },
+                            onBack = viewModel::closeSources,
                         ),
                         pageEnd = contentPadding.calculateBottomPadding(),
                         takesBack = !hasOpenOverlay,
                         onBarHeight = { directBar = it },
+                        takesFocus = triesSources,
+                        isTyping = { isTyping },
                     )
                 } else SearchScreen(
                     state = state,
@@ -759,13 +768,14 @@ private fun MainStudioShell(
                     onOpenArtist = viewModel::openArtistDetail,
                     onOpenPlaylist = viewModel::openPlaylistDetail,
                     isTyping = { isTyping },
+                    list = searchList,
                     catalog = catalogActions,
                     onSearchDeepCatalog = viewModel::searchDeepCatalogMusicBrainz,
                     noticeActions = CatalogNoticeActions(
                         onTryAgain = viewModel::askCatalogAgain,
                         onMusicBrainz = viewModel::askMusicBrainzInstead,
                         onDefault = viewModel::askUsualCatalog,
-                        onChooseSource = viewModel::openDirectSearch,
+                        onTrySources = { openSources(true) },
                         onSettings = { viewModel.setShowSettingsSheet(true) },
                         onShowAll = { viewModel.setSearchFilter(SearchFilter.ALL) },
                     ),

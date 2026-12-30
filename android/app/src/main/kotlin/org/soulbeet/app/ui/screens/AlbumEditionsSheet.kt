@@ -35,6 +35,7 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.ListMessage
 import org.soulbeet.app.ui.components.SheetList
+import org.soulbeet.app.ui.editionLine
 
 /** The audio editions of an album in the library. A picked one opens with its own songs. */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -88,7 +89,7 @@ internal fun AlbumEditionsSheet(
                         if (editions.isEmpty()) Modifier else Modifier.alpha(0f).clearAndSetSemantics {},
                     )
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (edition in editions) EditionRow(edition, onPick)
+                        for (edition in editions) EditionRow(edition, editions, onPick)
                     }
                 }
             }
@@ -117,7 +118,7 @@ private fun EditionsMessage(album: AlbumEditionsUi, onRetry: () -> Unit, modifie
 }
 
 @Composable
-private fun EditionRow(edition: AlbumEditionUi, onPick: (AlbumEditionUi) -> Unit) {
+private fun EditionRow(edition: AlbumEditionUi, all: List<AlbumEditionUi>, onPick: (AlbumEditionUi) -> Unit) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val songs = pluralStringResource(R.plurals.android_plural_tracks, edition.trackCount, edition.trackCount)
@@ -135,7 +136,7 @@ private fun EditionRow(edition: AlbumEditionUi, onPick: (AlbumEditionUi) -> Unit
             Text(edition.title, style = type.body, color = colors.textPrimary)
             edition.disambiguation?.let { Text(it, style = type.bodySm, color = colors.accentText) }
             Text(
-                text = listOfNotNull(edition.year, edition.country, edition.format, songs).joinToString(" · "),
+                text = editionLine(edition, all, songs),
                 style = type.bodySm,
                 color = colors.textSecondary,
             )

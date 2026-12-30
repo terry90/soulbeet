@@ -202,8 +202,8 @@ private fun Link(link: NoticeLink, isLocked: Boolean) {
 /** Below the rows, when a part of the page could not be asked for. */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun MissedLine(words: String, isWorking: Boolean, onTryAgain: () -> Unit, modifier: Modifier = Modifier) {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = modifier) {
+internal fun MissedLine(words: String, isWorking: Boolean, onTryAgain: () -> Unit, onTrySources: () -> Unit) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         Text(
             text = words,
             style = pickText(14, 20f, FontWeight.Medium),
@@ -217,6 +217,7 @@ internal fun MissedLine(words: String, isWorking: Boolean, onTryAgain: () -> Uni
             onClick = onTryAgain,
         )
         Link(again, isLocked = isWorking)
+        Link(NoticeLink(stringResource(R.string.search_try_sources), onClick = onTrySources), isLocked = false)
     }
 }
 
@@ -291,8 +292,8 @@ class CatalogNoticeActions(
     val onMusicBrainz: () -> Unit,
     /** Asks the usual catalog again after MusicBrainz alone was asked. */
     val onDefault: () -> Unit,
-    /** Opens Direct search with the words, without searching. */
-    val onChooseSource: () -> Unit,
+    /** Opens Sources with the words, without searching. */
+    val onTrySources: () -> Unit,
     val onSettings: () -> Unit,
     val onShowAll: () -> Unit,
 )
@@ -320,7 +321,7 @@ internal fun CatalogNotice(
         NoticeLink(stringResource(R.string.search_catalog_show_all), onClick = actions.onShowAll).takeIf { end.offersAll },
         NoticeLink(stringResource(R.string.search_desktop_return_default), asks = true, onClick = actions.onDefault)
             .takeIf { card.offersDefault },
-        NoticeLink(stringResource(R.string.search_choose_a_source), onClick = actions.onChooseSource)
+        NoticeLink(stringResource(R.string.search_try_sources), onClick = actions.onTrySources)
             .takeUnless { end.why.needsServer || end.why == FfiCatalogWhy.OTHER_TAB },
     )
     NoticeCard(title, detail, modifier, focus, isAway = button != null, button = button, links = links)
@@ -335,6 +336,8 @@ internal fun CatalogPageNotice(
     onTryAgain: () -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    /** For an edition that is gone while the album may still be there. */
+    onOtherEditions: (() -> Unit)? = null,
 ) {
     val (title, words) = catalogWords(miss, SearchFilter.ALL)
     val detail = if (miss.why.canRetry) stringResource(R.string.search_catalog_retry, miss.words) else words
@@ -348,6 +351,10 @@ internal fun CatalogPageNotice(
                 miss.why.canRetry -> NoticeButton.TryAgain(asking, onTryAgain)
                 else -> null
             },
+            links = listOfNotNull(
+                onOtherEditions?.takeIf { miss.why == FfiCatalogWhy.NOT_THERE }
+                    ?.let { NoticeLink(stringResource(R.string.search_other_editions), onClick = it) },
+            ),
             color = LocalSoulbeetColors.current.surface,
         )
         SpokenEnd(says(title to detail).takeUnless { asking })

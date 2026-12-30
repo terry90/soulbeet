@@ -1651,11 +1651,9 @@
     <string name="search_catalog_show_all">Alle anzeigen</string>
     <string name="search_catalog_too_long">Der Katalog braucht zu lange</string>
     <string name="search_checking_folder">Wird geprüft…</string>
-    <string name="search_choose_a_source">Quelle wählen</string>
     <string name="search_choose_edition_aria">Albumausgabe wählen</string>
     <string name="search_choose_other_source">Andere Quelle wählen</string>
     <string name="search_choose_source_named">Quelle für %1$s wählen</string>
-    <string name="search_clear_search">Suche leeren</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d Titel</item>
         <item quantity="other">%2$s/%1$d Titel</item>
@@ -1670,10 +1668,8 @@
     <string name="search_direct_failed">Quellen nicht erreichbar</string>
     <string name="search_direct_input_aria">Quellen direkt nach Künstler, Album, Titel oder Dateiname durchsuchen</string>
     <string name="search_direct_retry">Versuche es erneut oder später noch einmal.</string>
-    <string name="search_direct_scope_aria">Bereich der Direktsuche</string>
-    <string name="search_direct_search">Direktsuche</string>
-    <string name="search_direct_sources_aria">Quellen für Direktsuche</string>
     <string name="search_direct_too_long">Die Quellen brauchen zu lange</string>
+    <string name="search_disc_number">Disc %1$s</string>
     <string name="search_dismiss_notice">Hinweis schließen</string>
     <string name="search_download_aria">Herunterladen</string>
     <string name="search_download_failed">Nicht geladen</string>
@@ -1685,6 +1681,7 @@
     <string name="search_download_play_song">%1$s herunterladen und abspielen</string>
     <string name="search_downloading_named">%1$s wird heruntergeladen</string>
     <string name="search_downloading_named_percent">%1$s wird heruntergeladen, %2$s %%</string>
+    <string name="search_edition_barcode">Barcode %1$s</string>
     <string name="search_editions_btn">Ausgaben</string>
     <plurals name="search_fans_count">
         <item quantity="one">%1$d Fan</item>
@@ -1733,6 +1730,7 @@
     <string name="search_not_downloaded_named">%1$s wurde nicht heruntergeladen</string>
     <string name="search_open_settings">Einstellungen öffnen</string>
     <string name="search_other_artists_named">Weitere Künstler namens %1$s</string>
+    <string name="search_other_editions">Andere Ausgaben</string>
     <plurals name="search_others_queued">
         <item quantity="one">Der andere Titel ist eingereiht.</item>
         <item quantity="other">Die anderen %1$d Titel sind eingereiht.</item>
@@ -1791,6 +1789,8 @@
     <string name="search_release_remix">Remix</string>
     <string name="search_release_single">Single</string>
     <string name="search_release_soundtrack">Soundtrack</string>
+    <string name="search_released_in_europe">Europa</string>
+    <string name="search_released_worldwide">Weltweit</string>
     <string name="search_releases_incomplete">Nicht alle aufgeführt</string>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s eingereiht, %1$d braucht eine Quelle</item>
@@ -1845,6 +1845,9 @@
     <string name="search_state_not_sent">Nicht gesendet</string>
     <string name="search_state_not_shared">Nicht mehr geteilt</string>
     <string name="search_toast_no_match">Kein sicherer Treffer für %1$s.</string>
+    <string name="search_try_sources">Quellen ausprobieren</string>
+    <string name="search_view_music">Musik</string>
+    <string name="search_view_sources">Quellen</string>
     <string name="search_view_transfer">Transfer anzeigen</string>
     <string name="search_view_transfers">Transfers anzeigen</string>
     <string name="settings_advanced_changed">Geänderte Einstellungen anzeigen</string>

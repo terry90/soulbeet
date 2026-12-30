@@ -1,6 +1,7 @@
 package org.soulbeet.app
 
 import java.io.IOException
+import org.soulbeet.core.CatalogSearchListener
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiDiscoveryHistory
 import org.soulbeet.core.FfiDiscoveryMixSettings
@@ -75,8 +76,10 @@ internal class SessionCoreClient(
 
     override suspend fun search(query: String, limit: UInt) =
         withFallback(local = { delegate.searchLocal(query, limit) }) { delegate.search(query, limit) }
-    override suspend fun searchRemote(query: String, provider: String?, limit: UInt, seen: UInt?) =
-        read { delegate.searchRemote(query, provider, limit, seen) }
+    override suspend fun searchRemote(query: String, provider: String?, limit: UInt, more: CatalogSearchListener) =
+        read { delegate.searchRemote(query, provider, limit, more) }
+    override suspend fun catalogCover(releaseMbid: String, releaseGroupMbid: String?) =
+        read { delegate.catalogCover(releaseMbid, releaseGroupMbid) }
 
     override suspend fun directSearchServices() = read { delegate.directSearchServices() }
     override suspend fun getRemoteAlbum(albumId: String, title: String) =

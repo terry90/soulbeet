@@ -1651,11 +1651,9 @@
     <string name="search_catalog_show_all">Tout afficher</string>
     <string name="search_catalog_too_long">Le catalogue a mis trop de temps</string>
     <string name="search_checking_folder">Vérification…</string>
-    <string name="search_choose_a_source">Choisir une source</string>
     <string name="search_choose_edition_aria">Choisir une édition d\'album</string>
     <string name="search_choose_other_source">Choisir une autre source</string>
     <string name="search_choose_source_named">Choisir une source pour %1$s</string>
-    <string name="search_clear_search">Effacer la recherche</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d titre</item>
         <item quantity="other">%2$s/%1$d titres</item>
@@ -1670,10 +1668,8 @@
     <string name="search_direct_failed">Impossible de joindre les sources</string>
     <string name="search_direct_input_aria">Rechercher dans les sources par artiste, album, titre ou fichier</string>
     <string name="search_direct_retry">Réessayez maintenant ou plus tard.</string>
-    <string name="search_direct_scope_aria">Portée de la recherche directe</string>
-    <string name="search_direct_search">Recherche directe</string>
-    <string name="search_direct_sources_aria">Sources de recherche directe</string>
     <string name="search_direct_too_long">Les sources ont mis trop de temps</string>
+    <string name="search_disc_number">Disque %1$s</string>
     <string name="search_dismiss_notice">Fermer l\'avis</string>
     <string name="search_download_aria">Télécharger</string>
     <string name="search_download_failed">Non téléchargé</string>
@@ -1685,6 +1681,7 @@
     <string name="search_download_play_song">Télécharger et lire %1$s</string>
     <string name="search_downloading_named">Téléchargement de %1$s</string>
     <string name="search_downloading_named_percent">Téléchargement de %1$s, %2$s %%</string>
+    <string name="search_edition_barcode">Code-barres %1$s</string>
     <string name="search_editions_btn">Éditions</string>
     <plurals name="search_fans_count">
         <item quantity="one">%1$d fan</item>
@@ -1733,6 +1730,7 @@
     <string name="search_not_downloaded_named">%1$s n’a pas été téléchargé</string>
     <string name="search_open_settings">Ouvrir les paramètres</string>
     <string name="search_other_artists_named">Autres artistes nommés %1$s</string>
+    <string name="search_other_editions">Autres éditions</string>
     <plurals name="search_others_queued">
         <item quantity="one">L\'autre titre est en file.</item>
         <item quantity="other">Les %1$d autres titres sont en file.</item>
@@ -1791,6 +1789,8 @@
     <string name="search_release_remix">Remix</string>
     <string name="search_release_single">Single</string>
     <string name="search_release_soundtrack">Bande originale</string>
+    <string name="search_released_in_europe">Europe</string>
+    <string name="search_released_worldwide">Monde entier</string>
     <string name="search_releases_incomplete">Liste incomplète</string>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s en file, %1$d sans source</item>
@@ -1845,6 +1845,9 @@
     <string name="search_state_not_sent">Non envoyé</string>
     <string name="search_state_not_shared">Plus partagé</string>
     <string name="search_toast_no_match">Aucune correspondance fiable pour %1$s.</string>
+    <string name="search_try_sources">Essayer les sources</string>
+    <string name="search_view_music">Musique</string>
+    <string name="search_view_sources">Sources</string>
     <string name="search_view_transfer">Voir le transfert</string>
     <string name="search_view_transfers">Voir les transferts</string>
     <string name="settings_advanced_changed">Afficher les paramètres modifiés</string>

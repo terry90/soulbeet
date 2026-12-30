@@ -15,9 +15,11 @@ import org.soulbeet.core.FfiDirectService
 import org.soulbeet.core.FfiPickTarget
 import org.soulbeet.corebindings.CoreClient
 
-/** What Direct search is set to. Its words are those of Search. */
+/** What the Sources view of Search is set to. */
 data class DirectSearchUi(
     val isOpen: Boolean = false,
+    /** What is in its field. Music keeps its own words. */
+    val words: String = "",
     val scope: FfiDirectScope = FfiDirectScope.FOLDERS,
     /** The services it can ask. Null until the server said. */
     val services: List<FfiDirectService>? = null,
@@ -28,6 +30,9 @@ data class DirectSearchUi(
     /** It should search with every service unticked. */
     val hasNoneTicked: Boolean = false,
 ) {
+    /** The server said that none is switched on. */
+    val hasNoServices: Boolean get() = services?.isEmpty() == true
+
     fun isTicked(service: FfiDirectService) = service.id !in unticked
 }
 
@@ -38,6 +43,8 @@ class DirectSearch internal constructor(
     private val core: () -> CoreClient?,
     /** Whether the page is in front once it is open. */
     private val isInFront: () -> Boolean,
+    /** Offline Only asks nobody. */
+    private val canAsk: () -> Boolean,
     notices: PickNotices,
 ) {
     private val state = MutableStateFlow(DirectSearchUi())
@@ -55,16 +62,17 @@ class DirectSearch internal constructor(
     private var asking: Job? = null
     private var searches = 0
 
-    /** Opens the page without searching. What it found for other words is gone. */
-    fun open() {
-        picks.hide()
-        state.update { it.copy(isOpen = true, hasNoneTicked = false) }
+    /** Opens the page without searching. What it found for something else is gone. */
+    fun open(words: String, scope: FfiDirectScope?) {
+        state.update { it.copy(isOpen = true, words = words, scope = scope ?: it.scope, hasNoneTicked = false) }
+        val found = picks.shown.value?.of?.target as? FfiPickTarget.Words
+        if (found?.text != words.trim() || found.scope != state.value.scope) picks.hide()
         lookForServices()
     }
 
     /** Asks which services there are. They change while the app is open. */
     internal fun lookForServices() {
-        if (asking?.isActive == true) return
+        if (!canAsk() || asking?.isActive == true) return
         state.update { it.copy(isSettled = it.services != null) }
         asking = scope.launch {
             val on = try {
@@ -97,15 +105,17 @@ class DirectSearch internal constructor(
         )
     }
 
-    internal fun typed() = state.update { it.copy(hasNoneTicked = false) }
+    /** Without words the results are gone too. */
+    fun type(words: String) {
+        state.update { it.copy(words = words, hasNoneTicked = false) }
+        if (words.isBlank()) picks.hide()
+    }
 
-    /** Looks for [words], unless it does so already, or takes the results away when there are none. */
-    fun search(words: String) {
-        if (words.isBlank()) {
-            typed()
-            return picks.hide()
-        }
+    /** Looks for the words, unless it does so already. */
+    fun search() {
         val now = state.value
+        val words = now.words.trim()
+        if (words.isEmpty() || !canAsk() || now.hasNoServices) return
         if (now.services == null) lookForServices()
         val services = now.services.orEmpty()
         val ticked = services.filter(now::isTicked)
@@ -113,17 +123,23 @@ class DirectSearch internal constructor(
         state.update { it.copy(hasNoneTicked = hasNoneTicked) }
         val core = core()
         if (hasNoneTicked || core == null) return
-        val target = FfiPickTarget.Words(words.trim(), now.scope, ticked.map { it.id })
+        val target = FfiPickTarget.Words(words, now.scope, ticked.map { it.id })
         val running = picks.shown.value?.takeIf { it.view.searching }
         if (running?.of?.target == target) return
         searches += 1
         picks.open(core, SourcePickFor("direct $searches", target))
     }
 
-    /** Another server has other services, and Offline Only none. */
-    internal fun clear() {
+    /** Offline Only leaves the page open without its services. */
+    internal fun goOffline() {
         asking?.cancel()
         picks.clear()
+        state.update { it.copy(services = null, isSettled = false, hasNoneTicked = false) }
+    }
+
+    /** Another account starts in Music. */
+    internal fun clear() {
+        goOffline()
         state.update { DirectSearchUi(scope = it.scope, unticked = it.unticked) }
     }
 }

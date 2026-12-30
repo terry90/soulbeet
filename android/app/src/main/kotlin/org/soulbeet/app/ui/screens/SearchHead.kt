@@ -1,8 +1,8 @@
 package org.soulbeet.app.ui.screens
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -31,7 +31,6 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.rounded.NotificationsNone
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -48,6 +47,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
@@ -65,12 +65,21 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.MenuEntry
+import org.soulbeet.app.ui.components.Segment
+import org.soulbeet.app.ui.components.Segments
 import org.soulbeet.app.ui.components.SoulbeetPixelLogo
+import org.soulbeet.app.ui.components.WidePage
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.media.R as MediaR
 
-/** The top of Search is one line: logo, field and [more]. */
+/** The two halves of Search. Each has its own words, rows and place. */
+internal enum class SearchView(@StringRes val label: Int) {
+    MUSIC(R.string.search_view_music),
+    SOURCES(R.string.search_view_sources),
+}
+
+/** The top of Search: logo, field and [more], with the choice of the [view] beside the field or below it. */
 @Composable
 internal fun SearchTopBar(
     query: String,
@@ -78,11 +87,14 @@ internal fun SearchTopBar(
     busy: Boolean,
     onQueryChange: (String) -> Unit,
     onSubmit: (String) -> Unit,
+    view: SearchView = SearchView.MUSIC,
+    onView: (SearchView) -> Unit = {},
     /** The field got the focus or lost it. */
     onTyping: (Boolean) -> Unit = {},
     more: @Composable () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
+    val isWide = LocalConfiguration.current.screenWidthDp.dp >= WidePage
     Column(
         Modifier
             .fillMaxWidth()
@@ -100,16 +112,35 @@ internal fun SearchTopBar(
             // One of its 16 columns is empty, so the beet itself stands on the margin.
             SoulbeetPixelLogo(size = 26.dp, modifier = Modifier.offset(x = -(26.dp / 16)))
             Spacer(Modifier.width(12.dp))
-            SearchField(query, offlineOnly, busy, onQueryChange, onSubmit, onTyping, Modifier.weight(1f))
+            SearchField(query, view, offlineOnly, busy, onQueryChange, onSubmit, onTyping, Modifier.weight(1f))
+            if (isWide) SearchViews(view, onView, Modifier.padding(start = 12.dp).width(280.dp))
             Spacer(Modifier.width(4.dp))
             more()
+        }
+        if (!isWide) {
+            SearchViews(
+                view,
+                onView,
+                Modifier
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal))
+                    .padding(start = 16.dp, top = 4.dp, end = 16.dp),
+            )
         }
     }
 }
 
 @Composable
+private fun SearchViews(view: SearchView, onView: (SearchView) -> Unit, modifier: Modifier) {
+    Segments(
+        SearchView.entries.map { Segment(stringResource(it.label), isChosen = it == view) { if (it != view) onView(it) } },
+        modifier,
+    )
+}
+
+@Composable
 private fun SearchField(
     query: String,
+    view: SearchView,
     offlineOnly: Boolean,
     busy: Boolean,
     onQueryChange: (String) -> Unit,
@@ -123,8 +154,13 @@ private fun SearchField(
     val focus = remember { FocusRequester() }
     var typing by remember { mutableStateOf(false) }
     val name = stringResource(
-        if (offlineOnly) R.string.search_placeholder_offline else R.string.search_bar_aria,
+        when {
+            view == SearchView.SOURCES -> R.string.search_direct_input_aria
+            offlineOnly -> R.string.search_placeholder_offline
+            else -> R.string.search_bar_aria
+        },
     )
+    val hint = if (view == SearchView.SOURCES) stringResource(R.string.search_placeholder_direct) else name
     BasicTextField(
         value = query,
         onValueChange = onQueryChange,
@@ -176,7 +212,7 @@ private fun SearchField(
                 Box(Modifier.weight(1f)) {
                     if (query.isEmpty()) {
                         Text(
-                            text = name,
+                            text = hint,
                             style = type.body,
                             color = colors.textMuted,
                             maxLines = 1,
@@ -219,7 +255,6 @@ internal fun SearchMore(
     needsAttentionTransfers: Int,
     showConnectAction: Boolean,
     isRemoteControlling: Boolean,
-    onDirectSearch: () -> Unit,
     onOpenConnect: () -> Unit,
     onOpenNotifications: () -> Unit,
     onOpenTransfers: () -> Unit,
@@ -247,12 +282,6 @@ internal fun SearchMore(
             // The dots end on the page margin, their button at the edge of the page.
             dotsToEnd = 16.dp,
         ) {
-            MenuEntry(
-                icon = Icons.Filled.Tune,
-                label = stringResource(R.string.search_direct_search),
-                onClick = onDirectSearch,
-                enabled = offline == OfflineShown.ONLINE,
-            )
             MenuEntry(
                 icon = Icons.Filled.CloudDownload,
                 label = stringResource(R.string.android_transfers_title),

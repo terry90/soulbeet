@@ -1651,11 +1651,9 @@
     <string name="search_catalog_show_all">Show all</string>
     <string name="search_catalog_too_long">Catalog took too long</string>
     <string name="search_checking_folder">Checking…</string>
-    <string name="search_choose_a_source">Choose a source</string>
     <string name="search_choose_edition_aria">Choose album edition</string>
     <string name="search_choose_other_source">Choose another source</string>
     <string name="search_choose_source_named">Choose a source for %1$s</string>
-    <string name="search_clear_search">Clear search</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d track</item>
         <item quantity="other">%2$s/%1$d tracks</item>
@@ -1670,10 +1668,8 @@
     <string name="search_direct_failed">Couldn’t reach the sources</string>
     <string name="search_direct_input_aria">Search sources directly by artist, album, track, or filename</string>
     <string name="search_direct_retry">Try again, or come back later.</string>
-    <string name="search_direct_scope_aria">Direct search scope</string>
-    <string name="search_direct_search">Direct search</string>
-    <string name="search_direct_sources_aria">Direct search sources</string>
     <string name="search_direct_too_long">Sources took too long</string>
+    <string name="search_disc_number">Disc %1$s</string>
     <string name="search_dismiss_notice">Dismiss notice</string>
     <string name="search_download_aria">Download</string>
     <string name="search_download_failed">Couldn’t download</string>
@@ -1685,6 +1681,7 @@
     <string name="search_download_play_song">Download and play %1$s</string>
     <string name="search_downloading_named">Downloading %1$s</string>
     <string name="search_downloading_named_percent">Downloading %1$s, %2$s%%</string>
+    <string name="search_edition_barcode">Barcode %1$s</string>
     <string name="search_editions_btn">Editions</string>
     <plurals name="search_fans_count">
         <item quantity="one">%1$d fan</item>
@@ -1733,6 +1730,7 @@
     <string name="search_not_downloaded_named">Couldn’t download %1$s</string>
     <string name="search_open_settings">Open Settings</string>
     <string name="search_other_artists_named">Other artists named %1$s</string>
+    <string name="search_other_editions">Other editions</string>
     <plurals name="search_others_queued">
         <item quantity="one">The other song is queued.</item>
         <item quantity="other">The other %1$d songs are queued.</item>
@@ -1791,6 +1789,8 @@
     <string name="search_release_remix">Remix</string>
     <string name="search_release_single">Single</string>
     <string name="search_release_soundtrack">Soundtrack</string>
+    <string name="search_released_in_europe">Europe</string>
+    <string name="search_released_worldwide">Worldwide</string>
     <string name="search_releases_incomplete">Not all are listed</string>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s queued, %1$d needs a source</item>
@@ -1845,6 +1845,9 @@
     <string name="search_state_not_sent">Not sent</string>
     <string name="search_state_not_shared">Not shared</string>
     <string name="search_toast_no_match">No confident match for %1$s.</string>
+    <string name="search_try_sources">Try sources</string>
+    <string name="search_view_music">Music</string>
+    <string name="search_view_sources">Sources</string>
     <string name="search_view_transfer">View transfer</string>
     <string name="search_view_transfers">View transfers</string>
     <string name="settings_advanced_changed">Show changed settings</string>

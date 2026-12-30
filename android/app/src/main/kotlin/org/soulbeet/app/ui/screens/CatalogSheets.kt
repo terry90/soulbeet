@@ -23,8 +23,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -67,6 +65,7 @@ import org.soulbeet.app.RemoteArtistDetailUi
 import org.soulbeet.app.RemoteSongDetailUi
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.acquireTrackKey
+import org.soulbeet.app.cover
 import org.soulbeet.app.data.FolderCheck
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -79,11 +78,14 @@ import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.SongGap
 import org.soulbeet.app.ui.components.SongReach
 import org.soulbeet.app.ui.components.TextTabs
+import org.soulbeet.app.ui.components.LocalCoverLoading
+import org.soulbeet.app.ui.components.VinylCover
 import org.soulbeet.app.ui.components.WidePage
 import org.soulbeet.app.ui.components.canRetry
 import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.sheetSection
+import org.soulbeet.app.ui.editionFacts
 import org.soulbeet.core.FfiCatalogEnd
 import org.soulbeet.core.FfiOnlineArtistMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
@@ -169,10 +171,11 @@ internal fun RemoteAlbumDetailSheet(
                 title = album.title,
                 focus = title,
                 artist = album.artist,
-                imageUrl = album.coverUrl,
+                cover = album.cover(LocalCoverLoading.current.keepsCovers),
                 facts = releaseFacts(album) + listOfNotNull(
                     album.trackCount?.toInt()?.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.android_plural_tracks, it, it) },
                 ),
+                edition = editionFacts(album),
                 slot = slot,
                 isAlbum = true,
                 folder = state.folder,
@@ -182,25 +185,34 @@ internal fun RemoteAlbumDetailSheet(
             ) { AlbumEntries(album, slot, state.folder, actions, states.isListed(album), onAlbumPage = true) }
         }
         when {
-            detail.miss != null -> missed(detail.miss, detail.isLoading, tryAgain, onSettings)
+            detail.miss != null ->
+                missed(detail.miss, detail.isLoading, tryAgain, onSettings, onOtherEditions = { actions.chooseEdition(album) })
             detail.isLoading -> loadingSongs(album.trackCount?.toInt(), R.string.android_search_loading_tracklist)
             detail.tracks.isEmpty() -> item { SheetNote(stringResource(R.string.android_search_no_tracks_release)) }
             else -> {
                 item(key = "songs") {
                     CatalogSubheading(stringResource(R.string.android_library_cat_tracks)) { CatalogLegend(state.folder, actions) }
                 }
-                itemsIndexed(detail.tracks, key = { at, song -> "rad_${at}_${acquireTrackKey(song)}" }) { at, song ->
-                    val own = states.of(song)
-                    CatalogSong(
-                        song = song,
-                        // Its songs come with the album, so none of them is asked for on its own meanwhile.
-                        slot = if (slot is CatalogSlot.Getting && own == CatalogSlot.Get) CatalogSlot.Getting(isOld = slot.isOld) else own,
-                        folder = state.folder,
-                        actions = actions,
-                        wide = wide,
-                        number = at + 1,
-                        listed = states.isListed(song),
-                    )
+                val discs = detail.tracks.withIndex().groupBy { (_, song) -> song.disc ?: 1u }
+                for ((disc, songs) in discs) {
+                    if (discs.size > 1) {
+                        item(key = "disc_$disc") {
+                            CatalogSubheading(stringResource(R.string.search_disc_number, disc.toString()))
+                        }
+                    }
+                    itemsIndexed(songs, key = { _, (at, song) -> "rad_${at}_${acquireTrackKey(song)}" }) { nth, (_, song) ->
+                        val own = states.of(song)
+                        CatalogSong(
+                            song = song,
+                            // Its songs come with the album, so none of them is asked for on its own meanwhile.
+                            slot = if (slot is CatalogSlot.Getting && own == CatalogSlot.Get) CatalogSlot.Getting(isOld = slot.isOld) else own,
+                            folder = state.folder,
+                            actions = actions,
+                            wide = wide,
+                            number = song.position?.toInt() ?: (nth + 1),
+                            listed = states.isListed(song),
+                        )
+                    }
                 }
             }
         }
@@ -234,12 +246,7 @@ internal fun RemoteArtistDetailSheet(
         sheetSection {
             below?.let { BackTo(it, onDismiss) }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                RemoteArtwork(
-                    imageUrl = artist.pictureUrl,
-                    fallbackTitle = artist.name,
-                    size = 64.dp,
-                    shape = SoulbeetShapes.full,
-                )
+                ArtistPicture(artist, size = 64.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -365,7 +372,7 @@ internal fun RemoteSongSheet(
             CatalogDetailHead(
                 title = song.title,
                 artist = song.artist,
-                imageUrl = song.coverUrl,
+                cover = song.cover(LocalCoverLoading.current.keepsCovers),
                 facts = listOf(
                     song.variantLabel,
                     song.album,
@@ -442,8 +449,10 @@ private fun BackTo(name: String, onBack: () -> Unit) {
 private fun CatalogDetailHead(
     title: String,
     artist: String,
-    imageUrl: String?,
+    cover: Any?,
     facts: List<String?>,
+    /** What tells this edition from others. */
+    edition: String? = null,
     slot: CatalogSlot,
     isAlbum: Boolean,
     folder: FolderCheck,
@@ -458,13 +467,7 @@ private fun CatalogDetailHead(
     val type = LocalSoulbeetTypography.current
     Box(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            RemoteArtwork(
-                imageUrl = imageUrl,
-                fallbackTitle = title,
-                size = 64.dp,
-                shape = SoulbeetShapes.sm,
-                fallback = if (isAlbum) Icons.Outlined.Album else Icons.Filled.MusicNote,
-            )
+            VinylCover(cover, size = 64.dp, shape = SoulbeetShapes.sm)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
@@ -505,6 +508,7 @@ private fun CatalogDetailHead(
                 slotReason(slot, isAlbum)?.let {
                     Text(text = it, style = type.bodySm, color = colors.textSecondary)
                 }
+                edition?.let { Text(text = it, style = type.bodySm, color = colors.textMuted) }
             }
             Spacer(Modifier.width(8.dp))
             SlotAndDots(title, artist, slot, isAlbum, folder == FolderCheck.READY, onSlot, entries)
@@ -555,8 +559,9 @@ private fun LazyListScope.missed(
     asking: Boolean,
     onRetry: () -> Unit,
     onSettings: () -> Unit,
+    onOtherEditions: (() -> Unit)? = null,
 ) = item(key = "miss") {
-    CatalogPageNotice(miss, asking, onRetry, onSettings, Modifier.padding(top = 12.dp))
+    CatalogPageNotice(miss, asking, onRetry, onSettings, Modifier.padding(top = 12.dp), onOtherEditions)
 }
 
 /** Asks again. The focus goes to the [title] once the button is gone. */
