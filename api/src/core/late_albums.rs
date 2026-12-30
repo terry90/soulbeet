@@ -208,10 +208,8 @@ async fn ask(
     Ok(late)
 }
 
-/// Puts each of `late` where it belongs in the discography. In one that ends early, what belongs
-/// after its last row is left out as the rest is.
+/// Puts each of `late` where it belongs in the discography.
 pub(super) fn add(page: &mut ArtistCatalog, late: Vec<CatalogAlbum>) {
-    let is_whole = page.albums_complete && page.singles_complete;
     for album in late {
         let group = album.release_group_mbid.as_ref();
         if group.is_some()
@@ -224,9 +222,7 @@ pub(super) fn add(page: &mut ArtistCatalog, late: Vec<CatalogAlbum>) {
         }
         let place = DiscographyPlace::of_album(&album);
         let next = (page.albums.iter()).position(|row| DiscographyPlace::of_album(row) > place);
-        if let Some(at) = next.or(is_whole.then_some(page.albums.len())) {
-            page.albums.insert(at, album);
-        }
+        page.albums.insert(next.unwrap_or(page.albums.len()), album);
     }
 }
 
@@ -413,19 +409,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_list_that_ends_early_gets_nothing_after_its_end() {
-        let (readers, _) = with_catalog(FakeLive::default()).await;
+    async fn a_long_list_that_leaves_some_out_still_gets_the_newest_single() {
+        let (readers, _) = with_catalog(some_late()).await;
         let mut page = nirvana(&readers).await;
         page.albums.truncate(1);
-        page.albums_complete = false;
-        add(
-            &mut page,
-            some_late()
-                .late
-                .into_iter()
-                .map(|late| late.album)
-                .collect(),
+        page.singles_complete = false;
+        let page = late_albums().await.stage(&readers, page, 1, SOON).await;
+        assert_eq!(
+            titles(&page),
+            ["Bleach", "Nevermind", "In Utero", "Lithium"]
         );
-        assert_eq!(titles(&page), ["Bleach", "Nevermind"]);
     }
 }
