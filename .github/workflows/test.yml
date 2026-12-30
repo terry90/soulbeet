@@ -69,6 +69,11 @@ jobs:
       - name: Test the workspace (headless server/shared/ui crates)
         run: cargo test --workspace --exclude desktop --features server,dioxus/server --lib --locked
 
+      - name: Test the catalog builder's commands and publishing scripts
+        run: |
+          cargo test -p catalog-builder --test publishing --locked
+          python3 -m unittest scripts/catalog/test_publishing.py
+
       - name: Test session renewal through the HTTP router
         run: cargo test -p api --features server,dioxus/server --test session_renewal_http --locked
 
