@@ -1654,7 +1654,6 @@
     <string name="search_choose_edition_aria">Albumausgabe wählen</string>
     <string name="search_choose_other_source">Andere Quelle wählen</string>
     <string name="search_choose_source_named">Quelle für %1$s wählen</string>
-    <string name="search_clear_search">Suche leeren</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d Titel</item>
         <item quantity="other">%2$s/%1$d Titel</item>

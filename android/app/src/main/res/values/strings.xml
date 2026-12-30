@@ -1654,7 +1654,6 @@
     <string name="search_choose_edition_aria">Choose album edition</string>
     <string name="search_choose_other_source">Choose another source</string>
     <string name="search_choose_source_named">Choose a source for %1$s</string>
-    <string name="search_clear_search">Clear search</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d track</item>
         <item quantity="other">%2$s/%1$d tracks</item>

@@ -1798,7 +1798,6 @@
     <string name="search_choose_edition_aria">Выбрать издание альбома</string>
     <string name="search_choose_other_source">Выбрать другой источник</string>
     <string name="search_choose_source_named">Выбрать источник для «%1$s»</string>
-    <string name="search_clear_search">Очистить поиск</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d трек</item>
         <item quantity="few">%2$s/%1$d трека</item>

@@ -1889,7 +1889,7 @@
   },
   "search.sources_btn": {
     "slot": "button",
-    "context": "Starts the search on the page Direct search. Only an icon on a narrow phone",
+    "context": "Starts the search in the view Sources",
     "android": "app"
   },
   "search.view_music": {
@@ -1938,8 +1938,7 @@
     "android": "app"
   },
   "search.clear_search": {
-    "context": "Spoken name of the cross in the field",
-    "android": "app"
+    "context": "Spoken name of the cross in the field"
   },
   "search.direct_scope_aria": {
     "context": "Spoken name of the choice between folders and files"
