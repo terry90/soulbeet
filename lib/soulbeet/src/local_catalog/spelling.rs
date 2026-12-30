@@ -86,6 +86,16 @@ async fn weights(db: &mut SqliteConnection, words: &[&str]) -> sqlx::Result<Hash
     Ok(rows.fetch_all(db).await?.into_iter().collect())
 }
 
+/// The words with this start and the number of songs with each, the most common first.
+pub async fn starting_with(
+    db: &mut SqliteConnection,
+    start: &str,
+) -> sqlx::Result<Vec<(String, i64)>> {
+    let sql = "SELECT term, weight FROM word WHERE term >= ?1 AND term < ?1 || char(0x10FFFF)
+                ORDER BY weight DESC, term";
+    sqlx::query_as(sql).bind(start).fetch_all(db).await
+}
+
 /// The more common words that `word` may be a misspelling of, the likeliest first, each with the
 /// number of mistakes.
 pub async fn near(db: &mut SqliteConnection, word: &str) -> sqlx::Result<Vec<(String, usize)>> {

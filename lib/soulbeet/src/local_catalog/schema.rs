@@ -108,6 +108,9 @@ CREATE INDEX album_by_mbid ON album(substr(mbid, 1, 5));
 CREATE INDEX edition_by_mbid ON edition(substr(mbid, 1, 5));
 ";
 
+/// The searchable tables have an index of the words by their first letters, this many.
+pub const INDEXED_START: usize = 3;
+
 /// The searchable tables, their rowids the ids of `artist`, `album` and `recording`.
 pub const SEARCHES: [&str; 3] = ["artist_fts", "album_fts", "recording_fts"];
 
@@ -116,7 +119,7 @@ pub const SEARCHES: [&str; 3] = ["artist_fts", "album_fts", "recording_fts"];
 pub fn create_search(table: &str) -> String {
     format!(
         "CREATE VIRTUAL TABLE {table} USING fts5(text, content='', detail=none, columnsize=0, \
-         prefix='3', tokenize=\"unicode61 remove_diacritics 0 categories 'L* M* N* P* S* Co'\")"
+         prefix='{INDEXED_START}', tokenize=\"unicode61 remove_diacritics 0 categories 'L* M* N* P* S* Co'\")"
     )
 }
 

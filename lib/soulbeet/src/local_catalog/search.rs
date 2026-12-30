@@ -14,7 +14,7 @@ use super::asked::{
 };
 use super::rank::{best_first, select_albums, select_songs, Album, Pick, Title, Version};
 use super::rows::{self, Codes, TypedNames};
-use super::schema::decode_date;
+use super::schema::{decode_date, INDEXED_START};
 use super::spelling;
 
 /// Rows that are read and ranked, the best known of those that match.
@@ -24,6 +24,10 @@ const DEEP: usize = 20_000;
 const DEEP_CANDIDATES: usize = 200;
 /// Letters that a title may have beyond the typed ones, for signs and "(Remastered 2009)".
 const TITLE_SLACK: usize = 20;
+/// Songs that have words with one start, from which on it takes long to go through them all.
+const MANY_COMPLETIONS: i64 = 20_000;
+/// Words that are looked for instead, the most common ones with that start.
+const COMPLETIONS: usize = 200;
 /// Other spellings that are compared for one search.
 const SPELLINGS: usize = 12;
 /// What each mistake counts that was made if a row is what was meant.
@@ -141,6 +145,18 @@ impl Search<'_> {
         ids.bind(CANDIDATES as i64).fetch_all(&mut *self.db).await
     }
 
+    /// The expression for any word that starts with `start`.
+    async fn completed(&mut self, table: Table, start: &str) -> sqlx::Result<String> {
+        if table == Table::Songs && start.chars().count() > INDEXED_START {
+            let words = spelling::starting_with(self.db, start).await?;
+            if words.iter().map(|(_, weight)| weight).sum::<i64>() > MANY_COMPLETIONS {
+                let words = words.iter().take(COMPLETIONS);
+                return Ok(any_of(words.map(|(word, _)| word.as_str())));
+            }
+        }
+        Ok(start_of(start))
+    }
+
     /// Rows with every word, the last one perhaps unfinished, and rows without the words for a
     /// version when that leaves fewer than `wanted`.
     async fn strict(
@@ -158,7 +174,7 @@ impl Search<'_> {
             if let Some((finished, start)) = asked.unfinished() {
                 let mut parts: Vec<String> = finished.into_iter().map(quoted).collect();
                 if let Some(start) = start {
-                    parts.push(start_of(start));
+                    parts.push(self.completed(table, start).await?);
                 }
                 ids.extend(self.matches(table, &parts.join(" AND ")).await?);
             }
@@ -240,7 +256,7 @@ impl Search<'_> {
             let others = others.map(|(other, _)| other.as_str());
             let mut part = any_of(std::iter::once(word).chain(others));
             if last.is_some_and(|last| last == word) && !is_short(word) {
-                part = format!("({part} OR {})", start_of(word));
+                part = format!("({part} OR {})", self.completed(table, word).await?);
             }
             parts.push(part);
         }
