@@ -36,6 +36,8 @@ A catalog knows what MusicBrainz had on the day it was built. When you open an a
 
 The page never waits for MusicBrainz. If MusicBrainz is busy, the page shows what the catalog has, and Soulbeet leaves it alone for ten minutes before asking again.
 
+For the few artists with more than 1,800 albums in the catalog, such as Bach and Mozart, and for Various Artists, new albums come only with the next catalog.
+
 ## Updates and going back
 
 Soulbeet looks for a new catalog once a day and installs it. Each update downloads the whole catalog. Turn off **Update automatically** to decide yourself. If an update fails, searches keep using the installed catalog and the panel says why.
