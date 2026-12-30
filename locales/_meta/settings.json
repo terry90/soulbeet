@@ -1280,6 +1280,16 @@
     "max_chars": 140,
     "context": "Explains the space needed. {size} is a disk size"
   },
+  "settings.catalog.downloads": {
+    "slot": "setting_description",
+    "max_chars": 180,
+    "context": "Shown before the first install of the music catalog. {month} is the size of the monthly download, {quarter} that of the full one every three months"
+  },
+  "settings.catalog.downloads_small": {
+    "slot": "setting_description",
+    "max_chars": 180,
+    "context": "Like settings.catalog.downloads while the size of the monthly download is not known. {quarter} is a disk size"
+  },
   "settings.catalog.later_updates": {
     "slot": "setting_description",
     "max_chars": 200,
@@ -1373,7 +1383,7 @@
   "settings.catalog.old": {
     "slot": "setting_description",
     "max_chars": 160,
-    "context": "Shown when no newer music catalog than one of more than six months ago was published. {date} is a day"
+    "context": "Shown when no newer music catalog than one of more than three months ago was published. {date} is a day"
   },
   "settings.catalog.withdrawn_back": {
     "slot": "setting_description",

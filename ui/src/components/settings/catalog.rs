@@ -21,8 +21,8 @@ use crate::auth::use_auth;
 use crate::{failure_code, failure_reason, friendly_error, sleep_ms, ConfirmModal, Toggle};
 
 const POLL_MS: u32 = 2000;
-/// About six months. New catalogs come every three.
-const OLD_AFTER_DAYS: u64 = 183;
+/// Two monthly updates in a row did not come.
+const OLD_AFTER_DAYS: u64 = 100;
 
 #[component]
 pub fn CatalogPanel() -> Element {
@@ -378,6 +378,14 @@ fn OfferFigures(offer: CatalogOffer, has_catalog: bool) -> Element {
                 None => t.settings_catalog_reserve(space(CATALOG_RESERVE_BYTES)),
             }
         }
+        if let Some(quarter) = offer.quarterly_bytes.filter(|_| !has_catalog) {
+            p { class: DETAIL,
+                match offer.monthly_bytes {
+                    Some(month) => t.settings_catalog_downloads(space(month), space(quarter)),
+                    None => t.settings_catalog_downloads_small(space(quarter)),
+                }
+            }
+        }
         if shortfall.is_none() && offer.replaces_first {
             p { class: DETAIL, "{t.settings_catalog_replaces()}" }
         }
@@ -481,6 +489,8 @@ mod tests {
             needed_bytes: 8 * GB,
             free_bytes,
             replaces_first: false,
+            quarterly_bytes: Some(2_900_000_000),
+            monthly_bytes: Some(90_000_000),
         })
     }
 
@@ -562,6 +572,28 @@ mod tests {
         );
         assert!(!html.contains("Remove the old catalog"), "{html}");
         assert_eq!(buttons(&html), ["Install"]);
+    }
+
+    #[test]
+    fn before_an_install_the_downloads_that_follow_are_told() {
+        let render = |monthly_bytes, active| {
+            let offer = CatalogOffer {
+                monthly_bytes,
+                ..offer(200 * GB).unwrap()
+            };
+            render(CatalogStatus {
+                offer: Some(offer),
+                active,
+                ..nothing()
+            })
+        };
+        let html = render(Some(90_000_000), None);
+        assert!(html.contains("about 90.0 MB"), "{html}");
+        assert!(html.contains("about 2.9 GB every three months"), "{html}");
+        let html = render(None, None);
+        assert!(html.contains("a small download"), "{html}");
+        let html = render(None, Some(snapshot("2026-12-30")));
+        assert!(!html.contains("every three months"), "it is known: {html}");
     }
 
     #[test]
@@ -674,6 +706,8 @@ mod tests {
         let html = render(installed());
         assert!(html.contains("(11\u{a0}days\u{a0}ago)"), "{html}");
         assert!(!html.contains("may be missing"), "{html}");
+        assert!(!render_on("2027-04-05", installed()).contains("No newer catalog"));
+        assert!(render_on("2027-04-20", installed()).contains("No newer catalog"));
         let html = render_on("2027-07-20", installed());
         assert!(html.contains("(6\u{a0}months\u{a0}ago)"), "{html}");
         assert!(html.contains("No newer catalog"), "{html}");
