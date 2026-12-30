@@ -172,6 +172,26 @@ async fn another_edition_is_named_also_from_what_is_remembered() {
 }
 
 #[tokio::test]
+async fn listeners_of_two_countries_never_share_an_answer() {
+    let open = small_catalog().await;
+    let tracks = tracks_of(&open.catalog, 2).await;
+    let rows: Vec<_> = tracks.iter().map(sold).collect();
+    let (clips, source) = FakeSource::new(move |_| Ok(rows.clone()));
+    let ask = ask_for(&tracks);
+    assert!(found(&clips, &open.catalog, &ask)
+        .await
+        .iter()
+        .all(is_ready));
+    // The rows are of the French store.
+    let answer = clips.find(&open.catalog, region("US"), &ask, 0).await;
+    let states = answer.clips.iter().map(|clip| &clip.state);
+    assert_eq!(states.filter(|state| is_ready(state)).count(), 0);
+    let asked = source.asked.lock().unwrap();
+    assert_eq!(asked[0].0, region("FR"));
+    assert!(asked[1..].iter().all(|(of, _)| *of == region("US")) && asked.len() > 1);
+}
+
+#[tokio::test]
 async fn words_are_only_asked_when_the_barcode_leads_to_no_song() {
     let open = small_catalog().await;
     let tracks = tracks_of(&open.catalog, 2).await;
