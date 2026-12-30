@@ -21,6 +21,7 @@ pub mod partial;
 pub mod playlist_import;
 pub mod polite;
 pub mod process;
+pub mod release_rules;
 pub mod slskd;
 pub mod sonic;
 pub mod tags;
