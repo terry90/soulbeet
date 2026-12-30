@@ -1861,6 +1861,7 @@
     <string name="search_source_page">Page source</string>
     <string name="search_sources_btn">Chercher dans les sources</string>
     <string name="search_sources_prefix">Sources : %1$s</string>
+    <string name="search_sources_ready_body">Choisissez quoi chercher et où, puis lancez la recherche. Rien n’est envoyé avant.</string>
     <string name="search_state_already_downloading">Déjà en cours</string>
     <string name="search_state_busy">Source occupée</string>
     <string name="search_state_not_confirmed">Non confirmé</string>

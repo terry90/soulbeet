@@ -583,6 +583,28 @@ async fn an_artist_page_tells_namesakes_apart() {
 }
 
 #[tokio::test]
+async fn an_alias_makes_nobody_another_artist_of_that_name() {
+    let ringo = artist(20, "Sheena Ringo");
+    let song = recording(900, "Something Else", 20);
+    let mut more: Vec<_> = ringo
+        .iter()
+        .map(|(table, row)| (*table, row.as_str()))
+        .collect();
+    more.push(("recording", &song));
+    let catalog = snapshot_with_rows(&more, &[]).await;
+    let (called_so, by_alias) = (mbid('a', 20), mbid('a', 7));
+    for artist in [ArtistRef::Name("Sheena Ringo"), ArtistRef::Mbid(&called_so)] {
+        let page = catalog.artist_catalog(artist, 50).await.unwrap();
+        assert_eq!((page.artist.id, page.others), (called_so.clone(), vec![]));
+    }
+    let page = catalog
+        .artist_catalog(ArtistRef::Mbid(&by_alias), 50)
+        .await
+        .unwrap();
+    assert_eq!((page.artist.id, page.others), (by_alias, vec![]));
+}
+
+#[tokio::test]
 async fn the_known_albums_of_an_artist_are_told_unless_there_are_too_many() {
     let catalog = snapshot().await;
     let id = mbid('a', 5);
@@ -796,6 +818,26 @@ fn recording(nth: u32, title: &str, credit: u32) -> String {
     format!("{nth}\t{mbid}\t{title}\t{credit}\t\\N\t\t0\t2026-01-01 00:00:00+00\tf\n")
 }
 
+/// The rows of an artist and of a credit of his, both with the number `nth`.
+fn artist(nth: u32, name: &str) -> [(&'static str, String); 3] {
+    let changed = "2026-01-01 00:00:00+00";
+    let (own, credit) = (mbid('a', nth), mbid('8', nth));
+    let dates = "\t\\N".repeat(6);
+    [
+        (
+            "artist",
+            format!(
+                "{nth}\t{own}\t{name}\t{name}{dates}\t2\t\\N\t\\N\t\t0\t{changed}\tf\t\\N\t\\N\n"
+            ),
+        ),
+        (
+            "artist_credit",
+            format!("{nth}\t{name}\t1\t1\t{changed}\t0\t{credit}\n"),
+        ),
+        ("artist_credit_name", format!("{nth}\t0\t{nth}\t{name}\t\n")),
+    ]
+}
+
 /// The fixture with more recordings, and with listeners for some of all.
 async fn snapshot_with(recordings: &str, heard: &[(u32, u32)]) -> Snapshot {
     snapshot_with_rows(&[("recording", recordings)], heard).await
@@ -891,21 +933,12 @@ async fn a_name_or_a_title_that_exists_stays_before_a_far_better_known_neighbour
     rows += &recording(901, "Aerodynamik", 5);
     rows.extend((1000..1003).map(|nth| recording(nth, &format!("Aerodynamic {nth}"), 4)));
     heard.extend([(8, 1_000_000), (2, 900_000)]);
-    let artist = format!(
-        "20\t{}\tNirvanna\tNirvanna{}\t2\t\\N\t\\N\t\t0\t2026-01-01 00:00:00+00\tf\t\\N\t\\N\n",
-        mbid('a', 20),
-        "\t\\N".repeat(6)
-    );
-    let credit = format!(
-        "20\tNirvanna\t1\t1\t2026-01-01 00:00:00+00\t0\t{}\n",
-        mbid('8', 20)
-    );
-    let more = [
-        ("recording", rows.as_str()),
-        ("artist", &artist),
-        ("artist_credit", &credit),
-        ("artist_credit_name", "20\t0\t20\tNirvanna\t\n"),
-    ];
+    let nirvanna = artist(20, "Nirvanna");
+    let more: Vec<_> = nirvanna
+        .iter()
+        .map(|(table, row)| (*table, row.as_str()))
+        .collect();
+    let more = [more, vec![("recording", rows.as_str())]].concat();
     let catalog = snapshot_with_rows(&more, &heard).await;
     for (query, respelled, first) in [
         (
@@ -933,6 +966,59 @@ async fn a_name_or_a_title_that_exists_stays_before_a_far_better_known_neighbour
         assert_eq!(songs[..first.len()], *first, "{query}: {songs:?}");
         assert_eq!(found.respelled.as_deref(), respelled, "{query}");
     }
+}
+
+#[tokio::test]
+async fn the_artist_of_a_far_better_known_song_comes_before_those_who_are_called_like_it() {
+    let (mut rows, mut heard) = filler();
+    rows += &recording(900, "Something Else", 20);
+    rows += &recording(901, "Another Thing", 21);
+    rows += &recording(902, "Nirvana", 4);
+    heard.extend([(2, 1_000_000), (902, 900_000), (901, 800_000), (8, 700_000)]);
+    let more = [artist(20, "Aerodynamic"), artist(21, "Aerodynamic Boys")].concat();
+    let mut more: Vec<_> = more
+        .iter()
+        .map(|(table, row)| (*table, row.as_str()))
+        .collect();
+    more.push(("recording", &rows));
+    let catalog = snapshot_with_rows(&more, &heard).await;
+    let [daft_punk, nirvana, namesake, called_so, boys] =
+        [2, 5, 6, 20, 21].map(|nth| mbid('a', nth));
+    let words = "aerodynamic";
+    assert_eq!(
+        catalog.artist_ids(words).await,
+        [daft_punk.clone(), called_so, boys]
+    );
+    // Somebody known has a name that goes on where the typing stopped.
+    assert!(!catalog.artist_ids("aerody").await.contains(&daft_punk));
+    // Known by a song that is about as well known as the one with his name.
+    assert_eq!(catalog.artist_ids("nirvana").await, [nirvana, namesake]);
+
+    let (songs, albums, artists) = catalog.search_all(words, 20).await;
+    assert_eq!(
+        songs.unwrap(),
+        catalog.search_tracks(words, 20).await.unwrap()
+    );
+    assert_eq!(
+        albums.unwrap(),
+        catalog.search_albums(words, 20).await.unwrap()
+    );
+    assert_eq!(
+        artists.unwrap(),
+        catalog.search_artists(words, 20).await.unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_new_song_of_a_known_artist_does_not_make_him_less_known() {
+    let nirvana = super::schema::encode_mbid(&mbid('a', 5)).unwrap();
+    let mut places = Vec::new();
+    for catalog in [snapshot().await, with_additions().await] {
+        let mut lookup = catalog.lookup().await.unwrap();
+        let known = lookup.files.best_known_songs(&[nirvana]).await.unwrap();
+        places.push(known[&nirvana]);
+    }
+    assert_eq!(places[0], places[1]);
 }
 
 #[tokio::test]
@@ -1243,7 +1329,8 @@ async fn an_album_is_found_below_hundreds_of_which_one_was_merged_since() {
     let [full, additions] = ["full", "additions"].map(|name| folder.path().join(name));
     build_snapshot(&full).unwrap();
     build_additions(&additions).unwrap();
-    let copies = "WITH RECURSIVE nth(n) AS (SELECT 1000 UNION ALL SELECT n + 1 FROM nth WHERE n < 1600)
+    let copies =
+        "WITH RECURSIVE nth(n) AS (SELECT 1000 UNION ALL SELECT n + 1 FROM nth WHERE n < 1600)
         INSERT INTO album
           SELECT n, randomblob(16), iif(n = 1600, 'The Night', 'The Day of the Night ' || n),
                  credit, kind, kinds, date, 90000 + n, 90000 + n
@@ -1329,6 +1416,50 @@ async fn an_album_a_key_or_a_deezer_number_is_found_in_either_file() {
         assert_eq!(found, one.linked_to_deezer(id).await.unwrap());
     }
     assert!(both.linked_to_deezer(DeezerId::Album(1)).await.is_err());
+}
+
+#[tokio::test]
+async fn the_full_catalog_answers_alone_when_its_additions_cannot_be_read() {
+    let folder = tempfile::tempdir().unwrap();
+    let [full, additions] = ["full", "additions"].map(|name| folder.path().join(name));
+    build_snapshot(&full).unwrap();
+    build_additions(&additions).unwrap();
+    // Opening them needs none of these.
+    let lost = ["artist", "album", "edition", "recording", "deezer"];
+    let sql = lost.map(|table| format!("DROP TABLE {table};")).concat();
+    change(&additions, &sql).await;
+    let both = LocalCatalog::open_with(&full, &additions).await.unwrap();
+    let alone = LocalCatalog::open(&full).await.unwrap();
+
+    for words in ["nirvana", "come as you are", "nevermind", "nirvna"] {
+        let (tracks, albums, artists) = both.search_all(words, 20).await;
+        let own = alone.search_all(words, 20).await;
+        assert_eq!(tracks.unwrap(), own.0.unwrap(), "{words}");
+        assert_eq!(albums.unwrap(), own.1.unwrap(), "{words}");
+        assert_eq!(artists.unwrap(), own.2.unwrap(), "{words}");
+    }
+    let (nirvana, nevermind) = (mbid('a', 5), mbid('c', 2));
+    for artist in [ArtistRef::Name("Nirvana"), ArtistRef::Mbid(&nirvana)] {
+        let page = both.artist_catalog(artist, 50).await.unwrap();
+        assert_eq!(page, alone.artist_catalog(artist, 50).await.unwrap());
+    }
+    let (artist, title) = ("Nirvana", "Nevermind");
+    let named = EditionsOf::Named { artist, title };
+    for of in [EditionsOf::Mbid(&nevermind), named] {
+        let found = both.editions(of).await.unwrap();
+        assert_eq!(found, alone.editions(of).await.unwrap());
+    }
+    // What the full catalog does not have is looked for in the other file.
+    let missing = mbid('c', 999);
+    let gone = both.album_detail(&missing).await.unwrap_err();
+    assert!(matches!(gone, MetadataError::NotFound { .. }), "{gone}");
+    let key = CatalogKey::track(&missing, &mbid('e', 999)).unwrap();
+    assert_eq!(both.find_by_key(&key).await.unwrap(), TrackFound::Gone);
+    let gone = both.linked_to_deezer(DeezerId::Album(1)).await.unwrap_err();
+    assert!(matches!(gone, MetadataError::NotFound { .. }), "{gone}");
+    let known = both.known_albums(&nirvana, 50).await.unwrap();
+    assert_eq!(known, alone.known_albums(&nirvana, 50).await.unwrap());
+    assert!(!both.has_any_release(&[missing]).await.unwrap());
 }
 
 #[tokio::test]
@@ -1426,4 +1557,28 @@ async fn a_lookup_that_is_dropped_stops_and_gives_its_connection_back() {
         "{:?}",
         started.elapsed()
     );
+}
+
+#[tokio::test]
+async fn waiting_for_a_connection_takes_no_time_from_a_lookup() {
+    let limit = Duration::from_millis(300);
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("catalog.sqlite");
+    build_snapshot(&file).unwrap();
+    let catalog = LocalCatalog::open(&file).await.unwrap();
+    let catalog = catalog.with_time_limit(limit);
+    let mut busy = Vec::new();
+    for _ in 0..4 {
+        busy.push(catalog.lookup().await.unwrap());
+    }
+    let freed = async {
+        tokio::time::sleep(2 * limit).await;
+        drop(busy);
+    };
+    let (lookup, ()) = tokio::join!(catalog.lookup(), freed);
+    let count = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 10000)
+                 SELECT count(*) FROM n";
+    let count = sqlx::query_scalar::<_, i64>(count);
+    let count = count.fetch_one(&mut *lookup.unwrap().files.dbs[0]).await;
+    assert_eq!(count.unwrap(), 10_000);
 }

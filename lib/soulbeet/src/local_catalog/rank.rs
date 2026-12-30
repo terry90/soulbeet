@@ -159,6 +159,8 @@ pub struct Fit {
     /// Typed words that are in neither of them.
     pub left: Vec<String>,
     pub version: Version,
+    /// The last word was only the start of one of its own.
+    pub is_completed: bool,
 }
 
 /// A row that is worth showing.
@@ -183,6 +185,7 @@ impl Pick {
             reading,
             left: Vec::new(),
             version: Version::NotAsked,
+            is_completed: false,
         };
         Self { id, mbid, fit }
     }
@@ -262,6 +265,12 @@ fn beyond(text: &str, base: &str) -> String {
         at.map(|at| base.swap_remove(at)).is_none()
     });
     more.collect::<Vec<_>>().join(" ")
+}
+
+/// Whether one of `names`, or all of them together, is the artist who is wanted.
+fn is_wanted(asked: &Asked, names: &[Name], credit: &str) -> bool {
+    let mut names = names.iter().flat_map(|name| &name.0);
+    names.any(|name| asked.may_be_by(name)) || asked.may_be_by(&search_text(credit))
 }
 
 fn word_points(title: Typed, artist: Typed, reading: Reading) -> f64 {
@@ -344,8 +353,12 @@ fn unasked(variant: TrackVariantKind) -> f64 {
     }
 }
 
-/// None for a karaoke or tribute recording that nobody asked for.
+/// None for one by another artist than was asked for, and for a karaoke or tribute recording that
+/// nobody asked for.
 pub fn fit_song(asked: &Asked, song: &Song) -> Option<Fit> {
+    if !is_wanted(asked, &song.names, &song.credit) {
+        return None;
+    }
     let title = Title::of_song(&song.title);
     let note = search_text(song.note.as_deref().unwrap_or_default());
     let albums = [&song.album, &song.edition].map(|title| title.as_deref().map(search_text));
@@ -395,14 +408,19 @@ pub fn fit_song(asked: &Asked, song: &Song) -> Option<Fit> {
                 score,
                 reading,
                 version: version(asks, &left),
+                is_completed: left.is_completed,
                 left: owned(left),
             })
         },
     )
 }
 
-/// None for a karaoke or tribute album that nobody asked for.
+/// None for one by another artist than was asked for, and for a karaoke or tribute album that
+/// nobody asked for.
 pub fn fit_album(asked: &Asked, album: &Album) -> Option<Fit> {
+    if !is_wanted(asked, &album.names, &album.credit) {
+        return None;
+    }
     let title = Title::of_album(&album.title);
     let is = |kind: &str| album.kinds.iter().any(|own| own == kind);
     let is_karaoke = is_karaoke_or_tribute_artist(&album.credit)
@@ -441,6 +459,7 @@ pub fn fit_album(asked: &Asked, album: &Album) -> Option<Fit> {
                 score,
                 reading,
                 version: version(asks, &left),
+                is_completed: left.is_completed,
                 left: owned(left),
             })
         },

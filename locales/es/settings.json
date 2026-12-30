@@ -769,7 +769,7 @@
   "settings.catalog.install": "Instalar",
   "settings.catalog.update": "Actualizar",
   "settings.catalog.new_version": "Hay un catálogo más reciente, del {date}",
-  "settings.catalog.starts_by": "Soulbeet lo instalará por su cuenta antes del {date}.",
+  "settings.catalog.starts_by": "Soulbeet lo instalará por su cuenta a más tardar el {date}.",
   "settings.catalog.downloading": "Descargando {done} de {total}",
   "settings.catalog.meanwhile": "Hasta que esté listo, las búsquedas usan servicios en línea.",
   "settings.catalog.checking_file": "Comprobando la descarga. Puede tardar unos minutos.",

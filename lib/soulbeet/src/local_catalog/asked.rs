@@ -32,6 +32,8 @@ pub struct Asked {
     pub words: Vec<String>,
     /// The last word may go on.
     pub is_open: bool,
+    /// Whose songs and albums alone are wanted, prepared by `search_text`.
+    pub artist: Option<String>,
 }
 
 fn is_glue(word: &str) -> bool {
@@ -106,7 +108,28 @@ impl Asked {
         let words = prepared.split_whitespace().take(MAX_WORDS);
         let words: Vec<String> = words.map(str::to_string).collect();
         let is_open = !query.ends_with(char::is_whitespace);
-        (!words.is_empty()).then_some(Self { words, is_open })
+        (!words.is_empty()).then_some(Self {
+            words,
+            is_open,
+            artist: None,
+        })
+    }
+
+    /// Asks for `query` only among what is by `artist`.
+    pub fn of(artist: &str, query: &str) -> Option<Self> {
+        let asked = Self::new(&format!("{artist} {query}"))?;
+        let artist = Some(search_text(artist));
+        Some(Self { artist, ..asked })
+    }
+
+    /// Whether one with the name `name` may be the wanted artist.
+    pub fn may_be_by(&self, name: &str) -> bool {
+        let Some(artist) = &self.artist else {
+            return true;
+        };
+        let is_main = |word: &&str| !SMALL.contains(word);
+        let main = |name: &str| name.split(' ').filter(is_main).join(" ");
+        name == artist || !main(name).is_empty() && main(name) == main(artist)
     }
 
     pub fn text(&self) -> String {
@@ -193,9 +216,11 @@ impl Asked {
             meant.word.clone()
         });
         let words = words.collect();
-        let is_open = self.is_open;
         Respelled {
-            asked: Self { words, is_open },
+            asked: Self {
+                words,
+                ..self.clone()
+            },
             mistakes,
             is_slip,
         }
@@ -350,6 +375,21 @@ mod tests {
         ] {
             assert_eq!(asked(query).unfinished(), unfinished, "{query:?}");
         }
+    }
+
+    #[test]
+    fn a_wanted_artist_goes_by_his_name_with_or_without_an_article() {
+        for (artist, name, is_it) in [
+            ("Beatles", "the beatles", true),
+            ("The Beatles", "beatles", true),
+            ("The The", "the the", true),
+            ("The The", "a", false),
+            ("Kiss", "kiss me kate", false),
+        ] {
+            let asked = Asked::of(artist, "yesterday").unwrap();
+            assert_eq!(asked.may_be_by(name), is_it, "{artist}: {name}");
+        }
+        assert!(asked("yesterday").may_be_by("anybody"));
     }
 
     #[test]

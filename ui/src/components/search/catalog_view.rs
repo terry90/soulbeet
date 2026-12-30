@@ -862,7 +862,7 @@ pub fn CatalogResults(
                     albums,
                     rows,
                     waited,
-                    asking: searching,
+                    asking: state.is_waiting(),
                     on_try_again: move |()| search.try_again(),
                 }
                 if offers_musicbrainz {

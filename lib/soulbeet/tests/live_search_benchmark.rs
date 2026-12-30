@@ -301,11 +301,7 @@ struct Rows {
 /// The three searches that one page needs, and how long they took together.
 async fn search_all(catalog: &LocalCatalog, query: &str) -> (Rows, Duration) {
     let started = Instant::now();
-    let (tracks, albums, artists) = tokio::join!(
-        catalog.search_tracks(query, 20),
-        catalog.search_albums(query, 10),
-        catalog.search_artists(query, 5),
-    );
+    let (tracks, albums, artists) = catalog.search_all(query, 20).await;
     let took = started.elapsed();
     let rows = Rows {
         tracks: tracks.expect("tracks are found"),
@@ -472,7 +468,7 @@ async fn catalog_on_disk_search_benchmark() {
                 album.artist, album.title, album.release_date, album.format, album.edition
             );
         }
-        let artists: Vec<&str> = rows.artists.rows.iter().map(|a| a.name.as_str()).collect();
+        let artists: Vec<&str> = rows.artists.rows.iter().take(5).map(|a| a.name.as_str()).collect();
         println!("       artists {artists:?}");
     }
 

@@ -1861,6 +1861,7 @@
     <string name="search_source_page">Source page</string>
     <string name="search_sources_btn">Search sources</string>
     <string name="search_sources_prefix">Sources: %1$s</string>
+    <string name="search_sources_ready_body">Choose what to look for and where, then press Search sources. Nothing is sent before that.</string>
     <string name="search_state_already_downloading">Already downloading</string>
     <string name="search_state_busy">Busy</string>
     <string name="search_state_not_confirmed">Couldn’t confirm</string>

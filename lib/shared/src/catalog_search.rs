@@ -520,8 +520,7 @@ impl<A> CatalogSearch<A> {
     }
 
     fn recover(&mut self, ask: CatalogAsk) -> Option<(u64, CatalogAsk)> {
-        let is_waiting = self.is_running() && !self.is_partly_there;
-        if is_waiting || (self.miss.is_none() && self.answer.is_none()) {
+        if self.is_waiting() || (self.miss.is_none() && self.answer.is_none()) {
             return None;
         }
         Some((self.start(ask.clone(), true), ask))
@@ -589,6 +588,11 @@ impl<A> CatalogSearch<A> {
         self.running.is_some()
     }
 
+    /// Nothing of the answer is there yet, so asking again would change nothing.
+    pub fn is_waiting(&self) -> bool {
+        self.is_running() && !self.is_partly_there
+    }
+
     /// The words of a miss are on their way to MusicBrainz.
     pub fn is_asking_musicbrainz(&self) -> bool {
         self.is_running() && self.running != self.ask
@@ -608,7 +612,7 @@ impl<A> CatalogSearch<A> {
 
     /// A new question, whose answer takes the place of everything that was said.
     fn is_new_question(&self) -> bool {
-        self.is_running() && !self.is_repeat && !self.is_partly_there
+        self.is_waiting() && !self.is_repeat
     }
 
     /// None while there is nothing to say: rows to show, or no answer yet. `rows` is what is left
@@ -625,7 +629,7 @@ impl<A> CatalogSearch<A> {
         };
         end.map(|end| CatalogCard {
             end,
-            asking: self.is_running() && !self.is_partly_there,
+            asking: self.is_waiting(),
             asking_musicbrainz: self.is_asking_musicbrainz(),
         })
     }
