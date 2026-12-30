@@ -1,12 +1,12 @@
-//! What a mistyped word may have been meant to be.
+//! The words of a catalog, and what a mistyped one may have been meant to be.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use shared::search_norm::is_han_or_kana;
 use sqlx::SqliteConnection;
 
-use super::rows::json_list;
-
+/// A word that is on fewer than one in so many songs is not kept.
+const SONGS_FOR_ONE: i64 = 2_000_000;
 /// Taken for one word.
 const NEAR: usize = 8;
 /// From this length on, a word may have two mistakes.
@@ -79,60 +79,105 @@ fn mistakes(one: &[char], other: &[char]) -> usize {
     last[other.len()]
 }
 
-/// The number of songs with each of the words that the list has.
-async fn weights(db: &mut SqliteConnection, words: &[&str]) -> sqlx::Result<HashMap<String, i64>> {
-    let sql = "SELECT term, weight FROM json_each(?) j CROSS JOIN word w ON w.term = j.value";
-    let rows = sqlx::query_as::<_, (String, i64)>(sql).bind(json_list(words));
-    Ok(rows.fetch_all(db).await?.into_iter().collect())
+/// The words that are on more than a few songs, some megabytes. On the disk each one that is
+/// looked up would be in another place, and a mistyped word takes hundreds.
+pub struct Words {
+    /// A line for each word: the word, a space and the number of its songs.
+    lines: String,
+    /// Where each line starts. The words are in order.
+    starts: Vec<u32>,
+    /// No word that is kept is on fewer songs.
+    least: i64,
 }
 
-/// The words with this start and the number of songs with each, the most common first.
-pub async fn starting_with(
-    db: &mut SqliteConnection,
-    start: &str,
-) -> sqlx::Result<Vec<(String, i64)>> {
-    let sql = "SELECT term, weight FROM word WHERE term >= ?1 AND term < ?1 || char(0x10FFFF)
-                ORDER BY weight DESC, term";
-    sqlx::query_as(sql).bind(start).fetch_all(db).await
+/// A word that another may be a misspelling of.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Near {
+    pub word: String,
+    pub mistakes: usize,
+    /// So much more common that the other one is a slip and no word of its own.
+    pub is_far_commoner: bool,
 }
 
-/// The more common words that `word` may be a misspelling of, the likeliest first, each with the
-/// number of mistakes.
-pub async fn near(db: &mut SqliteConnection, word: &str) -> sqlx::Result<Vec<(String, usize)>> {
-    let letters: Vec<char> = word.chars().collect();
-    let one_away: Vec<String> = one_mistake_away(word).into_iter().collect();
-    let sought = one_away.iter().map(String::as_str).chain([word]);
-    let mut found = weights(db, &sought.collect::<Vec<_>>()).await?;
-    let own = found.remove(word).unwrap_or(0);
-    let mut found: Vec<(String, usize, i64)> = found
-        .into_iter()
-        .map(|(term, weight)| (term, 1, weight))
-        .collect();
-    if letters.len() >= TWO_MISTAKES {
-        // Much rarer words than one that is nearer are left out: they are thousands.
-        let common = found.iter().map(|(.., weight)| *weight).max().unwrap_or(0);
-        let least = own.max((common as f64 / RARER.exp()) as i64);
-        let start: String = letters[..KEPT_START].iter().collect();
-        let sql = "SELECT term, weight FROM word
-                    WHERE term >= ?1 AND term < ?1 || char(0x10FFFF)
-                      AND length(term) BETWEEN ?2 - 2 AND ?2 + 2 AND weight > ?3";
-        let rows = sqlx::query_as::<_, (String, i64)>(sql);
-        let rows = rows.bind(start).bind(letters.len() as i64).bind(least);
-        for (term, weight) in rows.fetch_all(db).await? {
-            let other: Vec<char> = term.chars().collect();
-            if mistakes(&letters, &other) == 2 {
-                found.push((term, 2, weight));
-            }
+impl Words {
+    pub async fn load(db: &mut SqliteConnection) -> sqlx::Result<Self> {
+        let songs = "SELECT value FROM meta WHERE key = 'rows.recording'";
+        let songs: i64 = sqlx::query_scalar(songs).fetch_one(&mut *db).await?;
+        let least = songs / SONGS_FOR_ONE + 1;
+        let sql = "SELECT ifnull(group_concat(term || ' ' || weight, char(10)), '')
+                     FROM (SELECT term, weight FROM word WHERE weight >= ? ORDER BY term)";
+        let lines: String = sqlx::query_scalar(sql).bind(least).fetch_one(db).await?;
+        Ok(Self::new(lines, least))
+    }
+
+    fn new(lines: String, least: i64) -> Self {
+        let ends = lines.match_indices('\n').map(|(at, _)| at as u32 + 1);
+        let first = (!lines.is_empty()).then_some(0);
+        let starts = first.into_iter().chain(ends).collect();
+        Self {
+            lines,
+            starts,
+            least,
         }
     }
-    found.retain(|(.., weight)| *weight > own);
-    let likely = |(_, mistakes, weight): &(String, usize, i64)| {
-        (*weight as f64).ln() - RARER * *mistakes as f64
-    };
-    found.sort_by(|a, b| likely(b).total_cmp(&likely(a)).then_with(|| a.0.cmp(&b.0)));
-    found.truncate(NEAR);
-    let words = found.into_iter();
-    Ok(words.map(|(term, mistakes, _)| (term, mistakes)).collect())
+
+    fn at(&self, start: u32) -> (&str, i64) {
+        let line = self.lines[start as usize..].split('\n').next();
+        let (word, songs) = line
+            .and_then(|line| line.rsplit_once(' '))
+            .unwrap_or(("", "0"));
+        (word, songs.parse().unwrap_or(0))
+    }
+
+    /// The words with this start, in order, and the number of songs with each.
+    pub fn starting_with<'a>(&'a self, start: &'a str) -> impl Iterator<Item = (&'a str, i64)> {
+        let from = self.starts.partition_point(|at| self.at(*at).0 < start);
+        let words = self.starts[from..].iter().map(|at| self.at(*at));
+        words.take_while(move |(word, _)| word.starts_with(start))
+    }
+
+    /// The number of songs with `word`, 0 for one that is not kept.
+    pub fn songs_with(&self, word: &str) -> i64 {
+        let first = self.starting_with(word).next();
+        first
+            .filter(|(own, _)| *own == word)
+            .map_or(0, |(_, songs)| songs)
+    }
+
+    /// The more common words that `word` may be a misspelling of, the likeliest first.
+    pub fn near(&self, word: &str) -> Vec<Near> {
+        let own = self.songs_with(word);
+        let one_away = one_mistake_away(word).into_iter();
+        let one_away = one_away.map(|other| (self.songs_with(&other), other));
+        let mut found: Vec<(String, usize, i64)> = one_away
+            .filter(|(songs, _)| *songs > own)
+            .map(|(songs, other)| (other, 1, songs))
+            .collect();
+        let letters: Vec<char> = word.chars().collect();
+        if letters.len() >= TWO_MISTAKES {
+            let start: String = letters[..KEPT_START].iter().collect();
+            for (other, songs) in self.starting_with(&start).filter(|(_, songs)| *songs > own) {
+                let other_letters: Vec<char> = other.chars().collect();
+                if other_letters.len().abs_diff(letters.len()) <= 2
+                    && mistakes(&letters, &other_letters) == 2
+                {
+                    found.push((other.to_string(), 2, songs));
+                }
+            }
+        }
+        let likely = |(_, mistakes, songs): &(String, usize, i64)| {
+            (*songs as f64).ln() - RARER * *mistakes as f64
+        };
+        found.sort_by(|a, b| likely(b).total_cmp(&likely(a)).then_with(|| a.0.cmp(&b.0)));
+        found.truncate(NEAR);
+        let own = own.max(self.least) as f64;
+        let near = found.into_iter().map(|(word, mistakes, songs)| Near {
+            word,
+            mistakes,
+            is_far_commoner: (songs as f64 / own).ln() > RARER,
+        });
+        near.collect()
+    }
 }
 
 #[cfg(test)]
@@ -159,6 +204,34 @@ mod tests {
         assert_eq!(count("metalicca", "metallica"), 2);
         assert_eq!(count("nirvana", "nirvana"), 0);
         assert!(!one_mistake_away("nirvana").contains("nirvana"));
+    }
+
+    #[test]
+    fn words_are_found_by_their_start_and_by_what_is_near_them() {
+        let words = "bohemia 40\nbohemian 3676\nlive 90\nlives 7\nno 5\nécole 12";
+        let words = Words::new(words.to_string(), 5);
+        let started: Vec<_> = words.starting_with("live").collect();
+        assert_eq!(started, [("live", 90), ("lives", 7)]);
+        assert_eq!(words.starting_with("zz").count(), 0);
+        for (word, songs) in [("live", 90), ("liv", 0), ("école", 12), ("a", 0), ("zz", 0)] {
+            assert_eq!(words.songs_with(word), songs, "{word}");
+        }
+        let near = |word: &str| -> Vec<(String, usize, bool)> {
+            let near = words.near(word).into_iter();
+            near.map(|near| (near.word, near.mistakes, near.is_far_commoner))
+                .collect()
+        };
+        assert_eq!(
+            near("bohemain"),
+            [
+                ("bohemian".to_string(), 1, true),
+                ("bohemia".to_string(), 2, false)
+            ]
+        );
+        assert_eq!(near("lives"), [("live".to_string(), 1, false)]);
+        assert_eq!(near("live"), []);
+        let none = Words::new(String::new(), 1);
+        assert_eq!((none.songs_with("live"), none.near("live")), (0, vec![]));
     }
 
     #[test]

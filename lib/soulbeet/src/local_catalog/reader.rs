@@ -24,10 +24,11 @@ use super::asked::Asked;
 use super::rank::top_songs;
 use super::rows::{self, duration, json_list, mbid_text, Codes, Credits, TypedNames};
 use super::schema::{
-    decode_date, encode_mbid, reads, Kind, OtherLayout, RecordingFlags, SCHEMA_VERSION,
-    STATUS_OFFICIAL,
+    decode_date, encode_mbid, reads, Kind, OtherLayout, RecordingFlags, BASE, KIND, KIND_ADDITIONS,
+    SCHEMA_VERSION, STATUS_OFFICIAL,
 };
 use super::search::{Found, Search};
+use super::spelling::Words;
 use crate::catalog_track::{
     ArtistRef, DeezerId, EditionsOf, LinkedToDeezer, TrackFound, TrackOccurrence, MAX_OCCURRENCES,
 };
@@ -59,14 +60,26 @@ pub enum OpenError {
         "this catalog has schema {found}, too old for a Soulbeet that writes {SCHEMA_VERSION}"
     )]
     TooOld { found: u32 },
+    #[error("these are only the additions to a catalog")]
+    OnlyAdditions,
+    #[error("this is a full catalog in place of additions")]
+    NoAdditions,
+    #[error("these are the additions to catalog {base}, and not to {found}")]
+    OtherBase { base: String, found: String },
 }
 
-/// A snapshot that was opened. Nobody may change the file while it is: it is taken for
-/// immutable. It may be renamed or deleted.
+/// A snapshot that was opened, perhaps with its additions. Nobody may change a file while it is:
+/// it is taken for immutable. It may be renamed or deleted.
 pub struct LocalCatalog {
+    /// The full catalog, then its additions if there are any.
+    files: Vec<File>,
+    codes: Codes,
+    words: Words,
+}
+
+struct File {
     pool: SqlitePool,
     generation: String,
-    codes: Codes,
 }
 
 /// A connection for one lookup, which stops what it runs when it is dropped or takes too long.
@@ -98,8 +111,13 @@ fn not_found(raw: impl Into<String>) -> MetadataError {
     }
 }
 
-impl LocalCatalog {
-    pub async fn open(path: &Path) -> Result<Self, OpenError> {
+fn unreadable(error: sqlx::Error) -> OpenError {
+    OpenError::NotACatalog(error.to_string())
+}
+
+impl File {
+    /// And the generation of the full catalog that it belongs to if it has additions.
+    async fn open(path: &Path) -> Result<(Self, Option<String>), OpenError> {
         let options = SqliteConnectOptions::new()
             .filename(path)
             .read_only(true)
@@ -114,7 +132,6 @@ impl LocalCatalog {
             .max_lifetime(None)
             .test_before_acquire(false)
             .connect_lazy_with(options);
-        let unreadable = |error: sqlx::Error| OpenError::NotACatalog(error.to_string());
         let mut db = pool.acquire().await.map_err(unreadable)?;
 
         let schema = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'schema'");
@@ -125,22 +142,70 @@ impl LocalCatalog {
         })?;
         let generation = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'generation'");
         let generation = generation.fetch_one(&mut *db).await.map_err(unreadable)?;
+        let base =
+            "SELECT b.value FROM meta k JOIN meta b ON b.key = ? WHERE k.key = ? AND k.value = ?";
+        let base = sqlx::query_scalar(base)
+            .bind(BASE)
+            .bind(KIND)
+            .bind(KIND_ADDITIONS);
+        let base = base.fetch_optional(&mut *db).await.map_err(unreadable)?;
+        drop(db);
+        Ok((Self { pool, generation }, base))
+    }
+}
+
+impl LocalCatalog {
+    /// Without additions, which is a whole catalog too.
+    pub async fn open(path: &Path) -> Result<Self, OpenError> {
+        Self::open_files(path, None).await
+    }
+
+    /// Answers from a full catalog and its additions as if they were one file. Refuses additions
+    /// that belong to another catalog.
+    pub async fn open_with(base: &Path, additions: &Path) -> Result<Self, OpenError> {
+        Self::open_files(base, Some(additions)).await
+    }
+
+    async fn open_files(base: &Path, additions: Option<&Path>) -> Result<Self, OpenError> {
+        let (full, belongs_to) = File::open(base).await?;
+        if belongs_to.is_some() {
+            return Err(OpenError::OnlyAdditions);
+        }
+        let mut files = vec![full];
+        if let Some(additions) = additions {
+            let (additions, belongs_to) = File::open(additions).await?;
+            let base = belongs_to.ok_or(OpenError::NoAdditions)?;
+            let found = files[0].generation.clone();
+            if base != found {
+                return Err(OpenError::OtherBase { base, found });
+            }
+            files.push(additions);
+        }
+        let mut db = files[0].pool.acquire().await.map_err(unreadable)?;
         let codes = Codes::load(&mut db).await.map_err(unreadable)?;
+        let words = Words::load(&mut db).await.map_err(unreadable)?;
         drop(db);
         Ok(Self {
-            pool,
-            generation,
+            files,
             codes,
+            words,
         })
+    }
+
+    /// The generation of the additions, None without them.
+    pub fn additions(&self) -> Option<&str> {
+        Some(self.files.get(1)?.generation.as_str())
     }
 
     /// Waits for what still runs and lets go of the file.
     pub async fn close(&self) {
-        self.pool.close().await;
+        for file in &self.files {
+            file.pool.close().await;
+        }
     }
 
     pub(super) async fn lookup(&self) -> sqlx::Result<Lookup> {
-        let mut db = self.pool.acquire().await?;
+        let mut db = self.files[0].pool.acquire().await?;
         let is_over = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
         let goes_on = {
@@ -202,6 +267,7 @@ impl LocalCatalog {
             started: lookup.started,
             db: &mut lookup.db,
             codes: &self.codes,
+            words: &self.words,
         }
     }
 
@@ -299,10 +365,9 @@ impl LocalCatalog {
         let best_known: Vec<i64> = (best_known.bind(TOP_TRACK_CANDIDATES))
             .fetch_all(&mut *db)
             .await?;
-        let top = top_songs(
-            &rows::songs(db, &TypedNames::new(), &best_known).await?,
-            TOP_TRACKS,
-        );
+        let mut songs = rows::songs(db, &TypedNames::new(), &best_known).await?;
+        rows::read_albums(db, &mut songs, &best_known).await?;
+        let top = top_songs(&songs, TOP_TRACKS);
         let homes = sqlx::query_as(
             "SELECT r.id, r.home FROM json_each(?) j CROSS JOIN recording r ON r.id = j.value
               ORDER BY j.key",
@@ -670,7 +735,7 @@ fn is_explicit(note: &str) -> Option<bool> {
 #[async_trait]
 impl CatalogReader for LocalCatalog {
     fn generation(&self) -> Option<&str> {
-        Some(&self.generation)
+        Some(&self.files[0].generation)
     }
 
     async fn find_tracks(

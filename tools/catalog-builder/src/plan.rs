@@ -34,7 +34,7 @@ impl Tally {
 /// Rows of the export in the order of their new ids, and the way back.
 pub struct Order {
     pub rows: Vec<u32>,
-    /// 0 for a row that is left out. The first id is 1.
+    /// By row, 0 for one that is left out. The first id is 1.
     ids: Vec<u32>,
 }
 
@@ -56,8 +56,26 @@ impl Order {
         Self::new(rows, scores.len())
     }
 
+    /// Without the other rows. The ones that stay keep their ids.
+    fn only(mut self, is_kept: impl Fn(usize) -> bool) -> Self {
+        let Self { rows, ids } = &mut self;
+        rows.retain(|row| {
+            let is_kept = is_kept(*row as usize);
+            if !is_kept {
+                ids[*row as usize] = 0;
+            }
+            is_kept
+        });
+        self
+    }
+
     pub fn id(&self, row: u32) -> Option<u32> {
         Some(self.ids[row as usize]).filter(|id| *id > 0)
+    }
+
+    /// The id of the `at`th row.
+    pub fn id_at(&self, at: usize) -> u32 {
+        self.ids[self.rows[at] as usize]
     }
 }
 
@@ -128,6 +146,8 @@ fn count(rows: usize, is_so: impl Fn(usize) -> bool) -> usize {
 /// The rows of the export that have songs, and what belongs to them.
 struct Songs<'a> {
     export: &'a Export,
+    /// Only what is on albums with a higher number, if there is one.
+    last_album: Option<u32>,
     tracks_of_medium: Groups,
     tracks_of_recording: Groups,
     media_of_edition: Groups,
@@ -137,7 +157,7 @@ struct Songs<'a> {
 }
 
 impl<'a> Songs<'a> {
-    fn new(export: &'a Export) -> Self {
+    fn new(export: &'a Export, last_album: Option<u32>) -> Self {
         let Export {
             albums,
             editions,
@@ -148,9 +168,10 @@ impl<'a> Songs<'a> {
         } = export;
         let tracks_of = |owner: &[u32], owners| {
             Groups::new(owners, tracks.mbids.len(), |track| {
-                let is_song = is_on_audio_disc(export, track)
-                    && is_song(export, tracks.recordings[track] as usize);
-                if is_song {
+                let is_wanted = is_on_audio_disc(export, track)
+                    && is_song(export, tracks.recordings[track] as usize)
+                    && is_after(last_album, export, album_of_track(export, track));
+                if is_wanted {
                     owner[track]
                 } else {
                     NONE
@@ -171,6 +192,7 @@ impl<'a> Songs<'a> {
         }
         Self {
             export,
+            last_album,
             tracks_of_recording: tracks_of(&tracks.recordings, recordings.mbids.len()),
             tracks_of_medium,
             media_of_edition,
@@ -191,16 +213,26 @@ impl<'a> Songs<'a> {
         !self.tracks_of_medium.of(medium).is_empty()
     }
 
-    /// One that was only ever on video discs was never out as a song.
-    fn is_only_on_video(&self, recording: usize) -> bool {
-        self.has_track[recording] && self.tracks_of_recording.of(recording).is_empty()
-    }
-
+    /// One on no release at all is a song too. One that was only ever on video discs is not.
     fn has_recording(&self, recording: usize) -> bool {
-        is_song(self.export, recording) && !self.is_only_on_video(recording)
+        let is_alone = self.last_album.is_none() && !self.has_track[recording];
+        is_song(self.export, recording)
+            && (is_alone || !self.tracks_of_recording.of(recording).is_empty())
     }
 
-    /// Whether each credit is that of something in the snapshot.
+    /// Whether each credit is that of something in the snapshot, and whether each artist is in one
+    /// of those.
+    fn credited(&self) -> (Vec<bool>, Vec<bool>) {
+        let is_used = self.used_credits();
+        let mut has_music = vec![false; self.export.artists.mbids.len()];
+        for credit in (0..is_used.len()).filter(|credit| is_used[*credit]) {
+            for artist in self.export.credits.artists_of(credit as u32) {
+                has_music[artist as usize] = true;
+            }
+        }
+        (is_used, has_music)
+    }
+
     fn used_credits(&self) -> Vec<bool> {
         let Export {
             albums,
@@ -246,6 +278,9 @@ impl<'a> Songs<'a> {
             read,
             skipped,
         };
+        let is_after = |album: usize| is_after(self.last_album, self.export, album);
+        let of_medium = |medium: usize| editions.albums[media.editions[medium] as usize] as usize;
+        let of_track = |track: usize| album_of_track(self.export, track);
         let on_audio = |track: usize| is_on_audio_disc(self.export, track);
         let is_video = |row: usize| !is_song(self.export, row);
         let artist_rows = artists.mbids.len();
@@ -254,7 +289,7 @@ impl<'a> Songs<'a> {
         let medium_rows = media.editions.len();
         let track_rows = tracks.mbids.len();
         let recording_rows = recordings.mbids.len();
-        vec![
+        let mut tallies = vec![
             tally(
                 "artist",
                 artist_rows,
@@ -265,7 +300,7 @@ impl<'a> Songs<'a> {
                 album_rows,
                 vec![(
                     "without_editions",
-                    count(album_rows, |row| !self.has_album(row)),
+                    count(album_rows, |row| is_after(row) && !self.has_album(row)),
                 )],
             ),
             tally(
@@ -273,18 +308,25 @@ impl<'a> Songs<'a> {
                 edition_rows,
                 vec![(
                     "without_songs",
-                    count(edition_rows, |row| !self.has_edition(row)),
+                    count(edition_rows, |row| {
+                        is_after(editions.albums[row] as usize) && !self.has_edition(row)
+                    }),
                 )],
             ),
             tally(
                 "medium",
                 medium_rows,
                 vec![
-                    ("video", count(medium_rows, |row| !media.is_audio[row])),
+                    (
+                        "video",
+                        count(medium_rows, |row| {
+                            is_after(of_medium(row)) && !media.is_audio[row]
+                        }),
+                    ),
                     (
                         "without_songs",
                         count(medium_rows, |row| {
-                            media.is_audio[row] && !self.has_medium(row)
+                            is_after(of_medium(row)) && media.is_audio[row] && !self.has_medium(row)
                         }),
                     ),
                 ],
@@ -293,11 +335,16 @@ impl<'a> Songs<'a> {
                 "track",
                 track_rows,
                 vec![
-                    ("on_video_disc", count(track_rows, |row| !on_audio(row))),
+                    (
+                        "on_video_disc",
+                        count(track_rows, |row| is_after(of_track(row)) && !on_audio(row)),
+                    ),
                     (
                         "video",
                         count(track_rows, |row| {
-                            on_audio(row) && is_video(tracks.recordings[row] as usize)
+                            is_after(of_track(row))
+                                && on_audio(row)
+                                && is_video(tracks.recordings[row] as usize)
                         }),
                     ),
                 ],
@@ -308,19 +355,48 @@ impl<'a> Songs<'a> {
                 vec![
                     ("video", count(recording_rows, is_video)),
                     (
-                        "only_on_video_discs",
+                        if self.last_album.is_none() {
+                            "only_on_video_discs"
+                        } else {
+                            "on_no_new_album"
+                        },
                         count(recording_rows, |row| {
-                            !is_video(row) && self.is_only_on_video(row)
+                            !is_video(row) && !self.has_recording(row)
                         }),
                     ),
                 ],
             ),
-        ]
+        ];
+        if self.last_album.is_some() {
+            for tally in &mut tallies {
+                let older = match tally.table {
+                    "album" => count(album_rows, |row| !is_after(row)),
+                    "edition" => {
+                        count(edition_rows, |row| !is_after(editions.albums[row] as usize))
+                    }
+                    "medium" => count(medium_rows, |row| !is_after(of_medium(row))),
+                    "track" => count(track_rows, |row| !is_after(of_track(row))),
+                    _ => continue,
+                };
+                tally.skipped.push(("of_older_albums", older));
+            }
+        }
+        tallies
     }
 }
 
 fn is_song(export: &Export, recording: usize) -> bool {
     is_audio_recording(Some(export.recordings.is_video[recording]))
+}
+
+/// Whether the export numbers `album` higher than `last`, if there is one.
+fn is_after(last: Option<u32>, export: &Export, album: usize) -> bool {
+    last.is_none_or(|last| export.albums.numbers[album] > last)
+}
+
+fn album_of_track(export: &Export, track: usize) -> usize {
+    let edition = export.media.editions[export.tracks.media[track] as usize];
+    export.editions.albums[edition as usize] as usize
 }
 
 fn is_on_audio_disc(export: &Export, track: usize) -> bool {
@@ -555,52 +631,57 @@ fn standings(export: &Export) -> Result<Vec<Standing>> {
     }))
 }
 
-/// Where a recording is best shown, what it is and how well known.
+fn edition_of_track(export: &Export, track: u32) -> usize {
+    export.media.editions[export.tracks.media[track as usize] as usize] as usize
+}
+
+/// The track that a recording is best shown with, of those it is on.
+fn home(export: &Export, standings: &[Standing], ids: &Order, on: &[u32]) -> Option<u32> {
+    let editions = &export.editions;
+    let id_of = |track: &u32| ids.ids[*track as usize];
+    let album_of = |track: &u32| editions.albums[edition_of_track(export, *track)];
+    let first = on.iter().min_by_key(|track| {
+        let edition = edition_of_track(export, **track);
+        let standing = standings[edition];
+        (
+            standing.tier,
+            standing.is_compilation_title,
+            editions.events[edition].date,
+            id_of(track),
+        )
+    })?;
+    // The album is that of the first one. Its editions have their ids in the order of rank.
+    let album = album_of(first);
+    let on_album = on.iter().filter(|track| album_of(track) == album);
+    on_album.min_by_key(|track| id_of(track)).copied()
+}
+
+/// What a recording is and how well known.
 struct Described {
     score: i32,
-    home: u32,
     flags: RecordingFlags,
 }
 
+/// `homes` has the track of each recording, `NONE` for one without.
 fn describe(
     export: &Export,
     songs: &Songs,
     scores: &Scores,
-    layout: &Layout,
+    standings: &[Standing],
+    homes: &[u32],
     listeners: &Listeners,
-) -> Result<Vec<Described>> {
+) -> Vec<Described> {
     let Export {
         credits,
         editions,
-        media,
         recordings,
-        tracks,
         ..
     } = export;
-    let standings = standings(export)?;
-    let edition_of = |track: &u32| media.editions[tracks.media[*track as usize] as usize] as usize;
-    Ok(map(0..recordings.mbids.len(), |recording| {
+    let edition_of = |track: u32| edition_of_track(export, track);
+    map(0..recordings.mbids.len(), |recording| {
         let on = songs.tracks_of_recording.of(recording);
-        let id_of = |track: &u32| layout.tracks.ids[*track as usize];
-        let first = on.iter().min_by_key(|track| {
-            let edition = edition_of(track);
-            let standing = standings[edition];
-            (
-                standing.tier,
-                standing.is_compilation_title,
-                editions.events[edition].date,
-                id_of(track),
-            )
-        });
-        // The album is that of the first one. Its editions have their ids in the order of rank.
-        let home = first.and_then(|first| {
-            let album = editions.albums[edition_of(first)];
-            let on_album = on
-                .iter()
-                .filter(|track| editions.albums[edition_of(track)] == album);
-            on_album.min_by_key(|track| id_of(track))
-        });
-        let mut on_editions: Vec<usize> = on.iter().map(edition_of).collect();
+        let home = Some(homes[recording]).filter(|home| *home != NONE);
+        let mut on_editions: Vec<usize> = on.iter().map(|track| edition_of(*track)).collect();
         on_editions.sort_unstable();
         on_editions.dedup();
         let on_albums = on_editions.iter().map(|edition| editions.albums[*edition]);
@@ -633,35 +714,55 @@ fn describe(
                 artist: scores.of_credit(credit),
                 listeners: listeners.of(&recordings.mbids[recording]),
             }),
-            home: home.map_or(0, id_of),
             flags,
         }
-    }))
+    })
 }
 
-pub fn plan(export: &Export, listeners: &Listeners) -> Result<Plan> {
-    let songs = Songs::new(export);
-    let is_credit_used = songs.used_credits();
-    let credits = (0..export.credits.len() as u32).filter(|row| is_credit_used[*row as usize]);
-    let credits = Order::new(credits.collect(), export.credits.len());
-    let mut has_music = vec![false; export.artists.mbids.len()];
-    for credit in &credits.rows {
-        for artist in export.credits.artists_of(*credit) {
-            has_music[artist as usize] = true;
-        }
+/// With `last_album` only what is on albums that the export numbers higher. Their artists, albums
+/// and recordings keep the ids that they have among all, so that these compare with the ones of
+/// a full catalog.
+pub fn plan(export: &Export, listeners: &Listeners, last_album: Option<u32>) -> Result<Plan> {
+    let mut songs = Songs::new(export, None);
+    let (mut is_credit_used, mut has_music) = songs.credited();
+    let scores = Scores::new(export, &songs, listeners);
+    let standings = standings(export)?;
+    let homes = |songs: &Songs, layout: &Layout| {
+        map(0..export.recordings.mbids.len(), |recording| {
+            let on = songs.tracks_of_recording.of(recording);
+            home(export, &standings, &layout.tracks, on).unwrap_or(NONE)
+        })
+    };
+
+    let mut artists = Order::by_score(&scores.artists, |artist| has_music[artist]);
+    let mut albums = Order::by_score(&scores.albums, |album| songs.has_album(album));
+    let mut layout = Layout::new(export, &songs, &albums);
+    let mut home_tracks = homes(&songs, &layout);
+    let described = describe(export, &songs, &scores, &standings, &home_tracks, listeners);
+    let recording_scores: Vec<i32> = described.iter().map(|recording| recording.score).collect();
+    let mut recordings = Order::by_score(&recording_scores, |row| songs.has_recording(row));
+
+    if last_album.is_some() {
+        songs = Songs::new(export, last_album);
+        (is_credit_used, has_music) = songs.credited();
+        artists = artists.only(|artist| has_music[artist]);
+        albums = albums.only(|album| songs.has_album(album));
+        recordings = recordings.only(|recording| songs.has_recording(recording));
+        layout = Layout::new(export, &songs, &albums);
+        home_tracks = homes(&songs, &layout);
     }
 
-    let scores = Scores::new(export, &songs, listeners);
-    let albums = Order::by_score(&scores.albums, |album| songs.has_album(album));
-    let layout = Layout::new(export, &songs, &albums);
-    let described = describe(export, &songs, &scores, &layout, listeners)?;
-    let recording_scores: Vec<i32> = described.iter().map(|recording| recording.score).collect();
+    let credits = (0..export.credits.len() as u32).filter(|row| is_credit_used[*row as usize]);
+    let home_ids = home_tracks.iter().map(|track| match *track {
+        NONE => 0,
+        track => layout.tracks.id(track).unwrap_or(0),
+    });
     Ok(Plan {
-        artists: Order::by_score(&scores.artists, |artist| has_music[artist]),
+        artists,
         albums,
-        credits,
-        recordings: Order::by_score(&recording_scores, |row| songs.has_recording(row)),
-        homes: described.iter().map(|recording| recording.home).collect(),
+        credits: Order::new(credits.collect(), export.credits.len()),
+        recordings,
+        homes: home_ids.collect(),
         flags: described.iter().map(|recording| recording.flags).collect(),
         tallies: songs.tallies(&has_music),
         tracks_of_recording: songs.tracks_of_recording,

@@ -63,6 +63,9 @@ impl<'a> Prepared<'a> {
     pub fn new(export: &'a Export, plan: &'a Plan) -> Result<Self> {
         let artists = map(0..export.artists.mbids.len(), |artist| {
             let mut words = Words::default();
+            if plan.artists.id(artist as u32).is_none() {
+                return String::new();
+            }
             words.add(&search_text(export.artists.names.get(artist)));
             let limit = words.0.len() + ALIAS_WORDS;
             for name in names_of_artist(export, artist).skip(1) {
@@ -72,8 +75,10 @@ impl<'a> Prepared<'a> {
             words.text()
         });
         let albums = map(0..export.albums.mbids.len(), |album| {
-            search_text(export.albums.titles.get(album))
+            let is_there = plan.albums.id(album as u32).is_some();
+            is_there.then(|| search_text(export.albums.titles.get(album)))
         });
+        let albums = albums.into_iter().map(Option::unwrap_or_default).collect();
         Ok(Self {
             export,
             plan,

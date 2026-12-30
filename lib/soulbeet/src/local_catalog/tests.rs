@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use catalog_builder::build;
-use catalog_builder::fixture::{build_snapshot, listeners, options, GENERATION};
+use catalog_builder::fixture::{
+    build_additions, build_snapshot, listeners, options, ADDITIONS_GENERATION, GENERATION,
+};
 use shared::catalog_key::CatalogKey;
 use shared::metadata::{CatalogProvider, CatalogTrack};
 use shared::search_norm::TrackVariantKind;
@@ -744,10 +746,15 @@ fn recording(nth: u32, title: &str, credit: u32) -> String {
 
 /// The fixture with more recordings, and with listeners for some of all.
 async fn snapshot_with(recordings: &str, heard: &[(u32, u32)]) -> Snapshot {
+    snapshot_with_rows(&[("recording", recordings)], heard).await
+}
+
+/// The fixture with `more` rows of some tables, and with listeners for some recordings.
+async fn snapshot_with_rows(more: &[(&str, &str)], heard: &[(u32, u32)]) -> Snapshot {
     snapshot_of(|file| {
-        let export = changed_export(file, |table, rows| match table {
-            "recording" => rows + recordings,
-            _ => rows,
+        let export = changed_export(file, |table, rows| {
+            let more = more.iter().filter(|(name, _)| *name == table);
+            more.fold(rows, |rows, (_, more)| rows + more)
         });
         let counts = file.with_file_name("listeners.tsv");
         let lines = heard.iter();
@@ -763,12 +770,13 @@ async fn snapshot_with(recordings: &str, heard: &[(u32, u32)]) -> Snapshot {
 
 #[tokio::test]
 async fn a_little_known_title_of_common_words_is_found_below_hundreds_that_hold_them() {
-    let known = 1000..1600;
-    let longer = |nth: u32| recording(nth, &format!("The Day of the Night {nth}"), 2);
-    let rows = recording(900, "The Night", 4) + &known.clone().map(longer).collect::<String>();
-    let heard: Vec<_> = known.map(|nth| (nth, 500)).collect();
-    let catalog = snapshot_with(&rows, &heard).await;
-    assert_eq!(catalog.songs("the night").await[0], "The Night / Tavares");
+    for known in [1000..1300, 1000..1600] {
+        let longer = |nth: u32| recording(nth, &format!("The Day of the Night {nth}"), 2);
+        let rows = recording(900, "The Night", 4) + &known.clone().map(longer).collect::<String>();
+        let heard: Vec<_> = known.map(|nth| (nth, 500)).collect();
+        let catalog = snapshot_with(&rows, &heard).await;
+        assert_eq!(catalog.songs("the night").await[0], "The Night / Tavares");
+    }
 }
 
 /// Thousands of songs better known than any that nobody has heard.
@@ -784,8 +792,8 @@ fn filler() -> (String, Vec<(u32, u32)>) {
 async fn a_misspelling_that_a_little_known_song_carries_does_not_hide_the_famous_one() {
     let (mut rows, mut heard) = filler();
     rows += &recording(900, "Smels Like Teen Spirit", 4);
-    // The right word is the more common one.
-    rows += &recording(901, "Smells", 4);
+    // The right word is far more common.
+    rows.extend((1000..1100).map(|nth| recording(nth, &format!("Smells {nth}"), 2)));
     heard.push((8, 1_000_000));
     let catalog = snapshot_with(&rows, &heard).await;
     let found = catalog
@@ -820,6 +828,58 @@ async fn a_little_known_song_that_was_typed_right_stays_first() {
         let found = catalog.search_tracks(query, 20).await.unwrap();
         assert_eq!(shown(&found.rows[0]), first, "{query}");
         assert_eq!(found.respelled, None, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn a_name_or_a_title_that_exists_stays_before_a_far_better_known_neighbour() {
+    let (mut rows, mut heard) = filler();
+    rows += &recording(900, "Something Else", 20);
+    rows += &recording(902, "Nirvanna Jam", 4);
+    rows += &recording(901, "Aerodynamik", 5);
+    rows.extend((1000..1003).map(|nth| recording(nth, &format!("Aerodynamic {nth}"), 4)));
+    heard.extend([(8, 1_000_000), (2, 900_000)]);
+    let artist = format!(
+        "20\t{}\tNirvanna\tNirvanna{}\t2\t\\N\t\\N\t\t0\t2026-01-01 00:00:00+00\tf\t\\N\t\\N\n",
+        mbid('a', 20),
+        "\t\\N".repeat(6)
+    );
+    let credit = format!(
+        "20\tNirvanna\t1\t1\t2026-01-01 00:00:00+00\t0\t{}\n",
+        mbid('8', 20)
+    );
+    let more = [
+        ("recording", rows.as_str()),
+        ("artist", &artist),
+        ("artist_credit", &credit),
+        ("artist_credit_name", "20\t0\t20\tNirvanna\t\n"),
+    ];
+    let catalog = snapshot_with_rows(&more, &heard).await;
+    for (query, respelled, first) in [
+        (
+            "nirvanna",
+            Some("nirvana"),
+            [
+                "Something Else / Nirvanna",
+                "Smells Like Teen Spirit / Nirvana",
+            ]
+            .as_slice(),
+        ),
+        (
+            "aerodynamik",
+            Some("aerodynamic"),
+            &["Aerodynamik / Nirvana", "Aerodynamic / Daft Punk"],
+        ),
+        (
+            "nirvanna something else",
+            None,
+            &["Something Else / Nirvanna"],
+        ),
+    ] {
+        let found = catalog.search_tracks(query, 20).await.unwrap();
+        let songs: Vec<_> = found.rows.iter().map(shown).collect();
+        assert_eq!(songs[..first.len()], *first, "{query}: {songs:?}");
+        assert_eq!(found.respelled.as_deref(), respelled, "{query}");
     }
 }
 
@@ -927,6 +987,48 @@ async fn a_file_that_is_no_catalog_of_this_schema_is_refused() {
             Ok(_) => panic!("schema {schema} was opened"),
         }
     }
+}
+
+#[tokio::test]
+async fn additions_open_only_together_with_the_catalog_that_they_belong_to() {
+    let folder = tempfile::tempdir().unwrap();
+    let [full, additions] = ["full", "additions"].map(|name| folder.path().join(name));
+    build_snapshot(&full).unwrap();
+    build_additions(&additions).unwrap();
+    let both = LocalCatalog::open_with(&full, &additions).await.unwrap();
+    assert_eq!(both.generation(), Some(GENERATION));
+    assert_eq!(both.additions(), Some(ADDITIONS_GENERATION));
+    let alone = LocalCatalog::open(&full).await.unwrap();
+    assert_eq!(alone.additions(), None);
+
+    let refused = LocalCatalog::open(&additions).await;
+    assert!(matches!(refused, Err(OpenError::OnlyAdditions)));
+    let refused = LocalCatalog::open_with(&full, &full).await;
+    assert!(matches!(refused, Err(OpenError::NoAdditions)));
+    let missing = LocalCatalog::open_with(&full, &folder.path().join("missing")).await;
+    assert!(matches!(missing, Err(OpenError::NotACatalog(_))));
+
+    let other = "20270401-000000-1";
+    let sql = format!("UPDATE meta SET value = '{other}' WHERE key = 'generation'");
+    change(&full, &sql).await;
+    match LocalCatalog::open_with(&full, &additions).await {
+        Err(OpenError::OtherBase { base, found }) => {
+            assert_eq!((base.as_str(), found.as_str()), (GENERATION, other));
+        }
+        _ => panic!("the additions belong to another catalog"),
+    }
+}
+
+#[tokio::test]
+async fn a_missing_album_does_not_keep_a_search_from_ending() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("catalog.sqlite");
+    build_snapshot(&file).unwrap();
+    change(&file, "DELETE FROM album").await;
+    let catalog = LocalCatalog::open(&file).await.unwrap();
+    let found = catalog.search_tracks("nirvana come as you are live", 5);
+    let found = tokio::time::timeout(Duration::from_secs(5), found).await;
+    assert!(found.is_ok(), "the search does not end");
 }
 
 #[tokio::test]

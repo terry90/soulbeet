@@ -11,6 +11,11 @@
 //! - editions of an album: `id BETWEEN album.main_edition AND album.last_edition`
 //! - disc or edition of a track: the last with `id <= track.id`
 //!
+//! Additions are a second, small file of the same layout with the albums that are newer than all
+//! in a full catalog, and whatever is on them. An id there is the place among everything of a
+//! later export, so it compares with the ids of the full catalog, and the ids of `artist`, `album`
+//! and `recording` have gaps. An artist or a recording can be in both files, under two ids.
+//!
 //! A row is found by its MBID with `substr(mbid, 1, 5) = substr(:mbid, 1, 5) AND mbid = :mbid`.
 
 use shared::search_norm::TrackVariantKind;
@@ -42,6 +47,14 @@ fn readable_by(own: u32, layout: u32) -> Result<(), OtherLayout> {
     }
 }
 
+/// Keys of `meta`. A full catalog has no kind.
+pub const KIND: &str = "kind";
+pub const KIND_ADDITIONS: &str = "additions";
+/// The generation of the full catalog that additions belong to.
+pub const BASE: &str = "base";
+/// The highest number that the export of a full catalog gives a release group.
+pub const LAST_ALBUM: &str = "last_album";
+
 /// Recordings kept in `artist_recording` for one artist, the best known.
 pub const RECORDINGS_PER_ARTIST: usize = 200;
 
@@ -49,7 +62,8 @@ pub const RECORDINGS_PER_ARTIST: usize = 200;
 pub const STATUS_OFFICIAL: i64 = 1;
 
 pub const TABLES: &str = "
--- 'schema', 'generation', 'source_date', 'listeners' and the row counts.
+-- 'schema', 'generation', 'source_date', 'listeners' and the row counts. 'last_album' in a full
+-- catalog, 'kind' and 'base' in additions.
 CREATE TABLE meta(key TEXT PRIMARY KEY, value NOT NULL) WITHOUT ROWID;
 
 -- Names of the numbers that MusicBrainz gives formats, types and the like. See CodeOf.

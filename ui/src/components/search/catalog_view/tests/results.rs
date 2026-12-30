@@ -9,6 +9,7 @@ use super::*;
 use crate::components::search::use_catalog_search;
 
 type Answer = Result<CatalogAnswer, CatalogMiss>;
+type Ending = fn(&mut CatalogAnswer);
 
 const HEADING: &str = "id=\"catalog-heading\"";
 
@@ -395,7 +396,7 @@ async fn a_kind_that_could_not_be_asked_says_so_in_its_place_until_it_answers() 
 #[tokio::test]
 async fn a_kind_that_is_still_looked_up_keeps_its_place_whatever_comes_of_it() {
     use CatalogSection::{Albums, Artists};
-    let ends: [(&str, fn(&mut CatalogAnswer)); 3] = [
+    let ends: [(&str, Ending); 3] = [
         ("Low Tide", |answer| answer.found.artists = vec![artist()]),
         ("Artists couldn’t be loaded.", |answer| answer.found.unanswered = vec![Artists]),
         ("No artists in the catalog", |_| {}),

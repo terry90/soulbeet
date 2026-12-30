@@ -11,7 +11,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use soulbeet::local_catalog::manifest::{
     self, Generation, Manifest, PackMeta, SigningKey, MANIFEST_FILE, PART_BYTES, SIGNATURE_SUFFIX,
 };
-use soulbeet::local_catalog::schema::SCHEMA_VERSION;
+use soulbeet::local_catalog::schema::{BASE, LAST_ALBUM, SCHEMA_VERSION};
 
 use crate::error::{BuildError, Result};
 
@@ -106,9 +106,9 @@ impl About {
         Ok(Self {
             rows: rows.collect::<rusqlite::Result<_>>()?,
             last_album: db
-                .query_row(META, ["last_album"], |row| row.get(0))
+                .query_row(META, [LAST_ALBUM], |row| row.get(0))
                 .optional()?,
-            base: db.query_row(META, ["base"], |row| row.get(0)).optional()?,
+            base: db.query_row(META, [BASE], |row| row.get(0)).optional()?,
         })
     }
 }
@@ -217,47 +217,40 @@ mod tests {
         assert!(!dir.path().join("out").join(MANIFEST_FILE).exists());
     }
 
-    /// Additions as far as packing looks at them.
-    fn additions(file: &Path, base: &str) {
-        let db = Connection::open(file).unwrap();
-        db.execute_batch("CREATE TABLE meta (key, value)").unwrap();
-        for (key, value) in [("schema", "1"), ("rows.album", "7"), ("base", base)] {
-            let value = value.parse::<i64>().map_or_else(
-                |_| rusqlite::types::Value::from(value.to_string()),
-                rusqlite::types::Value::from,
-            );
-            db.execute("INSERT INTO meta VALUES (?, ?)", (key, value))
-                .unwrap();
-        }
-    }
-
     #[test]
     fn additions_are_packed_only_with_the_catalog_they_belong_to() {
         let dir = tempfile::tempdir().unwrap();
-        let (out, full) = packed(dir.path());
-        let of = out.join(MANIFEST_FILE);
-        let new = dir.path().join("new");
-        let day = "2027-01-30".parse().unwrap();
-        let generation = "20270130-002619-1".parse().unwrap();
-        let pack_it = |file: &Path, of: Option<&Path>| pack(file, &new, generation, day, of);
+        let (out, _) = packed(dir.path());
+        let of_another = out.join(MANIFEST_FILE);
+        let day = "2026-12-30".parse().unwrap();
+        let (full, additions) = (dir.path().join("catalog.db"), dir.path().join("new.db"));
+        let own = fixture::GENERATION.parse().unwrap();
+        let listed = pack(&full, &dir.path().join("own"), own, day, None).unwrap();
+        assert_eq!(listed.last_album, Some(fixture::LAST_ALBUM.into()));
+        let own = dir.path().join("own").join(MANIFEST_FILE);
+        fixture::build_additions(&additions).unwrap();
 
-        let (right, wrong) = (dir.path().join("right.db"), dir.path().join("wrong.db"));
-        additions(&right, "20261230-002619-2");
-        additions(&wrong, "20261230-002619-1");
-        assert!(pack_it(&wrong, Some(&of)).is_err());
-        assert!(pack_it(&right, None).is_err());
-        assert!(pack_it(&dir.path().join("catalog.db"), Some(&of)).is_err());
+        let new = dir.path().join("new");
+        let generation = fixture::ADDITIONS_GENERATION.parse().unwrap();
+        let day = "2027-01-27".parse().unwrap();
+        let pack_it = |file: &Path, of: Option<&Path>| pack(file, &new, generation, day, of);
+        assert!(pack_it(&additions, Some(&of_another)).is_err());
+        assert!(pack_it(&additions, None).is_err());
+        assert!(pack_it(&full, Some(&own)).is_err());
         assert!(!new.exists());
 
-        let both = pack_it(&right, Some(&of)).unwrap();
-        let listed = both.additions.unwrap();
+        let both = pack_it(&additions, Some(&own)).unwrap();
+        let added = both.additions.unwrap();
         assert_eq!(
-            (listed.base, listed.generation),
-            (full.generation, generation)
+            (added.base, added.generation),
+            (listed.generation, generation)
         );
-        assert_eq!(listed.counts, [("album".to_string(), 7)].into());
-        assert_eq!((both.generation, both.parts), (full.generation, full.parts));
-        assert!(new.join(&listed.parts[0].name).exists());
+        assert!(added.counts["album"] > 0 && added.counts["album"] < listed.counts["album"]);
+        assert_eq!(
+            (both.generation, both.parts),
+            (listed.generation, listed.parts)
+        );
+        assert!(new.join(&added.parts[0].name).exists());
     }
 
     #[test]
