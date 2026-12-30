@@ -686,6 +686,30 @@ fn a_version_named_in_one_title_alone_is_another_song() {
 }
 
 #[test]
+fn a_composer_alone_does_not_tell_who_plays() {
+    let mut rows = answer!("phuket_sunrise_fr");
+    rows[0].artist = "Ludwig van Beethoven".to_string();
+    let track = TrackOccurrence {
+        credits: credit(&[("Ludwig van Beethoven", "")]),
+        release_credits: credit(&[
+            ("Ludwig van Beethoven", "; "),
+            ("Wiener Philharmoniker", ", "),
+            ("Carlos Kleiber", ""),
+        ]),
+        ..phuket_sunrise()
+    };
+    let id = rows[0].id;
+    assert_eq!(why(&track, &rows, id, &typed()), Some(Conflict::Artist));
+    assert_eq!(why(&track, &rows, id, &barcode()), None);
+    rows[0].album_artist = Some("Carlos Kleiber & Wiener Philharmoniker".to_string());
+    let named = TrackOccurrence {
+        release_credits: track.release_credits[1..].to_vec(),
+        ..track
+    };
+    assert_eq!(why(&named, &rows, id, &typed()), None);
+}
+
+#[test]
 fn a_letter_of_a_name_does_not_join_two_names() {
     let mut rows = answer!("phuket_sunrise_fr");
     let id = rows[0].id;

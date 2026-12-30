@@ -198,6 +198,9 @@ pub(super) fn conflict(
         let is_translated = is_in_another_script(&track.release_title, &row.album);
         return (!is_same_album && !is_translated).then_some(Conflict::Album);
     }
+    if !is_release_artist_named(track, row) {
+        return Some(Conflict::Artist);
+    }
     if !is_note_told(track, row, &theirs) {
         return Some(Conflict::Version);
     }
@@ -402,6 +405,21 @@ fn is_same_artist(track: &TrackOccurrence, row: &ClipRow, has_barcode: bool) -> 
     let titled = words(&track.title);
     let mut others = credited.iter().filter(|word| !word.is_empty());
     !track.credits.is_empty() && (has_barcode || others.all(|word| titled.contains(word)))
+}
+
+/// Whether the row names everybody who made the release. The track of a classical one is often
+/// credited to the composer alone, which does not tell who plays.
+fn is_release_artist_named(track: &TrackOccurrence, row: &ClipRow) -> bool {
+    let of_row = [&row.artist].into_iter().chain(&row.album_artist);
+    let of_row: Vec<_> = of_row.map(|artist| names(artist)).collect();
+    track.release_credits.iter().all(|artist| {
+        let mut forms = [&artist.name, &artist.own_name].into_iter();
+        is_various(&artist.name)
+            || forms.any(|name| {
+                let name = names(name);
+                of_row.iter().any(|all| position_of(&name, all).is_some())
+            })
+    })
 }
 
 /// The words of a list of names, with an empty one wherever a name can end.
