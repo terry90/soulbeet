@@ -296,7 +296,10 @@ fn conflict_elsewhere(
     if !is_same_artist(track, row, false) || !is_release_artist_named(track, row) {
         return Some(Conflict::Artist);
     }
-    if !is_same_version(track, row, false) || !is_note_told(track, row, &theirs, Leeway::Remaster) {
+    if !is_same_version(track, row, false)
+        || !is_note_told(track, row, &theirs, Leeway::Remaster)
+        || !is_same_sound(track, row)
+    {
         return Some(Conflict::Version);
     }
     let (our_album, their_album) = (&track.release_title, album_name(row));
@@ -343,6 +346,23 @@ fn is_older_concert(track: &TrackOccurrence, row: &ClipRow) -> bool {
         && first
             .zip(theirs)
             .is_some_and(|(first, theirs)| theirs < first)
+}
+
+/// Whether both are in mono or both are not. A release that has both sounds tells neither for one
+/// of its songs, but there the ones in mono are marked.
+fn is_same_sound(track: &TrackOccurrence, row: &ClipRow) -> bool {
+    let has = |words: &[String], sound: &str| words.iter().any(|word| word == sound);
+    let has_both = |release: &[String]| has(release, "mono") && has(release, "stereo");
+    let is_mono = |song: &[String], release: &[String]| {
+        has(song, "mono") || !has(song, "stereo") && has(release, "mono") && !has_both(release)
+    };
+    let note = track.recording_note.as_deref().unwrap_or_default();
+    let edition = track.edition.as_deref().unwrap_or_default();
+    let our_song = words(&format!("{} {} {note}", track.title, track.recording_title));
+    let our_release = words(&format!("{} {edition}", track.release_title));
+    let (their_song, their_release) = (words(&row.title), words(&row.album));
+    !(has_both(&our_release) || has_both(&their_release))
+        || is_mono(&our_song, &our_release) == is_mono(&their_song, &their_release)
 }
 
 /// Whether one of the releases is by various artists and the other is not.

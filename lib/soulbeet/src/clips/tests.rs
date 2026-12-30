@@ -713,6 +713,35 @@ fn a_concert_is_not_an_older_one_with_the_same_songs() {
 }
 
 #[test]
+fn an_album_in_mono_and_stereo_tells_neither_of_a_song() {
+    let ours = |title: &str, note: Option<&str>, edition: Option<&str>| TrackOccurrence {
+        date: Some("2001".to_string()),
+        recording_note: note.map(str::to_string),
+        edition: edition.map(str::to_string),
+        ..track(
+            "The Beach Boys",
+            title,
+            "Pet Sounds",
+            [1, 1, 3, 27],
+            150_106,
+        )
+    };
+    let found = |track: &TrackOccurrence, title: &str| {
+        let album = "Pet Sounds (Mono & Stereo) [2001 Remaster]";
+        picked(track, &sold(track, title, album, "1966"), "FR", &typed()).is_ok()
+    };
+    let (stereo, mono) = ("That's Not Me", "That's Not Me (Mono)");
+    let both = Some("Remastered, Stereo, Mono");
+    let noted = ours("That’s Not Me", Some("mono"), both);
+    assert!(!found(&noted, stereo));
+    assert!(found(&noted, mono));
+    assert!(!found(&ours("That’s Not Me", None, both), mono));
+    assert!(found(&ours("That’s Not Me (mono)", None, both), mono));
+    assert!(found(&ours("That’s Not Me (stereo)", None, both), stereo));
+    assert!(!found(&ours("That’s Not Me", None, Some("mono")), stereo));
+}
+
+#[test]
 fn an_edition_behind_the_same_barcode_is_told_by_its_tracks() {
     let rows = answer!("riptide_barcode_us");
     let track = track(
