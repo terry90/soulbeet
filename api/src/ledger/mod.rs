@@ -2467,6 +2467,9 @@ mod tests {
             duration: Some("4:23".into()),
             mbid: mbid.map(str::to_string),
             release_mbid: None,
+            key: None,
+            disc: None,
+            position: None,
         }])
     }
 

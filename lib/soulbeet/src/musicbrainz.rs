@@ -835,6 +835,9 @@ fn rank_and_select_tracks_detailed(
             duration: format_duration(&candidate.recording.length),
             mbid: Some(candidate.recording.id),
             release_mbid,
+            key: None,
+            disc: None,
+            position: None,
         };
 
         selected.push((track, candidate.variant, artist_mbid));
@@ -1802,6 +1805,9 @@ fn extract_audio_tracks_with_artist_mbids(release: &Release) -> Vec<(Track, Opti
                                 duration: format_duration(&recording.length),
                                 mbid: Some(recording.id.clone()),
                                 release_mbid: Some(release.id.clone()),
+                                key: None,
+                                disc: None,
+                                position: None,
                             },
                             artist_mbid,
                         ));

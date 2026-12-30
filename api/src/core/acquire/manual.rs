@@ -737,6 +737,9 @@ mod tests {
             duration: None,
             mbid: None,
             release_mbid: None,
+            key: None,
+            disc: None,
+            position: None,
         };
         let album = shared::metadata::Album {
             id: "rel-1".into(),
@@ -871,6 +874,9 @@ mod tests {
                 duration: Some(format!("03:{:02}", i)),
                 mbid: None,
                 release_mbid: None,
+                key: None,
+                disc: None,
+                position: None,
             })
             .collect();
         let album = shared::metadata::Album {
@@ -1033,6 +1039,9 @@ mod tests {
             duration: Some(duration.into()),
             mbid: None,
             release_mbid: None,
+            key: None,
+            disc: None,
+            position: None,
         };
         let query = DownloadQuery::new(vec![
             track("t1", "One", "04:00"),
@@ -1159,6 +1168,9 @@ mod tests {
                 duration: Some("03:30".into()),
                 mbid: None,
                 release_mbid: None,
+                key: None,
+                disc: None,
+                position: None,
             })
             .collect();
         let hydrated_query = DownloadQuery::new(tracks).album(album.clone());

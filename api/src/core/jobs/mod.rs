@@ -73,6 +73,9 @@ impl Wanted {
                 duration: r.duration_s.map(|s| format!("{}:{:02}", s / 60, s % 60)),
                 mbid: r.recording_mbid.clone(),
                 release_mbid: None,
+                key: None,
+                disc: None,
+                position: None,
             }]),
             Wanted::Album(a) => DownloadQuery::new(vec![]).album(Album {
                 id: a.release_mbid.clone(),

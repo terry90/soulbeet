@@ -1838,6 +1838,9 @@ mod tests {
             duration: duration.map(str::to_string),
             mbid: None,
             release_mbid: None,
+            key: None,
+            disc: None,
+            position: None,
         };
 
         // Album query: overrides peer `None` (AirDC++) and lying `30s` preview durations,

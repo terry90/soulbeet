@@ -871,5 +871,8 @@ pub(crate) fn wanted(artist: &str, title: &str, mbid: Option<&str>) -> DownloadQ
         duration: None,
         mbid: mbid.map(String::from),
         release_mbid: None,
+        key: None,
+        disc: None,
+        position: None,
     }])
 }

@@ -246,7 +246,9 @@ mod tests {
         assert_eq!(
             a,
             AlbumQuery {
-                id: "8c1e2b5d-0f3a-4e6b-9d7c-2a1b3c4d5e6f".into()
+                id: "8c1e2b5d-0f3a-4e6b-9d7c-2a1b3c4d5e6f".into(),
+                artist: None,
+                title: None,
             }
         );
     }
@@ -261,6 +263,7 @@ mod tests {
                 query: "daft punk".into(),
                 provider: None,
                 limit: None,
+                seen: None,
             }
         );
 
@@ -276,6 +279,7 @@ mod tests {
                 query: "daft punk".into(),
                 provider: Some(CatalogProvider::Musicbrainz),
                 limit: Some(12),
+                seen: None,
             }
         );
 

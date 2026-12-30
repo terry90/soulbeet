@@ -1685,6 +1685,9 @@ mod tests {
                 duration: Some("03:30".into()),
                 mbid: None,
                 release_mbid: None,
+                key: None,
+                disc: None,
+                position: None,
             })
             .collect();
         let partial_items: Vec<shared::download::DownloadableItem> = (1..=4)
@@ -1764,6 +1767,9 @@ mod tests {
             duration: Some(dur.into()),
             mbid: None,
             release_mbid: None,
+            key: None,
+            disc: None,
+            position: None,
         };
         let query = DownloadQuery::new(vec![
             track("t1", "One", "04:00"),

@@ -397,6 +397,9 @@ mod tests {
             duration: Some("02:29".into()),
             mbid: Some("4d04e9b5-ecd1-4ef3-bae0-5c98492af1c8".into()),
             release_mbid: Some("317d1e85-3f9e-463e-939b-bebf47aa2178".into()),
+            key: None,
+            disc: None,
+            position: None,
         }
     }
 
@@ -884,6 +887,9 @@ mod tests {
                     duration: None,
                     mbid: Some(id(i)),
                     release_mbid: Some(id(i)),
+                    key: None,
+                    disc: None,
+                    position: None,
                 })
             })
             .collect();

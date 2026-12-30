@@ -200,6 +200,8 @@ where
             albums: Vec::new(),
             artists: Vec::new(),
             unanswered: Vec::new(),
+            stage: 0,
+            pending: Vec::new(),
         });
     }
 
@@ -850,6 +852,9 @@ mod tests {
                 duration: None,
                 mbid: None,
                 release_mbid: None,
+                key: None,
+                disc: None,
+                position: None,
             };
             let mut kept = DownloadQuery::new(vec![track]).album(album);
             hydrate_in(&Unanswered, &mut kept).await.unwrap();
@@ -918,6 +923,10 @@ mod tests {
             cover_url: None,
             variant_label: None,
             provider,
+            key: None,
+            disc: None,
+            position: None,
+            release_group_mbid: None,
         }
     }
 
@@ -938,6 +947,8 @@ mod tests {
             albums: vec![],
             artists: vec![],
             unanswered: vec![],
+            pending: Vec::new(),
+            stage: 0,
         }
     }
 
@@ -1289,6 +1300,9 @@ mod tests {
             duration: Some("05:20".into()),
             mbid: None,
             release_mbid: None,
+            key: None,
+            disc: None,
+            position: None,
         };
         let expected = AlbumWithTracks {
             album: dz_album.clone(),
