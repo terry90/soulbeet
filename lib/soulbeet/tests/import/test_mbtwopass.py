@@ -216,18 +216,24 @@ def test_the_nearest_album_is_looked_up_first(beets_env, stand_in, case):
     assert len(server.lookups) == lookups
 
 
-def test_an_album_told_from_the_catalog_is_imported(beets_env, stand_in):
+def import_from_catalog(env, stand_in, settings=None, **tags):
+    """Imports the first album of the small catalog, with the answer the catalog gives for it."""
     told = CRATE / "fixtures" / "beets" / "release_from_catalog.json"
     release = json.loads(told.read_text())
-    server = stand_in([release])
-    ask(beets_env, server)
+    ask(env, stand_in([release]), **(settings or {}))
     for nth, track in enumerate(release["media"][0]["tracks"], 1):
-        beets_env.mp3(
-            beets_env.src / "album" / f"{nth}.mp3",
+        env.mp3(
+            env.src / "album" / f"{nth}.mp3",
             artist="Nirvana", album="Nevermind", title=track["title"], tracknumber=str(nth),
+            **tags,
         )
-    run = beets_env.driver("pick", "MusicBrainz", release["id"])
+    run = env.driver("pick", "MusicBrainz", release["id"])
     assert run.report["pick_missing"] is False, run
+    return run
+
+
+def test_an_album_told_from_the_catalog_is_imported(beets_env, stand_in):
+    run = import_from_catalog(beets_env, stand_in)
     assert beets_env.ls("$track $title $albumartist_sort $year $albumtype") == [
         "01 Smells Like Teen Spirit Nirvana 1991 album",
         "02 Come as You Are Nirvana 1991 album",
@@ -237,16 +243,14 @@ def test_an_album_told_from_the_catalog_is_imported(beets_env, stand_in):
 def test_an_album_told_from_the_catalog_is_imported_where_genres_are_wanted(
     beets_env, stand_in
 ):
-    told = CRATE / "fixtures" / "beets" / "release_from_catalog.json"
-    release = json.loads(told.read_text())
-    ask(beets_env, stand_in([release]), genres=True)
-    for nth, track in enumerate(release["media"][0]["tracks"], 1):
-        beets_env.mp3(
-            beets_env.src / "album" / f"{nth}.mp3",
-            artist="Nirvana", album="Nevermind", title=track["title"], tracknumber=str(nth),
-        )
-    run = beets_env.driver("pick", "MusicBrainz", release["id"])
+    run = import_from_catalog(beets_env, stand_in, {"genres": True})
     assert len(beets_env.library()) == 2, run
+
+
+def test_tags_that_the_catalog_does_not_know_stay(beets_env, stand_in):
+    known = {"organization": "Geffen", "genre": "Grunge", "catalognumber": "DGCD-24425"}
+    run = import_from_catalog(beets_env, stand_in, **known)
+    assert beets_env.ls("$label $genres $catalognum") == ["Geffen Grunge DGCD-24425"] * 2, run
 
 
 def made_up_results(chance):
