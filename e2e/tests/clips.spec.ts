@@ -189,8 +189,8 @@ test('music waits for a clip and goes on, and nobody is told what was heard', as
   expect(server.heard).toHaveLength(1);
   expect(downloads).toEqual([]);
 
-  // The listener pauses the music itself: it stays paused.
-  await clip(page, 'Tidal Memory').click();
+  // From the keyboard. Play in the player decides about the sound from then on.
+  await clip(page, 'Tidal Memory').press('Space');
   await expect.poll(() => audible(page)).toEqual(['clip']);
   await player(page).getByRole('button', { name: 'Play', exact: true }).first().click();
   await expect.poll(() => audible(page)).toEqual(['music']);
