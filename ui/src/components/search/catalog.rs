@@ -305,6 +305,9 @@ pub fn CatalogRow(
     /// Plays a piece of it, beside the slot.
     #[props(default)]
     clip: Option<Element>,
+    /// Stands in the place of the artist for as long as it is given.
+    #[props(default)]
+    notice: Option<String>,
     /// The listener comes back from what this row had opened, so the page is where it was.
     #[props(default)]
     returned: bool,
@@ -355,38 +358,48 @@ pub fn CatalogRow(
                 } else {
                     p { title: "{title}", class: TITLE, "{title}" }
                 }
-                if slot.note(is_old, t).is_some() {
-                    SlotNote { slot: slot.clone(), can_download }
-                } else if let Some(facts) = facts {
-                    p { class: "text-[13px] leading-[18px] text-beet-text-secondary truncate", "{facts}" }
-                } else {
-                    div { class: "flex items-center min-w-0 text-[13px] leading-[18px] text-beet-text-secondary",
-                        if let Some(open) = on_artist {
-                            button {
-                                r#type: "button",
-                                onmounted: move |evt: MountedEvent| focus_if(returned && on_open.is_none(), evt),
-                                class: "min-w-0 truncate text-left hover:text-beet-text-primary hover:underline cursor-pointer",
-                                onclick: move |_| open.call(()),
-                                "{artist}"
-                            }
+                div { class: "relative",
+                    // What stands there keeps its height, and what it leads to is out of reach.
+                    div { class: if notice.is_some() { "invisible" },
+                        if slot.note(is_old, t).is_some() {
+                            SlotNote { slot: slot.clone(), can_download }
+                        } else if let Some(facts) = facts {
+                            p { class: "text-[13px] leading-[18px] text-beet-text-secondary truncate", "{facts}" }
                         } else {
-                            span { class: "min-w-0 truncate", "{artist}" }
-                        }
-                        if let Some(detail) = detail {
-                            span { class: "shrink-0 max-w-[50%] truncate whitespace-pre", " · {detail}" }
-                        }
-                        if let Some(album) = album {
-                            span { class: "hidden sm:inline shrink-0 whitespace-pre text-beet-text-tertiary", " · " }
-                            if let Some(open) = on_album {
-                                button {
-                                    r#type: "button",
-                                    class: "hidden sm:block min-w-0 truncate text-left text-beet-text-tertiary hover:text-beet-text-primary hover:underline cursor-pointer",
-                                    onclick: move |_| open.call(()),
-                                    "{album}"
+                            div { class: "flex items-center min-w-0 text-[13px] leading-[18px] text-beet-text-secondary",
+                                if let Some(open) = on_artist {
+                                    button {
+                                        r#type: "button",
+                                        onmounted: move |evt: MountedEvent| focus_if(returned && on_open.is_none(), evt),
+                                        class: "min-w-0 truncate text-left hover:text-beet-text-primary hover:underline cursor-pointer",
+                                        onclick: move |_| open.call(()),
+                                        "{artist}"
+                                    }
+                                } else {
+                                    span { class: "min-w-0 truncate", "{artist}" }
                                 }
-                            } else {
-                                span { class: "hidden sm:block min-w-0 truncate text-beet-text-tertiary", "{album}" }
+                                if let Some(detail) = detail {
+                                    span { class: "shrink-0 max-w-[50%] truncate whitespace-pre", " · {detail}" }
+                                }
+                                if let Some(album) = album {
+                                    span { class: "hidden sm:inline shrink-0 whitespace-pre text-beet-text-tertiary", " · " }
+                                    if let Some(open) = on_album {
+                                        button {
+                                            r#type: "button",
+                                            class: "hidden sm:block min-w-0 truncate text-left text-beet-text-tertiary hover:text-beet-text-primary hover:underline cursor-pointer",
+                                            onclick: move |_| open.call(()),
+                                            "{album}"
+                                        }
+                                    } else {
+                                        span { class: "hidden sm:block min-w-0 truncate text-beet-text-tertiary", "{album}" }
+                                    }
+                                }
                             }
+                        }
+                    }
+                    if let Some(notice) = &notice {
+                        p { class: "absolute inset-x-0 top-0 text-[13px] leading-[18px] text-beet-text-secondary truncate",
+                            "{notice}"
                         }
                     }
                 }

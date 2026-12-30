@@ -29,6 +29,7 @@ impl ClipView {
     }
 
     fn clip(&self, key: &str) -> Option<Clip> {
+        self.answers.read();
         self.rows.peek().clip(key).cloned()
     }
 
@@ -130,6 +131,15 @@ pub fn use_clips_end_without(is_shown: bool) {
     }));
 }
 
+/// What the row of `key` says in its second line while its clip is on, when that is from another
+/// edition of the album.
+pub(super) fn use_clip_notice(key: &Option<String>) -> Option<String> {
+    let host = try_use_context::<ClipHost>();
+    let t = use_i18n();
+    let edition = use_memo(use_reactive(key, move |key| host?.pressed(&key?)?.other_edition));
+    edition().map(|edition| t.clip_other_edition(&edition))
+}
+
 /// The place of the button in the row of a song. Songs of the library keep it empty, so the rows of
 /// an album stay in line, and without clips there is none.
 #[component]
@@ -184,7 +194,16 @@ fn ClipButton(
 
     let state = use_memo(move || view.state(clip_key.read().as_deref()));
     let phase = use_memo(move || clip_key.read().as_deref().map_or(ClipPhase::Idle, |key| host.phase(key)));
+    let clip = use_memo(move || {
+        let key = clip_key.read();
+        let key = key.as_deref()?;
+        host.pressed(key).or_else(|| view.clip(key))
+    });
     let (state, phase) = (state(), phase());
+    let hint = clip.read().as_ref().and_then(|clip| {
+        let edition = clip.other_edition.as_ref()?;
+        Some((format!("clip-hint-{}", row.0), t.clip_other_edition(edition)))
+    });
     let is_on = phase != ClipPhase::Idle;
     let label = match state {
         _ if is_on => t.clip_stop(&title),
@@ -197,6 +216,7 @@ fn ClipButton(
         button {
             r#type: "button",
             aria_label: "{label}",
+            aria_describedby: hint.as_ref().map(|(id, _)| id.clone()),
             title: "{label}",
             aria_disabled: is_held,
             aria_busy: phase == ClipPhase::Busy,
@@ -212,17 +232,20 @@ fn ClipButton(
                 let key = clip_key.peek().clone().unwrap_or_default();
                 if is_on {
                     host.stop(&key);
-                } else if let Some(clip) = view.clip(&key) {
+                } else if let Some(clip) = clip.peek().clone() {
                     host.tap(&key, clip);
                 }
             },
             span { class: "relative w-[32px] h-[32px] inline-flex items-center justify-center",
-                ClipRing { phase, seconds: clip_key.peek().as_deref().and_then(|key| view.clip(key)).map_or(30, |clip| clip.seconds) }
+                ClipRing { phase, seconds: clip.read().as_ref().map_or(0, |clip| clip.seconds) }
                 if is_on {
                     span { aria_hidden: "true", class: "w-[10px] h-[10px] rounded-[2px] bg-current" }
                 } else {
                     IconPlay { size: 12, filled: true, class: "ml-[2px]" }
                 }
+            }
+            if let Some((id, text)) = &hint {
+                span { id: "{id}", hidden: true, "{text}" }
             }
         }
     }

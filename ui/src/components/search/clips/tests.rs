@@ -69,7 +69,18 @@ fn Rows() -> Element {
     use_clips_end_without((page.is_shown)());
     rsx! {
         for (at, (key, title, owned)) in (page.rows)().into_iter().enumerate() {
-            ClipPlace { key: "{at}", clip_key: key.map(str::to_string), title, owned }
+            RowOf { key: "{at}", clip_key: key.map(str::to_string), title, owned }
+        }
+    }
+}
+
+#[component]
+fn RowOf(clip_key: Option<String>, title: String, owned: bool) -> Element {
+    let notice = use_clip_notice(&clip_key);
+    rsx! {
+        ClipPlace { clip_key, title, owned }
+        if let Some(notice) = notice {
+            p { "{notice}" }
         }
     }
 }
@@ -160,6 +171,15 @@ impl App {
 
     fn html(&self) -> String {
         render(&self.dom)
+    }
+}
+
+fn of_another_edition() -> ClipState {
+    match ready() {
+        ClipState::Ready { address, seconds, .. } => {
+            ClipState::Ready { address, seconds, other_edition: Some("Driftwood Codes (Live)".into()) }
+        }
+        _ => unreachable!(),
     }
 }
 
@@ -329,4 +349,37 @@ async fn a_server_that_says_nothing_is_asked_again_much_later() {
     assert!(app.asks().is_empty());
     app.wait(1_002).await;
     assert_eq!(app.asks(), ["k1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_name_of_another_edition_stays_while_its_clip_plays_whatever_the_rows_forget() {
+    const LINE: &str = "<p>Preview from another edition: Driftwood Codes (Live)</p>";
+    const HINT: &str = " hidden=true>Preview from another edition: Driftwood Codes (Live)<";
+    let forget: [fn(Page); 3] = [
+        |mut page| page.freshness.set(Freshness::Stale),
+        |mut page| page.words.set(Some("tidal memory")),
+        |mut page| page.words.set(None),
+    ];
+    for forget in forget {
+        let mut app = App::new();
+        app.sees(&[0, 1]);
+        app.wait(401).await;
+        app.answer(&[("k1", of_another_edition()), ("k2", ready())]);
+        assert!(app.html().contains(HINT) && !app.html().contains(LINE));
+        app.tap(0);
+        let is_told = |app: &App| app.html().contains(LINE) && app.html().contains(HINT);
+        assert!(is_told(&app), "from the tap on");
+        app.act(|page| page.host.report(1, ClipReport::Ready));
+        app.act(|page| page.host.report(1, ClipReport::Sounding));
+        app.act(forget);
+        let html = app.html();
+        assert!(is_told(&app), "{html}");
+        assert!(html.contains("--beet-clip-duration: 28s"), "the line around the button goes on: {html}");
+        app.act(|page| page.host.report(1, ClipReport::Ended));
+        assert!(!app.html().contains(LINE));
+    }
+
+    let mut app = App::answered().await;
+    app.tap(0);
+    assert!(!app.html().contains("another edition"), "it is of this one");
 }

@@ -13,7 +13,7 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use super::catalog::focus_if;
 use super::{
-    catalog_spoken, use_clips, use_focus_after_press, use_folder_answer, use_said_once,
+    catalog_spoken, use_clip_notice, use_clips, use_focus_after_press, use_folder_answer, use_said_once,
     CatalogDetailHead, CatalogKind, CatalogLegend, CatalogNotice, CatalogPageNotice, CatalogRow,
     CatalogSearcher, CatalogSlot, CatalogSubheading, ClipPlace, FolderCheck, MissedLine, PageMiss, SearchBack,
     SearchHeading, SearchMusicBrainz, SpokenEnd, CATALOG_HEADING_ID, CATALOG_PAGE_TITLE_ID,
@@ -511,6 +511,7 @@ pub fn CatalogSong(
             slot: slot.clone(),
             reason,
             can_download: use_can_download(),
+            notice: use_clip_notice(&track.key),
             clip: rsx! {
                 ClipPlace { clip_key: track.key.clone(), title: track.title.clone(), owned: slot == CatalogSlot::Ready }
             },

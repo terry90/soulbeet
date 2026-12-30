@@ -2,11 +2,11 @@
 
 use dioxus_ssr::render;
 use shared::catalog_search::ArtistPage;
-use shared::clips::{ClipAnswer, ClipAsk};
+use shared::clips::{ClipAddress, ClipAnswer, ClipAsk, ClipOf, ClipState};
 
 use super::*;
 use crate::components::search::use_catalog_search;
-use crate::components::simple::testing::{come_into_view, listening_now};
+use crate::components::simple::testing::{come_into_view, listening_now, opening_tag};
 use crate::{use_clip_host, ClipPlayer, PlayerContext, PlayerState};
 
 thread_local! {
@@ -22,11 +22,19 @@ fn use_clips_of_nobody() {
         sound: use_callback(|_| {}),
         stop: use_callback(|_| {}),
     };
-    let find = use_callback(|ask| {
+    let find = use_callback(|ask: ClipAsk| {
+        let clips = ask.keys.iter().cloned().map(clip_of).collect();
         SOUGHT.with_borrow_mut(|sought| sought.push(ask));
-        Box::pin(async { None }) as Pending<Option<ClipAnswer>>
+        Box::pin(async { Some(ClipAnswer { clips }) }) as Pending<Option<ClipAnswer>>
     });
     use_clip_host(player, backend, || true, None, find);
+}
+
+/// Tidal Memory has only one of another edition.
+fn clip_of(key: String) -> ClipOf {
+    let address = ClipAddress::new("https://clips.example.test/1".into());
+    let other_edition = key.ends_with("Tidal Memory").then(|| "Driftwood Codes (Live)".to_string());
+    ClipOf { key, state: ClipState::Ready { address, seconds: 30, other_edition } }
 }
 
 fn songs() -> Vec<CatalogTrack> {
@@ -139,5 +147,42 @@ async fn every_list_of_songs_has_the_button_and_albums_have_none() {
         assert_eq!(sought.len(), 1, "one question for the page");
         assert_eq!(sought[0].keys, ["key of Tidal Memory", "key of Rust and Salt"]);
         assert_eq!(sought[0].words.as_deref(), words);
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_second_line_names_another_edition_from_the_press_until_the_clip_is_over() {
+    const NOTICE: &str = "Preview from another edition: Driftwood Codes (Live)";
+    for page in [results as fn() -> Element, artist_page, album_page] {
+        crate::monotonic_ms();
+        let mut dom = VirtualDom::new(page);
+        dom.rebuild_in_place();
+        settle(&mut dom);
+        for element in listening_now(&dom, "visible") {
+            come_into_view(&mut dom, element);
+        }
+        tokio::time::advance(std::time::Duration::from_millis(401)).await;
+        settle(&mut dom);
+        let press = |dom: &mut VirtualDom, row: usize| {
+            let seen = listening_now(dom, "visible");
+            let buttons: Vec<_> = listening_now(dom, "click").into_iter().filter(|it| seen.contains(it)).collect();
+            click(dom, buttons[row]);
+            render(dom)
+        };
+        let html = render(&dom);
+        assert_eq!(html.matches(NOTICE).count(), 1);
+        let id = opening_tag(&html, "aria-describedby").split("aria-describedby=\"").nth(1).unwrap().split('"').next().unwrap();
+        assert!(html.contains(&format!("id=\"{id}\" hidden=true>{NOTICE}<")), "read out before the press");
+
+        let html = press(&mut dom, 0);
+        assert_eq!(html.matches(NOTICE).count(), 2);
+        // What was there keeps the height of the line and cannot be reached.
+        assert_eq!(html.matches("class=\"invisible\"").count(), 1);
+        let html = press(&mut dom, 0);
+        assert_eq!(html.matches(NOTICE).count(), 1);
+        assert!(!html.contains("class=\"invisible\""));
+
+        let html = press(&mut dom, 1);
+        assert!(!html.contains("class=\"invisible\"") && html.contains("Stop preview of Rust and Salt"), "it is of this edition");
     }
 }

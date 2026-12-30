@@ -29,7 +29,7 @@ pub use catalog_view::{
 
 mod clips;
 pub use clips::use_clips_end_without;
-use clips::{use_clips, ClipPlace};
+use clips::{use_clip_notice, use_clips, ClipPlace};
 
 pub mod context;
 pub use context::{AutoDownloadSignal, SearchPrefill, SearchReset};
