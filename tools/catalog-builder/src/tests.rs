@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::{Path, PathBuf};
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OpenFlags};
@@ -100,17 +101,13 @@ fn snapshot() -> Snapshot {
     Snapshot::new(|_| {})
 }
 
-/// The fixture with one of its files changed.
-fn build_changed(
-    file: &str,
-    change: impl FnOnce(String) -> String,
-) -> std::result::Result<(), String> {
-    let folder = tempfile::tempdir().unwrap();
-    let mut options = fixture::options(&folder.path().join("catalog.sqlite"));
-    let export = folder.path().join("export");
+/// A copy of the fixture in `folder` with one of its files changed.
+fn changed_export(folder: &Path, file: &str, change: impl FnOnce(String) -> String) -> PathBuf {
+    let fixture = fixture::options(folder).export;
+    let export = folder.join("export");
     fs::create_dir_all(export.join("mbdump")).unwrap();
     for name in ["", "mbdump"] {
-        for entry in fs::read_dir(options.export.join(name)).unwrap() {
+        for entry in fs::read_dir(fixture.join(name)).unwrap() {
             let path = entry.unwrap().path();
             if path.is_file() {
                 let to = export.join(name).join(path.file_name().unwrap());
@@ -120,7 +117,17 @@ fn build_changed(
     }
     let file = export.join(file);
     fs::write(&file, change(fs::read_to_string(&file).unwrap())).unwrap();
-    options.export = export;
+    export
+}
+
+/// The fixture with one of its files changed.
+fn build_changed(
+    file: &str,
+    change: impl FnOnce(String) -> String,
+) -> std::result::Result<(), String> {
+    let folder = tempfile::tempdir().unwrap();
+    let mut options = fixture::options(&folder.path().join("catalog.sqlite"));
+    options.export = changed_export(folder.path(), file, change);
     let result = build(&options)
         .map(|_| ())
         .map_err(|error| error.to_string());
@@ -183,6 +190,35 @@ fn the_pressings_of_an_album_stay_apart_and_keep_their_barcodes_as_text() {
     let sql = "SELECT main_edition, last_edition, date FROM album WHERE title = 'Nevermind'";
     let wanted = format!("{}|{}|19910924", db.edition(2), db.edition(13));
     assert_eq!(db.rows(sql), [wanted]);
+}
+
+/// Which release of the fixture stands for Nevermind once a file of the export is changed.
+fn main_edition_of_nevermind(file: &str, change: impl FnOnce(String) -> String) -> u32 {
+    let export = tempfile::tempdir().unwrap();
+    let db = Snapshot::new(|options| options.export = changed_export(export.path(), file, change));
+    let main = db.number("SELECT main_edition FROM album WHERE title = 'Nevermind'");
+    let home = db.number(&format!(
+        "SELECT home FROM recording WHERE mbid = {}",
+        mbid('d', 9)
+    ));
+    let tracks = db.number(&format!("SELECT tracks FROM edition WHERE id = {main}"));
+    assert!((main..main + tracks).contains(&home), "its song is shown elsewhere");
+    let nth = [2, 3, 13].into_iter().find(|nth| db.edition(*nth) == main);
+    nth.unwrap()
+}
+
+#[test]
+fn an_album_is_shown_by_its_usual_edition_and_not_by_an_odd_first_one() {
+    let earlier_club_edition = main_edition_of_nevermind("mbdump/release_country", |text| {
+        text.replacen("3\t81\t1991\t9", "3\t81\t1990\t12", 1)
+    });
+    assert_eq!(earlier_club_edition, 2);
+    let first_lacks_a_track = main_edition_of_nevermind("mbdump/track", |text| {
+        let is_kept = |line: &&str| !line.starts_with("5\t") && !line.starts_with("27\t");
+        let kept = text.lines().filter(is_kept);
+        kept.map(|line| format!("{line}\n")).collect()
+    });
+    assert_eq!(first_lacks_a_track, 3);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! What of the export goes into the snapshot, and in which order.
 
 use std::cmp::Reverse;
+use std::collections::HashMap;
 
 use shared::search_norm::{
     classify_track_variant, fold_search_text, is_compilation_album_title, is_live_album_title,
@@ -404,7 +405,7 @@ impl Layout {
         let mut rows = Vec::new();
         for album in &albums.rows {
             let mut own = songs.editions_of_album.of(*album as usize).to_vec();
-            own.sort_by_cached_key(|edition| ranks.of(*edition));
+            ranks.sort(&mut own);
             for edition in own {
                 first_track_of_edition[edition as usize] = rows.len() as u32 + 1;
                 let mut discs = songs.media_of_edition.of(edition as usize).to_vec();
@@ -431,8 +432,11 @@ impl Layout {
     }
 }
 
-/// Which edition of an album is its main one: official, titled like the album, early, on a
-/// common format.
+/// Years after the first edition in which one still counts as of that time.
+const SAME_TIME: u32 = 1;
+
+/// Which edition of an album is its main one: official, titled like the album, as long as most
+/// of them, of the time it came out, without a note, and only then by format, country and date.
 struct EditionRanks<'a> {
     export: &'a Export,
     songs: &'a Songs<'a>,
@@ -457,26 +461,50 @@ impl<'a> EditionRanks<'a> {
         ranked.map_or(format_preference_rank(None), |(_, rank)| *rank)
     }
 
-    /// The least comes first.
-    fn of(&self, edition: u32) -> impl Ord {
-        let row = edition as usize;
+    fn tracks_of(&self, edition: u32) -> usize {
+        let discs = self.songs.media_of_edition.of(edition as usize).iter();
+        discs
+            .map(|medium| self.songs.tracks_of_medium.of(*medium as usize).len())
+            .sum()
+    }
+
+    /// The editions of one album, the main one first.
+    fn sort(&self, own: &mut [u32]) {
         let editions = &self.export.editions;
-        let status = match editions.statuses[row] {
+        let status = |row: usize| match editions.statuses[row] {
             _ if is_official(self.export, row) => 0,
             0 => 1,
             _ => 2,
         };
-        let discs = self.songs.media_of_edition.of(row).iter();
-        let event = editions.events[row];
-        (
-            status,
-            editions.titles.get(row).is_some(),
-            event.date.year(),
-            discs.map(|medium| self.of_format(*medium)).max(),
-            country_preference_rank(event.country()),
-            event.date,
-            edition,
-        )
+        // Bootlegs have no say when there are others.
+        let best = own.iter().map(|edition| status(*edition as usize)).min();
+        let of_best = own
+            .iter()
+            .filter(|edition| Some(status(**edition as usize)) == best);
+        let mut lengths = HashMap::new();
+        for edition in of_best.clone() {
+            *lengths.entry(self.tracks_of(*edition)).or_insert(0) += 1;
+        }
+        let most = lengths.values().max().copied();
+        let years = of_best.map(|edition| editions.events[*edition as usize].date.year());
+        let same_time = years.min().unwrap_or(0) + SAME_TIME;
+
+        own.sort_by_cached_key(|edition| {
+            let row = *edition as usize;
+            let event = editions.events[row];
+            let discs = self.songs.media_of_edition.of(row).iter();
+            (
+                status(row),
+                editions.titles.get(row).is_some(),
+                lengths.get(&self.tracks_of(*edition)).copied() != most,
+                event.date.year() > same_time,
+                !editions.notes.get(row).is_empty(),
+                discs.map(|medium| self.of_format(*medium)).max(),
+                country_preference_rank(event.country()),
+                event.date,
+                *edition,
+            )
+        });
     }
 }
 
@@ -553,15 +581,24 @@ fn describe(
     let edition_of = |track: &u32| media.editions[tracks.media[*track as usize] as usize] as usize;
     Ok(map(0..recordings.mbids.len(), |recording| {
         let on = songs.tracks_of_recording.of(recording);
-        let home = on.iter().min_by_key(|track| {
+        let id_of = |track: &u32| layout.tracks.ids[*track as usize];
+        let first = on.iter().min_by_key(|track| {
             let edition = edition_of(track);
             let standing = standings[edition];
             (
                 standing.tier,
                 standing.is_compilation_title,
                 editions.events[edition].date,
-                layout.tracks.ids[**track as usize],
+                id_of(track),
             )
+        });
+        // The album is that of the first one. Its editions have their ids in the order of rank.
+        let home = first.and_then(|first| {
+            let album = editions.albums[edition_of(first)];
+            let on_album = on
+                .iter()
+                .filter(|track| editions.albums[edition_of(track)] == album);
+            on_album.min_by_key(|track| id_of(track))
         });
         let mut on_editions: Vec<usize> = on.iter().map(edition_of).collect();
         on_editions.sort_unstable();
@@ -596,7 +633,7 @@ fn describe(
                 artist: scores.of_credit(credit),
                 listeners: listeners.of(&recordings.mbids[recording]),
             }),
-            home: home.map_or(0, |track| layout.tracks.ids[*track as usize]),
+            home: home.map_or(0, id_of),
             flags,
         }
     }))
