@@ -12,14 +12,13 @@ const look = () => {
 };
 const tops = {};
 let now = look();
-let isHeld = false;
 const key = () => `${now.part} ${now.open}`;
 /** The page stays as long as this place needs, also once what stood below its rows is gone. */
 const hold = (top) => {
-  isHeld = top !== null;
   const above = root.getBoundingClientRect().top - page.getBoundingClientRect().top + page.scrollTop;
-  root.style.minHeight = isHeld ? `${top + page.clientHeight - above}px` : "";
+  root.style.minHeight = top === null ? "" : `${top + page.clientHeight - above}px`;
 };
+const isHeld = () => root.style.minHeight !== "";
 const go = (top) => {
   page.scrollTop = top;
   tops[key()] = page.scrollTop;
@@ -29,7 +28,7 @@ const note = () => {
   const { part, open } = look();
   if (part !== now.part || open !== now.open) return;
   tops[key()] = page.scrollTop;
-  if (isHeld) hold(page.scrollTop);
+  if (isHeld()) hold(page.scrollTop);
 };
 page.addEventListener("scroll", note, { passive: true });
 // Before the page is drawn, so that no other place is seen.
@@ -43,7 +42,7 @@ const watch = new MutationObserver(() => {
   }
   const top = tops[key()] ?? 0;
   if (!last.row?.isConnected) {
-    if (isHeld) hold(null);
+    if (isHeld()) hold(null);
   } else if (page.scrollTop < top && page.scrollTop + page.clientHeight >= page.scrollHeight - 1) {
     hold(top);
     go(top);
