@@ -125,11 +125,7 @@ impl Files {
         let parts = self.each(after.to_vec(), |db, _, after| {
             rows::matches(db, table, expression, after, most)
         });
-        let mut found = merged(parts.await?, most);
-        if table == "album" {
-            found.retain(|id| !self.merged.contains(id));
-        }
-        Ok(found)
+        Ok(merged(parts.await?, most))
     }
 
     /// The ids and titles of those rows of `table` whose title has at most `longest` letters.
@@ -208,7 +204,8 @@ impl Files {
         Ok(())
     }
 
-    /// The albums `ids` as they are ranked, without whether they are official.
+    /// The albums `ids` as they are ranked, without whether they are official. Those that were
+    /// merged into another since are left out.
     pub async fn albums(
         &mut self,
         codes: &Codes,
@@ -216,7 +213,9 @@ impl Files {
         ids: &[Id],
     ) -> sqlx::Result<Vec<Album>> {
         let none = TypedNames::new();
-        let parts = self.of_rows(ids, |db, file, own| {
+        let is_own = |id: &&Id| !self.merged.contains(id);
+        let ids: Vec<Id> = ids.iter().filter(is_own).copied().collect();
+        let parts = self.of_rows(&ids, |db, file, own| {
             let typed = typed.get(file).unwrap_or(&none);
             async move { rows::albums(db, file, codes, typed, &own).await }
         });

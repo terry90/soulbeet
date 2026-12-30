@@ -1186,6 +1186,35 @@ async fn an_artist_of_both_files_has_one_page() {
 }
 
 #[tokio::test]
+async fn an_album_is_found_below_hundreds_of_which_one_was_merged_since() {
+    let folder = tempfile::tempdir().unwrap();
+    let [full, additions] = ["full", "additions"].map(|name| folder.path().join(name));
+    build_snapshot(&full).unwrap();
+    build_additions(&additions).unwrap();
+    let copies = "WITH RECURSIVE nth(n) AS (SELECT 1000 UNION ALL SELECT n + 1 FROM nth WHERE n < 1600)
+        INSERT INTO album
+          SELECT n, randomblob(16), iif(n = 1600, 'The Night', 'The Day of the Night ' || n),
+                 credit, kind, kinds, date, 90000 + n, 90000 + n
+            FROM nth JOIN album ON title = 'Nevermind';
+        INSERT INTO edition
+          SELECT main_edition, randomblob(16), id, NULL, NULL, date, NULL, NULL, 1, NULL, 1, 1
+            FROM album WHERE id >= 1000;
+        INSERT INTO album_fts(rowid, text) SELECT id, lower(title) FROM album WHERE id >= 1000;
+        UPDATE album SET mbid = x'000102030405060708090a0b0c0d0e0f' WHERE id = 1007;";
+    change(&full, copies).await;
+    let merged = "INSERT INTO redirect (kind, mbid, id)
+        SELECT 2, x'000102030405060708090a0b0c0d0e0f', min(id) FROM album";
+    change(&additions, merged).await;
+    let both = Snapshot {
+        catalog: LocalCatalog::open_with(&full, &additions).await.unwrap(),
+        _folder: folder,
+    };
+    assert_eq!(both.album_titles("the night").await[0], "The Night");
+    let found = both.album_titles("the day of the night 1007").await;
+    assert!(!found.contains(&"The Day of the Night 1007".to_string()));
+}
+
+#[tokio::test]
 async fn an_artist_who_got_another_name_since_has_it_on_the_page_too() {
     let folder = tempfile::tempdir().unwrap();
     let [full, additions] = ["full", "additions"].map(|name| folder.path().join(name));
