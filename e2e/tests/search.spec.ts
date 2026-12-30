@@ -320,7 +320,7 @@ const record = (title: string, over: Record<string, unknown> = {}) => ({
 });
 
 /** The catalog answers with exactly this. */
-async function answerCatalog(page: Page, found: { tracks?: object[]; albums?: object[] }) {
+async function answerCatalog(page: Page, found: { tracks?: object[]; albums?: object[]; artists?: object[] }) {
   await page.route('**/api/metadata/search/unified', (route) =>
     route.fulfill({ json: { query: 'tidal', provider: 'musicbrainz', tracks: [], albums: [], artists: [], ...found } }));
 }
@@ -520,14 +520,17 @@ const ownSong = (at: number) => ({
 });
 
 /** A search on a phone whose library has not answered yet, and `answer` lets it. */
-async function searchBeforeTheLibrary(context: BrowserContext, page: Page, found: object, user: string) {
+async function searchBeforeTheLibrary(
+  context: BrowserContext, page: Page, found: object, user: string, catalog: { artists?: object[]; songs?: number } = {},
+) {
   await page.setViewportSize({ width: 390, height: 700 });
   let answer = () => {};
   const held = new Promise<void>((resolve) => {
     answer = resolve;
   });
   await answerLibrary(page, found, held);
-  await answerCatalog(page, { tracks: Array.from({ length: 20 }, (_, at) => song(`Wave ${at}`)) });
+  const { artists, songs = 20 } = catalog;
+  await answerCatalog(page, { tracks: Array.from({ length: songs }, (_, at) => song(`Wave ${at}`)), artists });
   await freshSession(context, page, user);
   await openSoulseekSearch(page);
   await page.locator('#search-query').fill('tidal');
@@ -548,6 +551,39 @@ test('a library that answers late moves no row from under the finger', async ({ 
   answer();
   await expect(page.getByText('Tidal Song 0')).toBeAttached();
   await expect.poll(() => top(row)).toBe(before);
+});
+
+test('a library that answers late moves no artist from under the finger', async ({ context, page }) => {
+  const artists = Array.from({ length: 20 }, (_, at) => ({ id: `choir-${at}`, name: `Choir ${at}`, provider: 'deezer' }));
+  const found = { artist: [{ id: 'own', name: 'Tidal Choir', albumCount: 1 }] };
+  const answer = await searchBeforeTheLibrary(context, page, found, 'search-late-artists', { artists });
+  await page.getByRole('tab', { name: 'Artists', exact: true }).click();
+  const card = page.getByRole('tabpanel').getByRole('button', { name: /^Choir 2\b/ });
+  await expect(card).toBeVisible();
+  const before = await top(card);
+  answer();
+  await expect(page.getByText('Tidal Choir')).toBeAttached();
+  await page.waitForTimeout(100);
+  expect(Math.abs((await top(card)) - before)).toBeLessThanOrEqual(1);
+});
+
+test('a library that answers late moves no row of a short list', async ({ context, page }) => {
+  const found = { song: [0, 1, 2, 3].map(ownSong) };
+  const answer = await searchBeforeTheLibrary(context, page, found, 'search-late-short', { songs: 2 });
+  const row = catalogRow(page, 'Wave 1');
+  const before = await top(row);
+  answer();
+  await expect(page.getByText('Tidal Song 0')).toBeAttached();
+  await page.waitForTimeout(100);
+  expect(Math.abs((await top(row)) - before)).toBeLessThanOrEqual(1);
+
+  // The room that this took under the rows goes with the listener's own scroll.
+  const main = page.getByRole('main');
+  const room = () => main.evaluate((box) => box.scrollHeight);
+  const taken = await room();
+  await main.evaluate((box) => { box.scrollTop = 0; });
+  await expect(page.getByText('Tidal Song 0')).toBeInViewport();
+  await expect.poll(room).toBeLessThan(taken);
 });
 
 test('a late library leaves the list where the listener has scrolled it', async ({ context, page }) => {

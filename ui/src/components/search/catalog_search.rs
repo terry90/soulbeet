@@ -123,13 +123,21 @@ impl<A: Staged + Clone + 'static> CatalogSearcher<A> {
             if wait_ms > 0 {
                 sleep_ms(wait_ms).await;
             }
+            let shown = state.peek().answer_to(&ask).cloned();
+            let with_shown = |mut answer: A| {
+                if let Some(shown) = &shown {
+                    answer.keep_rows(shown);
+                }
+                answer
+            };
             let result = in_stages(
                 |seen| within(CATALOG_WAIT_SECS, self.ask.call((ask.clone(), seen))),
                 |part: &A| {
-                    state.write().show(round, part.clone());
+                    state.write().show(round, with_shown(part.clone()));
                 },
             )
-            .await;
+            .await
+            .map(with_shown);
             if state.peek().waits_for(round) {
                 state.write().settle(round, result);
             }
@@ -169,6 +177,12 @@ mod tests {
         }
 
         fn give_up(&mut self) {}
+
+        fn keep_rows(&mut self, shown: &Self) {
+            if !self.is_complete() {
+                *self = *shown;
+            }
+        }
     }
 
     type Answer = Result<Rows, CatalogMiss>;
@@ -295,6 +309,22 @@ mod tests {
         page.answer(2, Ok(Rows("some…")));
         page.after(CATALOG_WAIT_SECS * 1000 + 1).await;
         assert_eq!(page.shows(), (Some("some…"), None, false), "it keeps what it has");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_same_words_take_no_row_away_while_the_rest_is_asked_for() {
+        let mut page = Driven::new();
+        page.act(|search| search.search("drift", None, 0));
+        page.answer(0, Ok(Rows("all")));
+        page.act(|search| search.search("drift", None, 0));
+        page.answer(1, Ok(Rows("some…")));
+        assert_eq!(page.shows(), (Some("all"), None, true));
+        page.answer(2, Ok(Rows("all of it")));
+        assert_eq!(page.shows(), (Some("all of it"), None, false));
+
+        page.act(|search| search.search("wood", None, 0));
+        page.answer(3, Ok(Rows("some…")));
+        assert_eq!(page.shows(), (Some("some…"), None, true), "other words start anew");
     }
 
     #[tokio::test(start_paused = true)]
