@@ -35,6 +35,12 @@ pub struct OpenCatalog {
     _file: Arc<dyn Any + Send + Sync>,
 }
 
+impl AsRef<LocalCatalog> for OpenCatalog {
+    fn as_ref(&self) -> &LocalCatalog {
+        &self.catalog
+    }
+}
+
 /// Opens what `music_catalog` activates.
 pub fn opener() -> Reader {
     Reader {

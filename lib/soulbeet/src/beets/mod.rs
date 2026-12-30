@@ -24,6 +24,7 @@ pub use report::{
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage, UserAction, UserActionCode};
 use shared::system::ImporterHealth;
 use std::ffi::OsString;
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
@@ -49,6 +50,8 @@ pub struct BeetsSettings {
     /// (`library::library_folder`).
     pub libraries: PathBuf,
     pub limits: RunLimits,
+    /// Where imports ask in place of musicbrainz.org (`musicbrainz::lookups`).
+    pub musicbrainz: Option<SocketAddr>,
 }
 
 #[derive(Default)]
@@ -207,7 +210,7 @@ impl BeetsImporter {
         let beet_args = import_args(s, &db, sources, target, mode, &run_log.0);
         let spec = RunSpec {
             program: python,
-            args: driver_args(&report_file.0, duplicates, choice, placement, beet_args),
+            args: driver_args(s, &report_file.0, duplicates, choice, placement, beet_args),
             limits: s.limits,
         };
         let run = run_beet(spec, &mut |stream, line| classifier.feed(stream, line)).await;
@@ -505,6 +508,7 @@ impl BeetsImporter {
         if pretend {
             args.push("--dry-run".into());
         }
+        args.extend(musicbrainz_arg(s));
         args.push("--".into());
         args.extend(beet_args);
         let spec = RunSpec {
@@ -603,8 +607,15 @@ fn import_args(
     args
 }
 
+/// How import.py is told where to ask in place of musicbrainz.org.
+fn musicbrainz_arg(settings: &BeetsSettings) -> Option<OsString> {
+    let address = settings.musicbrainz?;
+    Some(format!("--musicbrainz={address}").into())
+}
+
 /// Runs import.py, which runs beets' own CLI with `beet_args`.
 fn driver_args(
+    settings: &BeetsSettings,
     report: &Path,
     duplicates: DuplicateRun,
     choice: &DriverChoice,
@@ -634,6 +645,7 @@ fn driver_args(
     if placement != ImportPlacement::Default {
         args.push("--files-only".into());
     }
+    args.extend(musicbrainz_arg(settings));
     args.push("--".into());
     args.extend(beet_args);
     args
@@ -1091,6 +1103,7 @@ mod tests {
             python,
             libraries: dir.join("libraries"),
             limits: SHORT,
+            musicbrainz: None,
         }
     }
 
@@ -1191,6 +1204,37 @@ mod tests {
             PathBuf::from("/nonexistent/beet"),
             Some(python),
         ))
+    }
+
+    #[tokio::test]
+    async fn every_import_is_told_where_to_ask_in_place_of_musicbrainz() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        let mut importer = driver_importer(d).await;
+        let (src, target) = (d.join("src"), d.join("lib"));
+        for address in [None, Some(SocketAddr::from(([127, 0, 0, 1], 4242)))] {
+            importer.settings.musicbrainz = address;
+            for is_rematch in [false, true] {
+                stage(d, SKIPPED);
+                let (sources, choice) = ([src.as_path()], DriverChoice::Auto);
+                let mode = ImportMode::Singleton;
+                if is_rematch {
+                    let run = importer.rematch_in_place(&sources, &target, mode, &choice, false);
+                    run.await;
+                } else {
+                    let duplicates = DuplicateRun::AsConfigured;
+                    let run = importer.import(&sources, &target, mode, &choice, duplicates);
+                    run.await;
+                }
+                let args = driver_args_seen(d);
+                let end = args.iter().position(|a| a == "--").unwrap();
+                let told = args
+                    .iter()
+                    .position(|a| a == "--musicbrainz=127.0.0.1:4242");
+                assert_eq!(told.is_some(), address.is_some(), "{args:?}");
+                assert!(told.is_none_or(|told| told < end), "{args:?}");
+            }
+        }
     }
 
     /// A weak singleton run as beets prints it.
@@ -2195,6 +2239,7 @@ exit 0
             python: Some(python),
             libraries: d.join("libraries"),
             limits: SHORT,
+            musicbrainz: None,
         });
 
         // Health probe runs against the merged file, reports Overlay fact, and is not stale.
