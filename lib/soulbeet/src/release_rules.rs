@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use shared::metadata::AlbumEdition;
+use shared::metadata::{AlbumEdition, CatalogAlbum};
 use shared::search_norm::fold_search_text;
 
 /// Returns true when a MusicBrainz medium format represents non-audio video or
@@ -120,6 +120,50 @@ pub const SECONDARY_TYPES: [&str; 11] = [
     "Audiobook",
     "Audio drama",
 ];
+
+const PRIMARY_TYPES: [&str; 5] = ["Album", "EP", "Single", "Broadcast", "Other"];
+
+/// Where an album stands in a discography: albums, then EPs, then those of a secondary type,
+/// then singles. Each oldest first, the undated last.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct DiscographyPlace {
+    is_single: bool,
+    is_typed: bool,
+    is_no_album: bool,
+    typed: Vec<usize>,
+    is_undated: bool,
+    date: String,
+    title: String,
+}
+
+impl DiscographyPlace {
+    /// `types` are the primary one and the secondary ones, as MusicBrainz names them.
+    pub fn of(types: &[String], date: Option<&str>, title: &str) -> Self {
+        let is_single = types.iter().any(|kind| kind == "Single");
+        let place = |kind: &String| SECONDARY_TYPES.iter().position(|known| known == kind);
+        let mut typed: Vec<usize> = (types.iter())
+            .filter(|kind| !is_single && !PRIMARY_TYPES.contains(&kind.as_str()))
+            .map(|kind| place(kind).unwrap_or(SECONDARY_TYPES.len()))
+            .collect();
+        typed.sort_unstable();
+        let date = date.unwrap_or_default().to_string();
+        Self {
+            is_single,
+            is_typed: !typed.is_empty(),
+            is_no_album: !is_single && !types.iter().any(|kind| kind == "Album"),
+            typed,
+            is_undated: date.is_empty(),
+            date,
+            title: fold_search_text(title),
+        }
+    }
+
+    pub fn of_album(album: &CatalogAlbum) -> Self {
+        let types = album.release_types.as_deref().unwrap_or_default();
+        let date = (album.first_release_date.as_deref()).or(album.release_date.as_deref());
+        Self::of(types, date, &album.title)
+    }
+}
 
 /// The editions of one album as a listener chooses among them, the early and short ones first.
 /// Two that nothing on the screen tells apart become one.

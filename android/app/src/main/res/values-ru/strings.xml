@@ -1963,6 +1963,12 @@
     <string name="search_released_in_europe">Европа</string>
     <string name="search_released_worldwide">Весь мир</string>
     <string name="search_releases_incomplete">Показаны не все</string>
+    <plurals name="search_releases_more">
+        <item quantity="one">Показать ещё %1$d</item>
+        <item quantity="few">Показать ещё %1$d</item>
+        <item quantity="many">Показать ещё %1$d</item>
+        <item quantity="other">Показать ещё %1$d</item>
+    </plurals>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s в очереди, %1$d без источника</item>
         <item quantity="few">%2$s в очереди, %1$d без источника</item>

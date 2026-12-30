@@ -1435,6 +1435,16 @@ pub struct FfiRemoteArtistDetail {
     /// Whether nothing of what the artist released is left out of `albums`.
     #[uniffi(default = true)]
     pub complete: bool,
+    /// More albums are still being looked up.
+    #[uniffi(default = false)]
+    pub albums_pending: bool,
+}
+
+/// Hears the page of an artist while more albums are still looked up. A page that the app has
+/// dropped can still call once.
+#[uniffi::export(callback_interface)]
+pub trait CatalogArtistListener: Send + Sync {
+    fn on_part(&self, found: FfiRemoteArtistDetail);
 }
 
 impl From<RemoteArtistDetail> for FfiRemoteArtistDetail {
@@ -1446,6 +1456,7 @@ impl From<RemoteArtistDetail> for FfiRemoteArtistDetail {
             top_tracks: v.top_tracks.into_iter().map(Into::into).collect(),
             albums: v.albums.into_iter().map(Into::into).collect(),
             complete: v.albums_complete && v.singles_complete,
+            albums_pending: !v.pending.is_empty(),
         }
     }
 }
@@ -5927,15 +5938,26 @@ impl SoulbeetCoreHandle {
         .await
     }
 
+    /// `more` hears the page when more albums are still looked up. What is returned has them where
+    /// they belong.
     pub async fn get_remote_artist(
         &self,
         artist_id: String,
         name: Option<String>,
+        more: Box<dyn CatalogArtistListener>,
     ) -> Result<FfiRemoteArtistDetail, FfiCatalogMiss> {
         let core = self.core.clone();
         self.ask_for_page(name.clone().unwrap_or_default(), async move {
-            let found = core.get_remote_artist(&artist_id, name.as_deref()).await?;
-            Ok(found.map(Into::into))
+            let ask = |seen| {
+                let found = core.get_remote_artist(&artist_id, name.as_deref(), seen);
+                async move { found.await.map_err(Some)?.ok_or(None) }
+            };
+            let show = |part: &RemoteArtistDetail| more.on_part(part.clone().into());
+            match in_stages(ask, show).await {
+                Ok(found) => Ok(Some(found.into())),
+                Err(None) => Ok(None),
+                Err(Some(error)) => Err(error),
+            }
         })
         .await
     }

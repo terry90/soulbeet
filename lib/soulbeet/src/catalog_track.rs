@@ -77,6 +77,14 @@ pub enum EditionsOf<'a> {
     },
 }
 
+/// An album that MusicBrainz has beside those that were known.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LateAlbum {
+    pub album: CatalogAlbum,
+    /// Its releases by MBID. One that is known tells that the album only got another MBID.
+    pub releases: Vec<String>,
+}
+
 /// An id that Soulbeet kept from a catalog it no longer reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeezerId {

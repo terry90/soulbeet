@@ -174,7 +174,7 @@ where
 /// The value stored under `key`. A value that does not parse reads as a
 /// miss: the cached types can change shape between releases, and the fresh
 /// answer then replaces the old entry.
-pub(crate) async fn read<T: DeserializeOwned>(
+pub async fn read<T: DeserializeOwned>(
     cache: &dyn KnowledgeCache,
     key: &str,
 ) -> Result<Option<T>, KnowledgeError> {
@@ -190,7 +190,7 @@ pub(crate) async fn read<T: DeserializeOwned>(
     }
 }
 
-pub(crate) async fn store<T: Serialize>(
+pub async fn store<T: Serialize>(
     cache: &dyn KnowledgeCache,
     key: &str,
     value: &T,

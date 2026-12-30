@@ -7,7 +7,9 @@ use client_core::catalog::catalog_miss;
 use client_core::models::{LocalAlbum, RemoteCatalogTrack};
 use client_core::SoulbeetCore;
 use dioxus::prelude::*;
-use shared::catalog_search::{CatalogAnswer, CatalogAsk, CatalogMiss, CatalogTrouble};
+use shared::catalog_search::{
+    in_stages, ArtistPage, CatalogAnswer, CatalogAsk, CatalogMiss, CatalogTrouble,
+};
 use shared::download::{DirectSearchScope, DownloadQuery};
 use shared::metadata::{
     AlbumEdition, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogProvider, CatalogTrack,
@@ -58,7 +60,7 @@ enum PageOf {
     Artist {
         id: String,
         name: String,
-        catalog: Option<ArtistCatalog>,
+        page: ArtistPage,
     },
     Album {
         album: CatalogAlbum,
@@ -138,6 +140,14 @@ impl SearchPlace {
         returned.set(left.and_then(|page| page.opened_by));
     }
 
+    /// Changes the page of an artist that is open.
+    fn artist_page(self, change: fn(&mut ArtistPage)) {
+        let mut pages = self.pages;
+        if let Some(Page { shows: PageOf::Artist { page, .. }, .. }) = pages.write().last_mut() {
+            change(page);
+        };
+    }
+
     /// Back to the results.
     fn close(self) {
         let mut pages = self.pages;
@@ -158,6 +168,15 @@ impl SearchPlace {
         if *in_sources.peek() != now {
             in_sources.set(now);
         }
+    }
+}
+
+fn show_artist(pages: &mut [Page], request: u64, stage: ArtistCatalog) {
+    let page = pages.iter_mut().find(|page| page.request == request);
+    if let Some(Page { miss, shows: PageOf::Artist { name, page, .. }, .. }) = page {
+        *miss = None;
+        name.clone_from(&stage.artist.name);
+        page.take(stage);
     }
 }
 
@@ -183,19 +202,25 @@ async fn ask_catalog(core: &SoulbeetCore, shows: PageOf) -> Result<PageOf, Catal
             let tracks = Some(tracks);
             Ok(PageOf::Album { album, tracks })
         }
-        PageOf::Artist { id, name, .. } => {
-            let named = Some(name.as_str()).filter(|name| !name.trim().is_empty());
-            let answer = core.get_remote_artist(&id, named);
-            let detail = catalog_page(async { answer.await.map_err(|error| catalog_miss(&error)) });
-            let catalog: ArtistCatalog = detail.await?.ok_or(CatalogTrouble::NotThere)?.into();
-            Ok(PageOf::Artist {
-                id,
-                name: catalog.artist.name.clone(),
-                catalog: Some(catalog),
-            })
-        }
         known => Ok(known),
     }
+}
+
+/// `show` hears the artist when more albums are still looked up.
+async fn ask_artist(
+    core: &SoulbeetCore,
+    (id, name): (&str, &str),
+    show: impl Fn(ArtistCatalog),
+) -> Result<(), CatalogTrouble> {
+    let named = Some(name).filter(|name| !name.trim().is_empty());
+    let ask = |seen| async move {
+        let answer = core.get_remote_artist(id, named, seen);
+        let answer = async { answer.await.map_err(|error| catalog_miss(&error)) };
+        let found = catalog_page(answer).await?.ok_or(CatalogTrouble::NotThere)?;
+        Ok(ArtistCatalog::from(found))
+    };
+    show(in_stages(ask, |stage| show(stage.clone())).await?);
+    Ok(())
 }
 
 /// The album in the library that the catalog calls `album`, with the most songs when there are more
@@ -239,9 +264,16 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
         };
         let core = studio.core.peek().clone();
         spawn(async move {
-            let answer = match core {
-                Some(core) => ask_catalog(&core, shows).await,
-                None => Err(CatalogTrouble::NotConnected),
+            let answer = match (core, shows) {
+                (None, _) => Err(CatalogTrouble::NotConnected),
+                (Some(core), PageOf::Artist { id, name, .. }) => {
+                    let show = |stage| show_artist(&mut { pages }.write(), request, stage);
+                    match ask_artist(&core, (&id, &name), show).await {
+                        Ok(()) => return,
+                        Err(trouble) => Err(trouble),
+                    }
+                }
+                (Some(core), shows) => ask_catalog(&core, shows).await,
             };
             answer_page(&mut pages.write(), request, answer);
         });
@@ -403,7 +435,7 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
         }),
         open_artist: use_callback(move |(id, name): (String, String)| {
             let row = Some(id.clone()).filter(|id| !id.is_empty());
-            show(PageOf::Artist { id, name, catalog: None }, row, false);
+            show(PageOf::Artist { id, name, page: ArtistPage::default() }, row, false);
         }),
         editions: Some(use_callback(move |album: CatalogAlbum| {
             if player.offline_only() {
@@ -705,11 +737,11 @@ pub fn SearchView() -> Element {
                                     }
                                 }
                             },
-                            PageOf::Artist { name, catalog, .. } => rsx! {
+                            PageOf::Artist { name, page, .. } => rsx! {
                                 CatalogArtistPage {
                                     key: "{request}",
                                     name: if name.trim().is_empty() { t.library_sort_artist().to_string() } else { name },
-                                    catalog,
+                                    page,
                                     miss,
                                     back,
                                     on_back,
@@ -722,6 +754,8 @@ pub fn SearchView() -> Element {
                                             page.releases = kind;
                                         };
                                     },
+                                    on_albums_seen: move |()| place.artist_page(ArtistPage::see_albums),
+                                    on_late: move |()| place.artist_page(ArtistPage::show_late),
                                 }
                             },
                             PageOf::Album { album, tracks } => rsx! {
@@ -837,8 +871,41 @@ mod tests {
         PageOf::Artist {
             id: name.into(),
             name: name.into(),
-            catalog: None,
+            page: ArtistPage::default(),
         }
+    }
+
+    #[test]
+    fn each_stage_of_an_artist_goes_to_the_page_that_asked() {
+        let stage = |name: &str, pending: &[&str]| -> ArtistCatalog {
+            let artist = serde_json::json!({"id": "1", "name": name, "provider": "musicbrainz"});
+            serde_json::from_value(serde_json::json!({
+                "artist": artist, "provider": "musicbrainz", "pending": pending,
+            }))
+            .unwrap()
+        };
+        let page = |request, name| Page {
+            request,
+            opened_by: None,
+            miss: Some(PageMiss::from(CatalogTrouble::TimedOut)),
+            releases: None,
+            shows: artist(name),
+        };
+        let mut pages = [page(1, "static harbor"), page(2, "Mira Vale")];
+        show_artist(&mut pages, 1, stage("Static Harbor", &["albums"]));
+        let pending = |page: &Page| match &page.shows {
+            PageOf::Artist { name, page, .. } => {
+                (name.clone(), page.catalog().map(|shown| shown.pending.len()))
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(pending(&pages[0]), ("Static Harbor".into(), Some(1)));
+        assert_eq!(pages[0].miss, None);
+        assert_eq!(pending(&pages[1]), ("Mira Vale".into(), None));
+        show_artist(&mut pages, 1, stage("Static Harbor", &[]));
+        assert_eq!(pending(&pages[0]), ("Static Harbor".into(), Some(0)));
+        show_artist(&mut pages, 7, stage("Nobody", &[]));
+        assert_eq!(pending(&pages[1]).1, None);
     }
 
     #[test]

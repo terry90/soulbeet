@@ -1463,6 +1463,10 @@
   "search.downloading_named_percent": "{title} wird heruntergeladen, {percent} %",
   "search.not_downloaded_named": "{title} wurde nicht heruntergeladen",
   "search.releases_incomplete": "Nicht alle aufgeführt",
+  "search.releases_more": {
+    "one": "Noch {count} zeigen",
+    "other": "Noch {count} zeigen"
+  },
   "search.release_album": "Album",
   "search.release_ep": "EP",
   "search.release_single": "Single",

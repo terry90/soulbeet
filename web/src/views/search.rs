@@ -12,7 +12,9 @@ use std::rc::Rc;
 
 use dioxus::prelude::*;
 use shared::backends::BackendMeta;
-use shared::catalog_search::{CatalogAnswer, CatalogAsk, CatalogTrouble};
+use shared::catalog_search::{
+    in_stages, ArtistPage, CatalogAnswer, CatalogAsk, CatalogTrouble,
+};
 use shared::client::NavidromeSessionInfo;
 use shared::download::{AcquireAndPlayRequest, DirectSearchScope, DownloadQuery};
 use shared::metadata::{
@@ -234,7 +236,7 @@ enum PageOf {
     Artist {
         id: String,
         name: String,
-        catalog: Option<ArtistCatalog>,
+        page: ArtistPage,
     },
     Album {
         album: CatalogAlbum,
@@ -805,26 +807,42 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     answer_page(request, shown);
                 }
                 PageOf::Artist { id, name, .. } => {
-                    let query = api::ArtistCatalogQuery {
-                        id: id.clone(),
-                        name: Some(name).filter(|name| !name.trim().is_empty()),
+                    let ask = |seen| {
+                        let query = api::ArtistCatalogQuery {
+                            id: id.clone(),
+                            name: Some(name.clone()).filter(|name| !name.trim().is_empty()),
+                            seen: Some(seen),
+                        };
+                        let answer = auth.call(api::find_catalog_artist(query));
+                        async move {
+                            let answer = async { answer.await.map_err(|error| catalog_miss(&error)) };
+                            catalog_page(answer).await?.ok_or(CatalogTrouble::NotThere)
+                        }
                     };
-                    let answer = auth.call(api::find_catalog_artist(query));
-                    let answer =
-                        catalog_page(async { answer.await.map_err(|error| catalog_miss(&error)) });
-                    let shown = answer.await.and_then(|catalog| {
-                        let catalog = catalog.ok_or(CatalogTrouble::NotThere)?;
-                        Ok(PageOf::Artist {
-                            id,
-                            name: catalog.artist.name.clone(),
-                            catalog: Some(catalog),
-                        })
-                    });
-                    answer_page(request, shown);
+                    let show = |stage: ArtistCatalog| {
+                        let mut pages = pages;
+                        let mut pages = pages.write();
+                        let page = pages.iter_mut().find(|page| page.request == request);
+                        if let Some(Page { miss, shows: PageOf::Artist { name, page, .. }, .. }) = page {
+                            *miss = None;
+                            name.clone_from(&stage.artist.name);
+                            page.take(stage);
+                        }
+                    };
+                    match in_stages(ask, |stage| show(stage.clone())).await {
+                        Ok(whole) => show(whole),
+                        Err(trouble) => answer_page(request, Err(trouble)),
+                    }
                 }
             }
         });
     });
+    let change_artist = move |change: fn(&mut ArtistPage)| {
+        let mut pages = pages;
+        if let Some(Page { shows: PageOf::Artist { page, .. }, .. }) = pages.write().last_mut() {
+            change(page);
+        };
+    };
     let mut open_page = move |shows: PageOf, row: String, known: bool| {
         let request = detail_requests.begin();
         pages.write().push(Page {
@@ -847,7 +865,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
         let shows = PageOf::Artist {
             id,
             name: name.trim().to_string(),
-            catalog: None,
+            page: ArtistPage::default(),
         };
         open_page(shows, row, false);
     });
@@ -1273,11 +1291,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     match page {
                         Some(Page { request, miss, releases, shows, .. }) => rsx! {
                             match shows {
-                                PageOf::Artist { name, catalog, .. } => rsx! {
+                                PageOf::Artist { name, page, .. } => rsx! {
                                     CatalogArtistPage {
                                         key: "{request}",
                                         name: if name.is_empty() { t.care_field_artist().to_string() } else { name },
-                                        catalog,
+                                        page,
                                         miss,
                                         back,
                                         on_back: go_back,
@@ -1289,6 +1307,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                                 page.releases = kind;
                                             }
                                         },
+                                        on_albums_seen: move |()| change_artist(ArtistPage::see_albums),
+                                        on_late: move |()| change_artist(ArtistPage::show_late),
                                     }
                                 },
                                 PageOf::Album { album, tracks } => rsx! {

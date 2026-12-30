@@ -1791,6 +1791,10 @@
     <string name="search_released_in_europe">Europe</string>
     <string name="search_released_worldwide">Worldwide</string>
     <string name="search_releases_incomplete">Not all are listed</string>
+    <plurals name="search_releases_more">
+        <item quantity="one">Show %1$d more</item>
+        <item quantity="other">Show %1$d more</item>
+    </plurals>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s queued, %1$d needs a source</item>
         <item quantity="other">%2$s queued, %1$d need a source</item>

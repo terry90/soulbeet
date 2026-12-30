@@ -1791,6 +1791,10 @@
     <string name="search_released_in_europe">Europe</string>
     <string name="search_released_worldwide">Monde entier</string>
     <string name="search_releases_incomplete">Liste incomplète</string>
+    <plurals name="search_releases_more">
+        <item quantity="one">En afficher %1$d de plus</item>
+        <item quantity="other">En afficher %1$d de plus</item>
+    </plurals>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s en file, %1$d sans source</item>
         <item quantity="other">%2$s en file, %1$d sans source</item>

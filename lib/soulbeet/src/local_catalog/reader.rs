@@ -81,7 +81,7 @@ impl Drop for Lookup {
     }
 }
 
-fn unavailable(error: sqlx::Error) -> MetadataError {
+pub(super) fn unavailable(error: sqlx::Error) -> MetadataError {
     MetadataError::Unavailable {
         service: Service::Musicbrainz,
         status: None,
@@ -318,6 +318,8 @@ impl LocalCatalog {
             albums: rows::editions(db, &self.codes, &discography.editions).await?,
             albums_complete: discography.has_all_albums,
             singles_complete: discography.has_all_singles,
+            stage: 0,
+            pending: Vec::new(),
         }))
     }
 

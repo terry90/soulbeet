@@ -38,11 +38,12 @@ use tracing::{info, warn};
 use crate::knowledge::{self, search_cache_fragment, TTL_MUSICBRAINZ_PAGE, TTL_MUSICBRAINZ_SEARCH};
 use crate::release_rules::{
     country_preference_rank, format_preference_rank, format_summary, is_audio_recording,
-    is_non_audio_medium_format, PrimaryType, ReleaseStanding, SECONDARY_TYPES,
+    is_non_audio_medium_format, DiscographyPlace, PrimaryType, ReleaseStanding,
 };
 use crate::traits::KnowledgeCache;
 use crate::MetadataError;
 
+mod late_albums;
 mod reader;
 
 /// Timeout for individual MusicBrainz requests (15 seconds)
@@ -1165,6 +1166,8 @@ fn discography_to_catalog(d: Discography) -> ArtistCatalog {
             .collect(),
         albums_complete: d.albums_complete,
         singles_complete: d.singles_complete,
+        stage: 0,
+        pending: Vec::new(),
     }
 }
 
@@ -1377,40 +1380,10 @@ async fn tier_groups(
     Ok((groups, false))
 }
 
-/// Where `group` lists in a discography: albums with no secondary type,
-/// then such EPs, then those with secondary types in SECONDARY_TYPES, then
-/// singles whatever their secondary types; each oldest first, an undated
-/// one last, then by title and id.
-fn discography_key(group: &ReleaseGroup) -> (u8, u8, Vec<usize>, bool, String, String, String) {
-    let (part, primary) = match group.primary_type {
-        Some(ReleaseGroupPrimaryType::Single) => (2, 0),
-        Some(ReleaseGroupPrimaryType::Album) => (u8::from(!group.secondary_types.is_empty()), 0),
-        _ => (u8::from(!group.secondary_types.is_empty()), 1),
-    };
-    let mut secondary: Vec<usize> = if part == 2 {
-        Vec::new()
-    } else {
-        (group.secondary_types.iter())
-            .map(|t| {
-                (SECONDARY_TYPES.iter())
-                    .position(|o| *o == serde_name(t))
-                    .unwrap_or(SECONDARY_TYPES.len())
-            })
-            .collect()
-    };
-    secondary.sort_unstable();
-    let date = (group.first_release_date.as_ref())
-        .map(|d| d.0.clone())
-        .unwrap_or_default();
-    (
-        part,
-        primary,
-        secondary,
-        date.is_empty(),
-        date,
-        fold_name(&group.title),
-        group.id.clone(),
-    )
+fn discography_key(group: &ReleaseGroup) -> (DiscographyPlace, String) {
+    let types = release_types(group).unwrap_or_default();
+    let date = group.first_release_date.as_ref().map(|date| date.0.as_str());
+    (DiscographyPlace::of(&types, date, &group.title), group.id.clone())
 }
 
 /// The rows of `groups` in discography order, each group once. The groups

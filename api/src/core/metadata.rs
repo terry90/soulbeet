@@ -3,15 +3,15 @@
 
 use std::future::Future;
 use std::sync::LazyLock;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use shared::catalog_key::{canonical_mbid, CatalogKey};
 use shared::catalog_search::CATALOG_PAGE_WAIT_SECS;
 use shared::download::DownloadQuery;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::metadata::{
-    AlbumEdition, AlbumWithTracks, ArtistCatalog, ArtistSummary, CatalogAlbumDetail,
-    CatalogArtist, CatalogProvider, CatalogTrack, Discography, SearchResult, Track,
+    AlbumEdition, AlbumWithTracks, ArtistCatalog, ArtistSummary, CatalogAlbum,
+    CatalogAlbumDetail, CatalogArtist, CatalogProvider, CatalogTrack, Discography, SearchResult, Track,
     UnifiedCatalogSearch,
 };
 use soulbeet::catalog_track::{ArtistRef, DeezerId, EditionsOf, LinkedToDeezer, TrackFound};
@@ -23,7 +23,8 @@ use soulbeet::musicbrainz::{
 use soulbeet::{MetadataError, MetadataProvider};
 use tracing::warn;
 
-use super::catalog_readers::Readers;
+use super::catalog_readers::{Readers, KEPT};
+use super::late_albums::{self, Late, LateAlbums};
 use super::running_searches::{too_slow, Ask, Question, RunningSearches};
 use super::{old_ids, staged_search};
 
@@ -48,6 +49,11 @@ pub(crate) const DISCOGRAPHY_LIMIT: usize = musicbrainz::DISCOGRAPHY_MAX;
 
 /// Shorter than what the clients wait, so that they hear it from the server.
 const PAGE_DEADLINE: Duration = Duration::from_secs(CATALOG_PAGE_WAIT_SECS - 1);
+
+/// How long a plain list of albums waits for those that the catalog on this server lacks.
+const LATE_WAIT: Duration = Duration::from_secs(5);
+
+static LATE: LazyLock<LateAlbums> = LazyLock::new(|| LateAlbums::kept_in(KEPT.clone()));
 
 static SEARCHES: LazyLock<RunningSearches> = LazyLock::new(RunningSearches::default);
 
@@ -189,12 +195,19 @@ async fn album_detail_in(
 }
 
 /// The artist `id`, or the best known one called `name` when there is no id. None when there is no
-/// such artist.
+/// such artist. `seen` is the stage that is shown already, to get the albums that the catalog on
+/// this server lacks once MusicBrainz told them. Without it the page comes at once.
 pub async fn artist_catalog(
     id: &str,
     name: Option<&str>,
+    seen: Option<u32>,
 ) -> Result<Option<ArtistCatalog>, Failure> {
-    in_time(artist_catalog_in(&Readers::now(), id, name)).await
+    let (asked, readers) = (Instant::now(), Readers::now());
+    let Some(page) = in_time(artist_catalog_in(&readers, id, name)).await? else {
+        return Ok(None);
+    };
+    let wait = PAGE_DEADLINE.saturating_sub(asked.elapsed());
+    Ok(Some(LATE.stage(&readers, page, seen.unwrap_or(0), wait).await))
 }
 
 async fn artist_catalog_in(
@@ -351,8 +364,12 @@ pub async fn discography(
     chosen: Option<&str>,
     limit: usize,
 ) -> Result<ArtistAlbums, Failure> {
-    if let Some(found) = local_discography(&Readers::now(), name, chosen, limit).await {
-        return Ok(ArtistAlbums::Found(found));
+    let readers = Readers::now();
+    if let Some(mut found) = local_discography(&readers, name, chosen, limit).await {
+        if let Late::Known(late) = LATE.find(&readers, &found.artist.id, LATE_WAIT).await {
+            late_albums::add(&mut found, late);
+        }
+        return Ok(ArtistAlbums::Found(plain_discography(found, limit)));
     }
     musicbrainz::discography(name, chosen, limit)
         .await
@@ -365,7 +382,7 @@ async fn local_discography(
     name: &str,
     chosen: Option<&str>,
     limit: usize,
-) -> Option<Discography> {
+) -> Option<ArtistCatalog> {
     use soulbeet::CatalogReader;
 
     let catalog = &readers.local.as_ref()?.catalog;
@@ -374,18 +391,31 @@ async fn local_discography(
         found.others.iter().find(|other| other.id == chosen)?;
         found = catalog.artist_catalog(ArtistRef::Mbid(chosen), limit).await.ok()?;
     }
+    Some(found)
+}
+
+/// The first `limit` rows of `page`.
+fn plain_discography(mut page: ArtistCatalog, limit: usize) -> Discography {
+    let is_single = |album: &CatalogAlbum| {
+        let types = album.release_types.as_deref().unwrap_or_default();
+        types.iter().any(|kind| kind == "Single")
+    };
+    for cut in page.albums.drain(limit.min(page.albums.len())..) {
+        page.singles_complete = false;
+        page.albums_complete &= is_single(&cut);
+    }
     let summary = |artist: CatalogArtist| ArtistSummary {
         mbid: artist.id,
         name: artist.name,
         disambiguation: artist.disambiguation,
     };
-    Some(Discography {
-        artist: summary(found.artist),
-        others: found.others.into_iter().map(summary).collect(),
-        albums: found.albums.iter().map(|album| album.to_album()).collect(),
-        albums_complete: found.albums_complete,
-        singles_complete: found.singles_complete,
-    })
+    Discography {
+        artist: summary(page.artist),
+        others: page.others.into_iter().map(summary).collect(),
+        albums: page.albums.iter().map(|album| album.to_album()).collect(),
+        albums_complete: page.albums_complete,
+        singles_complete: page.singles_complete,
+    }
 }
 
 /// The recording `mbid` on MusicBrainz and a page of the releases it is on.
@@ -451,7 +481,7 @@ pub(crate) fn no_tracklist(title: &str, f: Failure) -> Failure {
 mod tests {
     use async_trait::async_trait;
     use shared::failure::Service;
-    use shared::metadata::{Album, CatalogAlbum};
+    use shared::metadata::Album;
 
     use super::*;
     use crate::core::catalog_readers::test_readers::{
@@ -765,9 +795,9 @@ mod tests {
             async move { local_discography(&readers, "Nirvana", chosen, 50).await }
         };
         let shown = of(None).await.unwrap();
-        let other = shown.others[0].mbid.clone();
-        assert_ne!(shown.artist.mbid, other);
-        assert_eq!(of(Some(&other)).await.unwrap().artist.mbid, other);
+        let other = shown.others[0].id.clone();
+        assert_ne!(shown.artist.id, other);
+        assert_eq!(of(Some(&other)).await.unwrap().artist.id, other);
         assert!(of(Some("somebody else")).await.is_none());
         let (readers, _) = without_catalog(FakeLive::default());
         assert!(local_discography(&readers, "Nirvana", None, 50).await.is_none());

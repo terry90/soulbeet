@@ -3083,6 +3083,12 @@
     "context": "Beside the heading of the releases of an artist when the catalog left some out",
     "android": "app"
   },
+  "search.releases_more": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Beside the heading of the releases of an artist, when more of them were found while the listener was reading",
+    "android": "app"
+  },
   "search.release_album": {
     "context": "Kind of a release of the catalog",
     "android": "app"
