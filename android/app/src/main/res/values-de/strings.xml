@@ -891,6 +891,9 @@
         <item quantity="one">%1$d Wiedergabe</item>
         <item quantity="other">%1$d Wiedergaben</item>
     </plurals>
+    <string name="clip_none">Keine Hörprobe für %1$s</string>
+    <string name="clip_play">Hörprobe von %1$s</string>
+    <string name="clip_stop">Hörprobe von %1$s beenden</string>
     <string name="dashboard_albums_and_artists">%1$s · %2$s</string>
     <string name="dashboard_empty_title">Deine Mediathek hat noch keine indizierten Titel</string>
     <string name="dashboard_genres_title">Genres</string>

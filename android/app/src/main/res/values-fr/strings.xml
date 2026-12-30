@@ -891,6 +891,9 @@
         <item quantity="one">%1$d écoute</item>
         <item quantity="other">%1$d écoutes</item>
     </plurals>
+    <string name="clip_none">Pas d\'extrait pour %1$s</string>
+    <string name="clip_play">Écouter un extrait de %1$s</string>
+    <string name="clip_stop">Arrêter l\'extrait de %1$s</string>
     <string name="dashboard_albums_and_artists">%1$s · %2$s</string>
     <string name="dashboard_empty_title">Votre bibliothèque ne contient encore aucun titre indexé</string>
     <string name="dashboard_genres_title">Genres</string>

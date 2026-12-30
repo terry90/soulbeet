@@ -891,6 +891,9 @@
         <item quantity="one">%1$d reproducción</item>
         <item quantity="other">%1$d reproducciones</item>
     </plurals>
+    <string name="clip_none">No hay fragmento de %1$s</string>
+    <string name="clip_play">Escuchar un fragmento de %1$s</string>
+    <string name="clip_stop">Detener el fragmento de %1$s</string>
     <string name="dashboard_albums_and_artists">%1$s · %2$s</string>
     <string name="dashboard_empty_title">Tu biblioteca aún no tiene canciones indexadas</string>
     <string name="dashboard_genres_title">Géneros</string>

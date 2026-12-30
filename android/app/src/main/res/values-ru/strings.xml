@@ -951,6 +951,9 @@
         <item quantity="many">%1$d прослушиваний</item>
         <item quantity="other">%1$d прослушиваний</item>
     </plurals>
+    <string name="clip_none">Нет отрывка: %1$s</string>
+    <string name="clip_play">Слушать отрывок: %1$s</string>
+    <string name="clip_stop">Остановить отрывок: %1$s</string>
     <string name="dashboard_albums_and_artists">%1$s · %2$s</string>
     <string name="dashboard_empty_title">В вашей медиатеке еще нет проиндексированных треков</string>
     <string name="dashboard_genres_title">Жанры</string>

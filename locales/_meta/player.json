@@ -895,5 +895,17 @@
   "player.connect_cancel_rename_aria": {
     "context": "Screen reader label of the cross that keeps the old name of this device",
     "android": "app"
+  },
+  "clip.play": {
+    "context": "Spoken name and tooltip of the small button on a song outside the library. A press plays 30 seconds of it",
+    "android": "app"
+  },
+  "clip.stop": {
+    "context": "The same button while the 30 seconds are loading or playing. A press stops them",
+    "android": "app"
+  },
+  "clip.none": {
+    "context": "The same button when there is nothing to hear for this song. It cannot be pressed",
+    "android": "app"
   }
 }
