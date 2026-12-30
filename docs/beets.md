@@ -68,6 +68,30 @@ Default `beet import` flags used:
 -   `-d [target_path]`: Import to your personal library folder (or the Discovery profile subdirectory for discovery runs).
 -   `--log [file]`: Where beets writes its import log
 
+## MusicBrainz lookups
+
+Beets does not ask `musicbrainz.org` itself. Soulbeet starts a small service for it that listens on `127.0.0.1` only, on a free port, and the import driver sends beets' MusicBrainz requests there. The service answers `GET` requests below `/ws/2/` and asks one host: `MUSICBRAINZ_HOST`, or `musicbrainz.org`. There is nothing to configure, and no port to publish.
+
+MusicBrainz refuses requests (HTTP 503) from everybody when it is busy. The service copes with that better than one import can:
+
+-   All imports and the rest of the server share one pace of about one request per second. What the server itself asks, such as a search or an album page, goes before imports.
+-   A refused request is sent again for up to three minutes, after the pause MusicBrainz asks for. The import waits and stays alive. When a request was given up, later ones wait only a few seconds until MusicBrainz answers again. One import waits at most 15 minutes in all, then its lookup counts as failed.
+-   Equal requests at the same time are sent once, and answers are kept in memory for 30 minutes (32 MiB at most).
+-   With the [music catalog](configuration.md#music-catalog) installed, a search is answered from it when it holds a song or album with that name and artist. MusicBrainz is searched when none of them fits the files. The chosen recording or release is still read from MusicBrainz.
+-   When MusicBrainz refuses that to the end and the catalog knows the recording or release, the files are tagged from the catalog. Such an import has no label, catalogue number, genres or composer, and its sort names are derived from the names. The server log says `MusicBrainz refused, recording ... is tagged from the music catalog`. Match the files again later to fill in the rest.
+
+The bundled `mbtwopass` plugin also looks up fewer results: most songs need one search and one lookup (see [beets-plugins.md](beets-plugins.md)).
+
+To let beets ask MusicBrainz itself, or a mirror for imports alone, set the host in your beets config or overlay. Then none of the above applies, and beets uses its own retries and rate limit:
+
+```yaml
+musicbrainz:
+  host: musicbrainz.example.org
+  https: yes
+```
+
+`host: musicbrainz.org` does the same with the official server. Beets also asks MusicBrainz itself when the service cannot start, which the server log says.
+
 ## Skipped imports
 
 In quiet mode, beets skips files it cannot match confidently. Soulbeet keeps the download. For a playlist, open **Activity > Imports** and find the track under **Needs a match** in **Playlist Imports**. You can finish the import there even if the list of **Transfers** has not loaded yet. While the page says **Reconnecting…**, the buttons of this list wait. Every other download is under **Needs a match** in **Transfers**.
