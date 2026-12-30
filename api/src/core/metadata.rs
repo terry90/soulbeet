@@ -200,6 +200,8 @@ where
             albums: Vec::new(),
             artists: Vec::new(),
             unanswered: Vec::new(),
+            stage: 0,
+            pending: Vec::new(),
         });
     }
 
