@@ -2193,6 +2193,11 @@ class MainViewModel @JvmOverloads constructor(
             }
         }
         viewModelScope.launch {
+            // Music that waits moves to the speaker that was chosen for it. Without its speaker it waits for Play.
+            SoulbeetMediaRepository.shared.playbackState.map { it.castName != null }.distinctUntilChanged()
+                .collect { onSpeaker -> if (onSpeaker) clips.leave() else clips.cut() }
+        }
+        viewModelScope.launch {
             // The timer wants silence, also after a preview.
             var wasOn = false
             SoulbeetMediaRepository.shared.playbackState.map { it.sleepTimer.isActive }.distinctUntilChanged().collect { on ->

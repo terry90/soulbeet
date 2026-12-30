@@ -308,6 +308,8 @@ Sometimes only another edition of the album has a preview of the song. From the 
 
 Music that plays on this device pauses when the preview starts and goes on after it, unless you or another device touched the player in between. Queue, saved position, history and scrobbles stay as they are. While the music waits, your other devices show it as paused. A preview that does not start within a second and a half is dropped, and the music never stops for it. One that gets stuck ends within the same time, and the music goes on. Leaving the page, **Sources**, turning **Offline only** on, putting the app or the window away, a call and a change of the sound output end a preview. So does opening **Now Playing** or **Devices**, and on a phone anything else on top of the page. While you control another player there are none.
 
+While Android plays on a [Google Cast](#google-cast-on-android) speaker, the preview is heard on the phone and the speaker waits for it. A speaker that joins or leaves ends the preview: the one you chose goes on with the music, and without one the phone waits until you press Play.
+
 A member who may [control your music](#share-controls-with-another-member) never sees the preview. On the website and the desktop app they see the music as paused. If they press Play or Pause, the preview ends and the music does what they chose. On Android and iPhone their presses do nothing while the preview is heard. If the music waits for it, the phone is missing from their list until the preview is over.
 
 ### 1-Tap Acquire & Play and quality upgrades
