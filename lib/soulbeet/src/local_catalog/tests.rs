@@ -1186,6 +1186,36 @@ async fn an_artist_of_both_files_has_one_page() {
 }
 
 #[tokio::test]
+async fn an_artist_who_got_another_name_since_has_it_on_the_page_too() {
+    let folder = tempfile::tempdir().unwrap();
+    let [full, additions] = ["full", "additions"].map(|name| folder.path().join(name));
+    build_snapshot(&full).unwrap();
+    build_additions(&additions).unwrap();
+    let sql = "UPDATE artist SET name = 'Seattle Trio' WHERE name = 'Nirvana'";
+    change(&additions, sql).await;
+    let both = LocalCatalog::open_with(&full, &additions).await.unwrap();
+    let nirvana = mbid('a', 5);
+    let page = both.artist_catalog(ArtistRef::Mbid(&nirvana), 100).await;
+    let page = page.unwrap();
+    assert_eq!(page.artist.name, "Seattle Trio");
+    let is_there = |title: &str| page.albums.iter().any(|album| album.title == title);
+    assert!(is_there("Nevermind") && is_there("Lost Reels"));
+    // One that was merged into another since keeps his own page.
+    let old_id = nirvana.replace('-', "");
+    let sql = format!(
+        "UPDATE artist SET mbid = x'{}' WHERE name = 'Seattle Trio';
+         INSERT INTO redirect (kind, mbid, id)
+           SELECT 1, x'{old_id}', id FROM artist WHERE name = 'Seattle Trio'",
+        mbid('a', 99).replace('-', "")
+    );
+    change(&additions, &sql).await;
+    let both = LocalCatalog::open_with(&full, &additions).await.unwrap();
+    let page = both.artist_catalog(ArtistRef::Mbid(&nirvana), 100).await;
+    let artist = page.unwrap().artist;
+    assert_eq!((artist.id, &*artist.name), (nirvana, "Nirvana"));
+}
+
+#[tokio::test]
 async fn an_album_a_key_or_a_deezer_number_is_found_in_either_file() {
     let (both, one) = (with_additions().await, later_snapshot().await);
     // By an old id too.

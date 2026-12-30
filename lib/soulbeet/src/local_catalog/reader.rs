@@ -400,11 +400,11 @@ impl LocalCatalog {
             ArtistRef::Mbid(mbid) => (mbid.to_string(), None),
         };
         let own = files.ids_of(Kind::Artist, &mbid).await?;
-        let Some(first) = own.first().copied() else {
+        // The later file knows his later name.
+        let latest: Vec<Id> = own.iter().rev().copied().collect();
+        let Some(artist) = files.artists(&latest).await?.pop() else {
             return Ok(None);
         };
-        let artist = files.artists(&[first]).await?.into_iter().next();
-        let artist = artist.ok_or(sqlx::Error::RowNotFound)?;
         let key = key.unwrap_or_else(|| search_text(&artist.name));
         let named = files.artists_named(&key).await?;
         let others = named.iter().map(|(other, _)| *other);
