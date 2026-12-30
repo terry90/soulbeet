@@ -1224,5 +1224,205 @@
   "settings.common.not_saved": {
     "context": "Short words beside Retry when a setting could not be saved",
     "android": "app"
+  },
+  "settings.catalog.title": {
+    "slot": "section_title",
+    "max_chars": 32,
+    "context": "Admin section for the optional copy of the music listings kept on the server"
+  },
+  "settings.catalog.intro": {
+    "slot": "setting_description",
+    "max_chars": 240,
+    "context": "Shown while the optional music catalog is not installed"
+  },
+  "settings.catalog.see_size": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Button that asks how large the music catalog is, before anything is installed"
+  },
+  "settings.catalog.checking": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Button label while the server asks for the newest music catalog"
+  },
+  "settings.catalog.check_again": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Button that measures the free space again"
+  },
+  "settings.catalog.check_updates": {
+    "slot": "button",
+    "max_chars": 36,
+    "context": "Button that looks for a newer music catalog"
+  },
+  "settings.catalog.transfer": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Label of the download size of the music catalog"
+  },
+  "settings.catalog.needed": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Label of the disk space an install needs"
+  },
+  "settings.catalog.free": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Label of the free space on the disk that holds the music catalog"
+  },
+  "settings.catalog.missing": {
+    "slot": "setting_label",
+    "max_chars": 32,
+    "context": "Label of the disk space that is missing for an install"
+  },
+  "settings.catalog.reserve": {
+    "slot": "setting_description",
+    "max_chars": 140,
+    "context": "Explains the space needed. {size} is a disk size"
+  },
+  "settings.catalog.make_room": {
+    "slot": "setting_description",
+    "max_chars": 140,
+    "context": "Shown when the music catalog does not fit. {size} is a disk size"
+  },
+  "settings.catalog.install": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Button that installs the music catalog"
+  },
+  "settings.catalog.update": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Button that installs a newer music catalog"
+  },
+  "settings.catalog.new_version": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "A newer music catalog can be installed. {date} is a short date"
+  },
+  "settings.catalog.downloading": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Progress of the download. {done} and {total} are disk sizes"
+  },
+  "settings.catalog.checking_file": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Shown while the downloaded music catalog is checked"
+  },
+  "settings.catalog.activating": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Shown while searches move to the new music catalog"
+  },
+  "settings.catalog.stop": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Button that stops the installation of the music catalog"
+  },
+  "settings.catalog.stopping": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Button label while the installation stops"
+  },
+  "settings.catalog.installed": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Which music catalog is installed. {date} is a short date"
+  },
+  "settings.catalog.used": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Disk space of the music catalog. {size} is a disk size"
+  },
+  "settings.catalog.used_with_previous": {
+    "slot": "setting_description",
+    "max_chars": 160,
+    "context": "Disk space of the music catalog and the earlier version kept with it. {size} is a disk size, {date} a short date"
+  },
+  "settings.catalog.up_to_date": {
+    "slot": "setting_description",
+    "max_chars": 60,
+    "context": "The newest music catalog is installed"
+  },
+  "settings.catalog.use_version": {
+    "slot": "button",
+    "max_chars": 48,
+    "context": "Button that switches to the other installed version. {date} is a short date"
+  },
+  "settings.catalog.remove": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Button that removes the music catalog"
+  },
+  "settings.catalog.remove_title": {
+    "slot": "modal_title",
+    "max_chars": 60,
+    "context": "Question before the music catalog is removed"
+  },
+  "settings.catalog.remove_message": {
+    "slot": "modal_body",
+    "max_chars": 240,
+    "context": "What happens when the music catalog is removed"
+  },
+  "settings.catalog.auto_title": {
+    "slot": "setting_label",
+    "max_chars": 48,
+    "context": "Switch for automatic updates of the music catalog"
+  },
+  "settings.catalog.auto_detail": {
+    "slot": "setting_description",
+    "max_chars": 200,
+    "context": "Explains the switch for automatic updates of the music catalog"
+  },
+  "settings.catalog.still_works": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Follows the reason why an update of the music catalog failed"
+  },
+  "settings.catalog.problem_download": {
+    "slot": "setting_description",
+    "max_chars": 200,
+    "context": "The music catalog could not be downloaded"
+  },
+  "settings.catalog.problem_damaged": {
+    "slot": "setting_description",
+    "max_chars": 200,
+    "context": "The downloaded music catalog is damaged or its origin could not be verified"
+  },
+  "settings.catalog.problem_none": {
+    "slot": "setting_description",
+    "max_chars": 160,
+    "context": "No music catalog is published that this server can use"
+  },
+  "settings.catalog.problem_newer": {
+    "slot": "setting_description",
+    "max_chars": 160,
+    "context": "The published music catalog needs a newer Soulbeet"
+  },
+  "settings.catalog.problem_space": {
+    "slot": "setting_description",
+    "max_chars": 160,
+    "context": "The disk is too full for the music catalog"
+  },
+  "settings.catalog.problem_write": {
+    "slot": "setting_description",
+    "max_chars": 160,
+    "context": "The folder of the music catalog cannot be written to"
+  },
+  "settings.catalog.problem_settings": {
+    "slot": "setting_description",
+    "max_chars": 160,
+    "context": "CATALOG_MANIFEST_URL or CATALOG_PUBLIC_KEY is not valid"
+  },
+  "settings.catalog.problem_unusable": {
+    "slot": "setting_description",
+    "max_chars": 160,
+    "context": "An installed music catalog cannot be opened"
+  },
+  "settings.catalog.problem_busy": {
+    "slot": "setting_description",
+    "max_chars": 120,
+    "context": "Another change to the music catalog is still running"
   }
 }

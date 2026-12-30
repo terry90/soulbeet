@@ -97,7 +97,7 @@ pub(crate) fn http_status(error: &ServerFnError) -> Option<u16> {
     }
 }
 
-fn failure_code(error: &ServerFnError) -> Option<FailureCode> {
+pub(crate) fn failure_code(error: &ServerFnError) -> Option<FailureCode> {
     let ServerFnError::ServerError { details: Some(details), .. } = error else {
         return None;
     };

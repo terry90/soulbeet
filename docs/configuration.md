@@ -45,6 +45,9 @@ Navidrome 0.66 hides library folders from regular listeners. Library checks and 
 | `TRUST_PROXY_AUTH_HEADER` | Optional. Inbound HTTP header name (for example `Remote-User` or `X-Authentik-Username`) trusted for forward-auth proxy sign-in (`POST /api/auth/proxy-login`). Disabled by default and never honored unless `TRUST_PROXY_AUTH_CIDRS` is also explicitly configured. See [sso.md](sso.md#reverse-proxy-header-authentication-and-navidrome-externalized-auth) | disabled |
 | `TRUST_PROXY_AUTH_CIDRS` | Optional. Comma-separated IPv4/IPv6 CIDR allowlist (for example `127.0.0.1/32,172.18.0.0/16,::1/128`) of reverse-proxy peer socket IPs permitted to supply `TRUST_PROXY_AUTH_HEADER`. Any invalid CIDR fails closed and disables inbound proxy header auth | disabled |
 | `MUSICBRAINZ_HOST` | Optional. Override host for MusicBrainz API and web lookups (for example a local MusicBrainz mirror or test double). Leave unset to use the official MusicBrainz servers | `musicbrainz.org` |
+| `CATALOG_DIR` | Optional. Folder of the [music catalog](#music-catalog). Point it at another disk when the one with the database is small. In Docker, mount a volume there. Use a local disk, and a folder that Soulbeet has for itself | `catalog` next to the database |
+| `CATALOG_MANIFEST_URL` | Optional. Web address of the `manifest.json` of the music catalog. Set it to use a catalog you host yourself. The signature (`manifest.json.sig`) and the parts must lie next to it | the catalog published with Soulbeet |
+| `CATALOG_PUBLIC_KEY` | Optional. Ed25519 public key in base64 (32 bytes) that signed your own catalog. Soulbeet trusts it besides its own keys | |
 | `SOULBEET_SONIC_WORKERS` | Optional (`:full` image only). Number of concurrent low-priority Python/ONNX workers (`worker.py` sets `os.nice(15)` in-process so low priority applies inside the distroless `:full` container too) used for background local audio analysis (`1` to `4`). Also adjustable live in **Settings > System > Audio Analysis** | `1` |
 | `SOULBEET_SONIC_DIR` | Optional (local development override). Directory containing `worker.py`, `models/discogs-effnet-bsdynamic-1.onnx`, and `lib/python3.x/site-packages` | `/opt/sonic` |
 | `SOULBEET_SONIC_MODEL` | Optional (local development override). Explicit path to an ONNX embedding model file overriding `<SOULBEET_SONIC_DIR>/models/discogs-effnet-bsdynamic-1.onnx` | `/opt/sonic/models/discogs-effnet-bsdynamic-1.onnx` |
@@ -104,7 +107,7 @@ On the web, search Settings or open one of five sections. You can bookmark a sec
 
 In General and in Advanced, **This browser** and **Your account** stand above the playback choices they belong to. The desktop app and Android say **This device** instead. Without a Soulbeet server, the desktop app and Android keep the queue choices on the device too.
 
-Administrators also have **Users & Libraries** for accounts and folders, **Connections** for download sources and the Navidrome service account, and **System** for service status, audio analysis, storage, security and remote access. Under **Household users**, **Add user** makes an account, and **Manage** next to a person changes the role, sets a new password, unlinks single sign-on or deletes the account. A new password and unlinking sign the person out everywhere. Deleting an account asks first and keeps the music in its folders. You cannot delete the account you are signed in with, and one admin always remains.
+Administrators also have **Users & Libraries** for accounts and folders, **Connections** for download sources and the Navidrome service account, and **System** for service status, the [music catalog](#music-catalog), audio analysis, storage, security and remote access. Under **Household users**, **Add user** makes an account, and **Manage** next to a person changes the role, sets a new password, unlinks single sign-on or deletes the account. A new password and unlinking sign the person out everywhere. Deleting an account asks first and keeps the music in its folders. You cannot delete the account you are signed in with, and one admin always remains.
 
 **New accounts** accept shared music and start with [Discovery](discovery.md#soulbeet-configuration) and [automatic quality upgrades](discovery.md#automatic-quality-upgrades) on. Both can download files in the background. Ratings from other apps, one-star deletion and preview history start off. Upgrading keeps existing choices.
 
@@ -129,6 +132,21 @@ Change **Keep playing when the queue ends** and **Music variety** in **General**
 | `endless_batch_size` | Number of tracks appended per Endless refill batch | `1` to `20` (default: `5`) |
 | `endless_trigger_remaining` | Remaining unplayed tracks threshold that triggers the next refill | `1` to `10` (default: `2`) |
 | `endless_include_discovery` | Include pending staged tracks from `Discovery/` folders in Endless picks | `true` / `false` (default: `false`, Library Only) |
+
+### Music catalog
+
+A server can keep its own copy of the music listings, so that searches for new music are quicker and work while online services are down. It is off until an administrator installs it, and nothing about it is requested before that.
+
+In **Settings > System > Music catalog**, choose **See what it needs**. Soulbeet shows the download size, the space needed and the free space on the disk that holds the catalog, then **Install** starts the download. You can leave the page. If the connection drops, the next attempt goes on where the last one stopped. After a restart of the server it goes on by itself.
+
+- **Space.** An update is stored next to the catalog in use and replaces it only after every check has passed. The version before it stays on the disk, so plan for two copies and the 2 GB that Soulbeet keeps free. There are never three.
+- **Updates.** Soulbeet looks for a new catalog once a day and installs it. Each update downloads the whole catalog. Turn off **Update automatically** to decide yourself. If an update fails, searches keep using the installed catalog and the panel says why.
+- **Going back.** **Use the version from** switches to the other copy on the disk. Automatic updates leave that choice alone until something newer than both is published.
+- **Removing.** **Remove** deletes both copies.
+
+The folder can be left out of backups, since the catalog can be downloaded again. Every download is checked against a signature. To host your own catalog, set `CATALOG_MANIFEST_URL` and `CATALOG_PUBLIC_KEY`. An address with `http://` works on your network, but redirects are followed only to `https://` addresses.
+
+Scripts of an administrator can read `GET /api/system/catalog` and send `POST /api/system/catalog/control` with `{"action": "check"}`, `"install"`, `"cancel"`, `"go_back"`, `"remove"` or `{"action": {"update_itself": false}}`.
 
 ### Audio Analysis admin controls (`:full` image)
 
