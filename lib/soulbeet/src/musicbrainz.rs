@@ -82,8 +82,13 @@ fn bound_query(query: &str) -> &str {
 /// on `http::mb_limiter` and gets REQUEST_TIMEOUT_SECS to be answered. `Ask`
 /// sends its queries.
 fn new_client(host: Option<&str>) -> MusicBrainzClient {
+    client_over(reqwest::Client::builder(), host)
+}
+
+fn client_over(http: reqwest::ClientBuilder, host: Option<&str>) -> MusicBrainzClient {
+    let host = host.unwrap_or(request::OFFICIAL_HOST);
     let version = env!("CARGO_PKG_VERSION");
-    let reqwest_client = reqwest::Client::builder()
+    let reqwest_client = http
         .user_agent(format!(
             "Soulbeet/{version} ( https://github.com/terry90/soulbeet )"
         ))
@@ -91,13 +96,13 @@ fn new_client(host: Option<&str>) -> MusicBrainzClient {
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         // As MusicBrainzClient::new sets it (hyperium/hyper#2136).
         .pool_max_idle_per_host(0)
+        // Refuses an address that did not go through `request`, and a redirect to one.
+        .https_only(request::is_official(host))
         .build()
         .expect("a client with a user agent and timeouts builds");
     let mut client = MusicBrainzClient::new_with_reqwest_client(reqwest_client);
     client.rate_limit = Some(crate::http::mb_limiter());
-    if let Some(host) = host {
-        client.musicbrainz_domain = host.to_string();
-    }
+    client.musicbrainz_domain = host.to_string();
     client
 }
 
@@ -391,7 +396,7 @@ const FILTER_ARTISTS: u8 = 25;
 
 /// An enumeration to specify the type of search.
 #[derive(Debug)]
-pub enum SearchType {
+enum SearchType {
     Track,
     Album,
 }
@@ -1001,10 +1006,9 @@ async fn recording_search(
         let request = Recording::search(lucene.clone())
             .limit(limit)
             .with_releases()
-            .as_api_request(client);
+            .request(client);
         async move {
-            let url = request.url.clone();
-            let answer = request.get_json(client).await?;
+            let (answer, url) = request::get_json(client, request).await?;
             let places = Vec::<PlacedRecording>::deserialize(&answer["recordings"])
                 .unwrap_or_default()
                 .into_iter()
@@ -1077,24 +1081,14 @@ async fn search_albums_with(
 }
 
 /// Performs a refined search for music, prioritizing canonical releases.
-pub async fn search(
-    artist: &Option<String>,
-    query: &str,
-    search_type: SearchType,
-    limit: u8,
-) -> Result<Vec<SearchResult>, MetadataError> {
-    search_with_options(artist.as_deref(), query, search_type, limit, false).await
-}
-
-async fn search_with_options(
+async fn search(
+    client: &MusicBrainzClient,
     artist: Option<&str>,
     query: &str,
     search_type: SearchType,
     limit: u8,
     skip_live_recordings: bool,
 ) -> Result<Vec<SearchResult>, MetadataError> {
-    let client = musicbrainz_client();
-
     info!(
         "Starting {:?} search for query: '{}', artist: '{:?}'",
         search_type, query, artist
@@ -1106,7 +1100,9 @@ async fn search_with_options(
     // index first. Only the artists that carry the typed name are matched by
     // MBID; the name clause still finds every result it found before.
     let found = match artist {
-        Some(name) => named_artists(name, search_artists(name, FILTER_ARTISTS).await?),
+        Some(name) => {
+            named_artists(name, search_artists_with(client, name, FILTER_ARTISTS).await?)
+        }
         None => Vec::new(),
     };
     let by_artist = artist.map(|name| (name, found.as_slice()));
@@ -2168,15 +2164,6 @@ pub fn exact_artist(name: &str, found: &[ArtistMatch]) -> Option<String> {
     hits.all(|mbid| mbid == first).then(|| first.to_string())
 }
 
-/// The MusicBrainz web service root: `MUSICBRAINZ_HOST` is reached over
-/// http, as musicbrainz_rs reaches it.
-fn web_base(host: Option<String>) -> String {
-    match host.as_deref().map(str::trim).filter(|h| !h.is_empty()) {
-        Some(host) => format!("http://{host}"),
-        None => "https://musicbrainz.org".to_string(),
-    }
-}
-
 fn genre_list(text: &str) -> Vec<String> {
     text.lines()
         .map(str::trim)
@@ -2186,23 +2173,15 @@ fn genre_list(text: &str) -> Vec<String> {
 }
 
 /// Every genre name MusicBrainz knows, one request.
-pub async fn genre_names() -> Result<Vec<String>, MetadataError> {
-    genre_names_at(&web_base(std::env::var("MUSICBRAINZ_HOST").ok())).await
-}
-
-async fn genre_names_at(base: &str) -> Result<Vec<String>, MetadataError> {
+async fn genre_names(client: &MusicBrainzClient) -> Result<Vec<String>, MetadataError> {
     let service = Service::Musicbrainz;
-    let url = format!("{base}/ws/2/genre/all?fmt=txt");
-    crate::http::mb_rate_limit().await;
+    let url = format!("http://{}/genre/all?fmt=txt", client.api_root());
     let unavailable = |raw: String| MetadataError::Unavailable {
         service,
         status: None,
         raw: cut_chars(raw, RAW_MAX_CHARS),
     };
-    let client = crate::http::build_client(crate::polite::USER_AGENT);
-    let response = client
-        .get(&url)
-        .send()
+    let response = request::send(client, ApiRequest::new(url))
         .await
         .map_err(|e| unavailable(e.without_url().to_string()))?;
     let status = response.status();
@@ -2241,7 +2220,15 @@ pub async fn recording_releases(
     offset: u16,
     limit: u8,
 ) -> Result<RecordingReleases, MetadataError> {
-    let client = musicbrainz_client();
+    recording_releases_with(musicbrainz_client(), mbid, offset, limit).await
+}
+
+async fn recording_releases_with(
+    client: &MusicBrainzClient,
+    mbid: &str,
+    offset: u16,
+    limit: u8,
+) -> Result<RecordingReleases, MetadataError> {
     let recording = fetch_recording(client, mbid).await?;
     let page = with_retry("MusicBrainz recording releases", || async {
         Release::browse()
@@ -2393,11 +2380,11 @@ impl crate::traits::MusicBrainzLookup for MusicBrainzProvider {
         name: &str,
         limit: u8,
     ) -> Result<Vec<ArtistMatch>, MetadataError> {
-        search_artists(name, limit).await
+        search_artists_with(&self.client, name, limit).await
     }
 
     async fn genre_names(&self) -> Result<Vec<String>, MetadataError> {
-        genre_names().await
+        genre_names(&self.client).await
     }
 }
 
@@ -2409,8 +2396,8 @@ impl crate::MetadataProvider for MusicBrainzProvider {
         query: &str,
         limit: usize,
     ) -> Result<Vec<SearchResult>, MetadataError> {
-        let artist_opt = artist.map(String::from);
-        search(&artist_opt, query, SearchType::Album, limit.min(100) as u8).await
+        let limit = limit.min(100) as u8;
+        search(&self.client, artist, query, SearchType::Album, limit, false).await
     }
 
     async fn search_tracks(
@@ -2419,8 +2406,8 @@ impl crate::MetadataProvider for MusicBrainzProvider {
         query: &str,
         limit: usize,
     ) -> Result<Vec<SearchResult>, MetadataError> {
-        let artist_opt = artist.map(String::from);
-        search(&artist_opt, query, SearchType::Track, limit.min(100) as u8).await
+        let limit = limit.min(100) as u8;
+        search(&self.client, artist, query, SearchType::Track, limit, false).await
     }
 
     async fn search_studio_tracks(
@@ -2429,7 +2416,8 @@ impl crate::MetadataProvider for MusicBrainzProvider {
         query: &str,
         limit: usize,
     ) -> Result<Vec<SearchResult>, MetadataError> {
-        search_with_options(artist, query, SearchType::Track, limit.min(100) as u8, true).await
+        let limit = limit.min(100) as u8;
+        search(&self.client, artist, query, SearchType::Track, limit, true).await
     }
 }
 
@@ -2489,13 +2477,11 @@ mod tests {
     }
 
     #[test]
-    fn the_genre_list_is_one_genre_per_line_from_the_mirror_when_set() {
+    fn the_genre_list_is_one_genre_per_line() {
         assert_eq!(
             genre_list(include_str!("fixtures/musicbrainz/genres.txt")).len(),
             10
         );
-        assert_eq!(web_base(None), "https://musicbrainz.org");
-        assert_eq!(web_base(Some("stubs:5050".into())), "http://stubs:5050");
     }
 
     #[tokio::test]
@@ -2514,22 +2500,23 @@ mod tests {
             ),
             reply(200, include_str!("fixtures/musicbrainz/genres.txt")),
         ]);
+        let client = stub_client(&base);
         assert!(matches!(
-            genre_names_at(&base).await,
+            genre_names(&client).await,
             Err(MetadataError::Rejected {
                 status: Some(404),
                 ..
             })
         ));
         assert!(matches!(
-            genre_names_at(&base).await,
+            genre_names(&client).await,
             Err(MetadataError::Unreadable { .. })
         ));
         assert!(matches!(
-            genre_names_at(&base).await,
+            genre_names(&client).await,
             Err(MetadataError::Unreadable { .. })
         ));
-        assert_eq!(genre_names_at(&base).await.unwrap().len(), 10);
+        assert_eq!(genre_names(&client).await.unwrap().len(), 10);
     }
 
     #[tokio::test]

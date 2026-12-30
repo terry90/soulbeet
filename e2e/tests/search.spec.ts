@@ -462,7 +462,7 @@ test('the focus comes back to what opened a page, one page at a time', async ({ 
   const back = page.getByRole('button', { name: 'Back to results' });
 
   // The tile of an artist, and from their page an album and the way back to them.
-  const tile = catalogSection(page).getByRole('button', { name: new RegExp(`^${name}`) }).first();
+  const tile = catalogSection(page).locator('.grid').getByRole('button', { name: new RegExp(`^${name}`) });
   await tile.click();
   await expect(page.getByRole('heading', { name, exact: true })).toBeVisible();
   const release = page.getByRole('list', { name: 'Albums, EPs & Singles' }).getByRole('button', {

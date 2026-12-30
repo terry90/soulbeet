@@ -520,7 +520,8 @@ mod tests {
     use super::*;
     use crate::knowledge::MemoryCache;
     use crate::musicbrainz::tests::stub_client;
-    use crate::test_http::{serve, serve_fn, serve_with_headers, Reply, Seen};
+    use crate::test_http::{serve, serve_fn, serve_with_headers, Reply, Seen, WebHost};
+    use crate::traits::{MetadataProvider, MusicBrainzLookup};
 
     const PLACES: &str = include_str!("../fixtures/musicbrainz/recording_search_places.json");
     const TWO_DISCS: &str = include_str!("../fixtures/musicbrainz/release_two_discs.json");
@@ -974,5 +975,79 @@ mod tests {
             "{answer:?}"
         );
         assert_eq!(seen.lock().unwrap().len(), 4);
+    }
+
+    /// Each kind of address that is asked for has an answer that leads to the next one.
+    fn musicbrainz(request: &Seen) -> Reply {
+        let (path, query) = (request.target.trim_start_matches("/ws/2/"))
+            .split_once('?')
+            .unwrap();
+        let artist = r#"{"id":"a0000001-2222-4222-8222-222222222222","name":"Marrow Choir","sort-name":"Marrow Choir"}"#;
+        ok(match path.split_once('/').unwrap_or((path, "")) {
+            ("url", _) if query.contains("Ftrack%2F") => DEEZER_TRACK.to_string(),
+            ("url", _) if query.contains("Falbum%2F") => links("release", &[RELEASE]),
+            ("url", _) => links("artist", &[RELEASE]),
+            ("genre", "all") => "folk\nrock\n".into(),
+            ("recording", "") => PLACES.into(),
+            ("recording", id) => format!(r#"{{"id":"{id}","title":"Slack Tide"}}"#),
+            ("artist", "") => ARTISTS.into(),
+            ("artist", _) => artist.into(),
+            ("release-group", _) => GROUPS.into(),
+            ("release", "") if query.contains("query=") => {
+                r#"{"created":"2026-12-30T00:00:00Z","count":0,"offset":0,"releases":[]}"#.into()
+            }
+            ("release", "") => APPEARANCES.into(),
+            ("release", _) => TWO_DISCS.into(),
+            other => panic!("{other:?} has no answer"),
+        })
+    }
+
+    #[tokio::test]
+    async fn every_search_and_lookup_asks_musicbrainz_encrypted() {
+        let web = WebHost::serve("musicbrainz.org", musicbrainz);
+        let mut client = client_over(web.client(), None);
+        client.drop_ratelimit();
+        let reader = &MusicBrainzProvider::over(client);
+        let track = &CatalogKey::track(RELEASE, SLACK_TIDE).unwrap();
+        let recording = &CatalogKey::recording(SINGLE, SLACK_TIDE).unwrap();
+        let named = EditionsOf::Named {
+            artist: "Marrow Choir",
+            title: "Night Ferry",
+        };
+        let (words, by) = ("night ferry", Some("Marrow Choir"));
+
+        macro_rules! asks_encrypted {
+            ($($lookup:expr => $requests:literal),+ $(,)?) => {$(
+                let answer = $lookup.await.map(drop);
+                let asked = std::mem::take(&mut *web.seen.lock().unwrap());
+                let what = stringify!($lookup);
+                assert!(asked.iter().all(|r| r.is_encrypted), "{what} asked {asked:?}");
+                assert!(answer.is_ok(), "{what}: {answer:?}");
+                assert_eq!(asked.len(), $requests, "{what} asked {asked:?}");
+            )+};
+        }
+        asks_encrypted! {
+            reader.find_tracks(words, 5) => 1,
+            reader.find_albums(words, 5) => 1,
+            reader.find_artists(words, 5) => 1,
+            reader.album_detail(RELEASE) => 1,
+            reader.artist_catalog(ArtistRef::Mbid(RELEASE), 5) => 5,
+            reader.artist_catalog(ArtistRef::Name("Marrow Choir"), 5) => 4,
+            reader.late_albums(RELEASE, &[]) => 1,
+            reader.editions(EditionsOf::Mbid(RELEASE)) => 2,
+            reader.editions(named) => 2,
+            reader.find_by_key(track) => 1,
+            reader.find_by_key(recording) => 1,
+            reader.linked_to_deezer(DeezerId::Album(1)) => 2,
+            reader.linked_to_deezer(DeezerId::Artist(1)) => 2,
+            reader.linked_to_deezer(DeezerId::Track(3135553)) => 4,
+            reader.search_albums(by, words, 5) => 2,
+            reader.search_tracks(by, words, 5) => 2,
+            reader.search_studio_tracks(by, words, 5) => 2,
+            reader.search_artists(words, 5) => 1,
+            discography_with(&reader.client, "Marrow Choir", None, 5) => 4,
+            recording_releases_with(&reader.client, SLACK_TIDE, 0, 5) => 2,
+            reader.genre_names() => 1,
+        }
     }
 }

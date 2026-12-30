@@ -98,11 +98,30 @@ class CatalogSearchTest {
     }
 
     @Test
+    fun `the last kind goes on under its heading before another one comes below it`() {
+        val first = asked.answered(rows(tracks = 2).copy(pending = listOf(TRACKS, ARTISTS)))
+        assertEquals(
+            listOf(CatalogBlock(TRACKS, 0, 4), CatalogBlock(ARTISTS, 0, 1)),
+            first.answered(rows(tracks = 4, artists = 1)).blocks,
+        )
+    }
+
+    @Test
     fun `an answer that is there at once has artists then tracks then albums`() {
         val kinds = listOf(ARTISTS, TRACKS, ALBUMS)
         assertEquals(kinds, asked.answered(rows(2, 2, 2)).blocks.map { it.kind })
         val late = asked.answered(rows(tracks = 1).copy(pending = listOf(ALBUMS, ARTISTS))).answered(rows(1, 1, 1))
         assertEquals("other words begin anew", kinds, late.begin(CatalogAsk("codes")).answered(rows(1, 1, 1)).blocks.map { it.kind })
+    }
+
+    @Test
+    fun `the same question keeps the rows where they are and another one does not`() {
+        val part = asked.answered(rows(tracks = 2).copy(pending = listOf(ALBUMS, ARTISTS)))
+        fun CatalogSearch.kinds() = answered(rows(2, 2, 2)).blocks.map { it.kind }
+        assertEquals("Search on the keyboard", listOf(TRACKS, ARTISTS, ALBUMS), part.begin(CatalogAsk("static harbor")).kinds())
+        assertEquals(listOf(TRACKS, ARTISTS, ALBUMS), part.again()!!.kinds())
+        assertEquals(listOf(ARTISTS, TRACKS, ALBUMS), part.begin(CatalogAsk("static harbor", MUSICBRAINZ)).kinds())
+        assertEquals(listOf(ARTISTS, TRACKS, ALBUMS), part.askMusicBrainz()!!.kinds())
     }
 
     @Test

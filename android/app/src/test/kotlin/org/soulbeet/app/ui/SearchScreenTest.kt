@@ -474,6 +474,32 @@ class SearchScreenTest {
     }
 
     @Test
+    fun aKindThatTheLibraryHasLeavesNoSecondHeading() {
+        query = "tidal"
+        val albums = listOf("Driftwood Codes", "Glasshouse").map { catalogAlbum(it).copy(id = it) }
+        val mine = found(local = listOf(owned("s-1", "Tidal Memory")), songs = listOf(tidal)).copy(onlineArtists = emptyList())
+        val part = CatalogSearch().begin(CatalogAsk(query))
+            .answered(catalogRows(albums = albums.take(1)).copy(pending = listOf(TRACKS, ALBUMS)))
+            .answered(catalogRows(listOf(tidal), albums.take(1)).copy(pending = listOf(ALBUMS)))
+        val headings = { compose.onAllNodes(hasText("Albums") and !isSelectable()).fetchSemanticsNodes().size }
+        state = state.copy(
+            catalog = part,
+            searchResults = mine.copy(onlineAlbums = albums.take(1)),
+            ownedRemoteTrackIds = mapOf(acquireTrackKey(tidal) to "s-1"),
+        )
+        show()
+        compose.onAllNodesWithText("Tidal Memory").assertCountEquals(1)
+        assertEquals(1, headings())
+        state = state.copy(
+            catalog = part.answered(catalogRows(listOf(tidal), albums)),
+            searchResults = mine.copy(onlineAlbums = albums),
+        )
+        compose.waitForIdle()
+        compose.onNodeWithText("Glasshouse").assertIsDisplayed()
+        assertEquals("they follow albums", 1, headings())
+    }
+
+    @Test
     fun theBadgeIsGoldOnlyWhenSomethingWaitsForAnAnswer() {
         show()
         compose.onNodeWithContentDescription("More: Server transfers: 1 needing attention, Notifications: 2 unread").assertExists()

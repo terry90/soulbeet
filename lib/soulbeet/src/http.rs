@@ -3,7 +3,6 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use reqwest::Client;
 use tokio::sync::Mutex;
 use tracing::info;
 
@@ -83,17 +82,6 @@ pub fn resolve_docker_url(url: &str) -> String {
     resolved
 }
 
-/// Build a reqwest Client with standard timeouts.
-pub fn build_client(user_agent: &str) -> Client {
-    Client::builder()
-        .user_agent(user_agent)
-        .timeout(Duration::from_secs(15))
-        .connect_timeout(Duration::from_secs(5))
-        .pool_idle_timeout(Duration::from_secs(90))
-        .build()
-        .expect("failed to build HTTP client")
-}
-
 // --- MusicBrainz rate limit ---
 
 /// The limiter every MusicBrainz request waits on right before it goes out.
@@ -111,8 +99,4 @@ static MB_LIMITER: LazyLock<Arc<MbLimiter>> = LazyLock::new(|| {
 
 pub fn mb_limiter() -> Arc<MbLimiter> {
     MB_LIMITER.clone()
-}
-
-pub async fn mb_rate_limit() {
-    MB_LIMITER.until_ready().await;
 }

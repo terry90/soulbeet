@@ -39,10 +39,16 @@ pub fn SearchHeading(
 
 /// `Tracks` or `Albums` over rows of the catalog.
 #[component]
-pub fn CatalogSubheading(#[props(into)] title: String, children: Element) -> Element {
+pub fn CatalogSubheading(
+    #[props(into)] title: String,
+    /// For what is described by it.
+    #[props(default, into)]
+    id: Option<String>,
+    children: Element,
+) -> Element {
     rsx! {
         div { class: "flex items-center justify-between gap-[12px] h-[44px]",
-            h3 { class: "shrink-0 text-[14px] leading-[20px] font-semibold text-beet-text-primary", "{title}" }
+            h3 { id, class: "shrink-0 text-[14px] leading-[20px] font-semibold text-beet-text-primary", "{title}" }
             {children}
         }
     }

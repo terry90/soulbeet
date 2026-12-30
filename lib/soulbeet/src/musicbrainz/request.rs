@@ -8,7 +8,11 @@ use musicbrainz_rs::entity::{Browsable, BrowseResult};
 use musicbrainz_rs::{
     ApiRequest, BrowseQuery, Error, Fetch, FetchQuery, MusicBrainzClient, Search, SearchQuery,
 };
+use reqwest::Response;
 use serde::de::DeserializeOwned;
+use serde_json::Value;
+
+pub(super) const OFFICIAL_HOST: &str = "musicbrainz.org";
 
 /// In place of `execute_with_client`.
 pub(super) trait Ask {
@@ -50,18 +54,44 @@ impl<T: Clone + Fetch + Browsable + DeserializeOwned> Ask for BrowseQuery<T> {
 
 pub(super) async fn get<T: DeserializeOwned>(
     client: &MusicBrainzClient,
-    mut request: ApiRequest,
+    request: ApiRequest,
 ) -> Result<T, Error> {
-    request.url = address(client, request.url);
-    request.get(client).await
+    let (answer, address) = get_json(client, request).await?;
+    ApiRequest::parse_json(answer, &address)
 }
 
-/// A mirror is asked as it is, since many have no certificate.
+/// The answer as it came, and the address that was asked for it.
+#[expect(clippy::disallowed_methods, reason = "The address is encrypted here.")]
+pub(super) async fn get_json(
+    client: &MusicBrainzClient,
+    mut request: ApiRequest,
+) -> Result<(Value, String), Error> {
+    request.url = address(client, request.url);
+    let address = request.url.clone();
+    Ok((request.get_json(client).await?, address))
+}
+
+/// One attempt at what is not answered as JSON.
+#[expect(clippy::disallowed_methods, reason = "The address is encrypted here.")]
+pub(super) async fn send(
+    client: &MusicBrainzClient,
+    mut request: ApiRequest,
+) -> Result<Response, reqwest::Error> {
+    request.url = address(client, request.url);
+    client.wait_for_ratelimit().await;
+    request.send_raw(client).await
+}
+
+/// Whether `host` belongs to MusicBrainz. A mirror is asked as it is, since many have no
+/// certificate.
+pub(super) fn is_official(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
+    host == OFFICIAL_HOST || host.ends_with(".musicbrainz.org")
+}
+
 fn address(client: &MusicBrainzClient, url: String) -> String {
-    let host = client.musicbrainz_domain.as_str();
-    let is_official = host == "musicbrainz.org" || host.ends_with(".musicbrainz.org");
     match url.strip_prefix("http://") {
-        Some(rest) if is_official => format!("https://{rest}"),
+        Some(rest) if is_official(&client.musicbrainz_domain) => format!("https://{rest}"),
         _ => url,
     }
 }
@@ -88,6 +118,7 @@ mod tests {
         for (host, start) in [
             (None, "https://musicbrainz.org/ws/2/"),
             (Some("musicbrainz.org"), "https://musicbrainz.org/ws/2/"),
+            (Some("MusicBrainz.org"), "https://MusicBrainz.org/ws/2/"),
             (
                 Some("beta.musicbrainz.org"),
                 "https://beta.musicbrainz.org/ws/2/",
