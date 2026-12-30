@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,6 +29,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -101,6 +103,8 @@ internal fun CatalogPageSheet(
     onSettings: () -> Unit,
     onDismissNotice: () -> Unit = {},
     pickNotice: @Composable () -> Unit = {},
+    onAlbumsSeen: (turn: Long) -> Unit = {},
+    onShowLate: (turn: Long) -> Unit = {},
 ) {
     val left = rememberSaveableStateHolder()
     val page = pages.lastOrNull() ?: return
@@ -115,7 +119,11 @@ internal fun CatalogPageSheet(
                 is RemoteAlbumDetailUi ->
                     RemoteAlbumDetailSheet(page, state, actions, back, onRetry, onSettings, onDismissNotice, below, pickNotice)
                 is RemoteArtistDetailUi ->
-                    RemoteArtistDetailSheet(page, state, actions, back, onRetry, onSettings, onDismissNotice, below, pickNotice)
+                    RemoteArtistDetailSheet(
+                        page, state, actions, back, onRetry, onSettings, onDismissNotice, below, pickNotice,
+                        onAlbumsSeen = { onAlbumsSeen(page.turn) },
+                        onShowLate = { onShowLate(page.turn) },
+                    )
                 is RemoteSongDetailUi ->
                     RemoteSongSheet(page.song, state, actions, back, onDismissNotice, below, pickNotice)
             }
@@ -232,8 +240,11 @@ internal fun RemoteArtistDetailSheet(
     onDismissNotice: () -> Unit = {},
     below: String? = null,
     pickNotice: @Composable () -> Unit = {},
+    onAlbumsSeen: () -> Unit = {},
+    onShowLate: () -> Unit = {},
 ) {
     val place = rememberPagePlace()
+    var firstLate by remember { mutableStateOf<String?>(null) }
     var kind by rememberSaveable { mutableStateOf<ReleaseKind?>(null) }
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -284,6 +295,8 @@ internal fun RemoteArtistDetailSheet(
             detail.miss != null -> missed(detail.miss, detail.isLoading, tryAgain, onSettings)
             detail.isLoading -> loadingSongs(null, R.string.android_search_loading_artist)
             loaded == null -> Unit
+            loaded.topTracks.isEmpty() && loaded.albums.isEmpty() && loaded.albumsPending ->
+                loadingSongs(null, R.string.android_search_loading_artist)
             loaded.topTracks.isEmpty() && loaded.albums.isEmpty() ->
                 item { SheetNote(stringResource(R.string.android_search_artist_empty)) }
             else -> {
@@ -308,8 +321,14 @@ internal fun RemoteArtistDetailSheet(
                     val kinds = ReleaseKind.entries.filter { one -> loaded.albums.any { ReleaseKind.of(it) == one } }
                     val chosen = kind?.takeIf { it in kinds }
                     item(key = "albums") {
+                        LaunchedEffect(Unit) { onAlbumsSeen() }
                         CatalogSubheading(stringResource(R.string.search_albums_eps_singles)) {
                             when {
+                                detail.late.isNotEmpty() -> ShowLate(detail.late.size) {
+                                    firstLate = detail.late.first().id
+                                    kind = null
+                                    onShowLate()
+                                }
                                 loaded.topTracks.isEmpty() && state.folder != FolderCheck.READY ->
                                     CatalogLegend(state.folder, actions, songs = false)
                                 !loaded.complete -> Text(
@@ -343,12 +362,30 @@ internal fun RemoteArtistDetailSheet(
                             actions = place.actionsOf(row, actions),
                             ofArtist = true,
                             listed = states.isListed(album),
-                            returned = place.returnedTo == row,
+                            returned = place.returnedTo == row || firstLate == album.id,
                         )
                     }
                 }
             }
         }
+    }
+}
+
+/** Says that more albums were found. A screen reader hears it, and nothing moves before a press. */
+@Composable
+private fun ShowLate(count: Int, onClick: () -> Unit) {
+    TextButton(
+        onClick = onClick,
+        shape = SoulbeetShapes.sm,
+        contentPadding = PaddingValues(horizontal = 12.dp),
+        modifier = Modifier.reachesOver(end = 12.dp).heightIn(min = 48.dp).semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Text(
+            text = pluralStringResource(R.plurals.search_releases_more, count, count),
+            style = LocalSoulbeetTypography.current.bodySm.copy(fontWeight = FontWeight.SemiBold),
+            color = LocalSoulbeetColors.current.leafText,
+            textAlign = TextAlign.End,
+        )
     }
 }
 

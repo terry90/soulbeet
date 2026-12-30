@@ -258,6 +258,80 @@ class CatalogSheetsTest {
         row.assertIsFocused()
     }
 
+    /** An artist whose albums [titles] are there while more are looked up. */
+    private fun artistWith(vararg titles: String, songs: Int = 1, pending: Boolean = false): FfiRemoteArtistDetail {
+        val albums = titles.map { catalogAlbum(it).copy(id = it, releaseTypes = listOf("Album")) }
+        return FfiRemoteArtistDetail(
+            artist = catalogArtist("Static Harbor"), provider = "musicbrainz", others = emptyList(),
+            topTracks = List(songs) { catalogSong("Song $it") }, albums = albums, albumsPending = pending,
+        )
+    }
+
+    private fun top(title: String) = compose.onNodeWithText(title).getUnclippedBoundsInRoot().top
+
+    private fun lateAlbums(name: String) {
+        val titles = arrayOf("Driftwood Codes", "Night Ferry Timetable")
+        var page by mutableStateOf(RemoteArtistDetailUi(catalogArtist("Static Harbor"), turn = 1L))
+        show {
+            CatalogPageSheet(
+                listOf(page), state, actions, onBack = {}, onRetry = {}, onSettings = {},
+                onAlbumsSeen = { page = page.copy(hasSeenAlbums = true) },
+                onShowLate = { page = page.withLate() },
+            )
+        }
+        page = page.taking(artistWith(*titles, pending = true))
+        compose.waitForIdle()
+        compose.saveScreen("$name-before")
+        val before = titles.map(::top)
+
+        page = page.taking(artistWith("Undertow", *titles, "Copper Season"))
+        compose.waitForIdle()
+        assertEquals("nothing moves", before, titles.map(::top))
+        compose.onNodeWithText("Undertow").assertDoesNotExist()
+        compose.saveScreen("$name-found")
+
+        compose.onNodeWithText("Show 2 more").assertHeightIsAtLeast(48.dp).performClick()
+        compose.waitForIdle()
+        compose.saveScreen("$name-shown")
+        compose.onNodeWithText("Show 2 more").assertDoesNotExist()
+        val list = compose.onNode(hasScrollToNodeAction())
+        list.performScrollToNode(hasText("Undertow"))
+        compose.onNodeWithText("Undertow").assertIsDisplayed()
+        assertEquals(listOf("Undertow", "Copper Season") + titles, page.detail?.albums?.map { it.title })
+        assertEquals(emptyList<String>(), asked)
+    }
+
+    @Test
+    fun albumsThatComeLateAreOfferedAndMoveNothing() = lateAlbums("artist-late")
+
+    @Test @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun albumsThatComeLateFitASmallGermanPhone() {
+        var page by mutableStateOf(RemoteArtistDetailUi(catalogArtist("Static Harbor"), hasSeenAlbums = true))
+        page = page.taking(artistWith("Driftwood Codes", pending = true))
+        page = page.copy(detail = page.detail).taking(artistWith("Undertow", "Driftwood Codes"))
+        show { CatalogPageSheet(listOf(page), state, actions, onBack = {}, onRetry = {}, onSettings = {}) }
+        compose.onNodeWithText("Noch 1 zeigen").assertIsDisplayed()
+        compose.saveScreen("artist-late-320-de")
+    }
+
+    @Test
+    fun albumsBelowTheScreenJustTakeTheirPlace() {
+        var page by mutableStateOf(RemoteArtistDetailUi(catalogArtist("Static Harbor"), turn = 1L))
+        show {
+            CatalogPageSheet(
+                listOf(page), state, actions, onBack = {}, onRetry = {}, onSettings = {},
+                onAlbumsSeen = { page = page.copy(hasSeenAlbums = true) },
+            )
+        }
+        page = page.taking(artistWith("Driftwood Codes", songs = 30, pending = true))
+        compose.waitForIdle()
+        page = page.taking(artistWith("Undertow", "Driftwood Codes", songs = 30))
+        compose.waitForIdle()
+        assertEquals(0, page.late.size)
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Undertow"))
+        compose.onNodeWithText("Undertow").assertIsDisplayed()
+    }
+
     @Test
     fun aLongPressNamesTheButtonAndDownloadsNothing() {
         showSong()

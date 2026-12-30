@@ -1238,6 +1238,8 @@ private fun MainStudioShell(
         actions = catalogActions,
         onBack = viewModel::closeCatalogPage,
         onRetry = viewModel::retryCatalogPage,
+        onAlbumsSeen = viewModel::sawArtistAlbums,
+        onShowLate = viewModel::showLateAlbums,
         onSettings = {
             viewModel.closeCatalogPages()
             viewModel.setShowSettingsSheet(true)

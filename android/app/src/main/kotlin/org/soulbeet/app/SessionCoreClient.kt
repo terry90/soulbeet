@@ -1,6 +1,7 @@
 package org.soulbeet.app
 
 import java.io.IOException
+import org.soulbeet.core.CatalogArtistListener
 import org.soulbeet.core.CatalogSearchListener
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiDiscoveryHistory
@@ -84,8 +85,8 @@ internal class SessionCoreClient(
     override suspend fun directSearchServices() = read { delegate.directSearchServices() }
     override suspend fun getRemoteAlbum(albumId: String, title: String) =
         read { delegate.getRemoteAlbum(albumId, title) }
-    override suspend fun getRemoteArtist(artistId: String, name: String?) =
-        read { delegate.getRemoteArtist(artistId, name) }
+    override suspend fun getRemoteArtist(artistId: String, name: String?, more: CatalogArtistListener) =
+        read { delegate.getRemoteArtist(artistId, name, more) }
 
     override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch) = write { delegate.downloadRemoteAlbum(album) }
     override suspend fun downloadTrack(
