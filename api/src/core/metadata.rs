@@ -365,11 +365,9 @@ pub async fn discography(
     limit: usize,
 ) -> Result<ArtistAlbums, Failure> {
     let readers = Readers::now();
-    if let Some(mut found) = local_discography(&readers, name, chosen, limit).await {
-        if let Late::Known(late) = LATE.find(&readers, &found.artist.id, LATE_WAIT).await {
-            late_albums::add(&mut found, late);
-        }
-        return Ok(ArtistAlbums::Found(plain_discography(found, limit)));
+    if let Some(found) = local_discography(&readers, name, chosen, limit).await {
+        let found = with_late_albums(&LATE, &readers, found, limit).await;
+        return Ok(ArtistAlbums::Found(found));
     }
     musicbrainz::discography(name, chosen, limit)
         .await
@@ -392,6 +390,21 @@ async fn local_discography(
         found = catalog.artist_catalog(ArtistRef::Mbid(chosen), limit).await.ok()?;
     }
     Some(found)
+}
+
+async fn with_late_albums(
+    late: &LateAlbums,
+    readers: &Readers,
+    mut page: ArtistCatalog,
+    limit: usize,
+) -> Discography {
+    // A shorter list has the best known albums, which make no room for others.
+    if page.albums_complete && page.singles_complete {
+        if let Late::Known(late) = late.find(readers, &page.artist.id, LATE_WAIT).await {
+            late_albums::add(&mut page, late);
+        }
+    }
+    plain_discography(page, limit)
 }
 
 /// The first `limit` rows of `page`.
@@ -482,11 +495,14 @@ mod tests {
     use async_trait::async_trait;
     use shared::failure::Service;
     use shared::metadata::Album;
+    use soulbeet::catalog_track::LateAlbum;
 
     use super::*;
     use crate::core::catalog_readers::test_readers::{
         album, mbid, track, with_catalog, without_catalog, FakeLive,
     };
+    use crate::db::test_db;
+    use crate::models::knowledge_cache::SqliteKnowledgeCache;
 
     const NOTHING_KNOWN: KnownFacts<'static> = KnownFacts {
         artist: None,
@@ -801,6 +817,31 @@ mod tests {
         assert!(of(Some("somebody else")).await.is_none());
         let (readers, _) = without_catalog(FakeLive::default());
         assert!(local_discography(&readers, "Nirvana", None, 50).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_short_list_keeps_the_best_known_albums_whatever_came_late() {
+        let bleach = CatalogAlbum {
+            release_types: Some(vec!["Album".into()]),
+            first_release_date: Some("1989-06-15".into()),
+            ..album(&mbid('c', 901), "Bleach", "Nirvana")
+        };
+        let live = FakeLive {
+            late: vec![LateAlbum { album: bleach, releases: vec![mbid('c', 901)] }],
+            ..FakeLive::default()
+        };
+        let (readers, _) = with_catalog(live).await;
+        let cache = SqliteKnowledgeCache::new(test_db::migrated().await);
+        let late = LateAlbums::kept_in(std::sync::Arc::new(cache));
+        for (limit, titles) in [
+            (1, vec!["Nevermind"]),
+            (3, vec!["Bleach", "Nevermind", "MTV Unplugged in New York"]),
+        ] {
+            let page = local_discography(&readers, "Nirvana", None, limit).await.unwrap();
+            let shown = with_late_albums(&late, &readers, page, limit).await;
+            let shown: Vec<_> = shown.albums.iter().map(|album| &album.title).collect();
+            assert_eq!(shown, titles);
+        }
     }
 
     #[tokio::test]
