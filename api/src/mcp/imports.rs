@@ -23,6 +23,7 @@ use crate::core::jobs::decide::{import_choices, resolve, Decision, ImportChoices
 use crate::core::jobs::retry::RetryAnswer;
 use crate::core::jobs::runner::Acquire;
 use crate::core::jobs::untried;
+use crate::core::time;
 use shared::navidrome::DAILY_APP_DELETIONS;
 
 const GET_IMPORT_CHOICES_ARGS: &[&str] = &["job_id", "slot"];
@@ -48,7 +49,7 @@ pub(crate) const GET_IMPORT_CHOICES: ToolSpec = ToolSpec {
     title: "Show import choices",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Shows what a job waiting for an import decision (needs_decision) kept for it: kept_folder, the folder of the downloaded files relative to Soulbeet's download folder; files, each file relative to kept_folder with the tags beets read (artist, title, album, track, length_s), files_omitted counting those left out to stay under 60,000 characters and those past the first 200, which Soulbeet does not keep; tasks, how many of beets' tasks imported of how many, and output_tail, the end of beets' output, from its last run; candidates, the matches beets weighed and found too far (data_source, id, artist, title, album, year, country, disambiguation, distance from 0 for an exact match to 1, the fields that differ, and for an album how the files fit its tracks; past 30,000 characters the farthest are left out, candidates_omitted counting them); and allowed_choices, the choices resolve_import takes for it. A job of an album the web page imported track by track can keep several imports: slot then names one, any slot waiting for it. Failure codes: {common}, unknown_handle (no job of this user has this id, or another decision already took the kept import), wrong_job_state (the job is not waiting for an import decision), import_files_gone (the kept files were deleted; resolve_import or dismiss_job ends the job).")
+        format!("Shows what a job waiting for an import decision (needs_decision) kept for it: kept_folder, the folder of the downloaded files relative to Soulbeet's download folder; files, each file relative to kept_folder with the tags beets read (artist, title, album, track, length_s), files_omitted counting those left out to stay under 60,000 characters and those past the first 200, which Soulbeet does not keep; tasks, how many of beets' tasks imported of how many, and output_tail, the end of beets' output, from its last run; candidates, the matches beets weighed and found too far (data_source, id, artist, title, album, year, country, disambiguation, distance from 0 for an exact match to 1, the fields that differ, and for an album how the files fit its tracks; past 30,000 characters the farthest are left out, candidates_omitted counting them); and allowed_choices, the choices resolve_import takes for it. With tries_again_at Soulbeet imports the files again by itself at that time, and nothing has to be decided. A job of an album the web page imported track by track can keep several imports: slot then names one, any slot waiting for it. Failure codes: {common}, unknown_handle (no job of this user has this id, or another decision already took the kept import), wrong_job_state (the job is not waiting for an import decision), import_files_gone (the kept files were deleted; resolve_import or dismiss_job ends the job).")
     },
     input_schema: r#"{"type": "object", "additionalProperties": false, "required": ["job_id"], "properties": {"job_id": {"type": "string", "minLength": 1}, "slot": {"type": "integer", "minimum": 0}}}"#,
     read_only: true,
@@ -173,7 +174,10 @@ fn choices_document(choices: ImportChoices) -> Map<String, Value> {
         .map(candidate_document)
         .collect();
     let mut fields = Map::new();
-    fields.insert("job_id".into(), json!(choices.job.job.id));
+    let job = &choices.job.job;
+    fields.insert("job_id".into(), json!(job.id));
+    let tries_again_at = job.tries_again_at.map(time::unix);
+    fields.insert("tries_again_at".into(), json!(tries_again_at));
     let folder = choices.kept_folder.display().to_string();
     fields.insert("kept_folder".into(), json!(cut(&folder)));
     fields.insert("tasks".into(), json!(choices.tasks));
@@ -527,6 +531,9 @@ mod tests {
         assert_eq!(doc["needs_action"], json!([]));
         assert_eq!(offered(&doc), ["get_batch"]);
         assert!(soon(&doc["next"][0]["retry_after_seconds"]));
+
+        let doc = read("get_import_choices", json!({"job_id": job})).await;
+        assert_eq!(doc["tries_again_at"], song["tries_again_at"]);
 
         // Someone who wants the files as they are has them at once.
         let choice = json!({"job_id": job, "choice": "as_is"});
