@@ -70,7 +70,7 @@ Default `beet import` flags used:
 
 ## MusicBrainz lookups
 
-Beets does not ask `musicbrainz.org` itself. Soulbeet starts a small service for it that listens on `127.0.0.1` only, on a free port, and the import driver sends beets' MusicBrainz requests there. The service answers `GET` requests below `/ws/2/` and asks one host: `MUSICBRAINZ_HOST`, or `musicbrainz.org`. There is nothing to configure, and no port to publish.
+Beets does not ask `musicbrainz.org` itself. Soulbeet starts a small service for it that listens on `127.0.0.1` only, on a free port, and the import driver sends beets' MusicBrainz requests there. The service answers `GET` requests below `/ws/2/` and asks one host: `musicbrainz.org` over HTTPS, or [`MUSICBRAINZ_HOST`](configuration.md#environment-variables). There is nothing to configure, and no port to publish.
 
 MusicBrainz refuses requests (HTTP 503) from everybody when it is busy. The service copes with that better than one import can:
 

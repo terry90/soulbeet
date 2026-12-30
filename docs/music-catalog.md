@@ -1,6 +1,6 @@
 # Music catalog
 
-A server can keep its own copy of the music listings: artists, albums, editions and their tracklists. Searches for new music are then quicker and keep working while online services are down, and albums and artists open from it too. What it does not have is looked up on MusicBrainz, one request a second for the whole server. The catalog holds no audio, and searching it asks no download source.
+A server can keep its own copy of the music listings: artists, albums, editions and their tracklists. Searches for new music are then quicker and keep working while online services are down, and albums and artists open from it too. Imports [look songs up in it](beets.md#musicbrainz-lookups) first. What it does not have is looked up on MusicBrainz, one request a second for the whole server. The catalog holds no audio, and searching it asks no download source.
 
 It is off until an administrator installs it, and nothing about it is requested before that.
 
