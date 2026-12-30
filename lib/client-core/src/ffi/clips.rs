@@ -55,6 +55,11 @@ impl FfiClip {
     pub fn seconds(&self) -> u32 {
         self.0.seconds
     }
+
+    /// The album it is from, when that is another edition than the row shows. The listener is told.
+    pub fn other_edition(&self) -> Option<String> {
+        self.0.other_edition.clone()
+    }
 }
 
 /// The state of the button of a row. Only `Ready` can be pressed.
@@ -358,6 +363,7 @@ mod tests {
                 state: ClipState::Ready {
                     address: ClipAddress::new(address.into()),
                     seconds: 30,
+                    other_edition: Some("Phuket (Deluxe)".into()),
                 },
             }],
         }));
@@ -369,6 +375,7 @@ mod tests {
         assert!(rows.clip("b".into()).is_none());
         let clip = rows.clip("a".into()).unwrap();
         assert_eq!((clip.address().as_str(), clip.seconds()), (address, 30));
+        assert_eq!(clip.other_edition().as_deref(), Some("Phuket (Deluxe)"));
         assert!(!format!("{clip:?} {answer:?}").contains("example"));
     }
 

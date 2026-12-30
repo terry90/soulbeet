@@ -45,6 +45,9 @@ pub enum ClipState {
     Ready {
         address: ClipAddress,
         seconds: u32,
+        /// The album it is from, when that is another edition than the row shows.
+        #[serde(default)]
+        other_edition: Option<String>,
     },
     /// No clip for this row in this view.
     None,
@@ -332,11 +335,39 @@ mod tests {
         let state = ClipState::Ready {
             address: address.clone(),
             seconds: 30,
+            other_edition: Some("Nevermind (Deluxe Edition)".to_string()),
         };
         assert!(!format!("{state:?} {address}").contains("example"));
         let sent = serde_json::to_string(&state).unwrap();
         assert!(sent.contains("https://example.invalid/clip.m4a"));
         assert_eq!(serde_json::from_str::<ClipState>(&sent).unwrap(), state);
+    }
+
+    #[test]
+    fn a_server_and_an_app_of_two_ages_understand_each_other() {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "snake_case")]
+        enum StateBefore {
+            Ready { address: ClipAddress, seconds: u32 },
+        }
+
+        let address = ClipAddress::new("https://example.invalid/clip.m4a".to_string());
+        let state = |other_edition| ClipState::Ready {
+            address: address.clone(),
+            seconds: 30,
+            other_edition,
+        };
+        let old = r#"{"ready":{"address":"https://example.invalid/clip.m4a","seconds":30}}"#;
+        assert_eq!(serde_json::from_str::<ClipState>(old).unwrap(), state(None));
+
+        for other_edition in [None, Some("Nevermind (Deluxe Edition)".to_string())] {
+            let new = serde_json::to_string(&state(other_edition)).unwrap();
+            let StateBefore::Ready {
+                address: read,
+                seconds,
+            } = serde_json::from_str(&new).unwrap();
+            assert_eq!((read, seconds), (address.clone(), 30));
+        }
     }
 
     #[test]

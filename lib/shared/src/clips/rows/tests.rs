@@ -10,6 +10,7 @@ fn ready(name: &str) -> ClipState {
     ClipState::Ready {
         address: ClipAddress::new(format!("https://example.invalid/{name}.m4a")),
         seconds: 30,
+        other_edition: None,
     }
 }
 
@@ -129,6 +130,21 @@ fn a_row_is_ready_or_has_none_once_the_server_said_so() {
     assert_eq!(clip.seconds, 30);
     assert!(rows.clip("b").is_none() && rows.clip("x").is_none());
     assert!(!format!("{rows:?} {clip:?}").contains("example"));
+}
+
+#[test]
+fn a_ready_row_names_the_other_edition_that_it_plays() {
+    let mut rows = settled(None, &["a", "b"]);
+    let (number, _) = asked(&mut rows, QUIET);
+    let other = ClipState::Ready {
+        address: ClipAddress::new("https://example.invalid/b.m4a".into()),
+        seconds: 30,
+        other_edition: Some("Nevermind (Deluxe Edition)".into()),
+    };
+    rows.answered(number, answer(&[("a", ready("a")), ("b", other)]), QUIET);
+    let named = |key| rows.clip(key).unwrap().other_edition.as_deref();
+    assert_eq!(named("a"), None);
+    assert_eq!(named("b"), Some("Nevermind (Deluxe Edition)"));
 }
 
 #[test]

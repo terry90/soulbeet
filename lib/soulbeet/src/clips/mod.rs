@@ -8,7 +8,7 @@ mod tests;
 
 pub use itunes::Itunes;
 pub use lookup::{lookups, ClipLookup};
-pub use matching::{clip_of, NoClip};
+pub use matching::{clip_of, FoundClip, NoClip};
 
 use shared::clips::{ClipAddress, ClipRegion};
 

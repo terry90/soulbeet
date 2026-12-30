@@ -148,7 +148,13 @@ fn picked(
     code: &str,
     lookup: &ClipLookup,
 ) -> Result<u64, NoClip> {
-    clip_of(track, rows, region(code), lookup).map(|row| row.id)
+    clip_of(track, rows, region(code), lookup).map(|found| found.row.id)
+}
+
+/// The edition that the listener is told of.
+fn told<'a>(track: &TrackOccurrence, rows: &'a [ClipRow], lookup: &ClipLookup) -> Option<&'a str> {
+    let region = rows[0].region.unwrap();
+    clip_of(track, rows, region, lookup).unwrap().other_edition
 }
 
 /// Why the row `id` is not `track`.
@@ -402,9 +408,11 @@ fn of_two_equal_pressings_either_will_do() {
         ..reaper()
     };
     assert_eq!(picked(&track, &rows, "US", &typed()), Ok(155679743));
+    assert_eq!(told(&track, &rows, &typed()), None);
     let first = rows.iter_mut().find(|row| row.id == 155679743).unwrap();
     first.address = None;
     assert_eq!(picked(&track, &rows, "US", &typed()), Ok(333333917));
+    assert_eq!(told(&track, &rows, &typed()), None);
     let second = rows.iter_mut().find(|row| row.id == 333333917).unwrap();
     // Both can be the song, but they are not one another.
     second.duration_ms = Some(232_900);
@@ -602,6 +610,42 @@ fn the_edition_that_is_shown_comes_first() {
     assert_eq!(picked(&track, &rows, "FR", &typed()), Ok(1553119901));
     rows[1].address = None;
     assert_eq!(picked(&track, &rows, "FR", &typed()), Ok(1));
+}
+
+#[test]
+fn only_another_edition_is_named() {
+    let track = phuket_sunrise();
+    let shown = answer!("phuket_sunrise_fr");
+    let deluxe = reissued(|_| {});
+    // The name stays as the service writes it.
+    let short = reissued(|row| row.album = "Catching Z's - EP".to_string());
+    for lookup in [typed(), barcode()] {
+        assert_eq!(told(&track, &shown, &lookup), None);
+        let name = "Catching Z’s (Deluxe Edition)";
+        assert_eq!(told(&track, &deluxe, &lookup), Some(name));
+        assert_eq!(told(&track, &short, &lookup), Some("Catching Z's - EP"));
+    }
+}
+
+#[test]
+fn of_two_shown_pressings_one_is_taken_before_a_nearer_edition() {
+    let mut rows = reissued(|row| (row.id, row.release) = (1, 1));
+    let track = TrackOccurrence {
+        duration_ms: Some(224_000),
+        ..phuket_sunrise()
+    };
+    rows[0].duration_ms = track.duration_ms;
+    for id in [2, 3] {
+        let mut pressing = answer!("phuket_sunrise_fr").remove(0);
+        (pressing.id, pressing.release) = (id, id);
+        rows.push(pressing);
+    }
+    assert_eq!(picked(&track, &rows, "FR", &typed()), Ok(2));
+    assert_eq!(told(&track, &rows, &typed()), None);
+    rows[1].address = None;
+    rows[2].address = None;
+    let name = "Catching Z’s (Deluxe Edition)";
+    assert_eq!(told(&track, &rows, &typed()), Some(name));
 }
 
 #[test]

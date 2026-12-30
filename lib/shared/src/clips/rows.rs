@@ -27,6 +27,8 @@ pub enum RowClip {
 pub struct Clip {
     pub address: ClipAddress,
     pub seconds: u32,
+    /// The album it is from, when that is another edition than the row shows. The listener is told.
+    pub other_edition: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -190,9 +192,15 @@ impl ClipRows {
                 continue;
             }
             let known = match said.remove(&key) {
-                Some(ClipState::Ready { address, seconds }) => {
-                    Known::Ready(Clip { address, seconds })
-                }
+                Some(ClipState::Ready {
+                    address,
+                    seconds,
+                    other_edition,
+                }) => Known::Ready(Clip {
+                    address,
+                    seconds,
+                    other_edition,
+                }),
                 Some(ClipState::Later { retry_secs }) => Known::Later {
                     at_ms: now_ms + u64::from(retry_secs.max(1)) * 1_000,
                 },

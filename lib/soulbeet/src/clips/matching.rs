@@ -136,6 +136,13 @@ fn is_reissue(word: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundClip<'a> {
+    pub row: &'a ClipRow,
+    /// The album of `row` as the service writes it, unless it is the edition that is shown.
+    pub other_edition: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoClip {
     /// No row agrees with everything that is known.
     NoSuchSong,
@@ -168,12 +175,17 @@ pub fn clip_of<'a>(
     rows: &'a [ClipRow],
     region: ClipRegion,
     lookup: &ClipLookup,
-) -> Result<&'a ClipRow, NoClip> {
-    exact_clip(track, rows, region, lookup).or_else(|reason| {
+) -> Result<FoundClip<'a>, NoClip> {
+    let row = exact_clip(track, rows, region, lookup).or_else(|reason| {
         match same_recording(track, rows, region, lookup) {
             Err(NoClip::NoSuchSong) => Err(reason),
             found => found,
         }
+    })?;
+    let is_other = conflict(track, row, region, lookup).is_some();
+    Ok(FoundClip {
+        row,
+        other_edition: is_other.then_some(&row.album),
     })
 }
 
@@ -230,9 +242,11 @@ fn same_recording<'a>(
     let mut uncut = found.into_iter().filter(is_uncut).peekable();
     uncut.peek().ok_or(NoClip::NoSuchSong)?;
     let nearest = uncut.filter(|row| row.address.is_some()).min_by_key(|row| {
+        let is_other = conflict(track, row, region, lookup).is_some();
         let is_moved = (track.disc, track.position) != (row.disc, row.position);
         let length = track.duration_ms.zip(row.duration_ms);
-        (is_moved, length.map(|(a, b)| a.abs_diff(b)), row.id)
+        let apart = length.map(|(a, b)| a.abs_diff(b));
+        (is_other, is_moved, apart, row.id)
     });
     nearest.ok_or(NoClip::NothingToHear)
 }
