@@ -1,0 +1,698 @@
+//! The answers in `fixtures/clips` are real, without their addresses.
+
+use shared::catalog_key::CatalogKey;
+use shared::clips::ClipRegion;
+use shared::search_norm::TrackVariantKind;
+
+use super::itunes::{parse, Itunes};
+use super::matching::{conflict, Conflict};
+use super::*;
+use crate::catalog_track::{CreditedArtist, TrackOccurrence};
+use crate::test_http::{serve, Reply};
+use crate::traits::ClipSource;
+
+macro_rules! answer {
+    ($name:literal) => {
+        parse(include_bytes!(concat!(
+            "../../fixtures/clips/",
+            $name,
+            ".json"
+        )))
+        .unwrap()
+    };
+}
+
+fn region(code: &str) -> ClipRegion {
+    ClipRegion::parse(code).unwrap()
+}
+
+fn typed() -> ClipLookup {
+    ClipLookup::Words("what was typed".to_string())
+}
+
+fn barcode() -> ClipLookup {
+    ClipLookup::Barcode("044003238480".to_string())
+}
+
+fn credit(names: &[(&str, &str)]) -> Vec<CreditedArtist> {
+    let artist = |(name, join): &(&str, &str)| CreditedArtist {
+        mbid: String::new(),
+        name: name.to_string(),
+        own_name: name.to_string(),
+        join_phrase: join.to_string(),
+    };
+    names.iter().map(artist).collect()
+}
+
+/// A track of an album by one artist. `place` is disc, discs, position and tracks of the disc.
+fn track(artist: &str, title: &str, album: &str, place: [u32; 4], ms: u32) -> TrackOccurrence {
+    let id = "0bbcc0df-54de-40bf-86b0-bf8c515c30de";
+    TrackOccurrence {
+        key: CatalogKey::track(id, id).unwrap(),
+        recording_mbid: id.to_string(),
+        release_mbid: id.to_string(),
+        release_track_mbid: id.to_string(),
+        release_group_mbid: None,
+        title: title.to_string(),
+        recording_title: title.to_string(),
+        recording_note: None,
+        credits: credit(&[(artist, "")]),
+        release_title: album.to_string(),
+        release_credits: credit(&[(artist, "")]),
+        release_types: vec!["Album".to_string()],
+        edition: None,
+        date: None,
+        country: None,
+        format: None,
+        barcode: None,
+        disc: place[0],
+        disc_count: place[1],
+        position: place[2],
+        track_count: place[3],
+        duration_ms: Some(ms),
+        isrcs: Vec::new(),
+        variant: TrackVariantKind::Studio,
+        is_explicit: None,
+    }
+}
+
+fn phuket_sunrise() -> TrackOccurrence {
+    TrackOccurrence {
+        date: Some("2021-03-26".to_string()),
+        barcode: Some("00044003238480".to_string()),
+        ..track(
+            "Zeds Dead",
+            "phuket sunrise",
+            "Catching Z’s",
+            [1, 1, 4, 13],
+            225_000,
+        )
+    }
+}
+
+fn get_lucky() -> TrackOccurrence {
+    let guests = [
+        ("Daft Punk", " feat. "),
+        ("Pharrell Williams", " & "),
+        ("Nile Rodgers", ""),
+    ];
+    TrackOccurrence {
+        credits: credit(&guests),
+        date: Some("2013-05-17".to_string()),
+        edition: Some("Apple Digital Master".to_string()),
+        ..track(
+            "Daft Punk",
+            "Get Lucky",
+            "Random Access Memories",
+            [1, 1, 8, 13],
+            367_000,
+        )
+    }
+}
+
+fn reaper() -> TrackOccurrence {
+    let title = "(Don’t Fear) The Reaper";
+    track(
+        "Blue Öyster Cult",
+        title,
+        "Agents of Fortune",
+        [1, 1, 3, 10],
+        308_123,
+    )
+}
+
+fn humble() -> TrackOccurrence {
+    TrackOccurrence {
+        date: Some("2017-04-14".to_string()),
+        ..track("Kendrick Lamar", "HUMBLE.", "DAMN.", [1, 1, 8, 14], 177_000)
+    }
+}
+
+fn first_love(title: &str, position: u32, ms: u32) -> TrackOccurrence {
+    let mut track = track(
+        "宇多田ヒカル",
+        title,
+        "First Love",
+        [1, 1, position, 11],
+        ms,
+    );
+    track.edition = Some("2014 remastered, Mastered for iTunes".to_string());
+    track.date = Some("2014-03-10".to_string());
+    track
+}
+
+/// The id of the row that was picked.
+fn picked(
+    track: &TrackOccurrence,
+    rows: &[ClipRow],
+    code: &str,
+    lookup: &ClipLookup,
+) -> Result<u64, NoClip> {
+    clip_of(track, rows, region(code), lookup).map(|row| row.id)
+}
+
+/// Why the row `id` is not `track`.
+fn why(
+    track: &TrackOccurrence,
+    rows: &[ClipRow],
+    id: u64,
+    lookup: &ClipLookup,
+) -> Option<Conflict> {
+    let row = rows.iter().find(|row| row.id == id).unwrap();
+    conflict(track, row, row.region.unwrap(), lookup)
+}
+
+#[test]
+fn a_song_is_found_in_each_region_by_its_facts() {
+    let track = phuket_sunrise();
+    assert_eq!(
+        picked(&track, &answer!("phuket_sunrise_fr"), "FR", &typed()),
+        Ok(1553119901)
+    );
+    assert_eq!(
+        picked(&track, &answer!("phuket_sunrise_us"), "US", &typed()),
+        Ok(1553119901)
+    );
+}
+
+#[test]
+fn another_region_is_never_used() {
+    let rows = answer!("phuket_sunrise_us");
+    assert_eq!(
+        picked(&phuket_sunrise(), &rows, "FR", &typed()),
+        Err(NoClip::NoSuchSong)
+    );
+}
+
+#[test]
+fn a_video_as_long_as_the_song_is_not_the_song() {
+    let rows = answer!("catching_zs_barcode_fr");
+    assert_eq!(rows.iter().filter(|row| row.is_video).count(), 13);
+    assert_eq!(rows.len(), 26);
+    let track = phuket_sunrise();
+    assert_eq!(picked(&track, &rows, "FR", &barcode()), Ok(1553119901));
+    assert_eq!(
+        why(&track, &rows, 1560507053, &barcode()),
+        Some(Conflict::Video)
+    );
+}
+
+#[test]
+fn a_song_without_a_preview_has_nothing_to_hear() {
+    let mut rows = answer!("phuket_sunrise_fr");
+    rows[0].address = None;
+    assert_eq!(
+        picked(&phuket_sunrise(), &rows, "FR", &typed()),
+        Err(NoClip::NothingToHear)
+    );
+}
+
+#[test]
+fn a_shared_isrc_does_not_make_two_performers_one() {
+    let rows = answer!("more_than_a_woman_us");
+    let film = "Saturday Night Fever: The Original Movie Sound Track";
+    let on_the_film = |artist, position, ms| TrackOccurrence {
+        release_credits: credit(&[("Various Artists", "")]),
+        release_types: vec!["Album".to_string(), "Soundtrack".to_string()],
+        isrcs: vec!["GBAKW7701041".to_string()],
+        ..track(artist, "More Than a Woman", film, [1, 1, position, 17], ms)
+    };
+    let bee_gees = on_the_film("Bee Gees", 4, 196_440);
+    let tavares = on_the_film("Tavares", 7, 196_040);
+    assert_eq!(picked(&bee_gees, &rows, "US", &barcode()), Ok(1445668468));
+    assert_eq!(picked(&tavares, &rows, "US", &barcode()), Ok(1445668677));
+
+    let misplaced = on_the_film("Tavares", 4, 196_440);
+    assert_eq!(
+        why(&misplaced, &rows, 1445668468, &barcode()),
+        Some(Conflict::Artist)
+    );
+}
+
+#[test]
+fn every_version_of_a_song_is_told_from_the_others() {
+    let rows = answer!("get_lucky_us");
+    let track = get_lucky();
+    assert_eq!(picked(&track, &rows, "US", &typed()), Ok(617154366));
+    assert_eq!(
+        why(&track, &rows, 1673536443, &typed()),
+        Some(Conflict::Place)
+    );
+    assert_eq!(
+        why(&track, &rows, 1708115310, &typed()),
+        Some(Conflict::Title)
+    );
+    assert_eq!(
+        why(&track, &rows, 1708115310, &barcode()),
+        Some(Conflict::Title)
+    );
+
+    let anniversary = TrackOccurrence {
+        disc_count: 2,
+        edition: Some("10th anniversary edition".to_string()),
+        date: Some("2023-05-12".to_string()),
+        duration_ms: Some(369_626),
+        ..get_lucky()
+    };
+    assert_eq!(picked(&anniversary, &rows, "US", &typed()), Ok(1673536443));
+    // A plain edition of two discs says nothing of an anniversary.
+    let plain = TrackOccurrence {
+        edition: None,
+        date: None,
+        ..anniversary
+    };
+    assert_eq!(
+        why(&plain, &rows, 1673536443, &typed()),
+        Some(Conflict::Album)
+    );
+
+    let drumless = TrackOccurrence {
+        title: "Get Lucky (drumless edition)".to_string(),
+        recording_title: "Get Lucky (drumless edition)".to_string(),
+        release_title: "Random Access Memories (drumless edition)".to_string(),
+        date: Some("2023-11-17".to_string()),
+        duration_ms: Some(369_747),
+        edition: None,
+        ..get_lucky()
+    };
+    assert_eq!(picked(&drumless, &rows, "US", &typed()), Ok(1708115310));
+    assert_eq!(
+        why(&drumless, &rows, 617154366, &barcode()),
+        Some(Conflict::Title)
+    );
+
+    let remix = TrackOccurrence {
+        title: "Get Lucky (Daft Punk remix)".to_string(),
+        release_title: "Get Lucky (Daft Punk remix)".to_string(),
+        variant: TrackVariantKind::Remix,
+        disc: 1,
+        position: 1,
+        track_count: 1,
+        duration_ms: Some(632_694),
+        edition: None,
+        ..get_lucky()
+    };
+    assert_eq!(picked(&remix, &rows, "US", &typed()), Ok(664332744));
+    let studio = TrackOccurrence {
+        variant: TrackVariantKind::Studio,
+        ..remix
+    };
+    assert_eq!(
+        why(&studio, &rows, 664332744, &barcode()),
+        Some(Conflict::Version)
+    );
+}
+
+#[test]
+fn a_song_of_a_compilation_is_the_one_on_that_compilation() {
+    let rows = answer!("get_lucky_us");
+    let track = TrackOccurrence {
+        credits: credit(&[("Daft Punk", " feat. "), ("Pharrell Williams", "")]),
+        release_credits: credit(&[("Various Artists", "")]),
+        recording_note: Some("radio edit".to_string()),
+        ..track(
+            "Daft Punk",
+            "Get Lucky",
+            "2014 GRAMMY Nominees",
+            [1, 1, 5, 18],
+            248_000,
+        )
+    };
+    assert_eq!(picked(&track, &rows, "US", &typed()), Ok(791354180));
+    let own = TrackOccurrence {
+        release_credits: credit(&[("Daft Punk", "")]),
+        ..track
+    };
+    assert_eq!(why(&own, &rows, 791354180, &typed()), Some(Conflict::Album));
+}
+
+#[test]
+fn a_demo_and_a_concert_are_not_the_studio_song() {
+    let rows = answer!("reaper_us");
+    assert_eq!(picked(&reaper(), &rows, "US", &typed()), Ok(217556132));
+
+    let at = |place: [u32; 4], album: &str, ms| TrackOccurrence {
+        release_title: album.to_string(),
+        disc: place[0],
+        disc_count: place[1],
+        position: place[2],
+        track_count: place[3],
+        duration_ms: Some(ms),
+        ..reaper()
+    };
+    let concert = at([1, 1, 13, 13], "Extraterrestrial Live", 392_129);
+    assert_eq!(
+        why(&concert, &rows, 186081047, &barcode()),
+        Some(Conflict::Version)
+    );
+    let concert = TrackOccurrence {
+        variant: TrackVariantKind::Live,
+        ..concert
+    };
+    assert_eq!(picked(&concert, &rows, "US", &typed()), Ok(186081047));
+
+    let demo = at([2, 2, 2, 18], "Rarities (1969-1988)", 378_867);
+    assert_eq!(
+        why(&demo, &rows, 1131348299, &barcode()),
+        Some(Conflict::Version)
+    );
+    let demo = TrackOccurrence {
+        variant: TrackVariantKind::Demo,
+        ..demo
+    };
+    assert_eq!(picked(&demo, &rows, "US", &typed()), Ok(1131348299));
+}
+
+#[test]
+fn the_same_song_twice_on_a_release_is_told_by_its_place() {
+    let rows = answer!("reaper_us");
+    let first = TrackOccurrence {
+        release_title: "Cult Classic".to_string(),
+        recording_note: Some("1994 re-recording".to_string()),
+        position: 1,
+        track_count: 14,
+        duration_ms: Some(307_654),
+        ..reaper()
+    };
+    assert_eq!(picked(&first, &rows, "US", &barcode()), Ok(1482042412));
+    let last = TrackOccurrence {
+        title: "(Don’t Fear) The Reaper (TV mix)".to_string(),
+        recording_title: "(Don’t Fear) The Reaper (TV mix)".to_string(),
+        recording_note: None,
+        position: 13,
+        duration_ms: Some(308_397),
+        ..first
+    };
+    assert_eq!(
+        why(&last, &rows, 1482043253, &barcode()),
+        Some(Conflict::Title)
+    );
+}
+
+#[test]
+fn several_editions_that_fit_are_none() {
+    let rows = answer!("reaper_us");
+    let track = TrackOccurrence {
+        release_title: "Rock: The Train Kept a Rollin’".to_string(),
+        release_credits: credit(&[("Various Artists", "")]),
+        disc_count: 2,
+        position: 19,
+        track_count: 23,
+        duration_ms: Some(230_800),
+        ..reaper()
+    };
+    assert_eq!(picked(&track, &rows, "US", &typed()), Err(NoClip::Several));
+}
+
+#[test]
+fn an_edition_behind_the_same_barcode_is_told_by_its_tracks() {
+    let rows = answer!("riptide_barcode_us");
+    let track = track(
+        "Robert Palmer",
+        "Addicted To Love",
+        "Riptide",
+        [1, 1, 3, 9],
+        363_000,
+    );
+    assert_eq!(picked(&track, &rows, "US", &barcode()), Ok(1440651176));
+    assert_eq!(
+        why(&track, &rows, 1646562078, &barcode()),
+        Some(Conflict::Place)
+    );
+    let deluxe = TrackOccurrence {
+        track_count: 17,
+        duration_ms: Some(350_000),
+        ..track
+    };
+    assert_eq!(picked(&deluxe, &rows, "US", &barcode()), Ok(1646562078));
+}
+
+#[test]
+fn explicit_and_clean_are_never_exchanged() {
+    let rows = answer!("damn_us");
+    let clean = TrackOccurrence {
+        is_explicit: Some(false),
+        ..humble()
+    };
+    let explicit = TrackOccurrence {
+        is_explicit: Some(true),
+        ..humble()
+    };
+    assert_eq!(picked(&clean, &rows, "US", &typed()), Ok(1440882165));
+    assert_eq!(
+        picked(&explicit, &rows, "US", &typed()),
+        Err(NoClip::NoSuchSong)
+    );
+    assert_eq!(
+        picked(&explicit, &rows, "US", &barcode()),
+        Err(NoClip::NoSuchSong)
+    );
+    // Only the clean one was found, and nothing says that it is meant.
+    assert_eq!(
+        picked(&humble(), &rows, "US", &typed()),
+        Err(NoClip::NoSuchSong)
+    );
+    assert_eq!(picked(&humble(), &rows, "US", &barcode()), Ok(1440882165));
+
+    // A song without a bad word on an explicit album.
+    let love = |is_explicit| TrackOccurrence {
+        credits: credit(&[("Kendrick Lamar", " feat. "), ("Zacari", "")]),
+        title: "LOVE.".to_string(),
+        recording_title: "LOVE.".to_string(),
+        position: 10,
+        duration_ms: Some(213_400),
+        is_explicit,
+        ..humble()
+    };
+    assert_eq!(
+        picked(&love(Some(true)), &rows, "US", &typed()),
+        Ok(1440881708)
+    );
+    assert_eq!(
+        picked(&love(Some(false)), &rows, "US", &typed()),
+        Ok(1440882172)
+    );
+    assert_eq!(
+        picked(&love(None), &rows, "US", &typed()),
+        Err(NoClip::Several)
+    );
+}
+
+#[test]
+fn a_name_in_another_script_needs_the_barcode() {
+    let (home, abroad) = (answer!("first_love_jp"), answer!("first_love_us"));
+    let song = first_love("First Love", 4, 257_000);
+    assert_eq!(picked(&song, &home, "JP", &typed()), Ok(1440763358));
+    assert_eq!(picked(&song, &abroad, "US", &barcode()), Ok(1440763358));
+    assert_eq!(
+        why(&song, &abroad, 1440763358, &typed()),
+        Some(Conflict::Artist)
+    );
+    let unmeasured = TrackOccurrence {
+        duration_ms: None,
+        ..song
+    };
+    assert_eq!(
+        why(&unmeasured, &abroad, 1440763358, &barcode()),
+        Some(Conflict::Artist)
+    );
+
+    let song = first_love("甘いワナ ～Paint It, Black", 5, 302_000);
+    assert_eq!(picked(&song, &home, "JP", &typed()), Ok(1440763359));
+    let named_abroad = TrackOccurrence {
+        credits: credit(&[("Hikaru Utada", "")]),
+        ..song.clone()
+    };
+    assert_eq!(
+        picked(&named_abroad, &abroad, "US", &barcode()),
+        Ok(1440763359)
+    );
+    // Neither name can be read.
+    assert_eq!(
+        why(&song, &abroad, 1440763359, &barcode()),
+        Some(Conflict::Artist)
+    );
+}
+
+#[test]
+fn another_artist_is_refused_whatever_else_agrees() {
+    let rows = answer!("phuket_sunrise_fr");
+    for artist in [
+        "Zeds",
+        "Dead",
+        "Zeds Dead Orchestra",
+        "Подмосковье 5 Zeds",
+        "",
+    ] {
+        let track = TrackOccurrence {
+            credits: credit(&[(artist, "")]),
+            ..phuket_sunrise()
+        };
+        for lookup in [typed(), barcode()] {
+            assert_eq!(
+                why(&track, &rows, 1553119901, &lookup),
+                Some(Conflict::Artist),
+                "{artist}"
+            );
+        }
+    }
+}
+
+#[test]
+fn one_fact_that_differs_is_enough() {
+    let rows = answer!("phuket_sunrise_fr");
+    let id = 1553119901;
+    let good = phuket_sunrise;
+    let moved = TrackOccurrence {
+        position: 5,
+        ..good()
+    };
+    let longer = TrackOccurrence {
+        duration_ms: Some(228_419),
+        ..good()
+    };
+    let part = TrackOccurrence {
+        title: "phuket sunrise (part 2)".into(),
+        ..good()
+    };
+    let part = TrackOccurrence {
+        recording_title: part.title.clone(),
+        ..part
+    };
+    for lookup in [typed(), barcode()] {
+        assert_eq!(why(&good(), &rows, id, &lookup), None);
+        assert_eq!(why(&moved, &rows, id, &lookup), Some(Conflict::Place));
+        assert_eq!(why(&longer, &rows, id, &lookup), Some(Conflict::Length));
+        assert_eq!(why(&part, &rows, id, &lookup), Some(Conflict::Title));
+    }
+    let older = TrackOccurrence {
+        date: Some("2020".into()),
+        ..good()
+    };
+    let reissued = TrackOccurrence {
+        date: Some("2022".into()),
+        ..good()
+    };
+    assert_eq!(why(&reissued, &rows, id, &typed()), None);
+    let deluxe = TrackOccurrence {
+        edition: Some("deluxe edition".into()),
+        ..good()
+    };
+    let unmeasured = TrackOccurrence {
+        duration_ms: None,
+        ..good()
+    };
+    for (track, reason) in [
+        (older, Conflict::Date),
+        (deluxe, Conflict::Album),
+        (unmeasured, Conflict::Length),
+    ] {
+        assert_eq!(why(&track, &rows, id, &typed()), Some(reason));
+        assert_eq!(why(&track, &rows, id, &barcode()), None);
+    }
+}
+
+#[test]
+fn rows_of_one_release_need_one_request() {
+    let upc = ClipLookup::Barcode("00044003238480".to_string());
+    let words = |words: &str| ClipLookup::Words(words.to_string());
+    let track = phuket_sunrise();
+    let other = TrackOccurrence {
+        title: "Other".to_string(),
+        ..track.clone()
+    };
+    let whole = [track.clone(), other.clone()];
+    assert_eq!(
+        lookups(&whole, None),
+        [upc.clone(), words("Zeds Dead Catching Z’s")]
+    );
+    assert_eq!(
+        lookups(&whole[..1], None),
+        [upc, words("Zeds Dead phuket sunrise")]
+    );
+    let unmarked = TrackOccurrence {
+        barcode: Some("none".to_string()),
+        ..track.clone()
+    };
+    assert_eq!(
+        lookups(&[unmarked], None),
+        [words("Zeds Dead phuket sunrise")]
+    );
+
+    let elsewhere = TrackOccurrence {
+        release_mbid: "another".to_string(),
+        ..other
+    };
+    let mixed = [track, elsewhere];
+    assert_eq!(
+        lookups(&mixed, Some("  zeds   dead ")),
+        [words("zeds dead")]
+    );
+    assert_eq!(lookups(&mixed, None), [words("Zeds Dead")]);
+    let stranger = TrackOccurrence {
+        credits: credit(&[("Else", "")]),
+        ..mixed[1].clone()
+    };
+    assert_eq!(lookups(&[mixed[0].clone(), stranger], None), []);
+    assert_eq!(lookups(&[], Some("zeds dead")), []);
+}
+
+const ROW: &str = r#"{"results": [{"kind": "song", "trackId": 1, "artistName": "A",
+    "trackName": "T", "collectionName": "C", "discNumber": 1, "discCount": 1, "trackNumber": 1,
+    "trackCount": 1, "country": "FRA", "previewUrl": "ADDRESS"}]}"#;
+
+async fn asked(
+    status: u16,
+    body: String,
+    lookup: ClipLookup,
+) -> (Result<Vec<ClipRow>, ClipError>, String) {
+    let (url, seen) = serve(vec![Reply { status, body }]);
+    let found = Itunes::at(&url).unwrap().find(&lookup, region("FR")).await;
+    let target = seen.lock().unwrap()[0].target.clone();
+    (found, target)
+}
+
+#[tokio::test]
+async fn a_barcode_keeps_its_zeroes_on_the_way_to_apple() {
+    let (_, target) = asked(200, ROW.to_string(), barcode()).await;
+    assert!(
+        target.starts_with("/lookup?upc=044003238480&country=FR"),
+        "{target}"
+    );
+    let (_, target) = asked(200, ROW.to_string(), ClipLookup::Words("a & b".into())).await;
+    assert!(
+        target.starts_with("/search?term=a+%26+b&country=FR"),
+        "{target}"
+    );
+}
+
+#[tokio::test]
+async fn only_an_address_of_apple_is_kept() {
+    for (address, is_kept) in [
+        ("https://audio-ssl.itunes.apple.com/x.m4a", true),
+        ("https://is1.mzstatic.com/x.m4a", true),
+        ("http://audio-ssl.itunes.apple.com/x.m4a", false),
+        ("https://itunes.apple.com.example.org/x.m4a", false),
+        ("https://eviltunes.apple.com/x.m4a", false),
+        ("https://notmzstatic.com/x.m4a", false),
+        ("https://user@example.org/.mzstatic.com", false),
+        ("nonsense", false),
+    ] {
+        let (found, _) = asked(200, ROW.replace("ADDRESS", address), typed()).await;
+        assert_eq!(found.unwrap()[0].address.is_some(), is_kept, "{address}");
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_is_told_from_an_outage() {
+    for (status, error) in [
+        (403, ClipError::Refused),
+        (429, ClipError::Refused),
+        (400, ClipError::Unavailable),
+        (503, ClipError::Unavailable),
+    ] {
+        assert_eq!(asked(status, "{}".to_string(), typed()).await.0, Err(error));
+    }
+    let page = asked(200, "<html>".to_string(), typed()).await;
+    assert_eq!(page.0, Err(ClipError::Unavailable));
+}

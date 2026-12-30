@@ -2,6 +2,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use shared::{
     catalog_key::CatalogKey,
+    clips::ClipRegion,
     download::{
         DownloadProgress, DownloadableItem, MatchChoices, QueuedDownload, SearchResult, SearchSpec,
         SkipKind, SourcePresence,
@@ -25,6 +26,7 @@ use std::time::Duration;
 
 use crate::backend_error::BackendResult;
 use crate::catalog_track::{ArtistRef, DeezerId, EditionsOf, LinkedToDeezer, TrackFound};
+use crate::clips::{ClipError, ClipLookup, ClipRow};
 use crate::history::HistoryError;
 use crate::knowledge::{distinct_mbids, CacheError, KnowledgeError};
 use crate::listenbrainz::models::LabsRecordingNeighbour;
@@ -64,6 +66,17 @@ pub trait MetadataProvider: Send + Sync {
         });
         Ok(results)
     }
+}
+
+/// A service that sells songs and lets everybody hear half a minute of them.
+#[async_trait]
+pub trait ClipSource: Send + Sync {
+    /// One request. The rows are what it sells in `region`.
+    async fn find(
+        &self,
+        lookup: &ClipLookup,
+        region: ClipRegion,
+    ) -> std::result::Result<Vec<ClipRow>, ClipError>;
 }
 
 /// The music catalog. The copy on this server and MusicBrainz itself both read it, and name

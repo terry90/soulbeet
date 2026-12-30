@@ -1,0 +1,387 @@
+use itertools::Itertools;
+use shared::clips::ClipRegion;
+use shared::search_norm::{
+    classify_track_variant, fold_latin_ascii, search_text, TrackVariantKind,
+};
+
+use super::{ClipLookup, ClipRow, Wording};
+use crate::catalog_track::{CreditedArtist, TrackOccurrence};
+use crate::edition_words::{edition_tokens_match, is_edition_word};
+
+/// Catalogs round the length of a song differently.
+const LENGTH_SLACK_MS: u32 = 3_000;
+
+/// Between two names, folded or as a sign.
+const JOINING: &[&str] = &["and", "&", "+", "x", "vs", "/"];
+
+/// Before the name of a guest.
+const GUEST: &[&str] = &["feat", "ft", "featuring", "with"];
+
+/// Words that tell no version by themselves.
+const SILENT: &[&str] = &[
+    "and",
+    "the",
+    "version",
+    "versions",
+    "edition",
+    "album",
+    "original",
+    "from",
+    "music",
+    "motion",
+    "picture",
+    "movie",
+    "soundtrack",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoClip {
+    /// No row agrees with everything that is known.
+    NoSuchSong,
+    /// More than one does, so nothing tells which it is.
+    Several,
+    /// The song is there without a clip.
+    NothingToHear,
+}
+
+/// The fact on which a row and a track differ, or that is needed and missing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Conflict {
+    Video,
+    Region,
+    Place,
+    Artist,
+    Title,
+    Version,
+    Wording,
+    Length,
+    Album,
+    Date,
+}
+
+/// The one row of an answer to `lookup` that is `track`. A barcode names the release, so there a
+/// catalog may say less. After words alone every fact has to be there and agree.
+/// The ISRC of the track is no help: Apple does not say it, and unlike songs share one.
+pub fn clip_of<'a>(
+    track: &TrackOccurrence,
+    rows: &'a [ClipRow],
+    region: ClipRegion,
+    lookup: &ClipLookup,
+) -> Result<&'a ClipRow, NoClip> {
+    let left = rows
+        .iter()
+        .filter(|row| conflict(track, row, region, lookup).is_none());
+    let mut left = left.unique_by(|row| row.id);
+    let row = left.next().ok_or(NoClip::NoSuchSong)?;
+    if left.next().is_some() {
+        return Err(NoClip::Several);
+    }
+    // Its explicit twin may be what was meant.
+    let has_barcode = matches!(lookup, ClipLookup::Barcode(_));
+    if track.is_explicit.is_none() && row.words == Wording::Clean && !has_barcode {
+        return Err(NoClip::NoSuchSong);
+    }
+    row.address
+        .as_ref()
+        .map(|_| row)
+        .ok_or(NoClip::NothingToHear)
+}
+
+pub(super) fn conflict(
+    track: &TrackOccurrence,
+    row: &ClipRow,
+    region: ClipRegion,
+    lookup: &ClipLookup,
+) -> Option<Conflict> {
+    let has_barcode = matches!(lookup, ClipLookup::Barcode(_));
+    let place = (track.disc, track.position, track.track_count);
+    if row.is_video {
+        return Some(Conflict::Video);
+    }
+    if row.region != Some(region) {
+        return Some(Conflict::Region);
+    }
+    if place != (row.disc, row.position, row.track_count)
+        || !has_barcode && track.disc_count != row.disc_count
+    {
+        return Some(Conflict::Place);
+    }
+    let has_length = match (track.duration_ms, row.duration_ms) {
+        (Some(ours), Some(theirs)) if ours.abs_diff(theirs) > LENGTH_SLACK_MS => {
+            return Some(Conflict::Length);
+        }
+        (ours, theirs) => ours.is_some() && theirs.is_some(),
+    };
+    if !has_length && !has_barcode {
+        return Some(Conflict::Length);
+    }
+    if !is_same_wording(track, row) {
+        return Some(Conflict::Wording);
+    }
+
+    let ours = track_words(track);
+    let theirs = row_words(row);
+    let titles = [&track.title, &track.recording_title];
+    // Within a barcode, one name in another script is held by the place and the length.
+    let is_held = has_barcode && has_length;
+    let is_same_title = titles
+        .iter()
+        .any(|title| is_same_name(title, &ours, &row.title, &theirs, has_barcode));
+    if !(is_same_title || is_held && is_in_another_script(&track.title, &row.title)) {
+        return Some(Conflict::Title);
+    }
+    let is_translated = is_held && is_same_title && is_artist_in_another_script(track, row);
+    if !is_translated && !is_same_artist(track, row, has_barcode) {
+        return Some(Conflict::Artist);
+    }
+    if !is_same_version(track, row, has_barcode) {
+        return Some(Conflict::Version);
+    }
+    let is_same_album = is_same_name(
+        &track.release_title,
+        &ours,
+        album_name(row),
+        &theirs,
+        has_barcode,
+    );
+    if has_barcode {
+        let is_translated = is_in_another_script(&track.release_title, &row.album);
+        return (!is_same_album && !is_translated).then_some(Conflict::Album);
+    }
+    let notes = [&track.edition, &track.recording_note]
+        .into_iter()
+        .flatten();
+    let says_edition = |word: &String| is_edition_word(word) && !is_explained(word, &theirs, false);
+    if !is_same_album
+        || is_various(&credit_text(&track.release_credits))
+            != is_various(row.album_artist.as_deref().unwrap_or(&row.artist))
+        || notes
+            .flat_map(|note| words(note))
+            .any(|word| says_edition(&word))
+    {
+        return Some(Conflict::Album);
+    }
+    let year = track.date.as_deref().and_then(|date| date.get(..4));
+    match (year, row.year.as_deref()) {
+        // Apple tends to keep the year of the first edition.
+        (Some(ours), Some(theirs)) if theirs > ours => Some(Conflict::Date),
+        _ => None,
+    }
+}
+
+fn words(text: &str) -> Vec<String> {
+    search_text(text).split(' ').map(str::to_string).collect()
+}
+
+fn is_silent(word: &str) -> bool {
+    SILENT.contains(&word) || GUEST.contains(&word)
+}
+
+/// Every word with which the catalog describes the track, its release and its artists.
+fn track_words(track: &TrackOccurrence) -> Vec<String> {
+    let credits = track.credits.iter().chain(&track.release_credits);
+    let names = credits.flat_map(|artist| [artist.name.as_str(), artist.own_name.as_str()]);
+    let notes = [&track.recording_note, &track.edition]
+        .into_iter()
+        .flatten();
+    let year = track.date.as_deref().and_then(|date| date.get(..4));
+    [&track.title, &track.recording_title, &track.release_title]
+        .into_iter()
+        .chain(notes)
+        .map(String::as_str)
+        .chain(names)
+        .chain(year)
+        .chain(track.variant.label())
+        .flat_map(words)
+        .collect()
+}
+
+fn row_words(row: &ClipRow) -> Vec<String> {
+    [&row.title, &row.album, &row.artist]
+        .into_iter()
+        .chain(&row.album_artist)
+        .chain(&row.year)
+        .map(String::as_str)
+        .chain(row_variant(row).label())
+        .flat_map(words)
+        .collect()
+}
+
+/// Whether `others`, said of the other one, tell `word` too.
+fn is_explained(word: &str, others: &[String], has_barcode: bool) -> bool {
+    is_silent(word)
+        || others
+            .iter()
+            .any(|other| edition_tokens_match(word, other) || is_same_stem(word, other))
+        || has_barcode && is_edition_word(word)
+}
+
+/// "recorded" and "recording".
+fn is_same_stem(a: &str, b: &str) -> bool {
+    let shared = a.chars().zip(b.chars()).take_while(|(a, b)| a == b).count();
+    a.is_ascii() && shared >= 5 && a.len().max(b.len()) - shared <= 3
+}
+
+/// The words of a name, those that follow its first bracket or dash apart.
+fn parted(name: &str) -> (Vec<String>, Vec<String>) {
+    let brackets = name
+        .char_indices()
+        .skip(1)
+        .find(|(_, c)| matches!(c, '(' | '['));
+    let dashes = [" - ", " \u{2013} ", " \u{2014} "];
+    let dash = dashes.iter().filter_map(|dash| name.find(dash)).min();
+    let cut = brackets.map(|(at, _)| at).into_iter().chain(dash).min();
+    let (core, rest) = name.split_at(cut.unwrap_or(name.len()));
+    let rest = if rest.is_empty() {
+        Vec::new()
+    } else {
+        words(rest)
+    };
+    (words(core), rest)
+}
+
+/// Whether two names are one, and what either adds is known of the other.
+fn is_same_name(
+    ours: &str,
+    our_words: &[String],
+    theirs: &str,
+    their_words: &[String],
+    has_barcode: bool,
+) -> bool {
+    // "Soundtrack" and "Sound Track".
+    if words(ours).concat() == words(theirs).concat() {
+        return true;
+    }
+    let (our_core, our_rest) = parted(ours);
+    let (their_core, their_rest) = parted(theirs);
+    let shared = our_core
+        .iter()
+        .zip(&their_core)
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (our_tail, their_tail) = (&our_core[shared..], &their_core[shared..]);
+    let mut tails = our_tail.iter().chain(their_tail);
+    let is_version = |word: &String| is_silent(word) || is_edition_word(word);
+    shared > 0
+        && (our_tail.is_empty() || their_tail.is_empty())
+        && tails.all(is_version)
+        && (our_tail.iter().chain(&our_rest)).all(|w| is_explained(w, their_words, has_barcode))
+        && (their_tail.iter().chain(&their_rest)).all(|w| is_explained(w, our_words, has_barcode))
+}
+
+/// Without " - Single" or " - EP", which Apple adds.
+fn album_name(row: &ClipRow) -> &str {
+    let album = row.album.as_str();
+    let bare = album
+        .strip_suffix(" - Single")
+        .or(album.strip_suffix(" - EP"));
+    bare.unwrap_or(album)
+}
+
+/// Everybody the track credits is named by the row, and nobody else is. A barcode allows either
+/// of them to leave out guests.
+fn is_same_artist(track: &TrackOccurrence, row: &ClipRow, has_barcode: bool) -> bool {
+    let mut credited = names(&row.artist);
+    let in_title = names(&row.title);
+    let mut is_guest = false;
+    for artist in &track.credits {
+        let mut forms = [&artist.name, &artist.own_name]
+            .into_iter()
+            .map(|name| names(name));
+        let is_named = forms.any(|name| {
+            if let Some(at) = position_of(&name, &credited) {
+                credited.drain(at..at + name.len());
+                return true;
+            }
+            is_guest && position_of(&name, &in_title).is_some()
+        });
+        if !(is_named || is_guest && has_barcode) {
+            return false;
+        }
+        is_guest |= words(&artist.join_phrase)
+            .iter()
+            .any(|word| GUEST.contains(&word.as_str()));
+    }
+    let titled = words(&track.title);
+    let mut others = credited.iter().filter(|word| !word.is_empty());
+    !track.credits.is_empty() && (has_barcode || others.all(|word| titled.contains(word)))
+}
+
+/// The words of a list of names, with an empty one wherever a name can end.
+fn names(text: &str) -> Vec<String> {
+    let mut all = Vec::new();
+    for part in text.split_whitespace() {
+        let bare = part
+            .trim_matches(|c: char| "()[].,;".contains(c))
+            .to_lowercase();
+        if JOINING.contains(&bare.as_str()) || GUEST.contains(&bare.as_str()) {
+            all.push(String::new());
+        } else if bare != "the" {
+            all.extend(words(part));
+            all.extend(part.ends_with([',', ';', ')', ']']).then(String::new));
+        }
+    }
+    all.dedup_by(|a, b| a.is_empty() && b.is_empty());
+    all
+}
+
+/// Where the whole of `name` stands, so that "Prince" is not found in "Prince Royce".
+fn position_of(name: &[String], within: &[String]) -> Option<usize> {
+    let is_end = |at: Option<&String>| at.is_none_or(|word| word.is_empty());
+    let mut starts = 0..(within.len() + 1).saturating_sub(name.len());
+    starts.find(|&at| {
+        !name.is_empty()
+            && within[at..].starts_with(name)
+            && is_end(at.checked_sub(1).map(|before| &within[before]))
+            && is_end(within.get(at + name.len()))
+    })
+}
+
+fn is_artist_in_another_script(track: &TrackOccurrence, row: &ClipRow) -> bool {
+    is_in_another_script(&credit_text(&track.credits), &row.artist)
+}
+
+fn credit_text(credits: &[CreditedArtist]) -> String {
+    let parts = credits
+        .iter()
+        .flat_map(|a| [a.name.as_str(), a.join_phrase.as_str()]);
+    parts.collect()
+}
+
+fn is_various(artist: &str) -> bool {
+    search_text(artist) == "various artists"
+}
+
+/// Whether one of them is written in Latin letters alone and the other is not. What the other
+/// has in Latin letters is in both.
+fn is_in_another_script(a: &str, b: &str) -> bool {
+    let is_latin = |text: &str| {
+        let folded = fold_latin_ascii(text);
+        !folded.chars().any(|c| c.is_alphabetic() && !c.is_ascii())
+    };
+    let (latin, other) = match (is_latin(a), is_latin(b)) {
+        (true, false) => (words(a), words(b)),
+        (false, true) => (words(b), words(a)),
+        _ => return false,
+    };
+    let mut kept = other.iter().filter(|word| word.is_ascii());
+    kept.all(|word| latin.contains(word))
+}
+
+fn row_variant(row: &ClipRow) -> TrackVariantKind {
+    classify_track_variant(&row.artist, &row.title, Some(&row.album), None, false)
+}
+
+fn is_same_version(track: &TrackOccurrence, row: &ClipRow, has_barcode: bool) -> bool {
+    let theirs = row_variant(row);
+    theirs == track.variant || theirs == TrackVariantKind::Studio && has_barcode
+}
+
+fn is_same_wording(track: &TrackOccurrence, row: &ClipRow) -> bool {
+    let both = [row.words, row.album_words];
+    match track.is_explicit {
+        Some(true) => !both.contains(&Wording::Clean) && both.contains(&Wording::Explicit),
+        Some(false) => !both.contains(&Wording::Explicit),
+        None => true,
+    }
+}
