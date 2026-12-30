@@ -51,8 +51,8 @@ struct SourceSearch: View {
         }
     }
 
-    private static let folderHint = "Multi-file folder picks queue as an album import. Unmatched releases pause in Activity until you choose a match or import them with their current tags."
-    private static let fileHint = "Queues selected files as individual tracks. Unmatched files pause in Activity until you choose a match or import them with their current tags."
+    private static let folderHint = "A folder is added as an album. If Soulbeet can’t tell which one it is, it waits in Activity for your choice."
+    private static let fileHint = "Files are added as single songs. If Soulbeet can’t tell which song it is, it waits in Activity for your choice."
     private static let slowHint = "Direct Connect searches run one at a time, about 20 to 30 seconds each."
 
     @ViewBuilder private func boxes(_ direct: DirectSearch) -> some View {
