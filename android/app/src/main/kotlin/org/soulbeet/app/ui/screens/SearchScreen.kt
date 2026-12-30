@@ -73,10 +73,12 @@ import androidx.compose.ui.unit.sp
 import coil.compose.SubcomposeAsyncImage
 import coil.request.ImageRequest
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.CatalogBlock
 import org.soulbeet.app.CatalogCard
 import org.soulbeet.app.CatalogStates
 import org.soulbeet.app.arrangedBelow
 import org.soulbeet.app.catalogRowsOf
+import org.soulbeet.app.goOnWith
 import org.soulbeet.app.kind
 import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.MUSICBRAINZ
@@ -609,20 +611,23 @@ private fun foundInCatalog(
     // What stands above already is not offered again.
     val songsAbove = library.tracks.mapTo(HashSet()) { it.id }
     val albumsAbove = library.albums.mapTo(HashSet()) { it.id }
+    fun shownOf(block: CatalogBlock): FoundRows {
+        fun <T> List<T>?.ofBlock() = orEmpty().withIndex().toList().subList(block.from, block.until)
+        return when (block.kind) {
+            FfiCatalogSection.ARTISTS -> FoundRows.Artists(results?.onlineArtists.ofBlock())
+            FfiCatalogSection.TRACKS -> FoundRows.Songs(
+                results?.onlineTracks.ofBlock().filterNot { state.ownedRemoteTrackIds[acquireTrackKey(it.value)] in songsAbove },
+            )
+            FfiCatalogSection.ALBUMS -> FoundRows.Albums(
+                results?.onlineAlbums.ofBlock()
+                    .filterNot { states.hasWhole(it.value) && states.inLibrary(it.value)?.id in albumsAbove },
+            )
+        }
+    }
+    // A block of which nothing shows does not part its neighbours.
+    val shown = buildList<CatalogBlock> { blocks.filter { shownOf(it).size > 0 }.forEach { goOnWith(it) } }
     return CatalogFound(
-        blocks = blocks.map { block ->
-            fun <T> List<T>?.ofBlock() = orEmpty().withIndex().toList().subList(block.from, block.until)
-            when (block.kind) {
-                FfiCatalogSection.ARTISTS -> FoundRows.Artists(results?.onlineArtists.ofBlock())
-                FfiCatalogSection.TRACKS -> FoundRows.Songs(
-                    results?.onlineTracks.ofBlock().filterNot { state.ownedRemoteTrackIds[acquireTrackKey(it.value)] in songsAbove },
-                )
-                FfiCatalogSection.ALBUMS -> FoundRows.Albums(
-                    results?.onlineAlbums.ofBlock()
-                        .filterNot { states.hasWhole(it.value) && states.inLibrary(it.value)?.id in albumsAbove },
-                )
-            }
-        }.filter { it.size > 0 },
+        blocks = shown.map(::shownOf),
         pending = state.catalog.pending.filter { chosen == null || it == chosen },
         provider = results?.remoteProvider?.trim()?.takeIf { it.isNotEmpty() },
     )

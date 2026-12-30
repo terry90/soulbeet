@@ -659,6 +659,12 @@ struct ScreenPictures {
         try await stage.settle(most: 6)
         #expect(try stage.overflow().width <= 0.5)
         try stage.save("search-parts-\(look)-\(size)")
+        stage.core.answers.catalogListeners["parts"]?.onPart(
+            found: .fake("parts", songs: ["Song of the Harbor"], albums: ["Morning Light"], artists: ["Harbor", "Kestrel"]))
+        try await eventually { services.catalog.parts.map(\.kind) == [.tracks, .artists, .albums] }
+        try await stage.settle(most: 6)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("search-late-\(look)-\(size)")
         services.connection.settings.isOfflineOnly = true
         try await page("offline", words: "song")
     }
@@ -858,7 +864,7 @@ struct ScreenPictures {
         answers.catalogParts["parts"] = [
             .fake("parts", songs: ["Song of the Harbor"], endWhenOwned: nil, pending: [.albums, .artists])
         ]
-        answers.catalogDelays["parts"] = 5_000
+        answers.catalogDelays["parts"] = 10_000
         answers.listed = ["Match": .needsMatch, "Imported": .imported]
         let album = FfiOnlineAlbumMatch.fake("Morning Light", tracks: 14)
         answers.remoteAlbums[album.id] = FfiRemoteAlbumDetail(album: album, tracks: songs.map { .fake($0) })

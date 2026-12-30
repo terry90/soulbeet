@@ -292,6 +292,19 @@ class CatalogSearchViewModelTest {
     }
 
     @Test
+    fun pressingSearchForTheSameWordsMovesNoRow() = test { model ->
+        val songs = listOf(catalogSong("Tidal Memory"))
+        search(model, "driftwood").findsFirst(catalogRows(songs), FfiCatalogSection.ALBUMS, FfiCatalogSection.ARTISTS)
+        advanceUntilIdle()
+        val again = search(model, "driftwood")
+        advanceUntilIdle()
+        assertEquals("they stay on the screen", songs, model.uiState.value.searchResults?.onlineTracks)
+        again.finds(catalogRows(songs, listOf(album), listOf(catalogArtist("Static Harbor"))))
+        advanceUntilIdle()
+        assertEquals(FfiCatalogSection.TRACKS, model.uiState.value.catalog.blocks.first().kind)
+    }
+
+    @Test
     fun aPartOfASearchThatWasReplacedNeverLands() = test { model ->
         val old = search(model, "driftwood")
         val next = search(model, "codes")
