@@ -41,6 +41,13 @@ pub struct Track {
     /// The MusicBrainz release ID for the album, if known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_mbid: Option<String>,
+    /// Those of the `CatalogTrack` it was asked from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
 }
 
 impl Track {
@@ -245,6 +252,9 @@ impl CatalogTrack {
             }),
             mbid: self.mbid.clone(),
             release_mbid: self.release_mbid.clone(),
+            key: self.key.clone(),
+            disc: self.disc,
+            position: self.position,
         }
     }
 
@@ -268,9 +278,9 @@ impl CatalogTrack {
             cover_url,
             variant_label,
             provider: CatalogProvider::Musicbrainz,
-            key: None,
-            disc: None,
-            position: None,
+            key: track.key,
+            disc: track.disc,
+            position: track.position,
             release_group_mbid: None,
         }
     }
@@ -457,6 +467,9 @@ mod tests {
             duration: None,
             mbid: None,
             release_mbid: None,
+            key: None,
+            disc: None,
+            position: None,
         }
     }
 
@@ -493,5 +506,54 @@ mod tests {
         for query in ["Vena Sera", "**", "*Road"] {
             assert!(!asks_no_title(query), "{query:?}");
         }
+    }
+
+    #[test]
+    fn the_place_of_a_row_stays_with_the_song_that_is_asked_for() {
+        let row = CatalogTrack {
+            key: Some("mb:track:r:t".into()),
+            disc: Some(2),
+            position: Some(7),
+            ..CatalogTrack::from_mb_track(sample_track(), None)
+        };
+        let kept = serde_json::to_string(&row.to_track()).unwrap();
+        let back: Track = serde_json::from_str(&kept).unwrap();
+        let again = CatalogTrack::from_mb_track(back, None);
+        assert_eq!(
+            (again.key, again.disc, again.position),
+            (row.key, row.disc, row.position)
+        );
+    }
+
+    #[test]
+    fn an_answer_of_an_older_server_is_complete() {
+        let row = serde_json::json!({
+            "id": "1", "title": "Salt Choir", "artist": "Nora Vance", "provider": "musicbrainz"
+        });
+        let old = serde_json::json!({
+            "query": "salt", "provider": "musicbrainz", "tracks": [row], "albums": [row]
+        });
+        let found: UnifiedCatalogSearch = serde_json::from_value(old).unwrap();
+        assert_eq!((found.stage, found.pending), (0, vec![]));
+        let track = &found.tracks[0];
+        assert_eq!((&track.key, track.disc, track.position), (&None, None, None));
+        let album = &found.albums[0];
+        assert_eq!((&album.country, &album.edition), (&None, &None));
+    }
+
+    #[test]
+    fn an_answer_of_a_newer_server_keeps_what_this_app_knows() {
+        let row = serde_json::json!({
+            "id": "1", "title": "Salt Choir", "artist": "Nora Vance", "provider": "musicbrainz",
+            "key": "mb:track:r:t", "mood": "calm"
+        });
+        let new = serde_json::json!({
+            "query": "salt", "provider": "musicbrainz", "tracks": [row], "stage": 2,
+            "pending": ["videos", "albums"], "unanswered": ["lyrics"], "took_ms": 3
+        });
+        let found: UnifiedCatalogSearch = serde_json::from_value(new).unwrap();
+        assert_eq!(found.tracks[0].key.as_deref(), Some("mb:track:r:t"));
+        assert_eq!((found.stage, found.pending), (2, vec![CatalogSection::Albums]));
+        assert!(found.unanswered.is_empty());
     }
 }
