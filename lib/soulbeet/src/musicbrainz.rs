@@ -5,11 +5,12 @@ use musicbrainz_rs::{
         recording::Recording,
         release::{Media, Release, ReleaseStatus, Track as MediaTrack},
         release_group::{ReleaseGroup, ReleaseGroupPrimaryType, ReleaseGroupSecondaryType},
+        search::SearchResult as SearchPage,
         BrowseResult,
     },
-    Browse, BrowseQuery, Fetch, MusicBrainzClient, Search,
+    ApiRequest, Browse, BrowseQuery, Fetch, MusicBrainzClient, Search,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use shared::catalog_key::CatalogKey;
 use shared::catalog_search::CatalogSection;
 use shared::failure::{cut_chars, Service, RAW_MAX_CHARS};
@@ -26,9 +27,10 @@ use shared::search_norm::{
     TrackVariantKind,
 };
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     future::Future,
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     time::Duration,
 };
 use tokio::time::sleep;
@@ -37,6 +39,8 @@ use tracing::{info, warn};
 use crate::knowledge::{self, search_cache_fragment, TTL_MUSICBRAINZ_SEARCH};
 use crate::traits::KnowledgeCache;
 use crate::MetadataError;
+
+mod reader;
 
 /// Timeout for individual MusicBrainz requests (15 seconds)
 const REQUEST_TIMEOUT_SECS: u64 = 15;
@@ -809,39 +813,36 @@ fn rank_and_select_tracks_detailed(
         seen_exact.insert(exact_key);
 
         let artist_mbid = primary_artist_mbid(&candidate.recording.artist_credit);
-        let best_release = best_recording_release(&candidate.recording);
-        let album_id = best_release.map(|r| r.id.clone());
-        let album_title = best_release.map(|r| r.title.clone());
-        let release_mbid = album_id.clone();
-        let release_date = best_release
-            .and_then(|r| r.date.as_ref().map(|d| d.0.clone()))
-            .filter(|d| !d.is_empty())
-            .or_else(|| {
-                candidate
-                    .recording
-                    .first_release_date
-                    .as_ref()
-                    .map(|d| d.0.clone())
-                    .filter(|d| !d.is_empty())
-            });
-
-        let track = Track {
-            id: candidate.recording.id.clone(),
-            title: candidate.recording.title,
-            artist: candidate.artist_name,
-            album_id,
-            album_title,
-            release_date,
-            duration: format_duration(&candidate.recording.length),
-            mbid: Some(candidate.recording.id),
-            release_mbid,
-        };
-
+        let track = track_of(candidate.recording, candidate.artist_name);
         selected.push((track, candidate.variant, artist_mbid));
     }
 
     selected
 }
+
+/// `recording` as shown on the release it is best known from.
+fn track_of(recording: Recording, artist: String) -> Track {
+    let release = best_recording_release(&recording);
+    let album_id = release.map(|r| r.id.clone());
+    let album_title = release.map(|r| r.title.clone());
+    let release_date = release
+        .and_then(|r| given(r.date.as_ref().map(|d| d.0.clone())))
+        .or_else(|| given(recording.first_release_date.as_ref().map(|d| d.0.clone())));
+    Track {
+        id: recording.id.clone(),
+        title: recording.title,
+        artist,
+        release_mbid: album_id.clone(),
+        album_id,
+        album_title,
+        release_date,
+        duration: format_duration(&recording.length),
+        mbid: Some(recording.id),
+    }
+}
+
+/// An album row with the MBIDs of its first artist and of its release group.
+type RankedAlbum = (Album, Option<String>, String);
 
 /// Ranks MusicBrainz release groups canonically for album search, preferring
 /// studio albums/EPs over compilations/live/remixes and deduplicating by
@@ -851,14 +852,14 @@ fn rank_and_select_albums(
     query: &str,
     artist_filter: Option<&str>,
     limit: usize,
-) -> Vec<(Album, Option<String>)> {
+) -> Vec<RankedAlbum> {
     if limit == 0 || release_groups.is_empty() {
         return Vec::new();
     }
 
     let intent = QueryVariantIntent::from_query(query);
     let edition_tokens = crate::catalog_rank::query_edition_tokens(query);
-    let mut scored: Vec<(usize, Album, Option<String>, f64, String, usize)> = Vec::new();
+    let mut scored: Vec<(usize, RankedAlbum, f64, String, usize)> = Vec::new();
 
     for (idx, group) in release_groups.into_iter().enumerate() {
         let Some(album) = album_result(&group) else {
@@ -929,18 +930,20 @@ fn rank_and_select_albums(
             .filter(|d| !d.is_empty())
             .unwrap_or_else(|| "9999".to_string());
 
-        scored.push((idx, album, artist_mbid, score, date, edition_matches));
+        let row = (album, artist_mbid, group.id);
+        scored.push((idx, row, score, date, edition_matches));
     }
 
     scored.sort_by(|a, b| {
-        b.3.total_cmp(&a.3)
-            .then_with(|| a.4.cmp(&b.4))
+        b.2.total_cmp(&a.2)
+            .then_with(|| a.3.cmp(&b.3))
             .then_with(|| a.0.cmp(&b.0))
     });
 
     let mut seen: HashSet<(String, String)> = HashSet::new();
     let mut selected = Vec::with_capacity(limit.min(scored.len()));
-    for (_, album, artist_mbid, _, _, edition_matches) in scored {
+    for (_, row, _, _, edition_matches) in scored {
+        let album = &row.0;
         if selected.len() >= limit {
             break;
         }
@@ -951,7 +954,7 @@ fn rank_and_select_albums(
         };
         let key = (canonical_artist_key(&album.artist), title_key);
         if seen.insert(key) {
-            selected.push((album, artist_mbid));
+            selected.push(row);
         }
     }
 
@@ -978,6 +981,67 @@ fn retain_studio_releases(recording: &mut Recording) -> bool {
     !releases.is_empty()
 }
 
+/// Where a search answer says each recording is, by recording MBID. musicbrainz_rs does not read
+/// this: a search names the tracks of a medium `track`, not `tracks`.
+type Places = HashMap<String, Vec<PlacedRelease>>;
+
+#[derive(Deserialize)]
+struct PlacedRecording {
+    id: String,
+    #[serde(default)]
+    releases: Vec<PlacedRelease>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "kebab-case")]
+struct PlacedRelease {
+    id: String,
+    release_group: Option<PlacedId>,
+    #[serde(default)]
+    media: Vec<PlacedMedium>,
+}
+
+#[derive(Deserialize)]
+struct PlacedMedium {
+    #[serde(default, rename = "track")]
+    tracks: Vec<PlacedId>,
+}
+
+#[derive(Deserialize)]
+struct PlacedId {
+    id: String,
+}
+
+async fn recording_search(
+    client: &MusicBrainzClient,
+    lucene: String,
+    limit: u8,
+) -> Result<(Vec<Recording>, Places), MetadataError> {
+    with_retry("MusicBrainz track search", || {
+        let request = Recording::search(lucene.clone())
+            .limit(limit)
+            .with_releases()
+            .as_api_request(client);
+        async move {
+            let url = request.url.clone();
+            let answer = request.get_json(client).await?;
+            let places = Vec::<PlacedRecording>::deserialize(&answer["recordings"])
+                .unwrap_or_default()
+                .into_iter()
+                .map(|r| (r.id, r.releases))
+                .collect();
+            let found: SearchPage<Recording> = ApiRequest::parse_json(answer, &url)?;
+            Ok((found.entities, places))
+        }
+    })
+    .await
+}
+
+/// Recordings asked for, to rank `limit` rows out of them.
+fn track_pool(limit: u8) -> u8 {
+    (u16::from(limit.max(1)) * 4).clamp(60, 100) as u8
+}
+
 async fn search_tracks_with(
     client: &MusicBrainzClient,
     query: &str,
@@ -988,24 +1052,14 @@ async fn search_tracks_with(
     if limit == 0 {
         return Ok(Vec::new());
     }
-    let fetch_limit = (limit.max(1) as u16 * 4).clamp(60, 100) as u8;
-    let mut search_results = with_retry("MusicBrainz track search", || {
-        let search_query = titled_query("recording", query, "artistname", by_artist);
-        async move {
-            Recording::search(search_query)
-                .limit(fetch_limit)
-                .with_releases()
-                .execute_with_client(client)
-                .await
-        }
-    })
-    .await?;
+    let lucene = titled_query("recording", query, "artistname", by_artist);
+    let (mut recordings, _) = recording_search(client, lucene, track_pool(limit)).await?;
 
     if skip_live_recordings {
-        search_results.entities.retain_mut(retain_studio_releases);
+        recordings.retain_mut(retain_studio_releases);
     }
     Ok(rank_and_select_tracks_detailed(
-        search_results.entities,
+        recordings,
         query,
         by_artist.map(|(name, _)| name),
         limit as usize,
@@ -1017,7 +1071,7 @@ async fn search_albums_with(
     query: &str,
     by_artist: Option<(&str, &[ArtistMatch])>,
     limit: u8,
-) -> Result<Vec<(Album, Option<String>)>, MetadataError> {
+) -> Result<Vec<RankedAlbum>, MetadataError> {
     if limit == 0 {
         return Ok(Vec::new());
     }
@@ -1088,7 +1142,7 @@ async fn search_with_options(
         SearchType::Album => search_albums_with(client, query, by_artist, limit)
             .await?
             .into_iter()
-            .map(|(album, _)| SearchResult::Album(album))
+            .map(|(album, _, _)| SearchResult::Album(album))
             .collect(),
     };
 
@@ -1139,24 +1193,12 @@ pub async fn kept_search(
 ) -> Result<UnifiedCatalogSearch, MetadataError> {
     let words = search_cache_fragment(query);
     let key = format!("kc1:musicbrainz:search:{words}:{limit}");
-    match knowledge::read::<UnifiedCatalogSearch>(cache, &key).await {
-        Ok(Some(kept)) => {
-            return Ok(UnifiedCatalogSearch {
-                query: query.to_string(),
-                ..kept
-            })
-        }
-        Ok(None) => {}
-        Err(e) => warn!("Could not look for an earlier MusicBrainz search: {e}"),
-    }
-    let found = ask.await?;
-    if found.unanswered.is_empty() {
-        let kept = knowledge::store(cache, &key, &found, TTL_MUSICBRAINZ_SEARCH);
-        if let Err(e) = kept.await {
-            warn!("Could not keep a MusicBrainz search: {e}");
-        }
-    }
-    Ok(found)
+    let whole = |found: &UnifiedCatalogSearch| found.unanswered.is_empty();
+    let found = reader::remembered(cache, &key, whole, ask).await?;
+    Ok(UnifiedCatalogSearch {
+        query: query.to_string(),
+        ..found
+    })
 }
 
 async fn search_unified_with(
@@ -1165,45 +1207,11 @@ async fn search_unified_with(
     limit: usize,
 ) -> Result<UnifiedCatalogSearch, MetadataError> {
     let trimmed = bound_query(query);
-    if trimmed.is_empty() || limit == 0 {
-        return Ok(UnifiedCatalogSearch {
-            query: trimmed.to_string(),
-            provider: CatalogProvider::Musicbrainz,
-            fallback_used: false,
-            tracks: Vec::new(),
-            albums: Vec::new(),
-            artists: Vec::new(),
-            unanswered: Vec::new(),
-            stage: 0,
-            pending: Vec::new(),
-        });
-    }
-
-    let intent = QueryVariantIntent::from_query(trimmed);
-    let page_limit = limit.min(100) as u8;
-
-    let tracks: Vec<CatalogTrack> = search_tracks_with(client, trimmed, None, page_limit, false)
-        .await?
-        .into_iter()
-        .map(|(track, variant, artist_mbid)| {
-            let mut ct =
-                CatalogTrack::from_mb_track(track, variant.label().map(str::to_string));
-            ct.artist_id = artist_mbid;
-            ct
-        })
-        .collect();
+    let tracks = reader::track_rows(client, trimmed, limit).await?;
 
     let mut unanswered = Vec::new();
-    let albums: Vec<CatalogAlbum> = match search_albums_with(client, trimmed, None, page_limit).await
-    {
-        Ok(list) => list
-            .into_iter()
-            .map(|(album, artist_mbid)| {
-                let mut ca = CatalogAlbum::from_mb_album(album);
-                ca.artist_id = artist_mbid;
-                ca
-            })
-            .collect(),
+    let albums = match reader::album_rows(client, trimmed, limit).await {
+        Ok(rows) => rows,
         Err(e) if tracks.is_empty() => return Err(e),
         Err(e) => {
             warn!("MusicBrainz unified album search failed after tracks succeeded: {e}");
@@ -1212,21 +1220,8 @@ async fn search_unified_with(
         }
     };
 
-    let artists: Vec<CatalogArtist> = match search_artists_with(client, trimmed, page_limit).await {
-        Ok(list) => {
-            let mut seen_ids = HashSet::new();
-            list.into_iter()
-                .filter(|a| {
-                    (intent.karaoke
-                        || intent.cover
-                        || query_targets_artist(trimmed, &a.name)
-                        || !is_karaoke_or_tribute_artist(&a.name))
-                        && seen_ids.insert(a.mbid.clone())
-                })
-                .take(limit)
-                .map(catalog_artist_from_match)
-                .collect()
-        }
+    let artists = match reader::artist_rows(client, trimmed, limit).await {
+        Ok(rows) => rows,
         Err(e) if tracks.is_empty() && albums.is_empty() => return Err(e),
         Err(e) => {
             warn!("MusicBrainz unified artist search failed after other sections succeeded: {e}");
@@ -1318,26 +1313,33 @@ async fn artist_catalog_by_mbid_with(
         return Ok(None);
     };
     let canonical_mbid = parsed.hyphenated().to_string();
-    let fetched = with_retry("MusicBrainz artist fetch", || {
-        let id = canonical_mbid.clone();
-        async move { Artist::fetch().id(&id).execute_with_client(client).await }
-    })
-    .await;
-    let artist = match fetched {
-        Ok(a) => {
-            // musicbrainz_rs deserializes MusicbrainzResult<Artist> as #[serde(untagged)]
-            // with #[serde(default)] on Artist, so a 404 {"error":"Not Found"} body can
-            // deserialize as an empty Artist instead of Err(NotFound).
-            if a.id.trim().is_empty() || a.name.trim().is_empty() {
-                return Ok(None);
-            }
-            artist_match(a)
-        }
+    let artist = match fetch_artist(client, &canonical_mbid).await {
+        Ok(artist) => artist,
         Err(MetadataError::NotFound { .. }) => return Ok(None),
         Err(e) => return Err(e),
     };
     let discog = load_artist_discography(client, artist, Vec::new(), limit).await?;
     Ok(Some(discography_to_catalog(discog)))
+}
+
+async fn fetch_artist(
+    client: &MusicBrainzClient,
+    mbid: &str,
+) -> Result<ArtistMatch, MetadataError> {
+    let artist = with_retry("MusicBrainz artist fetch", || async {
+        Artist::fetch().id(mbid).execute_with_client(client).await
+    })
+    .await?;
+    // musicbrainz_rs deserializes MusicbrainzResult<Artist> as #[serde(untagged)] with
+    // #[serde(default)] on Artist, so a 404 {"error":"Not Found"} body can read as an empty one.
+    if artist.id.trim().is_empty() || artist.name.trim().is_empty() {
+        return Err(MetadataError::NotFound {
+            service: Service::Musicbrainz,
+            status: None,
+            raw: format!("no artist {mbid}"),
+        });
+    }
+    Ok(artist_match(artist))
 }
 
 /// The album an album search shows for `group`: None unless the group is an
@@ -1696,6 +1698,21 @@ async fn fetch_release(
             .with_recordings()
             .with_artist_credits()
             .with_release_groups()
+            .with_isrcs()
+            .execute_with_client(client)
+            .await
+    })
+    .await
+}
+
+async fn fetch_recording(
+    client: &MusicBrainzClient,
+    mbid: &str,
+) -> Result<Recording, MetadataError> {
+    with_retry("MusicBrainz recording fetch", || async {
+        Recording::fetch()
+            .id(mbid)
+            .with_artists()
             .execute_with_client(client)
             .await
     })
@@ -2512,14 +2529,7 @@ pub async fn recording_releases(
     limit: u8,
 ) -> Result<RecordingReleases, MetadataError> {
     let client = musicbrainz_client();
-    let recording = with_retry("MusicBrainz recording fetch", || async {
-        Recording::fetch()
-            .id(mbid)
-            .with_artists()
-            .execute_with_client(client)
-            .await
-    })
-    .await?;
+    let recording = fetch_recording(client, mbid).await?;
     let page = with_retry("MusicBrainz recording releases", || async {
         Release::browse()
             .by_recording(mbid)
@@ -2643,11 +2653,17 @@ fn given(text: Option<String>) -> Option<String> {
     text.filter(|t| !t.is_empty())
 }
 
-pub struct MusicBrainzProvider;
+pub struct MusicBrainzProvider {
+    client: Cow<'static, MusicBrainzClient>,
+    cache: Option<Arc<dyn KnowledgeCache>>,
+}
 
 impl MusicBrainzProvider {
     pub fn new() -> Self {
-        Self
+        Self {
+            client: Cow::Borrowed(musicbrainz_client()),
+            cache: None,
+        }
     }
 }
 
@@ -3285,7 +3301,7 @@ mod tests {
     }
 
     /// The client for the stub server at `base`, which needs no rate limit.
-    fn stub_client(base: &str) -> MusicBrainzClient {
+    pub(super) fn stub_client(base: &str) -> MusicBrainzClient {
         let mut client = new_client(Some(base.trim_start_matches("http://")));
         client.drop_ratelimit();
         client
@@ -4494,10 +4510,9 @@ mod tests {
 
     #[test]
     fn an_album_lists_its_discs_in_order_with_what_is_printed_on_them() {
-        let release: Release = serde_json::from_str(include_str!(
-            "fixtures/musicbrainz/release_two_discs.json"
-        ))
-        .unwrap();
+        let release: Release =
+            serde_json::from_str(include_str!("fixtures/musicbrainz/release_two_discs.json"))
+                .unwrap();
         let detail = catalog_album_detail_from_release(release.clone());
 
         let album = &detail.album;
@@ -4513,7 +4528,8 @@ mod tests {
         let rows: Vec<_> = (detail.tracks.iter())
             .map(|t| {
                 let (disc, position) = (t.disc.unwrap(), t.position.unwrap());
-                (disc, position, t.title.as_str(), t.duration.as_deref().unwrap())
+                let duration = t.duration.as_deref().unwrap();
+                (disc, position, t.title.as_str(), duration)
             })
             .collect();
         assert_eq!(
@@ -4527,7 +4543,10 @@ mod tests {
         );
         let first = &detail.tracks[0];
         assert_eq!(first.artist, "Marrow Choir, Ilse Vant");
-        assert_eq!(first.mbid.as_deref(), Some("e0000001-4444-4444-8444-444444444444"));
+        assert_eq!(
+            first.mbid.as_deref(),
+            Some("e0000001-4444-4444-8444-444444444444")
+        );
         assert_eq!(
             first.release_group_mbid.as_deref(),
             album.release_group_mbid.as_deref()
@@ -4824,7 +4843,7 @@ mod tests {
         .unwrap();
 
         let editions = editions_from_releases(releases, Some("rg-abbey"));
-        assert_eq!(editions.len(), 4, "the DVD-only disc and the bootleg are left out");
+        assert_eq!(editions.len(), 4, "no DVD-only disc and no bootleg");
         // Of the two 1969 pressings, CD from GB comes before vinyl from JP.
         assert_eq!(editions[1].id, "rel-std-jp");
         assert_eq!(editions[0].id, "rel-std-gb");
@@ -4863,8 +4882,8 @@ mod tests {
         assert_eq!(
             kept,
             [
-                "00000004", "00000001", "00000003", "00000005", "00000002", "00000007",
-                "00000006", "00000008"
+                "00000004", "00000001", "00000003", "00000005", "00000002", "00000007", "00000006",
+                "00000008"
             ]
         );
         assert_eq!(editions[1].barcode.as_deref(), Some("0724384960650"));
