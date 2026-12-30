@@ -154,9 +154,22 @@ If you delete a music folder to start it over, delete its folder under `beets-li
 
 Each Discovery profile folder (`Discovery/Balanced` and the others) has a library of its own too. Soulbeet drops a track from its folder's library when it deletes the file, and from its profile folder's library when a discovery track is removed, expires or is kept. On each start it also drops, from the library of each music folder and of each of its profile folders, the tracks whose file is gone. Only the library entries go: no file is touched. A library some of whose tracks are gone and none of whose tracks has its file there is left as it is, since a share that is not mounted looks the same, and so is a track in a folder Soulbeet cannot read.
 
-### When the library database is locked
+### When an import tries again by itself
 
-A lock can also come from another program that has the database open, such as a `beet` command you started or a backup tool. When an import finds the database locked, it is under **Failed**, and its **Details** say "The beets library database is locked" and when Soulbeet tries again: it imports the files again by itself after 1, 5 and 15 minutes. **Try again** works during that time too. When the last try still finds it locked, close the other program or move the data folder to a local disk, then press **Try again**. A restart starts the tries over, from the 1 minute wait.
+Two problems pass without your help, so Soulbeet imports the files again by itself:
+
+-   **MusicBrainz does not answer.** It turns everybody away when it is busy. Soulbeet tries again after 1, 5, 15 and 30 minutes, then every hour for a day.
+-   **The library database is locked** by another program that has it open, such as a `beet` command you started or a backup tool. Soulbeet tries again after 1, 5 and 15 minutes.
+
+The song is under **Failed** in **Transfers** meanwhile, with "Tries again by itself at" and the time under its name. You can still decide sooner: **Try again**, **Choose match** and **Import with current tags** work at once and replace the next try. Many waiting songs are spread over some minutes, and songs imported with their current tags go ahead of them. The tries go on after a restart where they stopped.
+
+When the last try fails too, the song stays under **Failed** and **Try again** starts over. For a locked database, first close the other program or move the data folder to a local disk.
+
+Some imports have no place in **Transfers** where they could wait. An import of a [folder of music](#reviewing-an-import) tries the songs again that MusicBrainz did not answer for, twice, after 1 and 5 minutes, once all others had their turn. A song you add to your library from Discover stays in Discover, and a song you match again keeps its tags. Try those again later.
+
+### Looking up what was asked for
+
+When you pick a song or an album from the catalog, or a playlist or a connected app asks for one, Soulbeet knows its MusicBrainz ID. beets looks that ID up first and takes it when the files are as close to it as a strong match has to be (`match.strong_rec_thresh`). Otherwise it searches as always, so a wrong file never gets the tags of the song you wanted.
 
 ### Interacting with your library
 
