@@ -217,8 +217,21 @@ final class CatalogStore {
         }
     }
 
-    func artist(id: String, name: String) async -> Result<FfiRemoteArtistDetail, Miss> {
-        await page(name) { try await $0.getRemoteArtist(artistId: id, name: name.unlessBlank) }
+    /// `show` gets the page while more albums are looked up.
+    func artist(
+        id: String, name: String, show: @escaping @MainActor (FfiRemoteArtistDetail) -> Void = { _ in }
+    ) async -> Result<FfiRemoteArtistDetail, Miss> {
+        let (parts, line) = AsyncStream.makeStream(of: FfiRemoteArtistDetail.self)
+        let showing = Task {
+            for await part in parts {
+                guard !Task.isCancelled else { return }
+                show(part)
+            }
+        }
+        defer { showing.cancel() }
+        return await page(name) {
+            try await $0.getRemoteArtist(artistId: id, name: name.unlessBlank, more: ArtistParts(line: line))
+        }
     }
 
     func album(_ known: FfiOnlineAlbumMatch) async -> Result<FfiRemoteAlbumDetail, Miss> {
@@ -327,4 +340,12 @@ private final class Parts: CatalogSearchListener {
     init(line: AsyncStream<FfiRemoteCatalogResults>.Continuation) { self.line = line }
 
     func onPart(found: FfiRemoteCatalogResults) { line.yield(found) }
+}
+
+private final class ArtistParts: CatalogArtistListener {
+    private let line: AsyncStream<FfiRemoteArtistDetail>.Continuation
+
+    init(line: AsyncStream<FfiRemoteArtistDetail>.Continuation) { self.line = line }
+
+    func onPart(found: FfiRemoteArtistDetail) { line.yield(found) }
 }

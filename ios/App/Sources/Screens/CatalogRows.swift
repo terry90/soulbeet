@@ -318,12 +318,20 @@ struct PendingRows: View {
 }
 
 /// `Tracks` or `Albums` over the rows of a part.
-struct CatalogSubheading: View {
+struct CatalogSubheading<Beside: View>: View {
     let title: String
-    init(_ title: String) { self.title = title }
+    /// Never makes the row higher.
+    let beside: Beside
+
+    init(_ title: String, @ViewBuilder beside: () -> Beside = { EmptyView() }) {
+        self.title = title
+        self.beside = beside()
+    }
 
     var body: some View {
         Text(title).role(.body, weight: .semibold).foregroundStyle(Palette.text).accessibilityAddTraits(.isHeader)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .trailing) { beside }
             .padding(.top, 8).listRowSeparator(.hidden)
     }
 }

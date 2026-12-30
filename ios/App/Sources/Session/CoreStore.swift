@@ -116,7 +116,10 @@ protocol SessionCore: AnyObject, Sendable {
     /// Nil when the release has no cover.
     func catalogCover(releaseMbid: String, releaseGroupMbid: String?) async throws -> Data?
     func getRemoteAlbum(albumId: String, title: String) async throws -> FfiRemoteAlbumDetail
-    func getRemoteArtist(artistId: String, name: String?) async throws -> FfiRemoteArtistDetail
+    /// Tells `more` the page while more albums are looked up, from any thread.
+    func getRemoteArtist(
+        artistId: String, name: String?, more: any CatalogArtistListener
+    ) async throws -> FfiRemoteArtistDetail
     /// Gives the batch it downloads as.
     func downloadRemoteAlbum(album: FfiOnlineAlbumMatch) async throws -> String
     /// Makes sure that the end of a song asked for here is told, also after a break in the connection.
