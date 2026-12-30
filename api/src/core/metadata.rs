@@ -920,6 +920,10 @@ mod tests {
             cover_url: None,
             variant_label: None,
             provider,
+            key: None,
+            disc: None,
+            position: None,
+            release_group_mbid: None,
         }
     }
 
@@ -940,6 +944,8 @@ mod tests {
             albums: vec![],
             artists: vec![],
             unanswered: vec![],
+            stage: 0,
+            pending: vec![],
         }
     }
 
