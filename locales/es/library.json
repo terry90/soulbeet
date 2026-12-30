@@ -1388,7 +1388,7 @@
   "search.scope_files": "Archivos / Canciones",
   "search.direct_sources_aria": "Fuentes en las que buscar",
   "search.dc_rate_note": "Las búsquedas Direct Connect se ejecutan de una en una (~20‑30 s)",
-  "search.configure_folder_direct": "Configura una carpeta de descargas en Ajustes para descargar carpetas directamente.",
+  "search.configure_folder_direct": "Elige una carpeta de música en Ajustes para descargar carpetas.",
   "search.open_settings": "Abrir Ajustes",
   "search.direct_folder_hint": "Una carpeta se añade como álbum. Si Soulbeet no lo reconoce, espera tu elección en Actividad.",
   "search.direct_file_hint": "Los archivos se añaden como canciones sueltas. Las que no se reconocen esperan tu elección en Actividad.",

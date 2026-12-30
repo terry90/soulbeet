@@ -93,7 +93,7 @@ async fn read_releases(
             Release::search(question.to_string())
                 .limit(PAGE)
                 .offset(page * u16::from(PAGE))
-                .execute_with_client(client)
+                .ask(client)
                 .await
         })
         .await?;

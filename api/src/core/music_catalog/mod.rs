@@ -370,9 +370,8 @@ impl Catalog {
 
     async fn offer(&self) -> Option<CatalogOffer> {
         let signed = lock(&self.offered).clone()?;
-        let news = self.news(&signed);
-        let cost = match self.cost(&news).await {
-            Ok(cost) => cost,
+        let (news, cost) = match self.next(self.news(&signed)).await {
+            Ok(next) => next,
             Err(trouble) => {
                 warn!("Could not measure the space for the music catalog: {trouble:?}");
                 return None;
@@ -397,6 +396,21 @@ impl Catalog {
             quarterly_bytes: Some(manifest.full().transfer_bytes()),
             monthly_bytes: additions.map(|additions| additions.listed().transfer_bytes()),
         })
+    }
+
+    /// What of `news` comes next, and its cost. The additions wait when there is room for the full
+    /// catalog alone, or when only they would cost the active one.
+    async fn next(&self, mut news: Vec<Wanted>) -> Result<(Vec<Wanted>, Cost), Trouble> {
+        let all = self.cost(&news).await?;
+        if news.len() < 2 || all.fits() && !all.replaces_first {
+            return Ok((news, all));
+        }
+        let first = self.cost(&news[..1]).await?;
+        if first.fits() && !(all.fits() && first.replaces_first) {
+            news.truncate(1);
+            return Ok((news, first));
+        }
+        Ok((news, all))
     }
 
     /// Of all of `wanted`, with the active catalog kept when there is room for that.
@@ -466,7 +480,10 @@ impl Catalog {
                 self.hide_download_failure();
                 match found {
                     Some(news) => {
-                        self.has_room(&news).await?;
+                        let (news, cost) = self.next(news).await?;
+                        if !cost.fits() {
+                            return Err(Trouble::NoRoom);
+                        }
                         self.save(keys::CATALOG_WANTED, "true").await?;
                         self.plan_now(&news[0]).await?;
                         self.show_run(&news[0]);

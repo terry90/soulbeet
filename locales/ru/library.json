@@ -1604,7 +1604,7 @@
   "search.scope_files": "Файлы / Треки",
   "search.direct_sources_aria": "Источники для поиска",
   "search.dc_rate_note": "Поиск Direct Connect выполняется по одному запросу (~20‑30 с)",
-  "search.configure_folder_direct": "Укажите папку загрузки в Настройках для прямой загрузки папок.",
+  "search.configure_folder_direct": "Чтобы загружать папки, выберите папку для музыки в настройках.",
   "search.open_settings": "Открыть настройки",
   "search.direct_folder_hint": "Папка добавляется как альбом. Если Soulbeet его не узнает, он ждёт вашего выбора в «Активности».",
   "search.direct_file_hint": "Файлы добавляются как отдельные треки. Неузнанные ждут вашего выбора в «Активности».",

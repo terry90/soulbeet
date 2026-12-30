@@ -40,11 +40,16 @@ use crate::release_rules::{
     country_preference_rank, format_preference_rank, format_summary, is_audio_recording,
     is_non_audio_medium_format, DiscographyPlace, PrimaryType, ReleaseStanding,
 };
+use self::request::Ask;
 use crate::traits::KnowledgeCache;
 use crate::MetadataError;
 
 mod late_albums;
 mod reader;
+mod request;
+
+/// Part of REQUEST_TIMEOUT_SECS.
+const CONNECT_TIMEOUT_SECS: u64 = 5;
 
 /// Timeout for individual MusicBrainz requests (15 seconds)
 const REQUEST_TIMEOUT_SECS: u64 = 15;
@@ -74,14 +79,15 @@ fn bound_query(query: &str) -> &str {
 
 /// A MusicBrainz client for `host` (host[:port], no scheme), else for
 /// musicbrainz.org. Each request it sends, a 503 sent again included, waits
-/// on `http::mb_limiter` and gets REQUEST_TIMEOUT_SECS to be answered.
+/// on `http::mb_limiter` and gets REQUEST_TIMEOUT_SECS to be answered. `Ask`
+/// sends its queries.
 fn new_client(host: Option<&str>) -> MusicBrainzClient {
     let version = env!("CARGO_PKG_VERSION");
     let reqwest_client = reqwest::Client::builder()
         .user_agent(format!(
             "Soulbeet/{version} ( https://github.com/terry90/soulbeet )"
         ))
-        .connect_timeout(Duration::from_secs(5))
+        .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         // As MusicBrainzClient::new sets it (hyperium/hyper#2136).
         .pool_max_idle_per_host(0)
@@ -182,7 +188,10 @@ impl From<musicbrainz_rs::Error> for MetadataError {
             Error::ReqwestError(e) if e.is_timeout() => MetadataError::Unavailable {
                 service,
                 status: None,
-                raw: format!("no answer within {REQUEST_TIMEOUT_SECS} s"),
+                raw: match e.is_connect() {
+                    true => format!("no connection within {CONNECT_TIMEOUT_SECS} s"),
+                    false => format!("no answer within {REQUEST_TIMEOUT_SECS} s"),
+                },
             },
             Error::ReqwestError(e) => MetadataError::Unavailable {
                 service,
@@ -204,8 +213,8 @@ impl From<musicbrainz_rs::Error> for MetadataError {
 }
 
 /// Retries an async operation with exponential backoff. Only retries
-/// transient errors (`MetadataError::is_transient`): no answer within
-/// REQUEST_TIMEOUT_SECS, or an HTTP exchange that failed. The client waits on
+/// transient errors (`MetadataError::is_transient`): no connection or no
+/// answer in time, or an HTTP exchange that failed. The client waits on
 /// the rate limit before each request it sends, so this does not.
 async fn with_retry<T, F, Fut>(operation_name: &str, mut operation: F) -> Result<T, MetadataError>
 where
@@ -1053,7 +1062,7 @@ async fn search_albums_with(
             ReleaseGroup::search(search_query)
                 .limit(fetch_limit)
                 .with_releases()
-                .execute_with_client(client)
+                .ask(client)
                 .await
         }
     })
@@ -1146,12 +1155,15 @@ fn catalog_artist_from_summary(a: ArtistSummary) -> CatalogArtist {
 
 fn discography_to_catalog(d: Discography) -> ArtistCatalog {
     let artist_mbid = d.artist.mbid.clone();
+    let name = search_fold(&d.artist.name);
     ArtistCatalog {
         artist: catalog_artist_from_summary(d.artist),
         provider: CatalogProvider::Musicbrainz,
         others: d
             .others
             .into_iter()
+            // An alias is no name of their own.
+            .filter(|other| search_fold(&other.name) == name)
             .map(catalog_artist_from_summary)
             .collect(),
         top_tracks: Vec::new(),
@@ -1217,7 +1229,7 @@ async fn fetch_artist(
     mbid: &str,
 ) -> Result<ArtistMatch, MetadataError> {
     let artist = with_retry("MusicBrainz artist fetch", || async {
-        Artist::fetch().id(mbid).execute_with_client(client).await
+        Artist::fetch().id(mbid).ask(client).await
     })
     .await?;
     // musicbrainz_rs deserializes MusicbrainzResult<Artist> as #[serde(untagged)] with
@@ -1358,7 +1370,7 @@ async fn tier_groups(
                     .limit(limit)
                     .offset(offset)
                     .with_releases()
-                    .execute_with_client(client)
+                    .ask(client)
                     .await
             }
         })
@@ -1544,7 +1556,7 @@ async fn fetch_release(
             .with_artist_credits()
             .with_release_groups()
             .with_isrcs()
-            .execute_with_client(client)
+            .ask(client)
             .await
     })
     .await
@@ -1558,7 +1570,7 @@ async fn fetch_recording(
         Recording::fetch()
             .id(mbid)
             .with_artists()
-            .execute_with_client(client)
+            .ask(client)
             .await
     })
     .await
@@ -1816,7 +1828,7 @@ async fn browse_releases(
                 query
                     .limit(100)
                     .offset(offset)
-                    .execute_with_client(client)
+                    .ask(client)
                     .await
             }
         })
@@ -1846,7 +1858,7 @@ async fn find_album_editions_with(
             Release::fetch()
                 .id(&rid)
                 .with_release_groups()
-                .execute_with_client(client)
+                .ask(client)
                 .await
         }
     })
@@ -1969,7 +1981,7 @@ async fn find_album_editions_by_artist_title_with(
             ReleaseGroup::search(search_query)
                 .limit(15)
                 .with_releases()
-                .execute_with_client(client)
+                .ask(client)
                 .await
         }
     })
@@ -2133,7 +2145,7 @@ async fn search_artists_with(
         async move {
             Artist::search(search_query)
                 .limit(limit)
-                .execute_with_client(client)
+                .ask(client)
                 .await
         }
     })
@@ -2237,7 +2249,7 @@ pub async fn recording_releases(
             .with_release_groups()
             .limit(limit)
             .offset(offset)
-            .execute_with_client(client)
+            .ask(client)
             .await
     })
     .await?;
@@ -2561,6 +2573,27 @@ mod tests {
                 "unavailable"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_fails_is_not_told_as_a_slow_answer() {
+        // Takes connections and says nothing on them.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = silent.local_addr().unwrap();
+        let brief = Duration::from_millis(50);
+        for (scheme, told) in [
+            ("https", "no connection within 5 s"),
+            ("http", "no answer within 15 s"),
+        ] {
+            let client = reqwest::Client::builder().connect_timeout(brief);
+            let client = client.timeout(20 * brief).build().unwrap();
+            let failed = client.get(format!("{scheme}://{address}")).send().await;
+            let failed = musicbrainz_rs::Error::ReqwestError(failed.unwrap_err());
+            let MetadataError::Unavailable { raw, .. } = failed.into() else {
+                panic!("it is unavailable");
+            };
+            assert_eq!(raw, told);
+        }
     }
 
     #[test]
@@ -4114,7 +4147,9 @@ mod tests {
                 body: artists_page(serde_json::json!([
                     {"id": CHEVELLE, "name": "Chevelle", "sort-name": "Chevelle"},
                     {"id": "a0000009-2222-4222-8222-222222222222", "name": "Chevelle", "sort-name": "Chevelle"},
-                    {"id": "a0000008-2222-4222-8222-222222222222", "name": "The Chevelles", "sort-name": "Chevelles, The"}
+                    {"id": "a0000008-2222-4222-8222-222222222222", "name": "The Chevelles", "sort-name": "Chevelles, The"},
+                    {"id": "a0000007-2222-4222-8222-222222222222", "name": "Sonny", "sort-name": "Sonny",
+                     "aliases": [{"name": "Chevelle", "sort-name": "Chevelle"}]}
                 ])),
             },
             Reply {

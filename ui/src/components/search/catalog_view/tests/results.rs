@@ -394,6 +394,24 @@ async fn a_kind_that_could_not_be_asked_says_so_in_its_place_until_it_answers() 
 }
 
 #[tokio::test]
+async fn try_again_works_only_after_a_press_while_another_kind_is_looked_up() {
+    use CatalogSection::{Albums, Artists};
+    let mut reader = Reader::new();
+    reader.types("tidal");
+    let mut part = partly(&["Tidal Memory"], &[Albums]).unwrap();
+    part.found.unanswered = vec![Artists];
+    reader.answers(Ok(part));
+    let is_busy = |reader: &Reader| {
+        let artists = &kinds(reader)[0].1;
+        assert!(artists.contains("Try again"), "{artists}");
+        artists.contains("aria-busy=true")
+    };
+    assert!(!is_busy(&reader));
+    reader.after(|page| page.search.try_again());
+    assert!(is_busy(&reader));
+}
+
+#[tokio::test]
 async fn a_kind_that_is_still_looked_up_keeps_its_place_whatever_comes_of_it() {
     use CatalogSection::{Albums, Artists};
     let ends: [(&str, Ending); 3] = [

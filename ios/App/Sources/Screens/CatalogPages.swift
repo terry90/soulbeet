@@ -278,7 +278,7 @@ struct EditionsScreen: View {
                         ForEach(Array(zip(editions, lines)), id: \.0.id) { row($0, $1) }
                     }
                 } else if editions != nil {
-                    Message(title: "No Other Editions", icon: "opticaldisc", text: "MusicBrainz has no editions of “\(album.title)”.")
+                    Message(title: "No Other Editions", icon: "opticaldisc", text: "This is the only edition known for this album.")
                 } else if let problem {
                     Message(title: "Couldn’t Load the Editions", icon: "exclamationmark.triangle", text: problem) {
                         Button("Try Again") { tries += 1 }.buttonStyle(FilledButton())

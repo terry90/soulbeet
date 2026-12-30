@@ -145,6 +145,8 @@ struct World {
     unreadable: Arc<Mutex<Vec<String>>>,
     /// How long the readers take to move to another catalog.
     move_takes: Arc<Mutex<Duration>>,
+    probe_takes: Arc<Mutex<Duration>>,
+    probing: Arc<()>,
 }
 
 impl World {
@@ -162,6 +164,8 @@ impl World {
             activated: Arc::default(),
             unreadable: Arc::default(),
             move_takes: Arc::default(),
+            probe_takes: Arc::default(),
+            probing: Arc::default(),
         };
         world.set_free(PLENTY);
         world
@@ -255,10 +259,14 @@ impl World {
     async fn started_with(&self, trusted: Vec<VerifyingKey>) -> Arc<Catalog> {
         let (heard, unreadable) = (self.activated.clone(), self.unreadable.clone());
         let move_takes = self.move_takes.clone();
+        let (probe_takes, probing) = (self.probe_takes.clone(), self.probing.clone());
         let reader = Reader {
             probe: Box::new(move |files| {
                 let unreadable = lock(&unreadable).clone();
+                let (takes, probing) = (*lock(&probe_takes), probing.clone());
                 Box::pin(async move {
+                    let _probing = probing;
+                    tokio::time::sleep(takes).await;
                     for file in [Some(files.full), files.additions].into_iter().flatten() {
                         if unreadable.contains(&title(&file).await?) {
                             return Err("no such column".into());
@@ -702,6 +710,24 @@ async fn a_file_that_answers_no_lookups_is_not_used() {
         last_code(&status),
         Some(FailureCode::TransferChecksumMismatch)
     );
+    assert_eq!(active_of(&catalog).as_deref(), Some(V1));
+}
+
+#[tokio::test]
+async fn a_long_look_at_a_new_catalog_ends_when_the_installation_is_stopped() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1]).await;
+    world.publish(V2).await;
+    *lock(&world.probe_takes) = Duration::from_secs(3600);
+    let idle = Arc::strong_count(&world.probing);
+    catalog.control(CatalogControl::Install).await.unwrap();
+    until("the look at it", || {
+        Arc::strong_count(&world.probing) > idle
+    })
+    .await;
+    catalog.control(CatalogControl::Cancel).await.unwrap();
+    ended(&catalog).await;
+    until("its end", || Arc::strong_count(&world.probing) == idle).await;
     assert_eq!(active_of(&catalog).as_deref(), Some(V1));
 }
 
@@ -2220,6 +2246,77 @@ async fn additions_that_do_not_fit_on_the_disk_cost_nothing_that_is_there() {
     world.set_free(CATALOG_RESERVE_BYTES + raw);
     install(&catalog).await.unwrap();
     assert_eq!(active_of(&catalog), Some(with(V2, A1)));
+}
+
+#[tokio::test]
+async fn a_disk_with_room_for_only_the_full_catalog_gets_that_and_its_additions_later() {
+    let world = World::new().await;
+    let full = world.publish(V2).await;
+    let additions = world.publish_additions(A1).await;
+    let raw: u64 = additions.iter().map(|part| part.raw_bytes).sum();
+    world.set_free(CATALOG_RESERVE_BYTES + full.file_bytes + raw - 1);
+    let catalog = world.started().await;
+    let off = CatalogControl::UpdateItself(false);
+    catalog.control(off).await.unwrap();
+    let status = catalog.control(CatalogControl::Check).await.unwrap();
+    let offer = status.offer.unwrap();
+    assert_eq!(offer.shortfall(), None);
+    assert_eq!(offer.transfer_bytes, full.full().transfer_bytes());
+    assert_eq!(offer.needed_bytes, CATALOG_RESERVE_BYTES + full.file_bytes);
+    assert_eq!(offer.snapshot.source_date, "2026-12-30");
+    assert_eq!(offer.snapshot.installed_bytes, full.file_bytes);
+
+    let status = install(&catalog).await.unwrap();
+    assert_eq!(status.last_failure, None);
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+    assert_eq!(world.site.parts_asked(), [0, 1, 2, 3]);
+
+    world.set_free(CATALOG_RESERVE_BYTES + raw - 1);
+    catalog.update().await;
+    let status = catalog.status().await.unwrap();
+    assert_eq!(status.last_failure, None, "the offer says what is missing");
+    let offer = status.offer.unwrap();
+    assert_eq!(offer.snapshot.source_date, "2027-02-06");
+    assert_eq!(offer.shortfall(), Some(1));
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+
+    world.set_free(CATALOG_RESERVE_BYTES + raw);
+    catalog.update().await;
+    assert_eq!(active_of(&catalog), Some(with(V2, A1)));
+}
+
+#[tokio::test]
+async fn the_catalog_in_use_does_not_go_first_for_additions_that_can_wait() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1]).await;
+    let full = world.publish(V2).await;
+    let additions = world.publish_additions(A1).await;
+    let raw: u64 = additions.iter().map(|part| part.raw_bytes).sum();
+    let allow = CatalogControl::ReplaceFirst(true);
+    catalog.control(allow).await.unwrap();
+    catalog.control(CatalogControl::Check).await.unwrap();
+    for (missing, replaces_first) in [(1, false), (raw + 1, true)] {
+        world.set_free(CATALOG_RESERVE_BYTES + full.file_bytes + raw - missing);
+        let offer = catalog.status().await.unwrap().offer.unwrap();
+        assert_eq!(offer.replaces_first, replaces_first, "{missing}");
+    }
+    world.set_free(CATALOG_RESERVE_BYTES + full.file_bytes);
+    install(&catalog).await.unwrap();
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V1), "still there");
+}
+
+#[tokio::test]
+async fn a_full_catalog_that_does_not_fit_is_offered_with_all_that_is_missing() {
+    let world = World::new().await;
+    let full = world.publish(V2).await;
+    let additions = world.publish_additions(A1).await;
+    let raw: u64 = additions.iter().map(|part| part.raw_bytes).sum();
+    world.set_free(CATALOG_RESERVE_BYTES + full.file_bytes - 1);
+    let catalog = world.started().await;
+    assert_eq!(code(install(&catalog).await), FailureCode::DownloadDiskFull);
+    let offer = catalog.status().await.unwrap().offer.unwrap();
+    assert_eq!(offer.shortfall(), Some(raw + 1));
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
 }
 
 #[tokio::test]

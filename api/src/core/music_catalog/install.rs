@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 use shared::catalog_admin::CatalogStep;
 use shared::failure::{Failure, FailureCode};
 use soulbeet::local_catalog::manifest::Generation;
+use tokio::task::JoinSet;
 use tokio::time::Instant;
 use tracing::{info, warn};
 
@@ -383,8 +384,11 @@ impl Catalog {
     }
 
     pub(super) async fn probe(&self, files: Files) -> Result<(), String> {
-        // On its own task, so that a panic in it is an answer too.
-        (tokio::spawn((self.reader.probe)(files)).await).unwrap_or_else(|e| Err(e.to_string()))
+        // On its own task, so that a panic in it is an answer too. The set stops it when dropped.
+        let mut task = JoinSet::new();
+        task.spawn((self.reader.probe)(files));
+        let probed = task.join_next().await.expect("one was started");
+        probed.unwrap_or_else(|e| Err(e.to_string()))
     }
 
     pub(super) async fn promote(&self, id: Id) -> Result<(), Trouble> {

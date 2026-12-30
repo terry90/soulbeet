@@ -329,6 +329,14 @@ impl Files {
         Ok(merged(parts.await?, most))
     }
 
+    /// The place of the best known song of each of `artists` who has one, in whatever file it is.
+    pub async fn best_known_songs(&mut self, artists: &[Mbid]) -> sqlx::Result<HashMap<Mbid, i64>> {
+        let files = vec![(); self.dbs.len()];
+        let parts = self.each(files, |db, _, ()| rows::best_known_songs(db, artists));
+        let songs = parts.await?.into_iter().flatten();
+        Ok(songs.into_grouping_map().min())
+    }
+
     /// The best known albums of such an artist.
     pub async fn albums_of(
         &mut self,

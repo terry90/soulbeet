@@ -1857,6 +1857,7 @@
     <string name="search_source_page">Quellseite</string>
     <string name="search_sources_btn">Quellen durchsuchen</string>
     <string name="search_sources_prefix">Quellen: %1$s</string>
+    <string name="search_sources_ready_body">Wähle, was du wo suchst, und starte dann die Suche. Vorher wird nichts gesendet.</string>
     <string name="search_state_already_downloading">Lädt bereits</string>
     <string name="search_state_busy">Ausgelastet</string>
     <string name="search_state_not_confirmed">Nicht bestätigt</string>

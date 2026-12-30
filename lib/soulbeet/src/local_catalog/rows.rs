@@ -487,6 +487,23 @@ pub async fn recordings_of(
     ids.fetch_all(db).await
 }
 
+/// Each of `artists` who is here and has a song, with the best known one.
+pub async fn best_known_songs(
+    db: &mut SqliteConnection,
+    artists: &[Mbid],
+) -> sqlx::Result<Vec<(Mbid, i64)>> {
+    let sql = "SELECT a.mbid, (SELECT min(recording) FROM artist_recording WHERE artist = a.id)
+                 FROM json_each(?) j
+                 CROSS JOIN artist a ON substr(a.mbid, 1, 5) = substr(unhex(j.value, '-'), 1, 5)
+                                    AND a.mbid = unhex(j.value, '-')";
+    let artists: Vec<String> = artists.iter().map(|mbid| mbid_text(mbid)).collect();
+    let rows = sqlx::query_as::<_, (Vec<u8>, Option<i64>)>(sql).bind(json_list(&artists));
+    let rows = rows.fetch_all(db).await?.into_iter();
+    Ok(rows
+        .filter_map(|(mbid, song)| Some((mbid_of(&mbid), song?)))
+        .collect())
+}
+
 /// An album as the page of its artist sorts it.
 #[derive(Debug)]
 pub struct AlbumOfArtist {

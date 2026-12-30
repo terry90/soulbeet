@@ -95,26 +95,33 @@ impl Progress {
         self.state.send_modify(|state| state.found = Some(Ok(part)));
     }
 
-    /// Waits until MusicBrainz can be asked. None when nobody waits for the answer any more: every
-    /// asker got it whole, hung up, gave up at the deadline, or got a part and did not come back.
-    pub async fn turn(&self) -> Option<OwnedSemaphorePermit> {
+    /// What `work` comes to. None when nobody waits for the answer any more: every asker got it
+    /// whole, hung up, gave up at the deadline, or got a part and did not come back.
+    pub async fn while_asked<T>(&self, work: impl Future<Output = T>) -> Option<T> {
         let mut askers = self.askers.subscribe();
+        tokio::pin!(work);
         loop {
-            let turn = tokio::select! {
+            let done = tokio::select! {
                 biased;
                 _ = askers.wait_for(|askers| *askers == 0) => None,
-                turn = self.turns.clone().acquire_owned() => turn.ok(),
+                done = &mut work => Some(done),
             };
             let mut runs = lock(&self.runs);
             if *self.askers.borrow() == 0 {
                 runs.remove(&self.question);
                 return None;
             }
-            if turn.is_some() {
-                self.state.send_modify(|state| state.asks_musicbrainz = true);
-                return turn;
+            if done.is_some() {
+                return done;
             }
         }
+    }
+
+    /// Waits until MusicBrainz can be asked, while somebody waits for the answer.
+    pub async fn turn(&self) -> Option<OwnedSemaphorePermit> {
+        let turn = self.while_asked(self.turns.clone().acquire_owned()).await?;
+        self.state.send_modify(|state| state.asks_musicbrainz = true);
+        turn.ok()
     }
 }
 
