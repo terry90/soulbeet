@@ -34,6 +34,7 @@ const SILENT: &[&str] = &[
     "picture",
     "movie",
     "soundtrack",
+    "studio",
 ];
 
 /// Words of an edition that also tell how a song is played or worded.
@@ -53,8 +54,8 @@ const SOUNDING: &[&str] = &[
 /// What a catalog notes of a recording although it sounds like the song that is meant.
 /// Whether it is explicit is a fact of its own.
 const PLAIN_NOTES: &[&str] = &[
-    "studio", "single", "ep", "lp", "radio", "edit", "mix", "master", "dolby", "atmos", "360",
-    "reality", "audio", "digital", "apple", "explicit", "clean", "censored",
+    "single", "ep", "lp", "radio", "edit", "mix", "master", "dolby", "atmos", "360", "reality",
+    "audio", "digital", "apple", "explicit", "clean", "censored",
 ];
 
 /// What a catalog may leave out of a name that the other one has in it.

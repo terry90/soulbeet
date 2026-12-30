@@ -675,6 +675,11 @@ fn a_version_named_in_one_title_alone_is_another_song() {
     let french = named("phuket sunrise (French version)");
     assert_eq!(why(&french, &rows, id, &typed()), Some(Conflict::Title));
 
+    let session = named("phuket sunrise (Deadbeats Studio sessions)");
+    let mut there = rows.clone();
+    there[0].title = "phuket sunrise (Deadbeats Session)".to_string();
+    assert_eq!(why(&session, &there, id, &typed()), None);
+
     let remastered = named("phuket sunrise (remastered)");
     assert_eq!(why(&remastered, &rows, id, &barcode()), None);
     rows[0].title = "phuket sunrise (Mono)".to_string();
