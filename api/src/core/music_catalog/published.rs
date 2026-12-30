@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use soulbeet::local_catalog::manifest::Generation;
+use soulbeet::local_catalog::manifest::{Generation, ManifestError};
 use tracing::{info, warn};
 
 use super::download::Signed;
@@ -35,7 +35,17 @@ impl Catalog {
         };
         let saved = self.setting(keys::CATALOG_PUBLISHED).await.ok().flatten();
         let saved = saved.and_then(|saved| serde_json::from_str::<Published>(&saved).ok());
-        if let Some(saved) = saved.filter(|saved| saved.address == source.address()) {
+        let Some(saved) = saved.filter(|saved| saved.address == source.address()) else {
+            return;
+        };
+        // Whoever had a key that is not trusted any more could have numbered it sky-high.
+        let signed = source.verified(saved.manifest.clone().into_bytes(), saved.signature.clone());
+        if !matches!(
+            signed,
+            Err(Trouble::Manifest(
+                ManifestError::Signature | ManifestError::UnknownKey
+            ))
+        ) {
             *lock(&self.published) = saved;
         }
     }

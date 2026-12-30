@@ -1538,3 +1538,23 @@ async fn a_failed_look_is_repeated_and_an_update_starts_when_its_time_has_come()
     catalog.close().await;
     updates.await.unwrap();
 }
+
+#[tokio::test]
+async fn a_key_that_is_no_longer_trusted_leaves_nothing_that_holds_up_the_next_one() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1]).await;
+    // Whoever has the stolen key numbers a manifest as high as it goes.
+    world.withdraw(1 << 40, &[]);
+    catalog.update().await;
+    drop(catalog);
+
+    let next = SigningKey::from_bytes(&[8; 32]);
+    let catalog = world.started_with(vec![next.verifying_key()]).await;
+    world.publish(V2).await;
+    let signature = sign(&world.site.bytes("manifest.json"), &next).into_bytes();
+    world
+        .site
+        .set("manifest.json.sig", Answer::Bytes(signature));
+    install(&catalog).await.unwrap();
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+}

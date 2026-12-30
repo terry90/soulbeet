@@ -122,7 +122,7 @@ Before the first publication:
 2. Add both public keys to `scripts/catalog/public-keys`, in base64, and to `TRUSTED_KEYS` in `lib/soulbeet/src/local_catalog/manifest.rs`, as bytes, the one in use first. A test keeps the two the same, and the workflow does not publish with fewer than two. Servers accept the catalog from the release that contains the keys.
 3. Create the environment `music-catalog` with a required reviewer, limited to `master`, and add the private key in use to it as the secret `CATALOG_SIGNING_KEY`. Keep the private half of the spare offline, not on GitHub.
 
-If the key in use is lost, put the private half of the spare in the secret. Servers accept it without an update. If somebody else has the key, also remove it from both lists and release. Add a new spare in either case.
+If the key in use is lost, put the private half of the spare in the secret. Servers accept it without an update. If somebody else has the key, also remove it from both lists and release. If they published a catalog with it, list that one as withdrawn too, since servers that installed it take only newer ones. Add a new spare in either case.
 
 To withdraw a published catalog:
 
