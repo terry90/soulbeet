@@ -80,6 +80,7 @@ import org.soulbeet.app.catalogRowsOf
 import org.soulbeet.app.kind
 import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.MUSICBRAINZ
+import org.soulbeet.app.MUSIC_RESULTS
 import org.soulbeet.app.R
 import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.acquireTrackKey
@@ -87,6 +88,7 @@ import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.ClipView
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.CatalogNotice
 import org.soulbeet.app.ui.components.CatalogNoticeActions
@@ -107,6 +109,7 @@ import org.soulbeet.app.ui.components.letsGoOfFocus
 import org.soulbeet.app.ui.components.LoadingSongRow
 import org.soulbeet.app.ui.components.offers
 import org.soulbeet.app.ui.components.reachesOver
+import org.soulbeet.app.ui.components.rememberClipView
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.saidOnce
 import org.soulbeet.app.ui.components.songRow
@@ -211,6 +214,19 @@ internal fun SearchScreen(
             catalogHeading.requestFocusIfPresent()
         }
     }
+
+    val songs = remember(results, state.catalog, state.searchFilter, states) {
+        val rows = catalogFound.blocks.filterIsInstance<FoundRows.Songs>().flatMap { it.rows }
+        states.clipKeys(rows, ::foundSongRow)
+    }
+    val asked = state.catalog.ask?.query
+    val clips = rememberClipView(
+        view = MUSIC_RESULTS,
+        words = asked,
+        isSettled = state.catalog.tabs != null && !state.catalog.isWaiting && asked == query,
+        songs = songs,
+        list = list,
+    )
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val spoken = catalogSpoken(
@@ -369,6 +385,7 @@ internal fun SearchScreen(
                         state = state,
                         states = states,
                         actions = catalog,
+                        clips = clips,
                         wide = wide,
                         first = !showsLibrary,
                         heading = catalogHeading,
@@ -628,6 +645,8 @@ private fun foundInCatalog(
     )
 }
 
+private fun foundSongRow(at: Int, song: FfiOnlineTrackMatch) = "rtr_${at}_${acquireTrackKey(song)}"
+
 private fun LazyListScope.catalogResults(
     found: CatalogFound,
     isAsking: Boolean,
@@ -637,6 +656,7 @@ private fun LazyListScope.catalogResults(
     state: AppUiState,
     states: CatalogStates,
     actions: CatalogActions,
+    clips: ClipView?,
     wide: Boolean,
     first: Boolean,
     heading: FocusRequester,
@@ -682,8 +702,8 @@ private fun LazyListScope.catalogResults(
                         if (block === firstSongs) CatalogLegend(state.folder, actions)
                     }
                 }
-                items(block.rows, key = { (at, song) -> "rtr_${at}_${acquireTrackKey(song)}" }) { (_, song) ->
-                    CatalogSong(song, states.of(song), state.folder, actions, wide = wide, listed = states.isListed(song))
+                items(block.rows, key = { (at, song) -> foundSongRow(at, song) }) { (_, song) ->
+                    CatalogSong(song, states.of(song), state.folder, actions, wide = wide, listed = states.isListed(song), clips = clips)
                 }
             }
             is FoundRows.Albums -> {

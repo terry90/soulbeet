@@ -81,6 +81,8 @@ import org.soulbeet.app.normalizeOwnershipToken
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.ClipPlace
+import org.soulbeet.app.ui.components.ClipView
 import org.soulbeet.app.ui.components.CloudPlay
 import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.LocalCoverLoading
@@ -104,6 +106,10 @@ import java.util.Locale
 internal fun rememberCatalogStates(state: AppUiState): CatalogStates = remember(
     state.transferSnapshot, state.trackAcquireStates, state.albumDownloadStates, state.ownedRemoteTrackIds, state.albums,
 ) { state.catalogStates }
+
+/** The songs among [rows] that can have a preview, by the key of their row. */
+internal fun CatalogStates.clipKeys(rows: List<IndexedValue<FfiOnlineTrackMatch>>, rowKey: (Int, FfiOnlineTrackMatch) -> String): Map<Any, String> =
+    rows.mapNotNull { (at, song) -> song.key?.takeIf { of(song) != CatalogSlot.Ready }?.let { rowKey(at, song) to it } }.toMap()
 
 /**
  * What the rows and sheets of the catalog can do. Only a press on the slot and the entries named
@@ -295,6 +301,7 @@ internal fun CatalogSong(
     number: Int? = null,
     listed: Boolean = false,
     returned: Boolean = false,
+    clips: ClipView? = null,
 ) {
     val variant = song.variantLabel?.trim()?.takeIf {
         it.isNotEmpty() && normalizeOwnershipToken(it) !in normalizeOwnershipToken(song.title)
@@ -314,6 +321,7 @@ internal fun CatalogSong(
         number = number,
         returned = returned,
         openLabel = stringResource(R.string.search_see_album).takeIf { !song.albumId.isNullOrBlank() },
+        beforeSlot = { ClipPlace(clips, song.key, song.title, isHere = slot == CatalogSlot.Ready) },
         modifier = modifier,
     ) {
         SongEntries(song, slot, folder, actions, listed, onAlbumPage = number != null)
@@ -471,6 +479,7 @@ private fun CatalogRow(
     /** The listener comes back from the page it opened, so the page is where it was. */
     returned: Boolean = false,
     openLabel: String? = null,
+    beforeSlot: @Composable () -> Unit = { Spacer(Modifier.width(8.dp)) },
     entries: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -528,7 +537,7 @@ private fun CatalogRow(
             length?.let {
                 Text(it, style = type.monoSm, color = colors.textMuted, modifier = Modifier.padding(horizontal = 4.dp))
             }
-            Spacer(Modifier.width(8.dp))
+            beforeSlot()
             SlotAndDots(title, artist, slot, isAlbum, canDownload, onSlot, entries)
         }
         SlotSeam(slot, Modifier.align(Alignment.BottomStart).padding(horizontal = SongReach))
