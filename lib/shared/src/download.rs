@@ -651,6 +651,10 @@ pub struct DownloadProgress {
     /// that failed, which its note also says
     #[serde(default, deserialize_with = "crate::failure::one_that_is_known")]
     pub failure: Option<Failure>,
+    /// When the server imports the files again by itself, in Unix seconds. None from an older
+    /// server, and for a row that is left for a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tries_again_at: Option<i64>,
     /// Which kind of skip an ImportSkipped row is
     #[serde(default)]
     pub skip: Option<SkipKind>,
@@ -783,6 +787,7 @@ impl DownloadProgress {
             import_output: None,
             retryable: false,
             failure: None,
+            tries_again_at: None,
             skip: None,
             queued_at_source: false,
             attempts: 0,
@@ -828,6 +833,7 @@ impl DownloadProgress {
             self.error = None;
         }
         self.skip = None;
+        self.tries_again_at = None;
         self
     }
 

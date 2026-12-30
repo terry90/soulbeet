@@ -1101,7 +1101,7 @@ async fn run_batch_worker(
                         choices: None,
                         duplicates: Duplicates::Skip,
                         last_run: None,
-                        lock_retries: 0,
+                        automatic_runs: Default::default(),
                         placement,
                     })
                     .await

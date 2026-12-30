@@ -1227,6 +1227,7 @@ mod tests {
             choice: DriverChoice::Auto,
             duplicates: DuplicateRule::Guarded,
             last_run: None,
+            automatic_runs: Default::default(),
             rows: vec![(
                 slot(1),
                 DownloadProgress::queued("t-02".into(), "peer_a".into(), "02.flac".into(), 100)

@@ -2705,7 +2705,7 @@ pub async fn generate_discovery_playlist_for_profiles(
                         // Discovery's staging keeps its own rules (section 13).
                         duplicates: Duplicates::AsConfigured,
                         last_run: None,
-                        lock_retries: 0,
+                        automatic_runs: Default::default(),
                         placement: soulbeet::ImportPlacement::CopyOnly,
                     })
                     .await
@@ -3744,7 +3744,7 @@ async fn generate_seasonal_packs_with_work(
                         choices: None,
                         duplicates: Duplicates::AsConfigured,
                         last_run: None,
-                        lock_retries: 0,
+                        automatic_runs: Default::default(),
                         placement: soulbeet::ImportPlacement::CopyOnly,
                     })
                     .await
