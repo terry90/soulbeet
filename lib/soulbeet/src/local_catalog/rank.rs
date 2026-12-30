@@ -375,7 +375,7 @@ fn unasked(variant: TrackVariantKind) -> f64 {
     match variant {
         TrackVariantKind::Studio => 0.0,
         TrackVariantKind::Remix => -2.0,
-        TrackVariantKind::Live | TrackVariantKind::Acoustic => -5.0,
+        TrackVariantKind::Live | TrackVariantKind::Acoustic => -4.5,
         TrackVariantKind::Demo | TrackVariantKind::Instrumental | TrackVariantKind::Karaoke => -6.0,
     }
 }
@@ -897,6 +897,16 @@ mod tests {
             song(600, "Mike", "Ibiza", "Chillax"),
         ];
         assert_eq!(order("mike ibiza", &songs)[..2], [600, 5]);
+    }
+
+    #[test]
+    fn a_live_version_a_hundred_times_better_known_comes_before_a_cover() {
+        let songs = [
+            song(600, "Prince", "Purple Rain (live)", "Purple Rain"),
+            song(20_000, "Somebody", "Purple Rain", "Covers"),
+            song(80_000, "An Orchestra", "Purple Rain", "Covers"),
+        ];
+        assert_eq!(order("purple rain", &songs), [20_000, 600, 80_000]);
     }
 
     #[test]
