@@ -769,6 +769,40 @@ fn a_version_named_by_the_recording_alone_is_not_the_song_of_the_album() {
 }
 
 #[test]
+fn the_film_of_an_album_is_not_an_edition_of_it() {
+    let bell_boy = |types: &[&str]| TrackOccurrence {
+        date: Some("2012-08-14".to_string()),
+        release_types: types.iter().map(|kind| kind.to_string()).collect(),
+        ..track(
+            "The Who",
+            "Bell Boy",
+            "Quadrophenia",
+            [2, 2, 1, 15],
+            296_440,
+        )
+    };
+    let found = |track: &TrackOccurrence, album: &str| {
+        picked(
+            track,
+            &sold(track, "Bell Boy", album, "1979"),
+            "FR",
+            &typed(),
+        )
+        .is_ok()
+    };
+    let (album, film) = (bell_boy(&["Album"]), bell_boy(&["Album", "Soundtrack"]));
+    assert!(found(&album, "Quadrophenia (Deluxe Edition)"));
+    for name in [
+        "Quadrophenia (Original Motion Picture Soundtrack)",
+        "Quadrophenia (Music from the Motion Picture)",
+    ] {
+        assert!(!found(&album, name), "{name}");
+        assert!(found(&film, name), "{name}");
+    }
+    assert!(found(&film, "Quadrophenia"));
+}
+
+#[test]
 fn an_edition_behind_the_same_barcode_is_told_by_its_tracks() {
     let rows = answer!("riptide_barcode_us");
     let track = track(

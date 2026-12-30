@@ -61,6 +61,9 @@ const PLAIN_NOTES: &[&str] = &[
     "audio", "digital", "apple", "explicit", "clean", "censored",
 ];
 
+/// Words of the album of a film, whose songs are often played or mixed again.
+const OF_FILM: &[&str] = &["soundtrack", "motion", "picture", "movie"];
+
 /// Words of an edition with songs of their own, or with another sound.
 const OTHER_SONGS: &[&str] = &["mono", "stereo", "archive", "anthology"];
 
@@ -314,6 +317,7 @@ fn conflict_elsewhere(
     };
     if !is_same_name(our_album, &ours, their_album, &theirs, Leeway::Reissue)
         || is_of_various(track, row)
+        || is_of_film_alone(track, row)
         || edition.any(|word| is_apart(word) && !is_explained(word, &theirs.facts))
     {
         return Some(Conflict::Album);
@@ -366,6 +370,19 @@ fn is_same_sound(track: &TrackOccurrence, row: &ClipRow) -> bool {
     let (their_song, their_release) = (words(&row.title), words(&row.album));
     !(has_both(&our_release) || has_both(&their_release))
         || is_mono(&our_song, &our_release) == is_mono(&their_song, &their_release)
+}
+
+/// Whether the row is of the film that was made of our album.
+fn is_of_film_alone(track: &TrackOccurrence, row: &ClipRow) -> bool {
+    let is_of_film = |text: &str| {
+        let words = words(text);
+        words.iter().any(|word| OF_FILM.contains(&word.as_str()))
+    };
+    let edition = track.edition.as_deref().unwrap_or_default();
+    let mut ours = [track.release_title.as_str(), edition]
+        .into_iter()
+        .chain(track.release_types.iter().map(String::as_str));
+    is_of_film(&row.album) && !ours.any(is_of_film)
 }
 
 /// Whether one of the releases is by various artists and the other is not.
