@@ -224,7 +224,7 @@ final class MusicRequests {
         request.wantsToPlay = plays
         songs[key] = request
         let fields = SongRequest(
-            artist: song.artist, title: song.title, album: song.album, recordingID: song.mbid, seconds: song.durationSecs,
+            artist: song.artist, title: song.title, album: song.album, recordingID: song.mbid, releaseID: song.releaseMbid, seconds: song.durationSecs,
             catalogKey: song.key, disc: song.disc, position: song.position, plays: plays)
         let turn = turn
         Task {
@@ -297,7 +297,7 @@ final class MusicRequests {
 
     /// The same album as it came out in other years and countries.
     func editions(of album: FfiOnlineAlbumMatch) async throws -> [Edition] {
-        try await server.editions(artist: album.artist, title: album.title)
+        try await server.editions(group: album.releaseGroupMbid, artist: album.artist, title: album.title)
     }
 
     /// Why nothing can be sent now to one of the services.
@@ -646,7 +646,7 @@ extension FfiOnlineAlbumMatch {
                 releaseDate: edition.date ?? edition.year,
                 coverUrl: coverUrl, mbid: edition.id, releaseTypes: releaseTypes,
                 trackCount: edition.trackCount > 0 ? UInt32(edition.trackCount) : nil, provider: CatalogStore.musicBrainz,
-                nameKey: nil, libraryKey: nil, country: edition.country, format: edition.format, edition: edition.disambiguation))
+                nameKey: nil, libraryKey: nil, releaseGroupMbid: releaseGroupMbid, country: edition.country, format: edition.format, edition: edition.disambiguation))
     }
 }
 
