@@ -1,6 +1,5 @@
 /** A quiet tone of 220 Hz as a WAV file. */
-export function tone(seconds: number): Buffer {
-  const rate = 8000;
+export function tone(seconds: number, rate = 8_000): Buffer {
   const data = Buffer.alloc(seconds * rate);
   for (let at = 0; at < data.length; at += 1) data[at] = 128 + Math.round(20 * Math.sin((at * 440 * Math.PI) / rate));
   const head = Buffer.alloc(44);

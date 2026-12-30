@@ -2,8 +2,11 @@
 // straight from Apple, and music that only waits for it. Catalog, clips, music server and Apple are
 // made up here.
 
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { type BrowserContext, expect, type Locator, type Page, type Route, test, type WebSocketRoute } from '@playwright/test';
 import { catalogRow, countDownloads, freshSession, performSearch } from '../helpers/app.js';
+import { e2eRoot } from '../helpers/env.js';
 import { tone } from '../helpers/tone.js';
 
 const APPLE = 'https://audio-ssl.itunes.apple.com/**';
@@ -33,6 +36,21 @@ type Server = {
   apple: (route: Route) => Promise<void>;
 };
 
+/** From where the browser asks on, so that it can go to another place. */
+async function sendPart(route: Route, sound: Buffer, headers: object, end = sound.length): Promise<void> {
+  const from = Number(/bytes=(\d+)/.exec(route.request().headers().range ?? '')?.[1] ?? 0);
+  // Nothing comes after the end.
+  if (from >= end) return;
+  await route.fulfill({
+    status: 206,
+    headers: {
+      ...headers, 'content-type': 'audio/wav', 'accept-ranges': 'bytes',
+      'content-range': `bytes ${from}-${end - 1}/${sound.length}`,
+    },
+    body: sound.subarray(from, end),
+  });
+}
+
 async function serve(page: Page): Promise<Server> {
   const server: Server = {
     asked: [], fetched: [], heard: [],
@@ -59,7 +77,7 @@ async function serve(page: Page): Promise<Server> {
   await page.route('http://navidrome.invalid/rest/**', (route) => {
     const { pathname } = new URL(route.request().url());
     if (pathname.includes('/scrobble')) server.heard.push(route.request().url());
-    if (pathname.includes('/stream')) return route.fulfill({ headers, contentType: 'audio/wav', body: tone(200) });
+    if (pathname.includes('/stream')) return sendPart(route, tone(200), headers);
     return route.fulfill({
       headers,
       json: { 'subsonic-response': { status: 'ok', version: '1.16.1', searchResult3: { song: [own] }, song: own } },
@@ -117,6 +135,46 @@ async function results(context: BrowserContext, page: Page): Promise<void> {
   await expect(clip(page, 'Tidal Memory')).toBeVisible();
 }
 
+/** Tidal Memory has only a clip of another edition. */
+const OTHER = 'Driftwood Codes (30th Anniversary Super Deluxe Edition with the Complete Harbour Sessions)';
+function ofAnotherEdition(server: Server): void {
+  server.clips = (route, { keys }) => route.fulfill({
+    json: {
+      clips: keys.map((key) => ({
+        key,
+        state: { ready: { address: address('x'), seconds: 30, ...(key === 'mb:Tidal Memory' && { other_edition: OTHER }) } },
+      })),
+    },
+  });
+}
+
+type Connect = {
+  /** Sends the page an event of the room. */
+  tell: (event: object) => void;
+  /** What the page told the room. */
+  told: string[];
+  /** What it said last about its music. */
+  state: () => { snapshot: { title: string; is_playing: boolean }; member_volume?: boolean } | undefined;
+};
+
+async function connect(page: Page): Promise<Connect> {
+  let room: WebSocketRoute | undefined;
+  const told: string[] = [];
+  await page.routeWebSocket(/\/api\/ws\/connect/, (socket) => {
+    room = socket;
+    const server = socket.connectToServer();
+    socket.onMessage((message) => {
+      told.push(message.toString());
+      server.send(message);
+    });
+  });
+  return {
+    tell: (event) => room!.send(Buffer.from(JSON.stringify(event))),
+    told,
+    state: () => told.map((frame) => JSON.parse(frame)).findLast(({ type }) => type === 'update_state'),
+  };
+}
+
 async function playOwnSong(page: Page): Promise<void> {
   await page.getByRole('main').getByRole('button', { name: /^Play Kiln Weather/ }).first().click();
   await expect.poll(() => audible(page)).toEqual(['music']);
@@ -156,6 +214,74 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
     await expect.poll(() => audible(page)).toEqual(['clip']);
     expect(await places()).toEqual(before);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
+  });
+}
+
+for (const locale of ['en', 'de', 'ru']) {
+  test.describe(`in ${locale}`, () => {
+    test.use({ locale });
+
+    for (const width of [320, 390, 1280]) {
+      test(`the second line names another edition and nothing moves, at ${width} px`, async ({ context, page }) => {
+        const words: Record<string, string> = JSON.parse(readFileSync(join(e2eRoot, '..', 'locales', locale, 'player.json'), 'utf8'));
+        const said = words['clip.other_edition']!.replace('{edition}', OTHER);
+        await page.setViewportSize({ width, height: 800 });
+        const server = await serve(page);
+        ofAnotherEdition(server);
+        let sound = () => {};
+        const held = new Promise<void>((resolve) => { sound = resolve; });
+        const { apple } = server;
+        server.apple = async (route) => {
+          await held;
+          await apple(route);
+        };
+        await freshSession(context, page, 'clips');
+        await page.goto('/search');
+        await page.locator('#search-query').fill('tidal');
+        await page.locator('#search-query').press('Enter');
+        const row = (title: string) => page.getByRole('listitem').filter({ has: page.getByRole('button', { name: title, exact: true }) });
+        const button = (does: string, title: string) =>
+          row(title).getByRole('button', { name: words[`clip.${does}`]!.replace('{title}', title), exact: true });
+        const [other, own] = [button('play', 'Tidal Memory'), button('play', 'Rust and Salt')];
+        await expect(other).not.toHaveAttribute('aria-disabled', 'true');
+        await expect(other).toHaveAccessibleDescription(said);
+        await expect(own).not.toHaveAttribute('aria-describedby');
+        // Large text of the listener reaches what is not set in pixels.
+        await page.evaluate(() => { document.documentElement.style.fontSize = '32px'; });
+
+        const places = () => page.getByRole('main').locator('[role=listitem], [role=listitem] button')
+          .evaluateAll((all) => all.map((one) => JSON.stringify(one.getBoundingClientRect())));
+        const artist = row('Tidal Memory').getByText('Static Harbor', { exact: true });
+        const line = row('Tidal Memory').locator('p').filter({ hasText: said });
+        const before = await places();
+        const [artistAt, title] = [await boxOf(artist), await boxOf(row('Tidal Memory').getByRole('button', { name: 'Tidal Memory', exact: true }))];
+        await expect(line).toHaveCount(0);
+
+        await other.click();
+        const stop = button('stop', 'Tidal Memory');
+        await expect(line).toBeVisible();
+        await expect(artist).toBeHidden();
+        await expect(stop).toHaveAttribute('aria-busy', 'true');
+        await expect(stop).toHaveAccessibleDescription(said);
+        expect(await places()).toEqual(before);
+        sound();
+        await expect.poll(() => audible(page)).toEqual(['clip']);
+        await expect(stop).not.toHaveAttribute('aria-busy', 'true');
+        expect(await places()).toEqual(before);
+        const at = await boxOf(line);
+        expect([at.x, at.y, at.height]).toEqual([title.x, artistAt.y, artistAt.height]);
+        expect(at.x + at.width).toBeLessThan((await boxOf(stop)).x);
+        expect(await line.evaluate((one) => [getComputedStyle(one).textOverflow, one.scrollHeight === one.clientHeight])).toEqual(['ellipsis', true]);
+        await page.evaluate(() => { document.documentElement.style.fontSize = ''; });
+
+        await stop.click();
+        await expect(line).toHaveCount(0);
+        await expect(artist).toBeVisible();
+        await own.click();
+        await expect.poll(() => audible(page)).toEqual(['clip']);
+        await expect(row('Rust and Salt').getByText('Static Harbor', { exact: true })).toBeVisible();
+      });
+    }
   });
 }
 
@@ -238,12 +364,7 @@ test('quick presses and broken streams leave nothing behind but the music', asyn
 
 test('another device that wants silence or takes over has the last word', async ({ context, page }) => {
   await serve(page);
-  let room: WebSocketRoute | undefined;
-  await page.routeWebSocket(/\/api\/ws\/connect/, (socket) => {
-    room = socket;
-    socket.connectToServer();
-  });
-  const tell = (event: object) => room!.send(Buffer.from(JSON.stringify(event)));
+  const { tell } = await connect(page);
   await results(context, page);
   await playOwnSong(page);
   await clip(page, 'Tidal Memory').click();
@@ -267,6 +388,96 @@ test('another device that wants silence or takes over has the last word', async 
   await expect.poll(() => audible(page)).toEqual([]);
   await page.waitForTimeout(1_000);
   expect(await audible(page)).toEqual([]);
+});
+
+test('a member who controls the music never hears of a clip and never leaves the music paused', async ({ context, page }) => {
+  const server = await serve(page);
+  const { tell, told, state } = await connect(page);
+  const member = (playing: boolean, action: object) =>
+    tell({ type: 'member_command', command: { song_id: 'kiln', queue_index: 0, playing, action } });
+  const hears = async () => {
+    await clip(page, 'Tidal Memory').click();
+    await expect.poll(() => audible(page)).toEqual(['clip']);
+  };
+  const says = (is_playing: boolean) =>
+    expect.poll(state).toMatchObject({ snapshot: { title: 'Kiln Weather', is_playing }, member_volume: true });
+  await results(context, page);
+  await playOwnSong(page);
+  await says(true);
+
+  await hears();
+  await says(false);
+  member(false, { type: 'seek', position_ms: 90_000 });
+  await page.waitForTimeout(500);
+  expect(await audible(page), 'another place in the music that waits').toEqual(['clip']);
+  await stop(page, 'Tidal Memory').click();
+  await expect.poll(() => audible(page)).toEqual(['music']);
+  const at = () => page.evaluate(() =>
+    (window as unknown as { made: HTMLAudioElement[] }).made.find((audio) => !audio.paused)!.currentTime);
+  expect(await at()).toBeGreaterThanOrEqual(90);
+  expect(await at()).toBeLessThan(100);
+  await says(true);
+
+  await hears();
+  await says(false);
+  member(false, { type: 'play' });
+  await expect.poll(() => audible(page)).toEqual(['music']);
+  await expect(clip(page, 'Tidal Memory')).toBeVisible();
+
+  // Pause was on its way when the music began to wait.
+  await says(true);
+  await hears();
+  member(true, { type: 'pause' });
+  await expect.poll(() => audible(page)).toEqual([]);
+  await page.waitForTimeout(1_000);
+  expect(await audible(page)).toEqual([]);
+
+  member(false, { type: 'play' });
+  await expect.poll(() => audible(page)).toEqual(['music']);
+  await says(true);
+  const { apple } = server;
+  server.apple = async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    await apple(route);
+  };
+  await clip(page, 'Tidal Memory').click();
+  member(true, { type: 'pause' });
+  await expect(clip(page, 'Tidal Memory')).toBeVisible();
+  await page.waitForTimeout(1_500);
+  expect(await audible(page), 'a clip that loads ends with the pause').toEqual([]);
+  expect(told.filter((frame) => /Tidal|itunes/.test(frame))).toEqual([]);
+});
+
+test('a clip that gets stuck ends, and the music goes on', async ({ context, page }) => {
+  const server = await serve(page);
+  // Three seconds come, and then nothing. The browser starts only with a good piece of the file.
+  server.apple = (route) => sendPart(route, tone(30, 96_000), {}, 3 * 96_000);
+  await results(context, page);
+  await playOwnSong(page);
+  await clip(page, 'Tidal Memory').click();
+  await expect.poll(() => audible(page)).toEqual(['clip']);
+  await page.waitForTimeout(2_000);
+  await expect(stop(page, 'Tidal Memory')).toBeVisible();
+  await expect.poll(() => audible(page), { timeout: 4_500 }).toEqual(['music']);
+  await expect(clip(page, 'Tidal Memory')).toBeVisible();
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
+test('what opens over the page ends a clip, and the music goes on', async ({ context, page }) => {
+  await serve(page);
+  await results(context, page);
+  await playOwnSong(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  for (const [name, opened] of [['Expand Now Playing', '#now-playing'], ['Devices', '#soulbeet-devices']] as const) {
+    await clip(page, 'Tidal Memory').click();
+    await expect.poll(() => audible(page)).toEqual(['clip']);
+    await player(page).getByRole('button', { name, exact: true }).first().click();
+    await expect(page.locator(opened)).toBeVisible();
+    await expect.poll(() => audible(page)).toEqual(['music']);
+    await page.keyboard.press('Escape');
+    await expect(page.locator(opened)).toBeHidden();
+    await expect(clip(page, 'Tidal Memory')).toBeVisible();
+  }
 });
 
 test('a clip ends with the view it was started in', async ({ context, page }) => {
