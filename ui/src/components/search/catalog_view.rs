@@ -3,6 +3,7 @@
 //! shown, and nothing but `get` and a press on the slot asks for a download.
 
 use dioxus::prelude::*;
+use shared::catalog_cover::catalog_cover_path;
 use shared::catalog_search::{CatalogAnswer, CatalogSection};
 use shared::download::DownloadQuery;
 use shared::metadata::{ArtistCatalog, CatalogAlbum, CatalogArtist, CatalogProvider, CatalogTrack};
@@ -132,6 +133,35 @@ fn use_say(title: &str, state: &CatalogState) {
     }));
 }
 
+/// Whether the server keeps catalog covers. The website's own server does, so only an app of an
+/// older one has to say otherwise.
+#[derive(Clone, Copy)]
+pub struct ServerKeepsCovers(pub ReadSignal<bool>);
+
+/// Where the cover of a release is: the server's own copy, else the address the row came with.
+fn use_cover(
+    release: Option<&str>,
+    group: Option<&str>,
+    elsewhere: &Option<String>,
+) -> Option<String> {
+    let kept = try_use_context::<ServerKeepsCovers>().is_none_or(|server| (server.0)());
+    (release.filter(|_| kept))
+        .and_then(|release| catalog_cover_path(release, group))
+        .or_else(|| elsewhere.clone())
+}
+
+fn use_song_cover(track: &CatalogTrack) -> Option<String> {
+    let (release, group) = (&track.release_mbid, &track.release_group_mbid);
+    use_cover(release.as_deref(), group.as_deref(), &track.cover_url)
+}
+
+fn use_album_cover(album: &CatalogAlbum) -> Option<String> {
+    // The id of a MusicBrainz album is its release, also when nothing else is known of it.
+    let id = (album.provider == CatalogProvider::Musicbrainz).then_some(album.id.as_str());
+    let release = album.mbid.as_deref().or(id);
+    use_cover(release, album.release_group_mbid.as_deref(), &album.cover_url)
+}
+
 /// An album of which only this much is known.
 pub fn bare_album(
     id: String,
@@ -165,6 +195,7 @@ fn album_of(track: &CatalogTrack) -> Option<CatalogAlbum> {
     Some(CatalogAlbum {
         artist_id: track.artist_id.clone(),
         cover_url: track.cover_url.clone(),
+        release_group_mbid: track.release_group_mbid.clone(),
         ..bare_album(id, title, track.artist.clone(), track.provider)
     })
 }
@@ -415,6 +446,7 @@ pub fn CatalogSong(
     if with_album && slot == CatalogSlot::Get {
         slot = CatalogSlot::Getting { percent: None };
     }
+    let cover_url = use_song_cover(&track);
     let listed = number.is_some();
     let album = album_of(&track).filter(|_| !listed);
     let artist = (track.artist_id.clone().unwrap_or_default(), track.artist.clone());
@@ -434,7 +466,7 @@ pub fn CatalogSong(
             kind: CatalogKind::Song,
             title: track.title.clone(),
             artist: track.artist.clone(),
-            cover_url: track.cover_url.clone(),
+            cover_url,
             number,
             detail: recording_detail(&track),
             album: (track.album_title.clone()).filter(|title| !listed && !title.trim().is_empty()),
@@ -524,6 +556,7 @@ pub fn CatalogAlbumRow(
     let actions = use_context::<CatalogActions>();
     let state = use_album_state(&album);
     use_say(&album.title, &state);
+    let cover_url = use_album_cover(&album);
     let CatalogState { slot, reason, listed } = state;
     let artist = (album.artist_id.clone().unwrap_or_default(), album.artist.clone());
     let (opened, pressed) = (album.clone(), album.clone());
@@ -534,7 +567,7 @@ pub fn CatalogAlbumRow(
             kind: CatalogKind::Album,
             title: album.title.clone(),
             artist: album.artist.clone(),
-            cover_url: album.cover_url.clone(),
+            cover_url,
             detail: album_year(&album),
             facts: of_artist.then(|| release_facts(&album, t).join(" · ")),
             slot: slot.clone(),
@@ -1113,6 +1146,7 @@ pub fn CatalogAlbumPage(
     let CatalogState { slot, reason, listed: in_transfers } = state;
     let with_album = matches!(slot, CatalogSlot::Getting { .. });
     let facts = album_facts(&album, t);
+    let cover_url = use_album_cover(&album);
     let artist = (album.artist_id.clone().unwrap_or_default(), album.artist.clone());
     let pressed = album.clone();
 
@@ -1126,7 +1160,7 @@ pub fn CatalogAlbumPage(
                 kind: CatalogKind::Album,
                 title: album.title.clone(),
                 artist: album.artist.clone(),
-                cover_url: album.cover_url.clone(),
+                cover_url,
                 facts,
                 slot: slot.clone(),
                 reason,
@@ -1180,6 +1214,7 @@ pub fn CatalogSongPage(track: CatalogTrack, back: String, on_back: EventHandler<
     .flatten()
     .collect();
     let pressed = track.clone();
+    let cover_url = use_song_cover(&track);
 
     rsx! {
         section { class: "space-y-[20px] sm:space-y-[24px]",
@@ -1190,7 +1225,7 @@ pub fn CatalogSongPage(track: CatalogTrack, back: String, on_back: EventHandler<
                     kind: CatalogKind::Song,
                     title: track.title.clone(),
                     artist: track.artist.clone(),
-                    cover_url: track.cover_url.clone(),
+                    cover_url,
                     facts: Some(facts.join(" · ")).filter(|facts| !facts.is_empty()),
                     slot: slot.clone(),
                     reason,
@@ -1642,6 +1677,90 @@ mod tests {
         let failed = say(Standing::Failed(None), Some("The source went offline"));
         assert!(failed.contains("Couldn’t download Tidal Memory"), "{failed}");
         assert!(failed.contains("The source went offline"), "{failed}");
+    }
+
+    const RELEASE: &str = "49cb7f86-ab04-4108-a527-3b73e2961584";
+    const GROUP: &str = "1b022e01-4da6-387b-8658-8678046e4cef";
+    const ELSEWHERE: &str = "https://covers.example/front.jpg";
+
+    fn released() -> CatalogTrack {
+        CatalogTrack {
+            album_id: Some(RELEASE.into()),
+            release_mbid: Some(RELEASE.into()),
+            release_group_mbid: Some(GROUP.into()),
+            cover_url: Some(ELSEWHERE.into()),
+            provider: CatalogProvider::Musicbrainz,
+            ..track("Tidal Memory", Some("Salt Lines"))
+        }
+    }
+
+    /// A row of a song, its page, and the row and page of an edition known by little.
+    fn use_covers() -> Element {
+        use_app();
+        let edition = bare_album(
+            RELEASE.into(),
+            "Salt Lines".into(),
+            "Static Harbor".into(),
+            CatalogProvider::Musicbrainz,
+        );
+        rsx! {
+            CatalogSong { track: released() }
+            CatalogSongPage { track: released(), back: "Search", on_back: |()| {} }
+            CatalogAlbumRow { album: edition.clone() }
+            CatalogAlbumPage {
+                album: album_of(&released()).unwrap(),
+                on_back: |()| {},
+                on_retry: |()| {},
+                on_settings: |()| {},
+            }
+        }
+    }
+
+    fn pictures(app: fn() -> Element) -> Vec<String> {
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        let sources = html.split("<img").skip(1);
+        let source = |img: &str| img.split("src=\"").nth(1)?.split('"').next().map(str::to_string);
+        sources.filter_map(source).collect()
+    }
+
+    #[test]
+    fn a_cover_of_a_known_release_comes_from_the_server() {
+        let own = format!("/api/catalog/cover/{RELEASE}");
+        let grouped = format!("{own}?group={GROUP}");
+        let expected = [grouped.clone(), grouped.clone(), own, grouped];
+        assert_eq!(pictures(use_covers), expected);
+    }
+
+    #[test]
+    fn an_app_of_a_server_that_keeps_no_covers_shows_them_as_before() {
+        fn app() -> Element {
+            let kept = use_signal(|| false);
+            use_context_provider(|| ServerKeepsCovers(kept.into()));
+            rsx! { {use_covers()} }
+        }
+        assert_eq!(pictures(app), [ELSEWHERE; 3], "the bare edition came with no address");
+    }
+
+    #[test]
+    fn a_row_without_a_release_keeps_the_picture_it_came_with() {
+        fn app() -> Element {
+            use_app();
+            let track = CatalogTrack {
+                cover_url: Some(ELSEWHERE.into()),
+                ..track("Tidal Memory", None)
+            };
+            let album = CatalogAlbum {
+                cover_url: Some(ELSEWHERE.into()),
+                ..album("Salt Lines")
+            };
+            rsx! {
+                CatalogSong { track }
+                CatalogAlbumRow { album }
+            }
+        }
+        assert_eq!(pictures(app), [ELSEWHERE; 2]);
     }
 
     #[test]

@@ -83,6 +83,9 @@ pub struct ServerCapabilities {
     /// The server has no Navidrome at all. Older servers do not say.
     #[serde(default)]
     pub navidrome_missing: bool,
+    /// The server keeps catalog covers, at `catalog_cover::catalog_cover_path`.
+    #[serde(default)]
+    pub catalog_covers: bool,
 }
 
 /// Lightweight summary of a user's inferred/configured cultural listening profile.

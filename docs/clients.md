@@ -280,6 +280,8 @@ Search asks Deezer, and MusicBrainz when Deezer has nothing or is down. One card
 | Cloud with a triangle | Downloads the song and plays it once it is there. |
 | Arrow | Downloads the album without playing it. |
 
+Albums and songs under **Catalog** show their front cover. The website and the desktop app take it from your server, which keeps a small copy of each one it has shown.
+
 Nothing else in Search downloads. A cover, a title or an artist only opens a page with more about it. The three dots offer **Download & play**, **Download only**, which never starts music, and **Choose a source**. While a song is on its way, the same button shows how far it is, and pressing it again does not download the song twice. If you play something else in the meantime, your music keeps playing and the new song just waits in your library.
 
 Downloads need a music folder. If you have none yet, **Open Settings** stands above the songs, and Search looks again when you come back. With **Offline only** on, Search shows only your library.

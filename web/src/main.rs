@@ -411,6 +411,7 @@ fn main() {
                     .merge(api::healthz::router())
                     .merge(pwa_assets_router())
                     .merge(api::cover_art::router())
+                    .merge(api::core::catalog_covers::router())
                     .merge(api::navidrome_proxy::router())
                     .layer(axum::middleware::from_fn(
                         api::csrf::refuse_cross_origin_writes,
