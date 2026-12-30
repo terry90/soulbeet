@@ -63,6 +63,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
@@ -83,6 +84,7 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.ClipPlace
 import org.soulbeet.app.ui.components.ClipView
+import org.soulbeet.app.ui.components.clipNotice
 import org.soulbeet.app.ui.components.CloudPlay
 import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.LocalCoverLoading
@@ -321,6 +323,7 @@ internal fun CatalogSong(
         number = number,
         returned = returned,
         openLabel = stringResource(R.string.search_see_album).takeIf { !song.albumId.isNullOrBlank() },
+        notice = clipNotice(clips, song.key),
         beforeSlot = { ClipPlace(clips, song.key, song.title, isHere = slot == CatalogSlot.Ready) },
         modifier = modifier,
     ) {
@@ -479,6 +482,8 @@ private fun CatalogRow(
     /** The listener comes back from the page it opened, so the page is where it was. */
     returned: Boolean = false,
     openLabel: String? = null,
+    /** Stands in the place of [line] and of whatever the slot says. */
+    notice: String? = null,
     beforeSlot: @Composable () -> Unit = { Spacer(Modifier.width(8.dp)) },
     entries: @Composable ColumnScope.() -> Unit,
 ) {
@@ -523,16 +528,17 @@ private fun CatalogRow(
                 )
                 // Large text gets two lines, kept in every state so the row never changes its height.
                 val lines = if (LocalDensity.current.fontScale >= 1.3f) 2 else 1
-                SlotNote(slot, canDownload, lines) {
+                val words: @Composable (String, Hyphens) -> Unit = { text, hyphens ->
                     Text(
-                        text = line,
-                        style = type.bodySm,
+                        text = text,
+                        style = type.bodySm.copy(hyphens = hyphens),
                         color = colors.textSecondary,
                         minLines = lines,
                         maxLines = lines,
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                if (notice != null) words(notice, Hyphens.Auto) else SlotNote(slot, canDownload, lines) { words(line, Hyphens.None) }
             }
             length?.let {
                 Text(it, style = type.monoSm, color = colors.textMuted, modifier = Modifier.padding(horizontal = 4.dp))

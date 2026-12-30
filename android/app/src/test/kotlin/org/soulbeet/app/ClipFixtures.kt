@@ -14,11 +14,22 @@ import org.soulbeet.core.FfiClipReport
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiSoulbeetAuth
 import org.soulbeet.core.SoulbeetCoreHandle
+import org.soulbeet.media.ClipOverMusic
 import org.soulbeet.media.ClipSound
 
-/** An answer that the core read from a server. Nothing else can make one. */
-internal fun clipAnswer(ready: Collection<String> = emptyList(), later: Collection<String> = emptyList()): FfiClipAnswer {
-    val clips = ready.map { it to """{"ready":{"address":"https://example.invalid/$it.m4a","seconds":30}}""" } +
+/**
+ * An answer that the core read from a server. Nothing else can make one. [editions] names the album
+ * of a preview that is from another one, by its key.
+ */
+internal fun clipAnswer(
+    ready: Collection<String> = emptyList(),
+    later: Collection<String> = emptyList(),
+    editions: Map<String, String> = emptyMap(),
+): FfiClipAnswer {
+    val clips = ready.map { key ->
+        val edition = editions[key]?.let(JSONObject::quote)
+        key to """{"ready":{"address":"https://example.invalid/$key.m4a","seconds":30,"other_edition":$edition}}"""
+    } +
         later.map { it to """{"later":{"retry_secs":5}}""" }
     val said = clips.joinToString(",") { (key, state) -> """{"key":${JSONObject.quote(key)},"state":$state}""" }
     return ClipServer.answer("""{"clips":[$said]}""")
@@ -35,8 +46,9 @@ private object ClipServer {
                 val head = generateSequence { asked.readLine()?.takeIf(String::isNotEmpty) }.toList()
                 val size = head.first { it.startsWith("content-length", ignoreCase = true) }.substringAfter(':').trim().toInt()
                 repeat(size) { asked.read() }
-                val sent = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ${said.length}\r\n\r\n$said"
-                socket.getOutputStream().write(sent.toByteArray())
+                val sent = said.toByteArray()
+                val answer = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: ${sent.size}\r\n\r\n".toByteArray()
+                socket.getOutputStream().write(answer + sent)
             }
         }
     }
@@ -69,6 +81,7 @@ internal class FakeClipPhone : ClipSound, ClipMusic {
     private val reports = mutableMapOf<ULong, (FfiClipReport) -> Boolean>()
 
     override var isUnderWay = false
+    override var clip = ClipOverMusic.NONE
 
     override fun hold() {
         told += "hold"

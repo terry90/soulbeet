@@ -117,12 +117,13 @@ class MediaControllerBridge(
     @Volatile
     var onMusicChosen: (() -> Unit)? = null
 
-    /** Told when somebody moves to another place in the song. */
-    var onSeek: (() -> Unit)? = null
+    /** Told when somebody moves to another place in the song, or a member controls it. */
+    var onTouched: (() -> Unit)? = null
 
     /** What a preview does to the music. It is no choice of the listener, so [onMusicChosen] is not told. */
     internal val clipMusic = object : ClipMusic {
         override val isUnderWay: Boolean get() = controller?.let(::isPlayingOrStarting) == true
+        override var clip by SoulbeetMediaRepository.shared.clip::value
 
         override fun hold() {
             controller?.pause()
@@ -451,7 +452,7 @@ class MediaControllerBridge(
             } else {
                 _playbackPositionMs.value = newPosition.positionMs.coerceAtLeast(0L)
             }
-            if (reason == Player.DISCONTINUITY_REASON_SEEK) onSeek?.invoke()
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) onTouched?.invoke()
             if (reason == Player.DISCONTINUITY_REASON_SEEK ||
                 reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
             ) {
@@ -840,6 +841,7 @@ class MediaControllerBridge(
             active.isPlaying != pb.isPlaying || active.playWhenReady != pb.isPlaying ||
             pendingSeekTargetMs != null
         ) return false
+        if (action !is FfiMemberAction.Volume) onTouched?.invoke()
         when (action) {
             FfiMemberAction.Play -> active.play()
             FfiMemberAction.Pause -> active.pause()
@@ -918,7 +920,7 @@ class MediaControllerBridge(
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
         withControllerOrQueue { active ->
-            onSeek?.invoke()
+            onTouched?.invoke()
             if (waitsForStart(active)) {
                 keepPlaceForStart(active, clamped)
                 return@withControllerOrQueue

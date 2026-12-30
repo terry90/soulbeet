@@ -70,7 +70,7 @@ class ClipsActivityTest {
             vm.clips.show(1L)
             vm.clips.list(1L, null, true, setOf("a"))
             vm.clips.see(1L, listOf("a"))
-            waitUntil { vm.clips.ui.value.rows[1L]?.get("a") == FfiRowClip.READY }
+            waitUntil { vm.clips.ui.value.rows[1L]?.get("a")?.state == FfiRowClip.READY }
             vm.clips.tap(1L, "a")
             phone.says(1, READY, SOUNDING)
 
