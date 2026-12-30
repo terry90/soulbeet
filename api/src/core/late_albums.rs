@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use shared::catalog_search::CatalogSection;
@@ -10,13 +10,13 @@ use shared::metadata::{ArtistCatalog, CatalogAlbum};
 use soulbeet::catalog_track::LATE_ALBUMS_KNOWN;
 use soulbeet::knowledge::{self, DAY};
 use soulbeet::release_rules::DiscographyPlace;
-use soulbeet::traits::KnowledgeCache;
+use soulbeet::traits::{CatalogReader, KnowledgeCache};
 use soulbeet::MetadataError;
 use tokio::sync::{watch, Semaphore};
 use tokio::time::Instant;
 use tracing::warn;
 
-use super::catalog_readers::Readers;
+use super::catalog_readers::{OpenCatalog, Readers};
 
 /// How long a busy MusicBrainz is left alone.
 const REST: Duration = Duration::from_secs(10 * 60);
@@ -129,8 +129,8 @@ impl LateAlbums {
         if let Some(running) = self.lock().running.get(key) {
             return Some(running.clone());
         }
-        let catalog = &readers.local.as_ref()?.catalog;
-        let known = catalog.known_albums(artist, LATE_ALBUMS_KNOWN).await;
+        let local = readers.local.as_ref()?;
+        let known = local.catalog.known_albums(artist, LATE_ALBUMS_KNOWN).await;
         let known = known.ok().flatten()?;
         let mut state = self.lock();
         if let Some(running) = state.running.get(key) {
@@ -139,7 +139,12 @@ impl LateAlbums {
         let (done, answer) = watch::channel(None);
         state.running.insert(key.to_string(), answer.clone());
         let (late, key) = (self.clone(), key.to_string());
-        let ask = ask(readers.clone(), artist.to_string(), known);
+        let ask = ask(
+            readers.live.clone(),
+            Arc::downgrade(local),
+            artist.to_string(),
+            known,
+        );
         tokio::spawn(async move {
             let found = late.look_up(&key, ask).await;
             late.lock().running.remove(&key);
@@ -173,6 +178,7 @@ impl LateAlbums {
                 self.keep(key, &Vec::new(), REFUSED).await;
                 return None;
             }
+            Ok(Ok(Err(Trouble::Replaced))) => return None,
             Ok(Err(_)) => format!("no answer within {} s", PATIENCE.as_secs()),
             Err(e) => e.to_string(),
         };
@@ -194,6 +200,8 @@ enum Trouble {
     Busy(MetadataError),
     /// It refused, or the catalog here could not be read.
     Other(MetadataError),
+    /// The catalog that lacks them is no longer in use.
+    Replaced,
 }
 
 impl Trouble {
@@ -205,17 +213,21 @@ impl Trouble {
     }
 }
 
+/// Holds the catalog only while it reads it: an update may have to remove it first.
 async fn ask(
-    readers: Readers,
+    live: Arc<dyn CatalogReader>,
+    local: Weak<OpenCatalog>,
     artist: String,
     known: Vec<String>,
 ) -> Result<Vec<CatalogAlbum>, Trouble> {
-    let Some(local) = &readers.local else {
-        return Ok(Vec::new());
-    };
+    if local.strong_count() == 0 {
+        return Err(Trouble::Replaced);
+    }
+    let all = live.late_albums(&artist, &known).await;
+    let all = all.map_err(Trouble::of_musicbrainz)?;
+    let local = local.upgrade().ok_or(Trouble::Replaced)?;
     let mut late = Vec::new();
-    let all = readers.live.late_albums(&artist, &known).await;
-    for found in all.map_err(Trouble::of_musicbrainz)? {
+    for found in all {
         let is_here = local.catalog.has_any_release(&found.releases).await;
         if !is_here.map_err(Trouble::Other)? {
             late.push(found.album);
@@ -246,7 +258,6 @@ pub(super) fn add(page: &mut ArtistCatalog, late: Vec<CatalogAlbum>) {
 mod tests {
     use shared::metadata::CatalogProvider;
     use soulbeet::catalog_track::{ArtistRef, LateAlbum};
-    use soulbeet::traits::CatalogReader;
 
     use super::*;
     use crate::core::catalog_readers::test_readers::{
@@ -416,6 +427,28 @@ mod tests {
         other.artist.id = mbid('a', 2);
         let other = late.stage(&readers, other, 0, SOON).await;
         assert_eq!(other.pending, [CatalogSection::Albums]);
+    }
+
+    #[tokio::test]
+    async fn waiting_for_musicbrainz_keeps_no_catalog_open() {
+        let live = FakeLive {
+            takes: Duration::from_millis(300),
+            ..some_late()
+        };
+        let (readers, live) = with_catalog(live).await;
+        let late = late_albums().await;
+        for nth in [5, 2, 3] {
+            let mut page = nirvana(&readers).await;
+            page.artist.id = mbid('a', nth);
+            let page = late.stage(&readers, page, 0, SOON).await;
+            assert_eq!(page.pending, [CatalogSection::Albums]);
+        }
+        let catalog = Arc::downgrade(readers.local.as_ref().unwrap());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        drop(readers);
+        assert!(catalog.upgrade().is_none(), "somebody still reads it");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(live.asked(), ["late"], "nobody can use the others");
     }
 
     #[tokio::test]
