@@ -62,6 +62,8 @@ use shared::transfers::{
 use shared::waiting::{WaitingRequest, WAITING_MAIN, WAITING_MENU, WAITING_SECTION};
 use soulbeet_i18n::Translator;
 
+mod clips;
+pub use clips::*;
 mod library_imports;
 pub use library_imports::*;
 
@@ -388,6 +390,9 @@ pub struct FfiClientBootstrap {
     /// The server keeps catalog covers: ask `catalog_cover` for them.
     #[uniffi(default = false)]
     pub catalog_covers: bool,
+    /// Songs outside the library can have a preview: ask `find_clips` for them.
+    #[uniffi(default = false)]
+    pub clips: bool,
 }
 
 impl From<ClientBootstrapDto> for FfiClientBootstrap {
@@ -404,6 +409,7 @@ impl From<ClientBootstrapDto> for FfiClientBootstrap {
             scrobble_discovery_previews: v.scrobble_discovery_previews,
             scrobble_discovery_generation: v.scrobble_discovery_generation,
             catalog_covers: v.capabilities.catalog_covers,
+            clips: v.clips,
         }
     }
 }

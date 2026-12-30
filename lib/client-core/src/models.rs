@@ -922,6 +922,9 @@ pub struct ClientBootstrapDto {
     pub locale: Option<String>,
     #[serde(default)]
     pub account_key: Option<String>,
+    /// False from a server that does not say.
+    #[serde(default)]
+    pub clips: bool,
 }
 
 fn default_promote_threshold() -> u8 {
