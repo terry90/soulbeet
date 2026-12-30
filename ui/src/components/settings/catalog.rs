@@ -134,7 +134,7 @@ fn CatalogView(
         (status.last_failure.as_ref()).is_some_and(|f| f.code == FailureCode::MetadataUnavailable);
     let check_label = if asked == Some(CatalogControl::Check) {
         t.settings_catalog_checking()
-    } else if status.offer.is_some() {
+    } else if status.offer.is_some() || (has_unusable && !has_catalog) {
         t.settings_catalog_check_again()
     } else if has_catalog {
         t.settings_catalog_check_updates()
@@ -145,40 +145,48 @@ fn CatalogView(
     rsx! {
         SettingList {
             SettingRow { stack: true,
-                div { class: "space-y-1",
-                    if let Some(active) = &status.active {
-                        p { class: TITLE, "{t.settings_catalog_installed(date(active))}" }
-                        p { class: DETAIL,
-                            match &status.previous {
-                                Some(previous) => t.settings_catalog_used_with_previous(&used, date(previous)),
-                                None => t.settings_catalog_used(&used),
+                // Always there, so that a screen reader hears what a press of a button led to. The
+                // progress is outside, since it changes all the time.
+                div { aria_live: "polite", class: "flex flex-col gap-3",
+                    div { class: "space-y-1",
+                        if let Some(active) = &status.active {
+                            p { class: TITLE, "{t.settings_catalog_installed(date(active))}" }
+                            p { class: DETAIL,
+                                match &status.previous {
+                                    Some(previous) => t.settings_catalog_used_with_previous(&used, date(previous)),
+                                    None => t.settings_catalog_used(&used),
+                                }
+                            }
+                        } else {
+                            p { class: DETAIL, "{t.settings_catalog_intro()}" }
+                        }
+                    }
+
+                    if let Some(why) = &refused {
+                        p { class: "text-[13px] leading-normal text-beet-crimson-text", "{why}" }
+                    } else if let Some(why) = failure {
+                        p { class: "text-[13px] leading-normal text-beet-crimson-text",
+                            "{why}"
+                            if has_catalog {
+                                " {t.settings_catalog_still_works()}"
                             }
                         }
-                    } else {
-                        p { class: DETAIL, "{t.settings_catalog_intro()}" }
                     }
-                }
 
-                if let Some(why) = &refused {
-                    p { role: "alert", class: "text-[13px] leading-normal text-beet-crimson-text", "{why}" }
-                } else if let Some(why) = failure {
-                    p { role: "status", class: "text-[13px] leading-normal text-beet-crimson-text",
-                        "{why}"
+                    if let Some(offer) = &status.offer {
                         if has_catalog {
-                            " {t.settings_catalog_still_works()}"
+                            p { class: TITLE, "{t.settings_catalog_new_version(date(&offer.snapshot))}" }
                         }
+                        OfferFigures { offer: offer.clone() }
+                    } else if status.run.is_none() && is_newest && status.checked_at.is_some()
+                        && failure.is_none() && refused.is_none()
+                    {
+                        p { class: "text-[13px] leading-normal text-beet-leaf-text", "{t.settings_catalog_up_to_date()}" }
                     }
                 }
 
                 if let Some(run) = &status.run {
                     RunProgress { run: run.clone() }
-                } else if let Some(offer) = &status.offer {
-                    if has_catalog {
-                        p { class: TITLE, "{t.settings_catalog_new_version(date(&offer.snapshot))}" }
-                    }
-                    OfferFigures { offer: offer.clone() }
-                } else if is_newest && status.checked_at.is_some() && failure.is_none() && refused.is_none() {
-                    p { role: "status", class: "text-[13px] leading-normal text-beet-leaf-text", "{t.settings_catalog_up_to_date()}" }
                 }
 
                 div { class: "flex flex-wrap items-center gap-2",
@@ -442,6 +450,7 @@ mod tests {
             assert!(html.contains(figure), "{figure}: {html}");
         }
         assert!(!html.contains("Missing"), "{html}");
+        assert!(html.contains("room for a second copy"), "{html}");
         assert_eq!(buttons(&html), ["Install"]);
     }
 
@@ -499,6 +508,22 @@ mod tests {
             ("Check for updates", "Remove")
         );
         assert!(buttons[1].starts_with("Use the version from "));
+        assert!(html.contains("removed after a week"), "{html}");
+    }
+
+    #[test]
+    fn a_screen_reader_hears_what_a_check_found() {
+        let is_told = |html: &str, words: &str| {
+            let (_, region) = html.split_once("aria-live=\"polite\"").unwrap();
+            region.split_once("<button").unwrap().0.contains(words)
+        };
+        let html = render(installed());
+        assert!(is_told(&html, "Up to date"), "{html}");
+        let html = render(CatalogStatus {
+            offer: offer(200 * GB),
+            ..nothing()
+        });
+        assert!(is_told(&html, "Space needed"), "{html}");
     }
 
     #[test]
@@ -516,7 +541,8 @@ mod tests {
             last_failure: failed(FailureCode::MetadataUnavailable),
             ..nothing()
         });
-        assert_eq!(buttons(&html), ["See what it needs", "Remove"]);
+        assert_eq!(buttons(&html), ["Check again", "Remove"]);
+        assert!(html.contains("disk"), "it may only be away: {html}");
     }
 
     #[test]
