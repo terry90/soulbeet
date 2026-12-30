@@ -944,6 +944,16 @@ async fn a_catalog_in_a_folder_with_an_odd_name_leaves_nothing_beside_it() {
     assert_eq!(std::fs::read(&file).unwrap(), before);
 }
 
+#[tokio::test]
+async fn the_file_is_read_and_never_mapped() {
+    let catalog = snapshot().await;
+    let mut lookup = catalog.lookup().await.unwrap();
+    let mapped = sqlx::query_scalar::<_, i64>("PRAGMA mmap_size");
+    // No row where SQLite was built without mapping.
+    let mapped = mapped.fetch_optional(&mut *lookup.db).await.unwrap();
+    assert_eq!(mapped.unwrap_or(0), 0);
+}
+
 /// Runs for hours when nothing stops it.
 const ENDLESS: &str = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
                        SELECT count(*) FROM n";

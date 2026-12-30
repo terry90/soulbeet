@@ -15,8 +15,32 @@
 
 use shared::search_norm::TrackVariantKind;
 
-/// Raise it with every change that a reader of the old layout cannot read.
-pub const SCHEMA_VERSION: i64 = 1;
+/// The layout this version writes. Raise it with every change that a reader of the old one cannot
+/// read, also one of `manifest::FORMAT`: each layout is published at its own address. The reader
+/// has to go on reading the one before.
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OtherLayout {
+    TooNew,
+    TooOld,
+}
+
+/// Whether this version reads catalogs of this layout.
+pub fn reads(layout: u32) -> Result<(), OtherLayout> {
+    readable_by(SCHEMA_VERSION, layout)
+}
+
+/// A Soulbeet reads its own layout and the one before.
+fn readable_by(own: u32, layout: u32) -> Result<(), OtherLayout> {
+    if layout > own {
+        Err(OtherLayout::TooNew)
+    } else if layout == 0 || layout + 1 < own {
+        Err(OtherLayout::TooOld)
+    } else {
+        Ok(())
+    }
+}
 
 /// Recordings kept in `artist_recording` for one artist, the best known.
 pub const RECORDINGS_PER_ARTIST: usize = 200;
@@ -218,6 +242,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_soulbeet_reads_its_own_layout_and_the_one_before() {
+        use OtherLayout::{TooNew, TooOld};
+        let read = |own, layouts: std::ops::Range<u32>| -> Vec<_> {
+            layouts.map(|layout| readable_by(own, layout)).collect()
+        };
+        assert_eq!(read(1, 0..3), [Err(TooOld), Ok(()), Err(TooNew)]);
+        assert_eq!(
+            read(3, 0..5),
+            [Err(TooOld), Err(TooOld), Ok(()), Ok(()), Err(TooNew)]
+        );
+    }
+
+    #[test]
     fn a_date_keeps_what_is_known_of_it() {
         for (parts, text) in [
             ((Some(1994), Some(11), Some(1)), "1994-11-01"),
@@ -276,7 +313,7 @@ mod tests {
             .immutable(true);
         let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
 
-        let schema = sqlx::query_scalar::<_, i64>("SELECT value FROM meta WHERE key = 'schema'");
+        let schema = sqlx::query_scalar::<_, u32>("SELECT value FROM meta WHERE key = 'schema'");
         assert_eq!(schema.fetch_one(&pool).await.unwrap(), SCHEMA_VERSION);
         let found = sqlx::query_as::<_, (String, i64)>(
             "SELECT title, flags FROM recording_fts f JOIN recording r ON r.id = f.rowid

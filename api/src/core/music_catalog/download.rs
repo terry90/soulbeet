@@ -114,6 +114,10 @@ impl Source {
         })
     }
 
+    pub(super) fn address(&self) -> &str {
+        self.manifest_url.as_str()
+    }
+
     pub(super) async fn manifest(&self) -> Result<Signed, Trouble> {
         let mut signature_url = self.manifest_url.clone();
         signature_url.set_path(&format!("{}{SIGNATURE_SUFFIX}", self.manifest_url.path()));

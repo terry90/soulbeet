@@ -18,6 +18,10 @@ use crate::error::{BuildError, Result};
 /// The signing key, 32 bytes in base64. Never an argument, which others on the machine can see.
 pub const SIGNING_KEY: &str = "CATALOG_SIGNING_KEY";
 
+fn unix_time() -> u64 {
+    chrono::Utc::now().timestamp().max(0) as u64
+}
+
 /// Writes the parts of the catalog and their manifest to `out`, without a signature.
 pub fn pack(
     file: &Path,
@@ -27,24 +31,39 @@ pub fn pack(
 ) -> Result<Manifest> {
     let meta = PackMeta {
         generation,
+        issue: unix_time(),
         source_date,
         counts: rows(file)?,
         popularity: None,
         part_bytes: PART_BYTES,
     };
-    // The signature of an earlier manifest does not fit the new one.
-    let stale = signature_of(&out.join(MANIFEST_FILE));
-    match fs::remove_file(&stale) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(BuildError::file(&stale)(e)),
-        _ => {}
-    }
+    remove_signature(&out.join(MANIFEST_FILE))?;
     manifest::pack_unsigned(file, out, meta).map_err(BuildError::file(out))
+}
+
+/// The signature of an earlier manifest does not fit a new one.
+fn remove_signature(manifest: &Path) -> Result<()> {
+    let stale = signature_of(manifest);
+    match fs::remove_file(&stale) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(BuildError::file(&stale)(e)),
+        _ => Ok(()),
+    }
+}
+
+/// Lists `generation` as withdrawn in `manifest`, which has to be signed again.
+pub fn withdraw(manifest: &Path, generation: Generation) -> Result<()> {
+    let bytes = fs::read(manifest).map_err(BuildError::file(manifest))?;
+    let mut changed = Manifest::parse(&bytes)?;
+    changed.withdraw(generation, unix_time());
+    remove_signature(manifest)?;
+    let bytes = serde_json::to_vec_pretty(&changed).expect("a manifest is plain data");
+    fs::write(manifest, bytes).map_err(BuildError::file(manifest))
 }
 
 /// The rows of each table of a catalog this version of the builder wrote.
 fn rows(file: &Path) -> Result<BTreeMap<String, u64>> {
     let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let schema: i64 = db.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |row| {
+    let schema: u32 = db.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |row| {
         row.get(0)
     })?;
     if schema != SCHEMA_VERSION {

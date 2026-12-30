@@ -1,11 +1,14 @@
 //! The optional music catalog on the server's own disk: installing it, keeping it up to date,
 //! going back and removing it. Nothing is asked of the network before an administrator asks.
 //!
-//! A new version is built next to the active one and takes its place in one step. Whoever holds a
-//! `Snapshot` keeps its file on the disk until they let go.
+//! A new version is built next to the active one and takes its place in one step. On a disk
+//! without room for two, the administrator can allow that the active one goes first. Whoever
+//! holds a `Snapshot` keeps its file on the disk until they let go.
 
 mod download;
 mod install;
+mod published;
+mod schedule;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -17,7 +20,6 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock, Weak};
 use std::time::Duration;
 
 use futures::future::BoxFuture;
-use rand::Rng;
 use shared::catalog_admin::{
     CatalogControl, CatalogOffer, CatalogRun, CatalogSnapshot, CatalogStatus, CatalogStep,
     CATALOG_RESERVE_BYTES,
@@ -25,20 +27,19 @@ use shared::catalog_admin::{
 use shared::failure::Failure;
 use soulbeet::local_catalog::manifest::{Generation, Manifest, VerifyingKey, TRUSTED_KEYS};
 use sqlx::SqlitePool;
-use tokio::sync::{oneshot, watch, OwnedMutexGuard};
+use tokio::sync::{oneshot, watch, Notify, OwnedMutexGuard};
 use tracing::warn;
 
 use self::download::{Halts, Signed, Source};
+use self::published::Published;
+use self::schedule::{Retries, DAY};
 use self::store::Store;
 use self::trouble::{Halt, Trouble};
 use crate::mcp::status::{free_space, FreeSpaceReads};
 use crate::models::app_config::{keys, AppConfig};
 
-const DAY: Duration = Duration::from_secs(24 * 3600);
 /// Long enough to find out that a new version is worse.
 const KEEP_PREVIOUS: Duration = Duration::from_secs(7 * 24 * 3600);
-/// Spreads the servers over time, so that they do not all ask at once.
-const JITTER: Duration = Duration::from_secs(2 * 3600);
 /// How long the start of the server waits for a slow disk before it goes on without the catalog.
 const START_WAIT: Duration = Duration::from_secs(5);
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(3);
@@ -178,11 +179,29 @@ struct Catalog {
     installed: RwLock<Installed>,
     /// Every snapshot somebody can still hold.
     opened: Mutex<Vec<Weak<Snapshot>>>,
+    published: Mutex<Published>,
     /// Newer than what is installed.
     offered: Mutex<Option<Signed>>,
     failure: Mutex<Option<Failure>>,
-    /// Unix seconds of the last look since the server started. What it found is not saved either.
+    retries: Mutex<Retries>,
+    /// Wakes the updates when what they wait for may have changed.
+    replanned: Notify,
+    /// Unix seconds of the last look.
     looked_at: Mutex<Option<i64>>,
+}
+
+/// What an installation needs on the disk that holds the catalogs.
+struct Cost {
+    needed: u64,
+    free: u64,
+    /// The active catalog has to go first.
+    replaces_first: bool,
+}
+
+impl Cost {
+    fn fits(&self) -> bool {
+        self.needed <= self.free
+    }
 }
 
 /// The right to change the catalog. Ends the run it was for.
@@ -216,8 +235,11 @@ impl Catalog {
             halt: watch::Sender::new(None),
             installed: RwLock::default(),
             opened: Mutex::default(),
+            published: Mutex::default(),
             offered: Mutex::default(),
             failure: Mutex::default(),
+            retries: Mutex::default(),
+            replanned: Notify::new(),
             looked_at: Mutex::default(),
         })
     }
@@ -271,6 +293,12 @@ impl Catalog {
         let looked_at = *lock(&self.looked_at);
         let is_recent = |at: &i64| age(*at) < 2 * DAY;
         let updates_itself = self.updates_itself().await?;
+        let may_replace_first = self.may_replace_first().await?;
+        let fits = offer
+            .as_ref()
+            .is_some_and(|offer| offer.shortfall().is_none());
+        let starts_at = if fits { self.starts_at().await } else { None };
+        let withdrawn = self.setting(keys::CATALOG_WITHDRAWN).await?;
         let about = |snapshot: Option<Arc<Snapshot>>| snapshot.map(|s| s.about.clone());
         Ok(CatalogStatus {
             active: about(self.active()),
@@ -280,17 +308,21 @@ impl Catalog {
             last_failure: lock(&self.failure).clone(),
             checked_at: looked_at.filter(is_recent),
             updates_itself,
+            starts_at,
+            may_replace_first,
+            withdrawn: withdrawn.and_then(|saved| serde_json::from_str(&saved).ok()),
         })
     }
 
     async fn offer(&self) -> Option<CatalogOffer> {
         let signed = lock(&self.offered).clone()?;
         match self.cost(&signed).await {
-            Ok((needed_bytes, free_bytes)) => Some(CatalogOffer {
+            Ok(cost) => Some(CatalogOffer {
                 snapshot: about(&signed.manifest),
                 transfer_bytes: signed.manifest.transfer_bytes(),
-                needed_bytes,
-                free_bytes,
+                needed_bytes: cost.needed,
+                free_bytes: cost.free,
+                replaces_first: cost.replaces_first,
             }),
             Err(trouble) => {
                 warn!("Could not measure the space for the music catalog: {trouble:?}");
@@ -299,16 +331,32 @@ impl Catalog {
         }
     }
 
-    /// Needed and free bytes for `signed`.
-    async fn cost(&self, signed: &Signed) -> Result<(u64, u64), Trouble> {
-        let (store, signed) = (self.store.clone(), signed.clone());
+    /// With the active catalog kept when there is room for that.
+    async fn cost(&self, signed: &Signed) -> Result<Cost, Trouble> {
         let active = self.active().map(|active| active.generation);
-        let (to_add, volume) =
-            blocking(move || Ok((store.bytes_to_add(&signed, active), store.volume()))).await?;
+        let (store, of) = (self.store.clone(), signed.clone());
+        let (beside, instead, volume) = blocking(move || {
+            let beside = store.bytes_to_add(&of, active);
+            Ok((beside, store.bytes_to_add(&of, None), store.volume()))
+        })
+        .await?;
         let free =
             (self.space.read(volume).await).map_err(|e| Trouble::Disk(std::io::Error::other(e)))?;
-        let needed = to_add.saturating_add_unsigned(CATALOG_RESERVE_BYTES);
-        Ok((needed.max(0) as u64, free))
+        let cost = |to_add: i64, replaces_first| Cost {
+            needed: to_add.saturating_add_unsigned(CATALOG_RESERVE_BYTES).max(0) as u64,
+            free,
+            replaces_first,
+        };
+        let beside = cost(beside, false);
+        if beside.fits() || active.is_none() || !self.may_replace_first().await.unwrap_or(false) {
+            return Ok(beside);
+        }
+        Ok(cost(instead, true))
+    }
+
+    async fn may_replace_first(&self) -> Result<bool, Failure> {
+        let saved = self.setting(keys::CATALOG_REPLACES_FIRST).await?;
+        Ok(saved.as_deref() == Some("true"))
     }
 
     async fn control(self: &Arc<Self>, action: CatalogControl) -> Result<CatalogStatus, Failure> {
@@ -320,6 +368,7 @@ impl Catalog {
             warn!("The music catalog could not do {action:?}: {trouble:?}");
             trouble.failure()
         })?;
+        self.replanned.notify_one();
         self.status().await
     }
 
@@ -327,20 +376,26 @@ impl Catalog {
         match action {
             CatalogControl::Check => {
                 let _claim = self.claim()?;
-                self.look().await?;
+                let found = self.look().await?;
                 self.hide_download_failure();
+                if found.is_none() && self.active().is_none() {
+                    return Err(Trouble::Withdrawn);
+                }
             }
             CatalogControl::Install => {
                 let claim = self.claim()?;
                 let found = self.look().await?;
                 self.hide_download_failure();
-                if let Some(signed) = found {
-                    let (needed, free) = self.cost(&signed).await?;
-                    if needed > free {
-                        return Err(Trouble::NoRoom);
+                match found {
+                    Some(signed) => {
+                        self.has_room(&signed).await?;
+                        self.save(keys::CATALOG_WANTED, "true").await?;
+                        self.plan_now(signed.manifest.generation).await?;
+                        self.show_run(&signed.manifest);
+                        tokio::spawn(claim.install(signed));
                     }
-                    self.show_run(&signed.manifest);
-                    tokio::spawn(claim.install(signed));
+                    None if self.active().is_none() => return Err(Trouble::Withdrawn),
+                    None => {}
                 }
             }
             CatalogControl::Cancel => {
@@ -348,6 +403,10 @@ impl Catalog {
                     let _claim = self.claim()?;
                     self.forget_download_failure().await?;
                     self.discard_staged().await?;
+                    self.give_in().await?;
+                    if self.active().is_some() {
+                        self.forget(keys::CATALOG_WITHDRAWN).await?;
+                    }
                 }
             }
             CatalogControl::GoBack => {
@@ -359,37 +418,15 @@ impl Catalog {
                 self.remove().await?;
             }
             CatalogControl::UpdateItself(on) => {
-                AppConfig::set_in(&self.db, keys::CATALOG_UPDATES_ITSELF, &on.to_string())
-                    .await
-                    .map_err(Trouble::Database)?;
+                self.save(keys::CATALOG_UPDATES_ITSELF, &on.to_string())
+                    .await?;
+            }
+            CatalogControl::ReplaceFirst(on) => {
+                self.save(keys::CATALOG_REPLACES_FIRST, &on.to_string())
+                    .await?;
             }
         }
         Ok(())
-    }
-
-    /// Asks for the published catalog, and offers it when it is newer than what is here.
-    async fn look(&self) -> Result<Option<Signed>, Trouble> {
-        // Its disk can be there by now.
-        self.open_named().await;
-        let source = self.source()?;
-        let signed = self.halts().guard(source.manifest()).await?;
-        // One that was gone back from is still here, and is not news.
-        let here = (self.active().into_iter().chain(self.previous())).map(|s| s.generation);
-        let newer = (here
-            .max()
-            .is_none_or(|here| signed.manifest.generation > here))
-        .then_some(signed);
-        *lock(&self.offered) = newer.clone();
-        let now = chrono::Utc::now().timestamp();
-        *lock(&self.looked_at) = Some(now);
-        AppConfig::set_in(&self.db, keys::CATALOG_CHECKED_AT, &now.to_string())
-            .await
-            .map_err(Trouble::Database)?;
-        if newer.is_none() {
-            self.forget_download_failure().await?;
-            self.discard_staged().await?;
-        }
-        Ok(newer)
     }
 
     fn source(&self) -> Result<&Source, Trouble> {
@@ -431,68 +468,31 @@ impl Catalog {
         }
     }
 
-    async fn updates_itself(&self) -> Result<bool, Failure> {
-        let saved = self.setting(keys::CATALOG_UPDATES_ITSELF).await?;
-        Ok(saved.as_deref() != Some("false"))
-    }
-
     async fn setting(&self, key: &str) -> Result<Option<String>, Failure> {
         (AppConfig::get_in(&self.db, key).await).map_err(|e| Trouble::Database(e).failure())
     }
 
-    async fn update_daily(self: &Arc<Self>) {
-        let checked_at = self.setting(keys::CATALOG_CHECKED_AT).await;
-        let checked_at = checked_at.ok().flatten().and_then(|at| at.parse().ok());
-        let mut wait = until_next_check(checked_at, chrono::Utc::now().timestamp());
-        let mut halts = self.halt.subscribe();
-        loop {
-            tokio::select! {
-                _ = halts.wait_for(|halt| *halt == Some(Halt::Closing)) => return,
-                _ = tokio::time::sleep(wait + jitter()) => {}
-            }
-            self.retire_after_a_week().await;
-            self.update().await;
-            wait = DAY;
-        }
+    async fn save(&self, key: &str, value: &str) -> Result<(), Trouble> {
+        (AppConfig::set_in(&self.db, key, value).await).map_err(Trouble::Database)
     }
 
-    /// One automatic check, and the installation of what it finds.
-    async fn update(self: &Arc<Self>) {
-        let on = self.updates_itself().await.unwrap_or(false);
-        if !on || !self.is_wanted().await {
-            return;
-        }
-        let Ok(claim) = self.claim() else {
-            return;
-        };
-        let refused = self.setting(keys::CATALOG_REFUSED).await.ok().flatten();
-        match self.look().await {
-            // Its failure stays in view.
-            Ok(Some(signed)) if refused == Some(signed.manifest.generation.to_string()) => {}
-            Ok(Some(signed)) => {
-                self.show_run(&signed.manifest);
-                claim.install(signed).await;
-            }
-            Ok(None) | Err(Trouble::Halted(_)) => {}
-            Err(trouble) => self.record_failure(&trouble).await,
-        }
+    async fn forget(&self, key: &str) -> Result<(), Trouble> {
+        (AppConfig::delete_in(&self.db, key).await).map_err(Trouble::Database)
     }
 
-    /// Whether an administrator installed a catalog, or started to and the download was cut. Also
-    /// when the installed copy no longer opens: an update is what repairs it. A disk that is not
-    /// mounted has neither.
+    /// Whether an administrator installed a catalog and did not remove it. Also when there is
+    /// none left, as an update is what brings one back. A disk that is not mounted has to come
+    /// back first.
     async fn is_wanted(&self) -> bool {
         if self.active().is_some() {
             return true;
         }
-        let saved = self.setting(keys::CATALOG_ACTIVE).await.ok().flatten();
-        let saved = saved.and_then(|generation| generation.parse().ok());
         let store = self.store.clone();
-        let is_there = move || {
-            let is_installed = saved.is_some_and(|saved| store.snapshot(saved).exists());
-            Ok(is_installed || store.staged().is_some())
-        };
-        blocking(is_there).await.unwrap_or(false)
+        let wanted = self.setting(keys::CATALOG_WANTED).await.ok().flatten();
+        wanted.is_some()
+            && blocking(move || Ok(store.is_there()))
+                .await
+                .unwrap_or(false)
     }
 
     async fn close(&self) {
@@ -509,22 +509,10 @@ fn about(manifest: &Manifest) -> CatalogSnapshot {
     }
 }
 
-/// Unix seconds in, without the jitter. A last check in the future was made with a wrong clock.
-fn until_next_check(checked_at: Option<i64>, now: i64) -> Duration {
-    let since = checked_at.and_then(|at| u64::try_from(now - at).ok());
-    since.map_or(Duration::ZERO, |since| {
-        DAY.saturating_sub(Duration::from_secs(since))
-    })
-}
-
 /// How long ago `at` was, in unix seconds.
 fn age(at: i64) -> Duration {
     let age = chrono::Utc::now().timestamp() - at;
     Duration::from_secs(age.max(0) as u64)
-}
-
-fn jitter() -> Duration {
-    rand::rng().random_range(Duration::ZERO..JITTER)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
