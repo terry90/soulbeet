@@ -1783,7 +1783,7 @@ class MainViewModel @JvmOverloads constructor(
             }
         }
         mediaBridge.onMusicChosen = musicChosen
-        mediaBridge.onSeek = ::cutClip
+        mediaBridge.onTouched = ::cutClip
         SoulbeetMediaRepository.shared.onMusicChosen = musicChosen
         mediaBridge.connect()
         viewModelScope.launch {
@@ -2360,7 +2360,7 @@ class MainViewModel @JvmOverloads constructor(
         connectController.goOnWithoutScreen()
         if (mediaBridge.onMusicChosen === musicChosen) {
             mediaBridge.onMusicChosen = null
-            mediaBridge.onSeek = null
+            mediaBridge.onTouched = null
         }
         if (SoulbeetMediaRepository.shared.onMusicChosen === musicChosen) {
             SoulbeetMediaRepository.shared.onMusicChosen = null

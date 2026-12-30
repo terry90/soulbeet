@@ -14,6 +14,7 @@ import org.soulbeet.core.FfiClipReport
 import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiSoulbeetAuth
 import org.soulbeet.core.SoulbeetCoreHandle
+import org.soulbeet.media.ClipOverMusic
 import org.soulbeet.media.ClipSound
 
 /** An answer that the core read from a server. Nothing else can make one. */
@@ -69,6 +70,7 @@ internal class FakeClipPhone : ClipSound, ClipMusic {
     private val reports = mutableMapOf<ULong, (FfiClipReport) -> Boolean>()
 
     override var isUnderWay = false
+    override var clip = ClipOverMusic.NONE
 
     override fun hold() {
         told += "hold"

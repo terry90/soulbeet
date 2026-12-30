@@ -25,6 +25,7 @@ import org.soulbeet.core.FfiClipRows
 import org.soulbeet.core.FfiClipStep
 import org.soulbeet.core.FfiRowClip
 import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.media.ClipOverMusic
 import org.soulbeet.media.ClipSound
 
 /** The Music view of Search among the views with previews. A page of the catalog has its turn, from 1 on. */
@@ -34,6 +35,8 @@ internal const val MUSIC_RESULTS = 0L
 interface ClipMusic {
     /** It plays, or loads to play. */
     val isUnderWay: Boolean
+    /** Others who control the music have to know. */
+    var clip: ClipOverMusic
     fun hold()
     fun goOn()
 }
@@ -84,8 +87,7 @@ class Clips internal constructor(
     private val time: ULong get() = now.toULong()
 
     /** The music is silent for a preview only, and goes on after it. */
-    var holdsMusic = false
-        private set
+    val holdsMusic: Boolean get() = music().clip == ClipOverMusic.HOLDS
 
     /** The view that lies on top. Null when it is none of those with previews, or something covers it. */
     fun show(view: Long?) {
@@ -217,10 +219,14 @@ class Clips internal constructor(
                 is FfiClipStep.Stop -> sound().stop(step.attempt, hasNext)
                 is FfiClipStep.Start -> sound().start(step.attempt, address) { hear(step.attempt, it) }
                 FfiClipStep.PauseMusic -> {
-                    holdsMusic = true
+                    // First, or somebody else could still resume it.
+                    music().clip = ClipOverMusic.HOLDS
                     music().hold()
                 }
-                is FfiClipStep.Sound -> sound().sound(step.attempt)
+                is FfiClipStep.Sound -> {
+                    if (!holdsMusic) music().clip = ClipOverMusic.SOUNDS
+                    sound().sound(step.attempt)
+                }
                 FfiClipStep.ResumeMusic -> music().goOn()
             }
         }
@@ -232,7 +238,7 @@ class Clips internal constructor(
         state.update { ui ->
             val live = ui.live ?: return@update ui
             val phase = attempts.phase(live.key, time)
-            if (phase == FfiClipPhase.IDLE) holdsMusic = false
+            if (phase == FfiClipPhase.IDLE) music().clip = ClipOverMusic.NONE
             ui.copy(
                 live = live.copy(
                     phase = phase,

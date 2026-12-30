@@ -178,6 +178,7 @@ class ClipsAppTest {
         val ways = listOf<Triple<String, () -> Unit, () -> Unit>>(
             Triple("the page of an artist", { vm.openRemoteArtist(catalogArtist("Static Harbor")) }, vm::closeCatalogPages),
             Triple("a sheet", { vm.setShowSettingsSheet(true) }, { vm.setShowSettingsSheet(false) }),
+            Triple("the music of a member", { vm.setShowConnectSheet(true) }, { vm.setShowConnectSheet(false) }),
             Triple("another tab", { vm.selectTab(AppTab.HOME) }, { vm.selectTab(AppTab.SEARCH) }),
             Triple("Sources", { compose.onNode(hasText("Sources") and isSelectable()).performClick() }, vm::closeSources),
         )
