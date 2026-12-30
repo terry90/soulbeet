@@ -1558,3 +1558,21 @@ async fn a_key_that_is_no_longer_trusted_leaves_nothing_that_holds_up_the_next_o
     install(&catalog).await.unwrap();
     assert_eq!(active_of(&catalog).as_deref(), Some(V2));
 }
+
+#[tokio::test]
+async fn parts_that_are_here_are_kept_when_the_same_catalog_gets_another_manifest() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V2]).await;
+    let manifest = world.publish(V3).await;
+    let name = &manifest.parts[2].name;
+    let whole = world.site.bytes(name);
+    world.site.set(name, Answer::Missing);
+    update_due(&catalog).await;
+    world.site.asked();
+
+    world.withdraw(1001, &[V1]);
+    world.site.set(name, Answer::Bytes(whole));
+    catalog.update().await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V3));
+    assert_eq!(world.site.parts_asked(), [2, 3]);
+}

@@ -67,7 +67,10 @@ impl Store {
 
     /// How many parts of exactly this catalog are staged and checked.
     pub(super) fn parts_done(&self, signed: &Signed) -> usize {
-        if !matches!(self.staged(), Some((bytes, _)) if bytes == signed.bytes) {
+        let staged = (self.staged()).and_then(|(bytes, _)| Manifest::parse(&bytes).ok());
+        // The rest of a manifest can change while its catalog stays the same.
+        let of = |m: &Manifest| (m.generation, m.file_sha256.clone(), m.parts.clone());
+        if staged.is_none_or(|staged| of(&staged) != of(&signed.manifest)) {
             return 0;
         }
         let done = (fs::read_to_string(self.staging().join(PARTS_DONE_FILE)).ok())
