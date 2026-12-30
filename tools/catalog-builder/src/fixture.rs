@@ -22,6 +22,7 @@ pub fn options(out: &Path) -> Options {
         out: out.to_path_buf(),
         generation: GENERATION.to_string(),
         listeners: None,
+        remove_export: false,
     }
 }
 

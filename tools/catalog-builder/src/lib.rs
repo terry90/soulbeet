@@ -11,6 +11,7 @@ mod error;
 mod export;
 pub mod fixture;
 mod listeners;
+pub mod pack;
 mod plan;
 mod prominence;
 mod report;
@@ -42,6 +43,8 @@ pub struct Options {
     /// Names the snapshot: the export, a hyphen and a number that rises with each build of it.
     pub generation: String,
     pub listeners: Option<PathBuf>,
+    /// Deletes the tables of the export once they are read, to make room for the snapshot.
+    pub remove_export: bool,
 }
 
 #[derive(Debug)]
@@ -83,6 +86,10 @@ pub fn build(options: &Options) -> Result<Built> {
     };
     tracing::info!("reading the export");
     let export = Export::read(&options.export)?;
+    if options.remove_export {
+        let tables = options.export.join("mbdump");
+        fs::remove_dir_all(&tables).map_err(BuildError::file(&tables))?;
+    }
     tracing::info!("sorting by prominence");
     let plan = plan::plan(&export, &listeners)?;
     let meta = meta(options, &export, &plan, listeners.len());

@@ -1,0 +1,202 @@
+name: Music catalog
+
+# Builds the catalog that servers download from a MusicBrainz export, and publishes it when asked.
+on:
+  workflow_dispatch:
+    inputs:
+      export:
+        description: MusicBrainz export, like 20261230-002619 (empty for the newest)
+        type: string
+        default: ''
+      publish:
+        description: Publish to the catalog release after approval
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  EXPORTS: https://data.metabrainz.org/pub/musicbrainz/data/fullexport
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    # The export server sends about 1 MB/s, so the download alone takes over two hours.
+    timeout-minutes: 360
+    outputs:
+      generation: ${{ steps.choose.outputs.generation }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Choose the export and the name of this build
+        id: choose
+        env:
+          ASKED: ${{ inputs.export }}
+          PUBLISH: ${{ inputs.publish }}
+        run: |
+          set -euo pipefail
+          if $PUBLISH && ! grep -qvE '^(#|$)' scripts/catalog/public-keys; then
+            echo '::error::Add the public key to scripts/catalog/public-keys before publishing.'
+            exit 1
+          fi
+          name=${ASKED:-$(curl -fsS --retry 5 "$EXPORTS/LATEST")}
+          [[ $name =~ ^[0-9]{8}-[0-9]{6}$ ]] || { echo "::error::$name is not an export."; exit 1; }
+
+          # A later build of the published export needs a higher number.
+          number=1
+          status=$(curl -sSL --retry 5 -o "$RUNNER_TEMP/published.json" -w '%{http_code}' \
+            "https://github.com/$GITHUB_REPOSITORY/releases/download/catalog/manifest.json")
+          case $status in
+            404) ;;
+            200)
+              published=$(jq -r .generation "$RUNNER_TEMP/published.json")
+              if [[ $published == "$name"-* ]]; then
+                number=$((${published##*-} + 1))
+              elif $PUBLISH && [[ ${published%-*} > $name ]]; then
+                echo "::error::The published catalog $published is newer than $name."
+                exit 1
+              fi
+              ;;
+            *) echo "::error::The published catalog could not be read ($status)."; exit 1 ;;
+          esac
+          echo "name=$name" >>"$GITHUB_OUTPUT"
+          echo "generation=$name-$number" >>"$GITHUB_OUTPUT"
+
+      # The export, the catalog and its parts need more than a runner has free.
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /usr/share/swift /opt/ghc \
+            /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo docker image prune --all --force >/dev/null
+
+      # Before the download, so that a build error does not cost two hours.
+      - name: Build the catalog tools
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.91 --profile minimal
+          mkdir -p "$RUNNER_TEMP/tools"
+          cargo +1.91 build --release --locked -p catalog-builder
+          cp target/release/catalog-builder "$RUNNER_TEMP/tools/"
+          searches=$(cargo +1.91 test --release --locked -p soulbeet --test live_search_benchmark \
+            --no-run --message-format=json |
+            jq -r 'select(.target.name == "live_search_benchmark") | .executable // empty')
+          cp "$searches" "$RUNNER_TEMP/tools/searches"
+          rm -rf target "$HOME/.cargo/registry" "$HOME/.cargo/git"
+
+      # The most that is on the disk at once is the unpacked export, 22.2 GB. Building deletes it once
+      # read (17.6 GB while writing), and the catalog with its parts takes 13.6 GB.
+      - name: Check the free space
+        env:
+          NEEDED: 25000000000
+        run: |
+          set -euo pipefail
+          free=$(df --output=avail -B1 "$RUNNER_TEMP" | tail -n1)
+          echo "$free bytes free, $NEEDED needed"
+          if ((free < NEEDED)); then
+            echo "::error::$free bytes are free and the build needs $NEEDED."
+            exit 1
+          fi
+
+      - name: Download and unpack the tables of the export
+        env:
+          NAME: ${{ steps.choose.outputs.name }}
+        run: |
+          set -euo pipefail
+          # The fixture of the builder has every table that it reads.
+          tables=(TIMESTAMP SCHEMA_SEQUENCE)
+          for table in tools/catalog-builder/fixtures/mbdump/*; do
+            tables+=("mbdump/${table##*/}")
+          done
+          python3 -I scripts/catalog/fetch_export.py "$NAME" "$RUNNER_TEMP/export" "${tables[@]}"
+
+      - name: Build and check the catalog
+        env:
+          GENERATION: ${{ steps.choose.outputs.generation }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/tools/catalog-builder" --export "$RUNNER_TEMP/export" \
+            --out "$RUNNER_TEMP/catalog.db" --generation "$GENERATION" --report \
+            --remove-export >"$RUNNER_TEMP/report.json"
+
+      # Fails when a result does not open. The scores are for whoever approves the publication.
+      - name: Run the sample searches
+        run: |
+          set -euo pipefail
+          CATALOG="$RUNNER_TEMP/catalog.db" "$RUNNER_TEMP/tools/searches" \
+            --ignored --nocapture catalog_on_disk | tee "$RUNNER_TEMP/searches.log"
+
+      - name: Cut the catalog into parts
+        env:
+          GENERATION: ${{ steps.choose.outputs.generation }}
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/tools/catalog-builder" pack --file "$RUNNER_TEMP/catalog.db" \
+            --out "$RUNNER_TEMP/pack" --generation "$GENERATION" \
+            --source-date "$(jq -r .meta.source_date "$RUNNER_TEMP/report.json")"
+          {
+            echo "### Catalog $GENERATION"
+            jq -r '"\(.file_bytes) bytes installed, \([.parts[].bytes] | add) to download, in \(.parts | length) parts"' \
+              "$RUNNER_TEMP/pack/manifest.json"
+            echo '```'
+            sed -n '/^=== /,/^test result/p' "$RUNNER_TEMP/searches.log"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+          rm "$RUNNER_TEMP/catalog.db"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: music-catalog
+          path: ${{ runner.temp }}/pack
+          retention-days: 3
+          # The parts are compressed already.
+          compression-level: 0
+          if-no-files-found: error
+
+  # Only this fresh runner can access the key. It builds and runs no product code: openssl signs.
+  publish:
+    needs: build
+    if: inputs.publish && github.ref == 'refs/heads/master'
+    environment: music-catalog
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    concurrency:
+      group: music-catalog
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          sparse-checkout: scripts/catalog
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: music-catalog
+          path: ${{ runner.temp }}/catalog
+
+      - name: Check the parts against the manifest
+        env:
+          GENERATION: ${{ needs.build.outputs.generation }}
+        working-directory: ${{ runner.temp }}/catalog
+        run: |
+          set -euo pipefail
+          jq -e --arg generation "$GENERATION" '.generation == $generation and
+            all(.parts[].name; test("^catalog-[0-9]{8}-[0-9]{6}-[0-9]+-[0-9]{4,}\\.zst$"))' \
+            manifest.json >/dev/null
+          jq -r '.parts[] | "\(.sha256)  \(.name)"' manifest.json | sha256sum --strict --quiet -c -
+
+      - name: Sign the manifest
+        env:
+          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+        run: bash scripts/catalog/sign.sh "$RUNNER_TEMP/catalog/manifest.json" scripts/catalog/public-keys
+
+      - name: Publish to the catalog release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: bash scripts/catalog/upload.sh "$RUNNER_TEMP/catalog"

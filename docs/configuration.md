@@ -45,8 +45,8 @@ Navidrome 0.66 hides library folders from regular listeners. Library checks and 
 | `TRUST_PROXY_AUTH_HEADER` | Optional. Inbound HTTP header name (for example `Remote-User` or `X-Authentik-Username`) trusted for forward-auth proxy sign-in (`POST /api/auth/proxy-login`). Disabled by default and never honored unless `TRUST_PROXY_AUTH_CIDRS` is also explicitly configured. See [sso.md](sso.md#reverse-proxy-header-authentication-and-navidrome-externalized-auth) | disabled |
 | `TRUST_PROXY_AUTH_CIDRS` | Optional. Comma-separated IPv4/IPv6 CIDR allowlist (for example `127.0.0.1/32,172.18.0.0/16,::1/128`) of reverse-proxy peer socket IPs permitted to supply `TRUST_PROXY_AUTH_HEADER`. Any invalid CIDR fails closed and disables inbound proxy header auth | disabled |
 | `MUSICBRAINZ_HOST` | Optional. Override host for MusicBrainz API and web lookups (for example a local MusicBrainz mirror or test double). Leave unset to use the official MusicBrainz servers | `musicbrainz.org` |
-| `CATALOG_DIR` | Optional. Folder of the [music catalog](#music-catalog). Point it at another disk when the one with the database is small. In Docker, mount a volume there. Use a local disk, and a folder that Soulbeet has for itself. Album covers of search results are kept in `covers` inside it, at most 1 GB, and the ones shown least recently make room. See [how much space to plan](#music-catalog) | `catalog` next to the database |
-| `CATALOG_MANIFEST_URL` | Optional. Web address of the `manifest.json` of the music catalog. Set it to use a catalog you host yourself. The signature (`manifest.json.sig`) and the parts must lie next to it | the catalog published with Soulbeet |
+| `CATALOG_DIR` | Optional. Folder of the [music catalog](music-catalog.md). Point it at another disk when the one with the database is small. In Docker, mount a volume there. Use a local disk, and a folder that Soulbeet has for itself. Album covers of search results are kept in `covers` inside it, at most 1 GB, and the ones shown least recently make room | `catalog` next to the database |
+| `CATALOG_MANIFEST_URL` | Optional. Web address of the `manifest.json` of the music catalog. Set it to use a catalog [you host yourself](music-catalog.md#hosting-your-own). The signature (`manifest.json.sig`) and the parts must lie next to it | the catalog published with Soulbeet |
 | `CATALOG_PUBLIC_KEY` | Optional. Ed25519 public key in base64 (32 bytes) that signed your own catalog. Soulbeet trusts it besides its own keys | |
 | `COVERART_HOST` | Optional. `host:port`, reached over http, of a test double for the Cover Art Archive. Leave unset to use the Cover Art Archive | `coverartarchive.org` |
 | `SOULBEET_SONIC_WORKERS` | Optional (`:full` image only). Number of concurrent low-priority Python/ONNX workers (`worker.py` sets `os.nice(15)` in-process so low priority applies inside the distroless `:full` container too) used for background local audio analysis (`1` to `4`). Also adjustable live in **Settings > System > Audio Analysis** | `1` |
@@ -136,28 +136,7 @@ Change **Keep playing when the queue ends** and **Music variety** in **General**
 
 ### Music catalog
 
-A server can keep its own copy of the music listings, so that searches for new music are quicker and work while online services are down. Albums and artists open from it too. What it does not have is looked up on MusicBrainz, one request a second for the whole server. It is off until an administrator installs it, and nothing about it is requested before that.
-
-In **Settings > System > Music catalog**, choose **See what it needs**. Soulbeet shows the download size, the space needed and the free space on the disk that holds the catalog, then **Install** starts the download. You can leave the page. If the connection drops, Soulbeet tries again for a few minutes and then once a day, and goes on where it stopped. After a restart of the server it goes on at once. **Dismiss** gives up and deletes what was downloaded.
-
-- **Space.** The catalog of December 2026 takes 8.7 GB. An update is stored next to the catalog in use and replaces it only after every check has passed, so an update needs two copies for a while. Plan **about 20.5 GB** for the catalog: two copies (17.5 GB), album covers (at most 1 GB) and the 2 GB that Soulbeet keeps free. Between updates it takes about 10 GB with covers. There are never three copies. The first installation alone needs about 11 GB, but then later updates may not fit.
-
-  | | Disk space |
-  | --- | --- |
-  | One copy, between updates | 8.7 GB |
-  | Album covers of search results | up to 1 GB |
-  | Second copy, during an update and for a week after it | 8.7 GB |
-  | Kept free | 2 GB |
-
-  Your music, downloads, backups and the rest of the server come on top. A download stops before less than 2 GB are free, and album covers take no more space from then on.
-- **Updates.** Soulbeet looks for a new catalog once a day and installs it. Each update downloads the whole catalog. Turn off **Update automatically** to decide yourself. If an update fails, searches keep using the installed catalog, the panel says why and Soulbeet tries again the next day.
-- **Going back.** **Use the version from** switches to the other copy on the disk. It is offered for a week after an update. Then the other copy is deleted, since a problem shows within days and the space is worth more. Automatic updates leave your choice alone until something newer than both is published.
-- **Removing.** **Remove** deletes both copies. Album covers stay, since searches show them without the catalog too.
-- **Another disk.** When the disk with the catalog was not connected at the start, searches use online services. Connect it and choose **Check again**, or wait for the daily check. In Docker, restart the container. To move the catalog, stop Soulbeet, move the folder and set `CATALOG_DIR`.
-
-The folder can be left out of backups, since the catalog can be downloaded again. Every download is checked against a signature. To host your own catalog, set `CATALOG_MANIFEST_URL` and `CATALOG_PUBLIC_KEY`. An address with `http://` works on your network, but redirects are followed only to `https://` addresses.
-
-Scripts of an administrator can read `GET /api/system/catalog` and send `POST /api/system/catalog/control` with `{"action": "check"}`, `"install"`, `"cancel"`, `"go_back"`, `"remove"` or `{"action": {"update_itself": false}}`.
+A server can keep its own copy of the music listings, so that searches for new music are quicker and work while online services are down. An administrator installs, updates and removes it in **Settings > System > Music catalog**. See [Music catalog](music-catalog.md) for the disk space and download it takes, and for hosting your own.
 
 ### Audio Analysis admin controls (`:full` image)
 
