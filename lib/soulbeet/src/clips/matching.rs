@@ -321,7 +321,28 @@ fn conflict_elsewhere(
     let is_known = year
         .zip(row.year.as_deref())
         .is_some_and(|(ours, theirs)| theirs <= ours || is_reissue);
-    (!is_known).then_some(Conflict::Date)
+    (!is_known || is_older_concert(track, row)).then_some(Conflict::Date)
+}
+
+/// Whether the row was out before the concert of `track`: an act plays the same songs again, and
+/// sells them under the same name. A song that kept its place is on the same release.
+fn is_older_concert(track: &TrackOccurrence, row: &ClipRow) -> bool {
+    let year = |text: &str| -> Option<u32> {
+        let words = words(text);
+        words.iter().find(|word| is_year(word))?.parse().ok()
+    };
+    let told = [track.recording_note.as_ref(), Some(&track.release_title)];
+    let of_concert = told.into_iter().flatten().find_map(|text| year(text));
+    // Without the year of the concert, the edition cannot be long after it.
+    let of_edition = || Some(year(track.date.as_deref()?)?.saturating_sub(1));
+    let first = of_concert.or_else(of_edition);
+    let theirs = row.year.as_deref().and_then(year);
+    track.variant == TrackVariantKind::Live
+        && track.release_types.iter().any(|kind| kind == "Live")
+        && (track.disc, track.position) != (row.disc, row.position)
+        && first
+            .zip(theirs)
+            .is_some_and(|(first, theirs)| theirs < first)
 }
 
 /// Whether one of the releases is by various artists and the other is not.

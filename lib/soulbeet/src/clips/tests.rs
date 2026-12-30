@@ -648,6 +648,70 @@ fn of_two_shown_pressings_one_is_taken_before_a_nearer_edition() {
     assert_eq!(told(&track, &rows, &typed()), Some(name));
 }
 
+/// A row of the store with the facts of `track`, on another edition.
+fn sold(track: &TrackOccurrence, title: &str, album: &str, year: &str) -> Vec<ClipRow> {
+    let mut row = answer!("phuket_sunrise_fr").remove(0);
+    row.artist = track.credits[0].name.clone();
+    (row.title, row.album) = (title.to_string(), album.to_string());
+    row.year = Some(year.to_string());
+    row.duration_ms = track.duration_ms.map(|ms| ms + 500);
+    (row.disc, row.position, row.track_count) = (1, 2, 30);
+    vec![row]
+}
+
+#[test]
+fn a_concert_is_not_an_older_one_with_the_same_songs() {
+    let title = "Do You Need the Service?";
+    let live = |date: &str, note: Option<&str>| TrackOccurrence {
+        variant: TrackVariantKind::Live,
+        release_types: vec!["Album".to_string(), "Live".to_string()],
+        date: Some(date.to_string()),
+        recording_note: note.map(str::to_string),
+        ..track(
+            "Gary Numan",
+            title,
+            "Replicas Live",
+            [1, 1, 11, 12],
+            218_000,
+        )
+    };
+    let found = |track: &TrackOccurrence, year: &str| {
+        let rows = sold(
+            track,
+            &format!("{title} (Live)"),
+            "Replicas Live (Live)",
+            year,
+        );
+        picked(track, &rows, "FR", &typed()).is_ok()
+    };
+    assert!(!found(&live("2016-05", None), "1998"));
+    assert!(found(&live("2016-05", None), "2016"));
+    assert!(found(&live("2016-05", None), "2015"));
+    // A later pressing of the concert has the song in its place.
+    let pressing = TrackOccurrence {
+        position: 2,
+        ..live("2016-05", None)
+    };
+    assert!(found(&pressing, "1998"));
+    let noted = live("2016-05", Some("live, 2008-03-08: Manchester, UK"));
+    assert!(!found(&noted, "1998"));
+    assert!(found(&noted, "2008"));
+    let named = TrackOccurrence {
+        release_title: "Replicas Live 2008".to_string(),
+        ..live("2016-05", None)
+    };
+    let rows = |year| {
+        sold(
+            &named,
+            &format!("{title} (Live)"),
+            "Replicas Live 2008",
+            year,
+        )
+    };
+    assert!(picked(&named, &rows("2008"), "FR", &typed()).is_ok());
+    assert!(picked(&named, &rows("1998"), "FR", &typed()).is_err());
+}
+
 #[test]
 fn an_edition_behind_the_same_barcode_is_told_by_its_tracks() {
     let rows = answer!("riptide_barcode_us");
