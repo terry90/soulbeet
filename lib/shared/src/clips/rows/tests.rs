@@ -148,6 +148,26 @@ fn a_ready_row_names_the_other_edition_that_it_plays() {
 }
 
 #[test]
+fn the_name_of_another_edition_is_one_line() {
+    let named = |name: &str| ClipState::Ready {
+        address: ClipAddress::new("https://example.invalid/a.m4a".into()),
+        seconds: 30,
+        other_edition: Some(name.into()),
+    };
+    for (name, shown) in [
+        ("Phuket\r\n(Deluxe)\u{2028}  Live ", "Phuket (Deluxe) Live"),
+        ("潮の記憶　デラックス", "潮の記憶 デラックス"),
+        ("ذاكرة المد", "ذاكرة المد"),
+    ] {
+        let mut rows = settled(None, &["a"]);
+        let (number, _) = asked(&mut rows, QUIET);
+        rows.answered(number, answer(&[("a", named(name))]), QUIET);
+        let edition = rows.clip("a").unwrap().other_edition.as_deref();
+        assert_eq!(edition, Some(shown));
+    }
+}
+
+#[test]
 fn a_row_that_has_to_wait_is_asked_again_while_it_is_seen() {
     let mut rows = settled(None, &["a", "b"]);
     let (number, _) = asked(&mut rows, QUIET);

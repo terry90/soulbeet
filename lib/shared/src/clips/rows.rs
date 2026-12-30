@@ -199,7 +199,7 @@ impl ClipRows {
                 }) => Known::Ready(Clip {
                     address,
                     seconds,
-                    other_edition,
+                    other_edition: other_edition.as_deref().map(on_one_line),
                 }),
                 Some(ClipState::Later { retry_secs }) => Known::Later {
                     at_ms: now_ms + u64::from(retry_secs.max(1)) * 1_000,
@@ -229,6 +229,11 @@ impl ClipRows {
             _ => None,
         }
     }
+}
+
+/// A break in a name would cut the notice off where it stands.
+fn on_one_line(name: &str) -> String {
+    name.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
