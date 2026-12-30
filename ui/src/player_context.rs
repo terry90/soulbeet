@@ -5,8 +5,10 @@ use shared::client::{ConnectDevice, DeviceMusic};
 use shared::endless::{EndlessFeel, QueueItemOrigin};
 use shared::replaygain::{sanitize_preamp_db, ReplayGainInfo, ReplayGainMode};
 
+mod clip;
 mod preview;
 mod queue_cut;
+pub use clip::{use_clip_host, ClipHost, ClipPlayer};
 pub use preview::{use_queue_after_preview, GoneBefore};
 pub use queue_cut::{EndlessHold, QueueCut};
 
