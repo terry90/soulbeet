@@ -18,8 +18,8 @@ function harness({ music = true, ...options } = {}) {
     h.deck.simulateMetadata(180);
     h.deck.simulatePlaying();
   }
-  h.start = (attempt, deadline = 1500) => {
-    h.engine.startClip(attempt, ADDRESS, deadline);
+  h.start = (attempt, deadline = 1500, stall = 1500) => {
+    h.engine.startClip(attempt, ADDRESS, deadline, stall);
     return h.createdAudioElements.at(-1);
   };
   /** What was said of clips since the last call. */
@@ -120,6 +120,24 @@ test("a clip says how it ended", async () => {
   assert.ok(h.isGone(el));
 });
 
+test("a clip that stands still is over, and one that goes on is not", async () => {
+  const h = harness();
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const el = h.start(1, 1500, 400);
+  el.simulatePlaying();
+  h.engine.soundClip(1);
+  for (const at of [1, 2, 3, 4]) {
+    await wait(150);
+    el.simulateTimeUpdate(at);
+  }
+  assert.deepEqual(await h.said(), ["ready 1", "sounding 1"]);
+  await wait(250);
+  el.simulateTimeUpdate(4);
+  await wait(250);
+  assert.deepEqual(await h.said(), ["failed 1"]);
+  assert.ok(h.isGone(el));
+});
+
 test("a refused play() is a clip that failed", async () => {
   const refuse = (el) =>
     el.src === ADDRESS ? Promise.reject(Object.assign(new Error("no"), { name: "NotAllowedError" })) : undefined;
@@ -207,7 +225,7 @@ test("an engine that ends lets go of its clip", async () => {
   h.engine.destroy();
   assert.ok(h.isGone(el));
   assert.equal(h.navigator.mediaDevices.listenerCount("devicechange"), 0);
-  h.engine.startClip(2, ADDRESS, 1500);
+  h.engine.startClip(2, ADDRESS, 1500, 1500);
   assert.equal(h.createdAudioElements.at(-1), el);
   assert.ok(el instanceof FakeAudioElement);
 });
