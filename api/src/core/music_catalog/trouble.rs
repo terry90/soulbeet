@@ -31,7 +31,7 @@ pub(super) enum Trouble {
     Busy,
     StillRead,
     NothingToGoBackTo,
-    /// An installed copy that this server cannot open.
+    /// An installed copy that this server cannot open any more.
     Unusable(String),
 }
 
@@ -44,17 +44,9 @@ impl Trouble {
         }
     }
 
-    /// Whether the same request can work a little later.
-    pub(super) fn may_pass(&self) -> bool {
-        matches!(self, Self::Unreachable(_) | Self::Damaged(_))
-    }
-
     /// Whether the parts that were checked can be used by the next attempt.
     pub(super) fn keeps_parts(&self) -> bool {
-        !matches!(
-            self,
-            Self::Halted(Halt::Cancel) | Self::Broken(_) | Self::Unusable(_)
-        )
+        !matches!(self, Self::Halted(Halt::Cancel) | Self::Broken(_))
     }
 
     pub(super) fn failure(&self) -> Failure {

@@ -13,6 +13,8 @@ pub mod keys {
     pub const CATALOG_ACTIVE: &str = "catalog_active";
     pub const CATALOG_PREVIOUS: &str = "catalog_previous";
     pub const CATALOG_INSTALLING: &str = "catalog_installing";
+    /// A generation that failed its checks. Only an administrator tries it again.
+    pub const CATALOG_REFUSED: &str = "catalog_refused";
     /// Absent means on.
     pub const CATALOG_UPDATES_ITSELF: &str = "catalog_updates_itself";
     /// Unix seconds.

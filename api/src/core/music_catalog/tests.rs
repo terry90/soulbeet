@@ -115,7 +115,6 @@ struct World {
     unreadable: Arc<Mutex<Vec<String>>>,
 }
 
-
 impl World {
     async fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -415,7 +414,11 @@ async fn a_changed_part_is_asked_for_again_and_never_used() {
         Some(FailureCode::TransferChecksumMismatch)
     );
     assert!(status.active.is_none());
-    assert_eq!(world.site.parts_asked(), [0, 1, 1, 1]);
+    assert_eq!(
+        world.site.parts_asked(),
+        [0, 1, 1],
+        "a second time, no more"
+    );
 
     world.site.set(name, Answer::Bytes(right));
     assert_eq!(
@@ -823,6 +826,50 @@ async fn a_failed_update_keeps_the_working_copy_and_says_so() {
 }
 
 #[tokio::test]
+async fn a_catalog_that_failed_its_checks_is_not_downloaded_again_every_day() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1]).await;
+    lock(&world.unreadable).push(V2.into());
+    world.publish(V2).await;
+    catalog.update().await;
+    assert_eq!(world.site.parts_asked(), [0, 1, 2, 3]);
+    for _ in 0..2 {
+        catalog.update().await;
+        let status = catalog.status().await.unwrap();
+        assert_eq!(
+            last_code(&status),
+            Some(FailureCode::TransferChecksumMismatch)
+        );
+    }
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+
+    // The administrator can still try, and a later one is not held back.
+    lock(&world.unreadable).clear();
+    install(&catalog).await.unwrap();
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+    world.publish(V3).await;
+    catalog.update().await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V3));
+}
+
+#[tokio::test]
+async fn an_unreachable_publisher_is_forgotten_once_it_answers_again() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1]).await;
+    let manifest = world.site.bytes("manifest.json");
+    world.site.set("manifest.json", Answer::Stalls);
+    catalog.update().await;
+    let status = catalog.status().await.unwrap();
+    assert_eq!(
+        last_code(&status),
+        Some(FailureCode::TransferConnectionFailed)
+    );
+    world.site.set("manifest.json", Answer::Bytes(manifest));
+    catalog.update().await;
+    assert_eq!(catalog.status().await.unwrap().last_failure, None);
+}
+
+#[tokio::test]
 async fn updates_wait_for_the_administrator_when_they_are_off() {
     let world = World::new().await;
     let catalog = world.with_installed(&[V1]).await;
@@ -849,6 +896,12 @@ async fn a_broken_catalog_gives_way_to_the_one_before_it_and_is_repaired() {
     assert_eq!(active_of(&catalog).as_deref(), Some(V1));
     let status = catalog.status().await.unwrap();
     assert_eq!(last_code(&status), Some(FailureCode::MetadataUnavailable));
+    let status = catalog.control(CatalogControl::Check).await.unwrap();
+    assert_eq!(status.offer.unwrap().snapshot.generation, V2);
+    assert_eq!(
+        status.last_failure.map(|f| f.code),
+        Some(FailureCode::MetadataUnavailable)
+    );
     let status = install(&catalog).await.unwrap();
     assert_eq!(
         (active_of(&catalog).as_deref(), status.last_failure),

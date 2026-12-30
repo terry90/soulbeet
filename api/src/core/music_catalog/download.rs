@@ -158,6 +158,7 @@ impl Source {
         let mut here: u64 = manifest.parts[..done].iter().map(|part| part.bytes).sum();
         for (n, part) in manifest.parts.iter().enumerate().skip(done) {
             let mut pauses = self.pauses.iter();
+            let mut was_damaged = false;
             loop {
                 progress(here);
                 let got = self
@@ -165,22 +166,27 @@ impl Source {
                         progress(here + bytes)
                     })
                     .await;
-                match (got, pauses.next()) {
-                    (Ok(()), _) => break,
-                    (Err(trouble), Some(pause)) if trouble.may_pass() => {
-                        warn!(
-                            "Part {} of the music catalog failed, trying again: {trouble:?}",
-                            n + 1
-                        );
-                        halts
-                            .guard(async {
-                                tokio::time::sleep(*pause).await;
-                                Ok(())
-                            })
-                            .await?;
-                    }
-                    (Err(trouble), _) => return Err(trouble),
-                }
+                let Err(trouble) = got else {
+                    break;
+                };
+                let may_pass = match trouble {
+                    Trouble::Unreachable(_) => true,
+                    // Once more: a part that arrives wrong twice is published wrong.
+                    Trouble::Damaged(_) => !std::mem::replace(&mut was_damaged, true),
+                    _ => false,
+                };
+                let Some(pause) = pauses.next().filter(|_| may_pass) else {
+                    return Err(trouble);
+                };
+                warn!(
+                    "Part {} of the music catalog failed, trying again: {trouble:?}",
+                    n + 1
+                );
+                let pause = async {
+                    tokio::time::sleep(*pause).await;
+                    Ok(())
+                };
+                halts.guard(pause).await?;
             }
             let store = store.clone();
             blocking(move || store.count_parts(n + 1).map_err(Trouble::disk)).await?;

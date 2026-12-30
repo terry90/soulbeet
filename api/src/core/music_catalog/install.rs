@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 use shared::catalog_admin::CatalogStep;
-use shared::failure::Failure;
+use shared::failure::{Failure, FailureCode};
 use soulbeet::local_catalog::manifest::{Generation, Manifest};
 use sqlx::sqlite::SqliteConnectOptions;
 use sqlx::{ConnectOptions, Connection};
@@ -33,7 +33,7 @@ impl Claim {
         let generation = signed.manifest.generation;
         match self.catalog.install(&signed).await {
             Ok(()) => info!("The music catalog {generation} is active"),
-            Err(trouble) => self.catalog.give_up(trouble).await,
+            Err(trouble) => self.catalog.give_up(generation, trouble).await,
         }
     }
 }
@@ -49,12 +49,16 @@ impl Catalog {
         self.switch_to(generation).await
     }
 
-    async fn give_up(&self, trouble: Trouble) {
+    async fn give_up(&self, generation: Generation, trouble: Trouble) {
         if matches!(trouble, Trouble::Halted(Halt::Closing)) {
             return;
         }
-        let forgotten = AppConfig::delete_in(&self.db, keys::CATALOG_INSTALLING).await;
-        if let Err(e) = forgotten {
+        let mut saved = AppConfig::delete_in(&self.db, keys::CATALOG_INSTALLING).await;
+        if matches!(trouble, Trouble::Broken(_)) {
+            let refused = generation.to_string();
+            saved = saved.and(AppConfig::set_in(&self.db, keys::CATALOG_REFUSED, &refused).await);
+        }
+        if let Err(e) = saved {
             warn!("Could not record that the music catalog was not installed: {e}");
         }
         if !trouble.keeps_parts() {
@@ -194,7 +198,7 @@ impl Catalog {
 
     /// Makes a catalog that is in its place the active one.
     pub(super) async fn switch_to(&self, generation: Generation) -> Result<(), Trouble> {
-        let new = self.open(generation).await.map_err(Trouble::Unusable)?;
+        let new = self.open(generation).await.map_err(Trouble::Broken)?;
         self.activate(new).await
     }
 
@@ -232,7 +236,11 @@ impl Catalog {
             .await
             .map_err(Trouble::Database)?;
         }
-        for done in [keys::CATALOG_INSTALLING, keys::CATALOG_FAILURE] {
+        for done in [
+            keys::CATALOG_INSTALLING,
+            keys::CATALOG_FAILURE,
+            keys::CATALOG_REFUSED,
+        ] {
             AppConfig::delete_in(&mut *tx, done)
                 .await
                 .map_err(Trouble::Database)?;
@@ -261,6 +269,7 @@ impl Catalog {
             keys::CATALOG_PREVIOUS,
             keys::CATALOG_INSTALLING,
             keys::CATALOG_FAILURE,
+            keys::CATALOG_REFUSED,
             keys::CATALOG_CHECKED_AT,
         ] {
             AppConfig::delete_in(&mut *tx, key)
@@ -316,8 +325,9 @@ impl Catalog {
         }
     }
 
-    pub(super) async fn forget_failure(&self) -> Result<(), Trouble> {
-        *lock(&self.failure) = None;
+    /// An installed copy that does not open stays in view until it is replaced or removed.
+    pub(super) async fn forget_download_failure(&self) -> Result<(), Trouble> {
+        lock(&self.failure).take_if(|f| f.code != FailureCode::MetadataUnavailable);
         AppConfig::delete_in(&self.db, keys::CATALOG_FAILURE)
             .await
             .map_err(Trouble::Database)
@@ -381,7 +391,7 @@ impl Catalog {
         if self.store.snapshot(generation).exists() {
             // It was checked before it was moved there.
             if let Err(trouble) = self.switch_to(generation).await {
-                self.give_up(trouble).await;
+                self.give_up(generation, trouble).await;
             }
             return;
         }
@@ -395,8 +405,8 @@ impl Catalog {
                 claim.install(signed).await;
             }
             None => {
-                self.give_up(Trouble::Unreachable("the server stopped".into()))
-                    .await
+                let trouble = Trouble::Unreachable("the server stopped".into());
+                self.give_up(generation, trouble).await
             }
         }
     }

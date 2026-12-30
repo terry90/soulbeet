@@ -317,10 +317,13 @@ impl Catalog {
             CatalogControl::Check => {
                 let _claim = self.claim()?;
                 self.look().await?;
+                self.forget_download_failure().await?;
             }
             CatalogControl::Install => {
                 let claim = self.claim()?;
-                if let Some(signed) = self.look().await? {
+                let found = self.look().await?;
+                self.forget_download_failure().await?;
+                if let Some(signed) = found {
                     let (needed, free) = self.cost(&signed).await?;
                     if needed > free {
                         return Err(Trouble::NoRoom);
@@ -332,7 +335,7 @@ impl Catalog {
             CatalogControl::Cancel => {
                 if !self.stop_run() {
                     let _claim = self.claim()?;
-                    self.forget_failure().await?;
+                    self.forget_download_failure().await?;
                     self.discard_staged().await?;
                 }
             }
@@ -368,7 +371,6 @@ impl Catalog {
         AppConfig::set_in(&self.db, keys::CATALOG_CHECKED_AT, &now)
             .await
             .map_err(Trouble::Database)?;
-        self.forget_failure().await?;
         Ok(newer)
     }
 
@@ -444,12 +446,20 @@ impl Catalog {
         let Ok(claim) = self.claim() else {
             return;
         };
+        let refused = self.setting(keys::CATALOG_REFUSED).await.ok().flatten();
         match self.look().await {
+            // Its failure stays in view.
+            Ok(Some(signed)) if refused == Some(signed.manifest.generation.to_string()) => {}
             Ok(Some(signed)) => {
                 self.show_run(&signed.manifest);
                 claim.install(signed).await;
             }
-            Ok(None) | Err(Trouble::Halted(_)) => {}
+            Ok(None) => {
+                if let Err(e) = self.forget_download_failure().await {
+                    warn!("Could not forget an old failure of the music catalog: {e:?}");
+                }
+            }
+            Err(Trouble::Halted(_)) => {}
             Err(trouble) => self.record_failure(&trouble).await,
         }
     }
