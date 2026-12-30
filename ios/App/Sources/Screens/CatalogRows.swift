@@ -95,6 +95,7 @@ struct CatalogSongRow: View {
             }
             if let album { Button("See Album", systemImage: "square.stack") { navigator.open(.onlineAlbum(album)) } }
         }
+        .swipeToQueue(slot == .ready ? services.catalog.owned.song(song) : nil)
     }
 
     /// Such as "Live", when the title does not say it.

@@ -1,4 +1,5 @@
 import CoreText
+import SwiftUI
 import Testing
 import UIKit
 
@@ -10,6 +11,20 @@ struct DesignTests {
     ])
     func oldPhonesAreAlwaysClassic(choice: Look, supportsGlass: Bool, shown: Look) {
         #expect(Look.shown(choice: choice, supportsGlass: supportsGlass) == shown)
+    }
+
+    /// The same colors as on Soulbeet's website. Only the panel is black here.
+    @Test(arguments: [
+        (Palette.canvas, UInt32(0x0F0518), UInt32(0x000000)), (Palette.sunken, 0x0B0312, 0x000000),
+        (Palette.surfaceLow, 0x160A24, 0x0C0614), (Palette.surface, 0x1C0D2E, 0x140922), (Palette.panel, 0x1B102B, 0x000000),
+        (Palette.surfaceHigh, 0x26133D, 0x26133D), (Palette.text, 0xF6F2FB, 0xF6F2FB),
+    ])
+    func pureBlackChangesTheBackgrounds(color: Color, midnight: UInt32, black: UInt32) {
+        for (theme, rgb) in [(Theme.midnight, midnight), (.pureBlack, black)] {
+            var environment = EnvironmentValues()
+            environment.theme = theme
+            #expect(color.resolve(in: environment).description == Color(rgb: rgb).resolve(in: environment).description)
+        }
     }
 
     /// All files of a family have the same name inside, so a wrong one would not be noticed otherwise.

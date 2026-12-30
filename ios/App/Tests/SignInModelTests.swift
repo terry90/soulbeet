@@ -34,7 +34,7 @@ final class SignInModelTests {
             let name = request.json["username"] as? String ?? "alice"
             let user = #""user_id":"id-\#(name)","username":"\#(name)""#
             switch request.url.lastPathComponent {
-            case "options": return .init(body: browser.map { #"{"sso_provider":"\#($0)"}"# } ?? "{}")
+            case "options": return .init(body: browser.map { #"{"sso_provider":"\#($0)"}"# } ?? #"{"sso_provider":null}"#)
             case "login" where request.json["password"] as? String != "right": return .init(status: 401)
             case "login": return .init(headers: ["Set-Cookie": "auth_token=\(name)-token"], body: "{\(user)}")
             case "redeem", "exchange": return .init(body: #"{"auth_token":"code-token",\#(user)}"#)
@@ -71,10 +71,44 @@ final class SignInModelTests {
         #expect(model.server == nil && model.browserName == nil)
     }
 
-    @Test func offersThePasswordWhenTheServerDoesNotAnswer() async {
+    @Test(arguments: [
+        (StubServer.Reply(status: 500), "The server answered with error 500."),
+        (.init(status: 404), "The address answered, but not like a Soulbeet server."),
+        (.init(body: "<html>"), "The address answered, but not like a Soulbeet server."),
+        // Another website.
+        (.init(body: #"{"status":"ok"}"#), "The address answered, but not like a Soulbeet server."),
+    ])
+    func staysWhenNoSoulbeetAnswers(reply: StubServer.Reply, error: String) async {
         await session.start()
-        await model.choose(typed: StubServer(.init(status: 500)).host)
-        #expect(model.server != nil && model.browserName == nil && model.error == nil)
+        await model.choose(typed: StubServer(reply).host)
+        #expect(model.server == nil && model.error == error && !model.isWorking)
+    }
+
+    @Test func staysWhenThereIsNoServer() async {
+        await session.start()
+        await model.choose(typed: "nobody.example.com")
+        #expect(model.server == nil && model.error == "No server was found at this address. Check the spelling.")
+        // The next try works.
+        let server = soulbeet()
+        await model.choose(typed: server.host)
+        #expect(model.server?.url == server.url && model.error == nil)
+    }
+
+    @Test(arguments: [
+        (URLError.Code.timedOut, "does not answer"), (.cannotConnectToHost, "does not answer"),
+        (.secureConnectionFailed, "http://"), (.serverCertificateUntrusted, "certificate"),
+        (.notConnectedToInternet, "Local Network"), (.badServerResponse, "could not be reached"),
+    ])
+    func explainsWhyTheServerCannotBeReached(code: URLError.Code, words: String) {
+        #expect(connectText(URLError(code)).contains(words))
+    }
+
+    /// The address worked before, and the page has nowhere else to go.
+    @Test func signsInAgainEvenWhenTheServerDoesNotAnswerYet() async {
+        await session.start()
+        let server = StubServer(.init(status: 500))
+        await model.prepare(for: Account(server: server.url, userID: "id-alice", username: "alice"))
+        #expect(model.server?.url == server.url && model.username == "alice" && model.error == nil)
     }
 
     @Test func staysWhenTheAddressLeadsElsewhere() async {

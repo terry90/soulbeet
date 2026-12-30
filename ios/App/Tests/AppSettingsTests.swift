@@ -17,13 +17,16 @@ struct AppSettingsTests {
         settings.mobileQuality = .low
         settings.isOfflineOnly = true
         settings.lookChoice = .classic
-        #expect(settings.concurrentDownloads == 2)
+        #expect(settings.theme == .midnight)
+        settings.theme = .pureBlack
+        #expect(settings.concurrentDownloads == 2 && !settings.showsLyricsInPlayer)
+        settings.showsLyricsInPlayer = true
         settings.concurrentDownloads = 4
         let next = AppSettings(defaults: defaults)
         #expect(next.wifiQuality == .medium && next.mobileQuality == .low)
-        #expect(next.isOfflineOnly && next.lookChoice == .classic)
+        #expect(next.isOfflineOnly && next.lookChoice == .classic && next.theme == .pureBlack)
         #expect(AppSettings.isOfflineOnly(in: defaults))
-        #expect(next.concurrentDownloads == 4)
+        #expect(next.concurrentDownloads == 4 && next.showsLyricsInPlayer)
         for (saved, used) in [(0, 1), (9, 4)] {
             defaults.set(saved, forKey: "concurrentDownloads")
             #expect(AppSettings(defaults: defaults).concurrentDownloads == used)

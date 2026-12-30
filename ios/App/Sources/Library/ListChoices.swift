@@ -82,6 +82,7 @@ extension SortedList {
     fileprivate var name: String {
         switch self {
         case .songs: "songs"
+        case .albums: "albums"
         case .favorites: "favorites"
         case .downloaded: "downloaded"
         case .playlist(let id, _): "playlist \(id)"

@@ -88,7 +88,7 @@ final class ArrivingMusic {
                 return queue
             }
         case .enqueueNext(let ids, _): add(ids) { $0.playNext($1) }
-        case .enqueueLast(let ids): add(ids) { $0.addToQueue($1) }
+        case .enqueueLast(let ids): add(ids) { $0.addAtTheEnd($1) }
         case .replaceUpcoming(let ids): add(ids) { $0.replaceUpcoming($1) }
         default: break
         }

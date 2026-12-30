@@ -31,6 +31,12 @@ final class LyricsStore {
     /// Another song can play before this store hears of it.
     func state(of songID: String?) -> State { song?.id == songID ? state : .loading }
 
+    /// Nil without times, which nothing can follow.
+    func timed(for songID: String?) -> Lyrics? {
+        guard songID != nil, case .found(let lyrics) = state(of: songID), lyrics.isTimed else { return nil }
+        return lyrics
+    }
+
     func show(_ song: FfiTrack?) async {
         self.song = song
         isPicked = false

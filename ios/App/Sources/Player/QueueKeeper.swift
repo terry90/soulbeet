@@ -47,6 +47,7 @@ final class QueueKeeper {
             let (queue, isSameSong) = PlayQueue.restored(
                 songIDs: saved.queueTrackIds, currentIndex: Int(saved.currentIndex),
                 shuffleOrder: saved.shuffleOrder.map(Int.init), endless: saved.endlessIndices.map(Int.init),
+                added: defaults.integer(forKey: "addedSongs"),
                 keeping: Set(songs.map(\.id)))
         else { return }
         reporter.resuming = isSameSong ? saved.activePlay : nil
@@ -57,6 +58,7 @@ final class QueueKeeper {
         guard isReady, let core = core() else { return }
         lastSave = .now
         let queue = player.queue.saved
+        defaults.set(player.queue.addedCount, forKey: "addedSongs")
         let session = FfiPersistedPlaybackSession(
             queueTrackIds: queue.songIDs, currentIndex: UInt32(queue.currentIndex),
             positionMs: UInt64(max(0, player.position) * 1000), isPlaying: player.state == .playing,
@@ -77,6 +79,7 @@ final class QueueKeeper {
     func close() async {
         isReady = false
         player.close()
+        defaults.removeObject(forKey: "addedSongs")
         await finishSaving()
     }
 
