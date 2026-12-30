@@ -6,11 +6,10 @@
 //! `track`, `medium` and `edition` share one numbering: a disc has the id of its first track
 //! and an edition that of its first disc. Editions stand in the order of their albums, the main
 //! one of an album first. So a lookup is a walk along one table:
-//! - discs of an edition: `medium WHERE id >= :edition ORDER BY id LIMIT :discs`
-//! - tracks of a disc: `track WHERE id >= :medium ORDER BY id LIMIT :tracks`
-//! - disc of a track: `medium WHERE id <= :track ORDER BY id DESC LIMIT 1`
-//! - edition of a track: `edition WHERE id <= :track ORDER BY id DESC LIMIT 1`
-//! - editions of an album: `edition WHERE id >= :main_edition ORDER BY id LIMIT :editions`
+//! - discs or tracks of an edition: `id BETWEEN edition.id AND edition.id + edition.tracks - 1`
+//! - tracks of a disc: `id BETWEEN medium.id AND medium.id + medium.tracks - 1`
+//! - editions of an album: `id BETWEEN album.main_edition AND album.last_edition`
+//! - disc or edition of a track: the last with `id <= track.id`
 //!
 //! A row is found by its MBID with `substr(mbid, 1, 5) = substr(:mbid, 1, 5) AND mbid = :mbid`.
 
@@ -47,11 +46,11 @@ CREATE TABLE credit(
   PRIMARY KEY(id, at)) WITHOUT ROWID;
 
 -- A release group. kind is a CodeOf::AlbumKind, kinds the bits of its secondary ones. date is
--- that of its first release. editions counts its rows from main_edition on.
+-- that of its first release. Its editions go from main_edition to last_edition.
 CREATE TABLE album(
   id INTEGER PRIMARY KEY, mbid BLOB NOT NULL, title TEXT NOT NULL, credit INTEGER NOT NULL,
   kind INTEGER, kinds INTEGER NOT NULL, date INTEGER, main_edition INTEGER NOT NULL,
-  editions INTEGER NOT NULL);
+  last_edition INTEGER NOT NULL);
 
 -- A release. title and credit are NULL when they are the album's. note is what tells it from
 -- the other editions. discs and tracks count the ones that are here.
@@ -184,7 +183,9 @@ impl RecordingFlags {
 pub fn encode_date(year: Option<u32>, month: Option<u32>, day: Option<u32>) -> Option<i64> {
     let year = year.filter(|year| (1..=9999).contains(year))?;
     let month = month.filter(|month| (1..=12).contains(month)).unwrap_or(0);
-    let day = day.filter(|day| month > 0 && (1..=31).contains(day)).unwrap_or(0);
+    let day = day
+        .filter(|day| month > 0 && (1..=31).contains(day))
+        .unwrap_or(0);
     Some(i64::from(year * 10_000 + month * 100 + day))
 }
 
@@ -259,5 +260,29 @@ mod tests {
                 assert_eq!(RecordingFlags::decode(flags.encode()), flags);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn the_server_reads_a_built_snapshot_that_nobody_may_change() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("catalog.sqlite");
+        catalog_builder::fixture::build_snapshot(&file).unwrap();
+        let options = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&file)
+            .read_only(true)
+            .immutable(true);
+        let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
+
+        let schema = sqlx::query_scalar::<_, i64>("SELECT value FROM meta WHERE key = 'schema'");
+        assert_eq!(schema.fetch_one(&pool).await.unwrap(), SCHEMA_VERSION);
+        let found = sqlx::query_as::<_, (String, i64)>(
+            "SELECT title, flags FROM recording_fts f JOIN recording r ON r.id = f.rowid
+              WHERE recording_fts MATCH '\"unplugged\"' ORDER BY f.rowid",
+        );
+        let (title, flags) = found.fetch_one(&pool).await.unwrap();
+        assert_eq!(title, "Come as You Are");
+        assert_eq!(RecordingFlags::decode(flags).variant, TrackVariantKind::Live);
+        assert!(sqlx::query("DELETE FROM word").execute(&pool).await.is_err());
+        assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
     }
 }

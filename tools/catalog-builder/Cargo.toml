@@ -1,0 +1,18 @@
+[package]
+name = "catalog-builder"
+version = "1.0.1"
+edition = "2021"
+description = "Builds the local music catalog from a MusicBrainz core export."
+
+[dependencies]
+shared = { workspace = true }
+soulbeet = { workspace = true }
+# Shares libsqlite3-sys 0.30 with sqlx: only one of them can link SQLite.
+rusqlite = { version = "0.32", features = ["bundled"] }
+serde_json = "1"
+thiserror = "2.0.16"
+tracing = "0.1.41"
+tracing-subscriber = "0.3"
+
+[dev-dependencies]
+tempfile = "3"

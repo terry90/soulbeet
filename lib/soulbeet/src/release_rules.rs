@@ -191,19 +191,48 @@ mod tests {
             is_live: false,
             is_remix: false,
         };
-        let single = ReleaseStanding { primary: PrimaryType::SingleOrEp, ..album };
-        let typed = ReleaseStanding { has_secondary_type: true, ..album };
+        let single = ReleaseStanding {
+            primary: PrimaryType::SingleOrEp,
+            ..album
+        };
+        let typed = ReleaseStanding {
+            has_secondary_type: true,
+            ..album
+        };
         let tiers = [
             album,
             single,
-            ReleaseStanding { is_soundtrack: true, ..typed },
-            ReleaseStanding { is_compilation: true, is_soundtrack: true, ..typed },
-            ReleaseStanding { is_live: true, ..typed },
-            ReleaseStanding { is_official: None, ..single },
-            ReleaseStanding { is_official: Some(false), ..album },
+            ReleaseStanding {
+                is_soundtrack: true,
+                ..typed
+            },
+            ReleaseStanding {
+                is_compilation: true,
+                is_soundtrack: true,
+                ..typed
+            },
+            ReleaseStanding {
+                is_live: true,
+                ..typed
+            },
+            ReleaseStanding {
+                is_official: None,
+                ..single
+            },
+            ReleaseStanding {
+                is_official: Some(false),
+                ..album
+            },
         ]
         .map(ReleaseStanding::tier);
         assert_eq!(tiers, [0, 1, 2, 3, 4, 5, 6]);
-        assert_eq!(ReleaseStanding { is_official: None, ..album }.tier(), 3);
+        assert_eq!(
+            ReleaseStanding {
+                is_official: None,
+                ..album
+            }
+            .tier(),
+            3
+        );
     }
 }
