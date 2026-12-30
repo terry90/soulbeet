@@ -241,7 +241,9 @@ pub fn decode_date(date: i64) -> String {
 }
 
 /// The 16 bytes of an MBID in its hyphenated spelling.
-pub fn encode_mbid(mbid: &str) -> Option<[u8; 16]> {
+pub type Mbid = [u8; 16];
+
+pub fn encode_mbid(mbid: &str) -> Option<Mbid> {
     let hyphenated = mbid.len() == 36;
     let id = uuid::Uuid::try_parse(mbid).ok().filter(|_| hyphenated)?;
     Some(id.into_bytes())

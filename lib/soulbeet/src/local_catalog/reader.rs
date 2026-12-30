@@ -1,5 +1,6 @@
 //! Answers from a snapshot on disk as a `CatalogReader`.
 
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -15,14 +16,14 @@ use shared::metadata::{
 use shared::search_norm::{
     canonical_album_key, canonical_artist_key, fold_search_text, search_text,
 };
-use sqlx::pool::PoolConnection;
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-use sqlx::{FromRow, Sqlite, SqliteConnection, SqlitePool};
+use sqlx::{FromRow, SqliteConnection, SqlitePool};
 use thiserror::Error;
 
 use super::asked::Asked;
+use super::files::{without_twins, Files, Id, NamesOfFiles, Place};
 use super::rank::top_songs;
-use super::rows::{self, duration, json_list, mbid_text, Codes, Credits, TypedNames};
+use super::rows::{self, duration, json_list, mbid_text, AlbumOfArtist, Codes, Credits};
 use super::schema::{
     decode_date, encode_mbid, reads, Kind, OtherLayout, RecordingFlags, BASE, KIND, KIND_ADDITIONS,
     SCHEMA_VERSION, STATUS_OFFICIAL,
@@ -45,7 +46,7 @@ const STEPS: i32 = 1000;
 
 const TOP_TRACKS: usize = 25;
 /// The best known recordings of an artist among which his top tracks are.
-const TOP_TRACK_CANDIDATES: i64 = 100;
+const TOP_TRACK_CANDIDATES: usize = 100;
 /// Albums of one artist that are looked at, the best known.
 const ALBUMS_READ: usize = 5000;
 const EDITIONS_READ: i64 = 1000;
@@ -73,6 +74,7 @@ pub enum OpenError {
 pub struct LocalCatalog {
     /// The full catalog, then its additions if there are any.
     files: Vec<File>,
+    merged: Arc<HashSet<Id>>,
     codes: Codes,
     words: Words,
 }
@@ -82,9 +84,9 @@ struct File {
     generation: String,
 }
 
-/// A connection for one lookup, which stops what it runs when it is dropped or takes too long.
+/// A connection to each file for one lookup, which stops what it runs when it is dropped or takes too long.
 pub(super) struct Lookup {
-    pub(super) db: PoolConnection<Sqlite>,
+    pub(super) files: Files,
     is_over: Arc<AtomicBool>,
     started: Instant,
 }
@@ -152,6 +154,25 @@ impl File {
         drop(db);
         Ok((Self { pool, generation }, base))
     }
+
+    /// What is kept in memory.
+    async fn lists(&self) -> sqlx::Result<(Codes, Words)> {
+        let mut db = self.pool.acquire().await?;
+        Ok((Codes::load(&mut db).await?, Words::load(&mut db).await?))
+    }
+
+    /// The albums of `full` that were merged into one of these additions since.
+    async fn merged_in(&self, full: &Self) -> sqlx::Result<HashSet<Id>> {
+        let mut db = self.pool.acquire().await?;
+        let merged = rows::merged_albums(&mut db).await?;
+        let mut full = full.pool.acquire().await?;
+        let mut found = HashSet::new();
+        for mbid in merged {
+            let row = rows::id_of(&mut full, Kind::Album, &mbid).await?;
+            found.extend(row.map(|row| Id { row, file: 0 }));
+        }
+        Ok(found)
+    }
 }
 
 impl LocalCatalog {
@@ -171,25 +192,33 @@ impl LocalCatalog {
         if belongs_to.is_some() {
             return Err(OpenError::OnlyAdditions);
         }
-        let mut files = vec![full];
-        if let Some(additions) = additions {
-            let (additions, belongs_to) = File::open(additions).await?;
-            let base = belongs_to.ok_or(OpenError::NoAdditions)?;
-            let found = files[0].generation.clone();
-            if base != found {
-                return Err(OpenError::OtherBase { base, found });
-            }
-            files.push(additions);
-        }
-        let mut db = files[0].pool.acquire().await.map_err(unreadable)?;
-        let codes = Codes::load(&mut db).await.map_err(unreadable)?;
-        let words = Words::load(&mut db).await.map_err(unreadable)?;
-        drop(db);
-        Ok(Self {
-            files,
+        let (codes, words) = full.lists().await.map_err(unreadable)?;
+        let mut catalog = Self {
+            files: vec![full],
+            merged: Arc::default(),
             codes,
             words,
-        })
+        };
+        if let Some(additions) = additions {
+            catalog.add(additions).await?;
+        }
+        Ok(catalog)
+    }
+
+    async fn add(&mut self, additions: &Path) -> Result<(), OpenError> {
+        let (additions, belongs_to) = File::open(additions).await?;
+        let full = &self.files[0];
+        let base = belongs_to.ok_or(OpenError::NoAdditions)?;
+        if base != full.generation {
+            let found = full.generation.clone();
+            return Err(OpenError::OtherBase { base, found });
+        }
+        let (codes, words) = additions.lists().await.map_err(unreadable)?;
+        self.codes.extend(codes);
+        self.words = self.words.with(&words);
+        self.merged = Arc::new(additions.merged_in(full).await.map_err(unreadable)?);
+        self.files.push(additions);
+        Ok(())
     }
 
     /// The generation of the additions, None without them.
@@ -205,16 +234,23 @@ impl LocalCatalog {
     }
 
     pub(super) async fn lookup(&self) -> sqlx::Result<Lookup> {
-        let mut db = self.files[0].pool.acquire().await?;
         let is_over = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
-        let goes_on = {
+        let mut files = Vec::with_capacity(self.files.len());
+        // One after the other, so that no two lookups wait for each other.
+        for file in &self.files {
+            let mut db = file.pool.acquire().await?;
             let is_over = is_over.clone();
-            move || !is_over.load(Ordering::Relaxed) && started.elapsed() < TIME_LIMIT
-        };
-        db.lock_handle().await?.set_progress_handler(STEPS, goes_on);
+            let goes_on =
+                move || !is_over.load(Ordering::Relaxed) && started.elapsed() < TIME_LIMIT;
+            db.lock_handle().await?.set_progress_handler(STEPS, goes_on);
+            files.push(db);
+        }
         Ok(Lookup {
-            db,
+            files: Files {
+                dbs: files,
+                merged: self.merged.clone(),
+            },
             is_over,
             started,
         })
@@ -265,7 +301,7 @@ impl LocalCatalog {
     fn search<'a>(&'a self, lookup: &'a mut Lookup) -> Search<'a> {
         Search {
             started: lookup.started,
-            db: &mut lookup.db,
+            files: &mut lookup.files,
             codes: &self.codes,
             words: &self.words,
         }
@@ -274,7 +310,20 @@ impl LocalCatalog {
     /// None when there is no such release.
     async fn read_album(&self, release: &str) -> sqlx::Result<Option<CatalogAlbumDetail>> {
         let mut lookup = self.lookup().await?;
-        let db = &mut *lookup.db;
+        for db in &mut lookup.files.dbs {
+            let found = self.album_in(db, release).await?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
+    async fn album_in(
+        &self,
+        db: &mut SqliteConnection,
+        release: &str,
+    ) -> sqlx::Result<Option<CatalogAlbumDetail>> {
         let Some(edition) = rows::id_of(db, Kind::Edition, release).await? else {
             return Ok(None);
         };
@@ -334,54 +383,48 @@ impl LocalCatalog {
         limit: usize,
     ) -> sqlx::Result<Option<ArtistCatalog>> {
         let mut lookup = self.lookup().await?;
-        let db = &mut *lookup.db;
-        let (id, key) = match artist {
+        let files = &mut lookup.files;
+        let (mbid, key) = match artist {
             ArtistRef::Name(name) => {
                 let key = search_text(name);
-                let named = rows::artists_named(db, &key).await?;
-                (named.first().map(|(id, _)| *id), key)
+                let named = files.artists_named(&key).await?;
+                let first: Vec<Id> = named.iter().map(|(id, _)| *id).take(1).collect();
+                let first = files.artists(&first).await?.into_iter().next();
+                let Some(first) = first else {
+                    return Ok(None);
+                };
+                (first.id, Some(key))
             }
-            ArtistRef::Mbid(mbid) => {
-                let id = rows::id_of(db, Kind::Artist, mbid).await?;
-                let name = sqlx::query_scalar("SELECT name FROM artist WHERE id = ?");
-                let name: Option<String> = name.bind(id).fetch_optional(&mut *db).await?;
-                (id, search_text(&name.unwrap_or_default()))
-            }
+            ArtistRef::Mbid(mbid) => (mbid.to_string(), None),
         };
-        let Some(id) = id else {
+        let own = files.ids_of(Kind::Artist, &mbid).await?;
+        let Some(first) = own.first().copied() else {
             return Ok(None);
         };
-        let named = rows::artists_named(db, &key).await?;
+        let artist = files.artists(&[first]).await?.into_iter().next();
+        let artist = artist.ok_or(sqlx::Error::RowNotFound)?;
+        let key = key.unwrap_or_else(|| search_text(&artist.name));
+        let named = files.artists_named(&key).await?;
         let others = named.iter().map(|(other, _)| *other);
-        let ids: Vec<i64> = std::iter::once(id)
-            .chain(others.filter(|other| *other != id))
-            .collect();
-        let mut artists = rows::artists(db, &ids).await?.into_iter();
-        let artist = artists.next().ok_or(sqlx::Error::RowNotFound)?;
+        let others: Vec<Id> = others.filter(|other| !own.contains(other)).collect();
 
-        let best_known = "SELECT recording FROM artist_recording WHERE artist = ?
-                           ORDER BY recording LIMIT ?";
-        let best_known = sqlx::query_scalar(best_known).bind(id);
-        let best_known: Vec<i64> = (best_known.bind(TOP_TRACK_CANDIDATES))
-            .fetch_all(&mut *db)
-            .await?;
-        let mut songs = rows::songs(db, &TypedNames::new(), &best_known).await?;
-        rows::read_albums(db, &mut songs, &best_known).await?;
-        let top = top_songs(&songs, TOP_TRACKS);
-        let homes = sqlx::query_as(
-            "SELECT r.id, r.home FROM json_each(?) j CROSS JOIN recording r ON r.id = j.value
-              ORDER BY j.key",
-        );
-        let homes: Vec<(i64, Option<i64>)> =
-            homes.bind(json_list(&top)).fetch_all(&mut *db).await?;
+        let best_known = files.recordings_of(&own, TOP_TRACK_CANDIDATES).await?;
+        let mut songs = files.songs(&NamesOfFiles::new(), &best_known).await?;
+        without_twins(&mut songs);
+        files.read_albums(&mut songs, &best_known).await?;
+        songs.sort_by_key(|song| song.id);
+        let homes: HashMap<Id, Option<i64>> =
+            songs.iter().map(|song| (song.id, song.home)).collect();
+        let top = top_songs(&songs, TOP_TRACKS).into_iter();
+        let top: Vec<Place> = top.map(|song| (song, homes[&song])).collect();
 
-        let discography = self.discography(db, id, limit).await?;
+        let discography = self.discography(files, &own, limit).await?;
         Ok(Some(ArtistCatalog {
             artist,
             provider: CatalogProvider::Musicbrainz,
-            others: artists.collect(),
-            top_tracks: rows::tracks(db, &homes).await?,
-            albums: rows::editions(db, &self.codes, &discography.editions).await?,
+            others: files.artists(&others).await?,
+            top_tracks: files.tracks(&top).await?,
+            albums: files.editions(&self.codes, &discography.editions).await?,
             albums_complete: discography.has_all_albums,
             singles_complete: discography.has_all_singles,
         }))
@@ -389,32 +432,16 @@ impl LocalCatalog {
 
     async fn discography(
         &self,
-        db: &mut SqliteConnection,
-        artist: i64,
+        files: &mut Files,
+        artist: &[Id],
         limit: usize,
     ) -> sqlx::Result<Discography> {
-        #[derive(FromRow)]
-        struct Row {
-            id: i64,
-            title: String,
-            kind: Option<i64>,
-            kinds: i64,
-            date: Option<i64>,
-            main_edition: i64,
-            status: Option<i64>,
-        }
-        let sql = "SELECT a.id, a.title, a.kind, a.kinds, a.date, a.main_edition, e.status
-                     FROM (SELECT album FROM artist_album WHERE artist = ? ORDER BY album LIMIT ?) o
-                     CROSS JOIN album a ON a.id = o.album JOIN edition e ON e.id = a.main_edition
-                    ORDER BY a.id";
-        let rows = sqlx::query_as::<_, Row>(sql).bind(artist);
-        let rows = rows.bind(ALBUMS_READ as i64 + 1).fetch_all(db).await?;
+        let rows = files.albums_of(artist, ALBUMS_READ + 1).await?;
         let is_whole = rows.len() <= ALBUMS_READ;
 
-        let is_shown = |row: &Row| {
-            row.status.is_none_or(|status| status == STATUS_OFFICIAL)
-                && self.codes.primary(row.kind) != Some("Broadcast")
-        };
+        type Row = AlbumOfArtist;
+        let is_shown =
+            |row: &Row| row.is_official && self.codes.primary(row.kind) != Some("Broadcast");
         let is_single = |row: &Row| self.codes.primary(row.kind) == Some("Single");
         let (mut singles, mut albums): (Vec<Row>, Vec<Row>) =
             rows.into_iter().filter(is_shown).partition(is_single);
@@ -454,16 +481,7 @@ impl LocalCatalog {
     async fn read_editions(&self, of: EditionsOf<'_>) -> sqlx::Result<Option<Vec<AlbumEdition>>> {
         let mut lookup = self.lookup().await?;
         let album = match of {
-            EditionsOf::Mbid(mbid) => {
-                let db = &mut *lookup.db;
-                match rows::id_of(db, Kind::Edition, mbid).await? {
-                    Some(edition) => {
-                        let album = sqlx::query_scalar("SELECT album FROM edition WHERE id = ?");
-                        Some(album.bind(edition).fetch_one(db).await?)
-                    }
-                    None => rows::id_of(db, Kind::Album, mbid).await?,
-                }
-            }
+            EditionsOf::Mbid(mbid) => lookup.files.album_with(mbid).await?,
             EditionsOf::Named { artist, title } => {
                 let artist = canonical_artist_key(artist);
                 let title = canonical_album_key(title);
@@ -508,9 +526,9 @@ impl LocalCatalog {
                      FROM album a JOIN edition e
                        ON e.id BETWEEN a.main_edition AND a.last_edition
                     WHERE a.id = ? ORDER BY e.id LIMIT ?";
-        let db = &mut *lookup.db;
+        let db = lookup.files.of(album.file);
         let rows = sqlx::query_as::<_, Row>(sql)
-            .bind(album)
+            .bind(album.row)
             .bind(EDITIONS_READ);
         let mut rows = rows.fetch_all(&mut *db).await?;
         // The official ones come first, then the ones that nobody gave a status.
@@ -538,7 +556,20 @@ impl LocalCatalog {
 
     async fn read_key(&self, key: &CatalogKey) -> sqlx::Result<TrackFound> {
         let mut lookup = self.lookup().await?;
-        let db = &mut *lookup.db;
+        for db in &mut lookup.files.dbs {
+            let found = self.key_in(db, key).await?;
+            if found != TrackFound::Gone {
+                return Ok(found);
+            }
+        }
+        Ok(TrackFound::Gone)
+    }
+
+    async fn key_in(
+        &self,
+        db: &mut SqliteConnection,
+        key: &CatalogKey,
+    ) -> sqlx::Result<TrackFound> {
         let Some(edition) = rows::id_of(db, Kind::Edition, key.release()).await? else {
             return Ok(TrackFound::Gone);
         };
@@ -682,7 +713,20 @@ impl LocalCatalog {
     /// None when nothing is linked to it.
     async fn read_linked(&self, id: DeezerId) -> sqlx::Result<Option<LinkedToDeezer>> {
         let mut lookup = self.lookup().await?;
-        let db = &mut *lookup.db;
+        for db in &mut lookup.files.dbs {
+            let found = self.linked_in(db, id).await?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+
+    async fn linked_in(
+        &self,
+        db: &mut SqliteConnection,
+        id: DeezerId,
+    ) -> sqlx::Result<Option<LinkedToDeezer>> {
         let (kind, number) = match id {
             DeezerId::Album(number) => (Kind::Edition, number),
             DeezerId::Artist(number) => (Kind::Artist, number),
@@ -700,10 +744,7 @@ impl LocalCatalog {
             }
             DeezerId::Artist(_) => LinkedToDeezer::Artists(rows::artists(db, &ids).await?),
             DeezerId::Track(_) => {
-                let homes = "SELECT r.id, r.home FROM json_each(?) j
-                              CROSS JOIN recording r ON r.id = j.value ORDER BY j.key";
-                let homes = sqlx::query_as(homes).bind(json_list(&ids));
-                let homes: Vec<(i64, Option<i64>)> = homes.fetch_all(&mut *db).await?;
+                let homes = rows::homes(db, &ids).await?;
                 LinkedToDeezer::Tracks(rows::tracks(db, &homes).await?)
             }
         }))
@@ -712,7 +753,7 @@ impl LocalCatalog {
 
 struct Discography {
     /// The main editions, first of the albums and EPs, then of the singles.
-    editions: Vec<i64>,
+    editions: Vec<Id>,
     has_all_albums: bool,
     has_all_singles: bool,
 }

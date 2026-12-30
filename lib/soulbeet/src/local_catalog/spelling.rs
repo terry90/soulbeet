@@ -2,6 +2,7 @@
 
 use std::collections::HashSet;
 
+use itertools::{EitherOrBoth, Itertools};
 use shared::search_norm::is_han_or_kana;
 use sqlx::SqliteConnection;
 
@@ -121,6 +122,24 @@ impl Words {
         }
     }
 
+    /// Adds the songs of `later`, but no word that is still on too few.
+    pub fn with(&self, later: &Self) -> Self {
+        let both = self.all().merge_join_by(later.all(), |a, b| a.0.cmp(b.0));
+        let both = both.map(|word| match word {
+            EitherOrBoth::Both((word, songs), (_, more)) => (word, songs + more),
+            EitherOrBoth::Left(word) | EitherOrBoth::Right(word) => word,
+        });
+        let kept = both.filter(|(_, songs)| *songs >= self.least);
+        let lines = kept
+            .map(|(word, songs)| format!("{word} {songs}"))
+            .join("\n");
+        Self::new(lines, self.least)
+    }
+
+    fn all(&self) -> impl Iterator<Item = (&str, i64)> {
+        self.starts.iter().map(|at| self.at(*at))
+    }
+
     fn at(&self, start: u32) -> (&str, i64) {
         let line = self.lines[start as usize..].split('\n').next();
         let (word, songs) = line
@@ -232,6 +251,21 @@ mod tests {
         assert_eq!(near("live"), []);
         let none = Words::new(String::new(), 1);
         assert_eq!((none.songs_with("live"), none.near("live")), (0, vec![]));
+    }
+
+    #[test]
+    fn the_songs_of_a_later_file_count_for_the_words_of_both() {
+        let [words, later] = [
+            ("abba 40\nnirvana 90", 5),
+            ("abbey 4\nnirvana 2\nquint 7", 1),
+        ]
+        .map(|(lines, least)| Words::new(lines.to_string(), least));
+        let both = words.with(&later);
+        let all: Vec<_> = both.starting_with("").collect();
+        assert_eq!(all, [("abba", 40), ("nirvana", 92), ("quint", 7)]);
+        let none = Words::new(String::new(), 1);
+        assert_eq!(none.with(&later).songs_with("quint"), 7);
+        assert_eq!(words.with(&none).songs_with("abba"), 40);
     }
 
     #[test]
