@@ -385,6 +385,9 @@ pub struct FfiClientBootstrap {
     pub locale: Option<String>,
     pub scrobble_discovery_previews: Option<bool>,
     pub scrobble_discovery_generation: Option<i64>,
+    /// The server keeps catalog covers: ask `catalog_cover` for them.
+    #[uniffi(default = false)]
+    pub catalog_covers: bool,
 }
 
 impl From<ClientBootstrapDto> for FfiClientBootstrap {
@@ -400,6 +403,7 @@ impl From<ClientBootstrapDto> for FfiClientBootstrap {
             locale: v.locale,
             scrobble_discovery_previews: v.scrobble_discovery_previews,
             scrobble_discovery_generation: v.scrobble_discovery_generation,
+            catalog_covers: v.capabilities.catalog_covers,
         }
     }
 }
@@ -5852,6 +5856,22 @@ impl SoulbeetCoreHandle {
         let core = self.core.clone();
         self.ask_for_page(title, async move {
             Ok(Some(core.get_remote_album(&album_id).await?.into()))
+        })
+        .await
+    }
+
+    /// The bytes of a release's front cover, else of its group. None when there is none. Only for
+    /// a server whose bootstrap says `catalog_covers`.
+    pub async fn catalog_cover(
+        &self,
+        release_mbid: String,
+        release_group_mbid: Option<String>,
+    ) -> Result<Option<Vec<u8>>, FfiError> {
+        let core = self.core.clone();
+        self.run_async(async move {
+            let group = release_group_mbid.as_deref();
+            let cover = core.catalog_cover(&release_mbid, group).await;
+            Ok(cover.map_err(FfiError::from)?.map(|cover| cover.bytes))
         })
         .await
     }
