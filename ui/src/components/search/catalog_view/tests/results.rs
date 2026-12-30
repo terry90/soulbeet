@@ -61,7 +61,7 @@ fn page() -> Element {
             albums,
             on_try_sources: |()| {},
             on_settings: |()| {},
-            on_show_all: |()| {},
+            on_tab: move |tab| page.tab.clone().set(tab),
         }
     }
 }
@@ -377,8 +377,8 @@ async fn a_kind_that_could_not_be_asked_says_so_in_its_place_until_it_answers() 
     reader.answers(found(&["Tidal Memory"], &[CatalogSection::Artists]));
     let line = |reader: &Reader| {
         let kinds = kinds(reader);
-        let (name, artists) = &kinds[0];
-        assert!(kinds.last().unwrap().1.contains(GET), "the song stays");
+        let (name, artists) = kinds.last().unwrap();
+        assert!(kinds[0].1.contains(GET), "the song stays");
         let is_missed = name == "Artists" && artists.contains("Artists couldn’t be loaded.");
         is_missed.then(|| artists.contains("aria-busy=true"))
     };
@@ -390,42 +390,45 @@ async fn a_kind_that_could_not_be_asked_says_so_in_its_place_until_it_answers() 
     assert_eq!(asked, 1, "a second press asks nobody");
     reader.answers(found(&["Tidal Memory"], &[]));
     assert_eq!(line(&reader), None);
-    assert!(kinds(&reader)[0].1.contains("No artists in the catalog"), "its place stays");
+    assert!(kinds(&reader)[1].1.contains("No artists in the catalog"), "its place stays");
 }
 
 #[tokio::test]
-async fn try_again_works_only_after_a_press_while_another_kind_is_looked_up() {
+async fn try_again_comes_when_no_row_can_come_above_it() {
     use CatalogSection::{Albums, Artists};
     let mut reader = Reader::new();
     reader.types("tidal");
-    let mut part = partly(&["Tidal Memory"], &[Albums]).unwrap();
-    part.found.unanswered = vec![Artists];
+    let mut part = partly(&["Tidal Memory"], &[Artists]).unwrap();
+    part.found.unanswered = vec![Albums];
     reader.answers(Ok(part));
-    let is_busy = |reader: &Reader| {
-        let artists = &kinds(reader)[0].1;
-        assert!(artists.contains("Try again"), "{artists}");
-        artists.contains("aria-busy=true")
-    };
-    assert!(!is_busy(&reader));
-    reader.after(|page| page.search.try_again());
-    assert!(is_busy(&reader));
+    assert!(!reader.html().contains("Try again"), "{}", reader.html());
+    let mut answer = found(&["Tidal Memory"], &[Albums]).unwrap();
+    answer.found.artists = vec![artist()];
+    reader.answers(Ok(answer));
+    let last = kinds(&reader);
+    assert_eq!(names(&last), ["Tracks", "Artists", "Albums"]);
+    assert!(last[2].1.contains("Albums couldn’t be loaded.") && last[2].1.contains("Try again"));
+    assert!(!last[2].1.contains("aria-busy=true"));
 }
 
 #[tokio::test]
 async fn a_kind_that_is_still_looked_up_keeps_its_place_whatever_comes_of_it() {
     use CatalogSection::{Albums, Artists};
-    let ends: [(&str, Ending); 3] = [
-        ("Low Tide", |answer| answer.found.artists = vec![artist()]),
-        ("Artists couldn’t be loaded.", |answer| answer.found.unanswered = vec![Artists]),
-        ("No artists in the catalog", |_| {}),
+    let in_place = ["Tracks", "Artists", "Albums"];
+    // What can be tried again stands below all rows.
+    let below = ["Tracks", "Albums", "Artists"];
+    let ends: [(&str, Ending, [&str; 3]); 3] = [
+        ("Low Tide", |answer| answer.found.artists = vec![artist()], in_place),
+        ("Artists couldn’t be loaded.", |answer| answer.found.unanswered = vec![Artists], below),
+        ("No artists in the catalog", |_| {}, in_place),
     ];
-    for (words, end) in ends {
+    for (words, end, order) in ends {
         let mut reader = Reader::new();
         reader.types("tidal");
         assert_eq!(reader.answers(partly(&["Tidal Memory"], &[Artists, Albums])).unwrap(), [""; 0]);
         let first = kinds(&reader);
-        assert_eq!(names(&first), ["Artists", "Tracks", "Albums"], "{words}");
-        assert!(first[0].1.contains("animate-pulse") && first[1].1.contains(GET));
+        assert_eq!(names(&first), in_place, "{words}");
+        assert!(first[0].1.contains(GET) && first[1].1.contains("animate-pulse"));
 
         let mut answer = found(&["Tidal Memory"], &[]).unwrap();
         answer.found.albums = vec![album("Driftwood Codes")];
@@ -433,14 +436,58 @@ async fn a_kind_that_is_still_looked_up_keeps_its_place_whatever_comes_of_it() {
         end(&mut answer);
         assert_eq!(reader.answers(Ok(answer)).unwrap().len(), 1, "it is heard once, at the end");
         let last = kinds(&reader);
-        assert_eq!(names(&last), ["Artists", "Tracks", "Albums"], "{words}");
-        assert!(last[0].1.contains(words), "{words}: {}", last[0].1);
-        assert!(last[2].1.contains("Driftwood Codes") && !reader.html().contains("animate-pulse"));
+        assert_eq!(names(&last), order, "{words}");
+        let of = |kind| &last.iter().find(|(name, _)| name == kind).unwrap().1;
+        assert!(of("Artists").contains(words), "{words}: {}", of("Artists"));
+        assert!(of("Albums").contains("Driftwood Codes") && !reader.html().contains("animate-pulse"));
         // Another search has only what it found.
         reader.types("salt");
         reader.answers(found(&["Rust and Salt"], &[]));
         assert_eq!(names(&kinds(&reader)), ["Tracks"], "{words}");
     }
+}
+
+/// The titles of the rows below each heading.
+fn rows_by_heading(reader: &Reader) -> Vec<(String, Vec<String>)> {
+    let titles = |part: String| {
+        let rows = part.split("aria-label=\"More options for ").skip(1);
+        rows.map(|row| row.split('"').next().unwrap().to_string()).collect()
+    };
+    kinds(reader).into_iter().map(|(name, part)| (name, titles(part))).collect()
+}
+
+#[tokio::test]
+async fn songs_that_come_late_stand_below_the_albums_under_a_heading_of_their_own() {
+    use CatalogSection::Tracks;
+    let mut reader = Reader::new();
+    let stage = |songs: &[&str], pending: &[CatalogSection]| {
+        partly(songs, pending).map(|mut answer| {
+            answer.found.albums = vec![album("Driftwood Codes")];
+            answer
+        })
+    };
+    reader.types("tidal");
+    reader.answers(stage(&["Tidal Memory"], &[Tracks]));
+    let shown = rows_by_heading(&reader);
+    assert_eq!(shown[0], ("Tracks".to_string(), vec!["Tidal Memory".to_string()]));
+    assert_eq!(shown[1], ("Albums".to_string(), vec!["Driftwood Codes".to_string()]));
+    assert_eq!(names(&kinds(&reader)), ["Tracks", "Albums", "Tracks"], "and the place for more");
+    reader.answers(stage(&["Tidal Memory", "Rust and Salt"], &[]));
+    let whole = rows_by_heading(&reader);
+    assert_eq!(whole[..2], shown[..2]);
+    assert_eq!(whole[2..], [("Tracks".to_string(), vec!["Rust and Salt".to_string()])]);
+
+    reader.after(|mut page| page.tab.set(SearchFilter::Tracks));
+    let songs = vec!["Tidal Memory".to_string(), "Rust and Salt".to_string()];
+    assert_eq!(rows_by_heading(&reader), [("Tracks".to_string(), songs)]);
+    // As before on the way back.
+    reader.after(|mut page| page.tab.set(SearchFilter::All));
+    assert_eq!(rows_by_heading(&reader), whole);
+
+    reader.after(|mut page| page.owned.set(1));
+    let left = [("Albums".to_string(), 1), ("Tracks".to_string(), 1)];
+    let shown = rows_by_heading(&reader).into_iter().map(|(name, rows)| (name, rows.len()));
+    assert_eq!(shown.collect::<Vec<_>>(), left);
 }
 
 #[tokio::test]

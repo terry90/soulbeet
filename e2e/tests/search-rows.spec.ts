@@ -59,6 +59,29 @@ const scrolled = (page: Page) => page.getByRole('main').evaluate((main) => main.
 const overflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
 const placeOf = async (page: Page, title: string) => Math.round((await catalogRow(page, title).boundingBox())!.y);
 
+/** Every song, album and artist from the top, and where it and its heading stand. */
+const standing = (page: Page) => page.getByRole('tabpanel').evaluate((panel) => {
+  const top = (part: Element) => Math.round(part.getBoundingClientRect().top);
+  return Array.from(panel.querySelectorAll<HTMLElement>('[role=listitem], .grid > button'))
+    .filter((row) => row.offsetParent)
+    .map((row) => {
+      const heading = row.parentElement!.previousElementSibling!.querySelector('h3')!;
+      return `${heading.textContent} ${top(heading)}: ${row.querySelector('p, button')!.textContent} ${top(row)}`;
+    });
+});
+/** The headings, and the first row and the number of rows under each. */
+const outline = (rows: string[]) => {
+  const parts: [string, number][] = [];
+  let last = '';
+  for (const row of rows) {
+    const [, heading, title] = /^(\w+ -?\d+): (.*) -?\d+$/.exec(row)!;
+    if (heading !== last) parts.push([`${heading!.split(' ')[0]}: ${title}`, 0]);
+    parts.at(-1)![1] += 1;
+    last = heading!;
+  }
+  return parts.map(([what, count]) => `${what} +${count - 1}`);
+};
+
 test.describe('back in Music', () => {
   for (const viewport of [{ width: 390, height: 700 }, { width: 1280, height: 700 }]) {
     test(`everything is where it was left, at ${viewport.width} px`, async ({ context, page }) => {
@@ -207,13 +230,97 @@ test('an edition that is gone keeps its name and leads to the others', async ({ 
   await expect(page.getByRole('dialog')).toContainText('Glasshouse (Deluxe)');
 });
 
+test.describe('later rows stand below all that are there', () => {
+  const songs = (count: number) => ({ tracks: many(count) });
+  const albums = (count: number) => ({ albums: Array.from({ length: count }, (_, at) => album(`Record ${at}`)) });
+  const artists = (count: number) => ({ artists: Array.from({ length: count }, (_, at) => artist(`Choir ${at}`)) });
+  // With a catalog on the server the first part has something of each kind, else they come one by one.
+  const answers: Record<string, [object, string[]][]> = {
+    'a part of each kind': [
+      [{ ...songs(2), ...albums(3), pending: ['tracks', 'albums', 'artists'] }, ['Tracks: Wave 0 +1', 'Albums: Record 0 +2']],
+      [
+        { ...songs(5), ...albums(3), pending: ['albums', 'artists'] },
+        ['Tracks: Wave 0 +1', 'Albums: Record 0 +2', 'Tracks: Wave 2 +2'],
+      ],
+      [
+        { ...songs(5), ...albums(4), pending: ['artists'] },
+        ['Tracks: Wave 0 +1', 'Albums: Record 0 +2', 'Tracks: Wave 2 +2', 'Albums: Record 3 +0'],
+      ],
+      [
+        { ...songs(5), ...albums(4), ...artists(3) },
+        ['Tracks: Wave 0 +1', 'Albums: Record 0 +2', 'Tracks: Wave 2 +2', 'Albums: Record 3 +0', 'Artists: Choir 0 +2'],
+      ],
+    ],
+    'one kind after the other': [
+      [{ pending: ['tracks', 'albums', 'artists'] }, []],
+      [{ ...songs(3), pending: ['albums', 'artists'] }, ['Tracks: Wave 0 +2']],
+      [{ ...songs(3), ...albums(2), pending: ['artists'] }, ['Tracks: Wave 0 +2', 'Albums: Record 0 +1']],
+      [
+        { ...songs(3), ...albums(2), ...artists(3) },
+        ['Tracks: Wave 0 +2', 'Albums: Record 0 +1', 'Artists: Choir 0 +2'],
+      ],
+    ],
+  };
+
+  for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+    for (const [name, stages] of Object.entries(answers)) {
+      test(`${name}, at ${viewport.width} px`, async ({ context, page }) => {
+        await page.setViewportSize(viewport);
+        const gates = stages.map(gate);
+        const parts = stages.map(([part], at) => late(gates[at]![0], { ...part, stage: at + 1 }));
+        const asked = await answerCatalog(page, ...parts);
+        await freshSession(context, page, 'rows-below');
+        await openSoulseekSearch(page);
+        await field(page).fill('wave');
+        let before: string[] = [];
+        for (const [at, [, shows]] of stages.entries()) {
+          gates[at]![1]();
+          await expect.poll(async () => outline(await standing(page))).toEqual(shows);
+          await expect.poll(() => asked.length).toBe(Math.min(at + 2, stages.length));
+          const now = await standing(page);
+          expect(now.slice(0, before.length)).toEqual(before);
+          if (at === 1) {
+            await catalogRow(page, 'Wave 1').scrollIntoViewIfNeeded();
+            await page.mouse.move(viewport.width / 2, 400);
+            await page.mouse.wheel(0, 60);
+            await page.waitForTimeout(200);
+          }
+          before = await standing(page);
+        }
+
+        // An album and its way back, and a look at Sources, change nothing.
+        await catalogRow(page, 'Record 1').getByRole('button', { name: 'Record 1', exact: true }).focus();
+        const [left, top] = [await standing(page), await scrolled(page)];
+        await page.route('**/api/metadata/album/detail', (route) =>
+          route.fulfill({ json: { album: album('Record 1'), tracks: many(3) } }));
+        await page.keyboard.press('Enter');
+        await expect(page.getByRole('heading', { name: 'Record 1', exact: true })).toBeVisible();
+        await page.getByRole('button', { name: 'Back to results' }).click();
+        await expect.poll(() => scrolled(page)).toBe(top);
+        expect(await standing(page)).toEqual(left);
+        await choice(page, 'Sources').evaluate((radio) => (radio as HTMLElement).click());
+        await expect(catalogRow(page, 'Record 1')).toBeHidden();
+        await choice(page, 'Music').evaluate((radio) => (radio as HTMLElement).click());
+        await expect.poll(() => standing(page)).toEqual(left);
+
+        await page.getByRole('tab', { name: 'Tracks', exact: true }).click();
+        const count = (stages.at(-1)![0] as { tracks: object[] }).tracks.length;
+        await expect.poll(async () => outline(await standing(page))).toEqual([`Tracks: Wave 0 +${count - 1}`]);
+        expect(asked).toHaveLength(stages.length);
+      });
+    }
+  }
+});
+
 test.describe('an answer that comes in parts', () => {
   test.use({ viewport: { width: 390, height: 844 } });
 
-  for (const [name, end] of [
-    ['has them', { artists: [artist('Low Tide'), artist('High Tide'), artist('Slack Water')] }],
-    ['has none', {}],
-    ['fails', { unanswered: ['artists'] }],
+  const inPlace = ['Tracks', 'Artists', 'Albums'];
+  for (const [name, end, order] of [
+    ['has them', { artists: [artist('Low Tide'), artist('High Tide'), artist('Slack Water')] }, inPlace],
+    ['has none', {}, inPlace],
+    // What can be tried again stands below all rows.
+    ['fails', { unanswered: ['artists'] }, ['Tracks', 'Albums', 'Artists']],
   ] as const) {
     test(`no row moves when the slow part ${name}`, async ({ context, page }) => {
       const [held, letItCome] = gate();
@@ -226,15 +333,15 @@ test.describe('an answer that comes in parts', () => {
       await freshSession(context, page, 'rows-parts');
       await openSoulseekSearch(page);
       await field(page).fill('wave');
-      await expect(headings(page)).toHaveText(['Artists', 'Tracks', 'Albums']);
+      await expect(headings(page)).toHaveText(inPlace);
       const title = catalogRow(page, 'Wave 1').getByRole('button', { name: 'Wave 1', exact: true });
       await title.focus();
       const place = await placeOf(page, 'Wave 1');
       letItCome();
       await expect(catalogRow(page, 'Glasshouse')).toBeVisible();
-      await expect.poll(() => placeOf(page, 'Wave 1')).toBe(place);
+      expect(await placeOf(page, 'Wave 1')).toBe(place);
       await expect(title).toBeFocused();
-      await expect(headings(page)).toHaveText(['Artists', 'Tracks', 'Albums']);
+      await expect(headings(page)).toHaveText([...order]);
       expect(asked.map(({ seen }) => seen)).toEqual([0, 1]);
     });
   }

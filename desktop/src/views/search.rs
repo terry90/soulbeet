@@ -807,7 +807,7 @@ pub fn SearchView() -> Element {
                                     on_try_sources: try_sources,
                                     library_has_more,
                                     on_settings: open_settings,
-                                    on_show_all: move |()| filter.set(SearchFilter::All),
+                                    on_tab: move |tab| filter.set(tab),
                                 }
                             }
                         },

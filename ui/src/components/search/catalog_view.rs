@@ -4,9 +4,11 @@
 
 use dioxus::prelude::*;
 use shared::catalog_cover::catalog_cover_path;
-use shared::catalog_search::{ArtistPage, CatalogAnswer, CatalogAsk, CatalogRows, CatalogSection};
+use shared::catalog_search::{ArtistPage, CatalogAnswer, CatalogPart, CatalogSection, PartShows};
 use shared::download::{DirectSearchScope, DownloadQuery};
-use shared::metadata::{AlbumEdition, CatalogAlbum, CatalogArtist, CatalogProvider, CatalogTrack};
+use shared::metadata::{
+    AlbumEdition, CatalogAlbum, CatalogArtist, CatalogProvider, CatalogTrack, UnifiedCatalogSearch,
+};
 use shared::search_norm::fold_search_text;
 use shared::standing::{Asked, Left, OnItsWay, Standing};
 use soulbeet_i18n::{use_i18n, Translator};
@@ -788,7 +790,8 @@ pub fn CatalogResults(
     /// Turns to Sources with the same words, without searching.
     on_try_sources: Callback,
     on_settings: Callback,
-    on_show_all: Callback,
+    /// Turns to another tab with the same words.
+    on_tab: Callback<SearchFilter>,
 ) -> Element {
     let t = use_i18n();
     let state = search.state();
@@ -801,7 +804,6 @@ pub fn CatalogResults(
         let has_more = library_has_more || rows.as_ref().is_some_and(|rows| rows.of(None) > 0);
         card.end.offers_all |= tab.is_some() && has_more;
     }
-    let waited = use_waited(state.ask(), rows.as_ref());
     let gap = state.gap(rows.as_ref()).filter(|_| tab.is_none());
     let searching = waiting || state.is_running();
     let query = state.ask().map(|ask| ask.query.clone()).unwrap_or_default();
@@ -813,6 +815,15 @@ pub fn CatalogResults(
         && provider != Some(CatalogProvider::Musicbrainz);
     let is_shown = has_rows || rows.as_ref().is_some_and(|rows| rows.is_pending(tab));
     let is_bare = searching && card.is_none() && !is_shown;
+    let parts = answer.zip(rows.as_ref()).map(|(answer, rows)| {
+        let found = &answer.found;
+        let page = search.page(state.question(), &answer.rows(found.tracks.len(), found.albums.len()));
+        page.parts(tab, rows, |kind, at| match kind {
+            CatalogSection::Tracks => songs.contains(&found.tracks[at]),
+            CatalogSection::Albums => albums.contains(&found.albums[at]),
+            CatalogSection::Artists => true,
+        })
+    });
     let said = use_said_region();
     let note = if searching {
         Some(t.search_searching().to_string())
@@ -849,14 +860,10 @@ pub fn CatalogResults(
             if has_rows || (searching && card.is_none()) {
                 SearchHeading { title: t.search_catalog_heading(), id: CATALOG_HEADING_ID, note }
             }
-            if let Some((answer, rows)) = answer.zip(rows).filter(|_| has_rows || card.is_none()) {
+            if let Some((answer, parts)) = answer.zip(parts).filter(|_| has_rows || card.is_none()) {
                 CatalogMatches {
-                    filter,
-                    artists: answer.found.artists.clone(),
-                    songs,
-                    albums,
-                    rows,
-                    waited,
+                    found: answer.found.clone(),
+                    parts,
                     asking: state.is_waiting(),
                     on_try_again: move |()| search.try_again(),
                 }
@@ -880,7 +887,7 @@ pub fn CatalogResults(
                         on_default: move |()| ask_default(None),
                         on_try_sources,
                         on_settings,
-                        on_show_all,
+                        on_show_all: move |()| on_tab.call(SearchFilter::All),
                     }
                 }
             }
@@ -888,48 +895,11 @@ pub fn CatalogResults(
     }
 }
 
-/// The kinds that were looked up again or late while the rows of this question were shown already.
-fn use_waited(ask: Option<&CatalogAsk>, rows: Option<&CatalogRows>) -> Vec<CatalogSection> {
-    let mut waited = use_hook(|| CopyValue::new((None::<CatalogAsk>, Vec::new())));
-    if waited.peek().0.as_ref() != ask {
-        waited.set((ask.cloned(), Vec::new()));
-    }
-    for section in rows.iter().flat_map(|rows| rows.pending.iter().chain(&rows.unanswered)) {
-        if !waited.peek().1.contains(section) {
-            waited.write().1.push(*section);
-        }
-    }
-    let waited = waited.peek().1.clone();
-    waited
-}
-
-/// What stands in the place of a kind without rows, beside others.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NoRows {
-    Pending,
-    Missed,
-    /// It was waited for. Its place stays, so that nothing below it moves.
-    Nothing,
-}
-
-impl NoRows {
-    fn of(section: CatalogSection, rows: &CatalogRows, waited: &[CatalogSection]) -> Option<Self> {
-        if rows.of(Some(section)) > 0 {
-            None
-        } else if rows.is_pending(Some(section)) {
-            Some(Self::Pending)
-        } else if rows.unanswered.contains(&section) {
-            Some(Self::Missed)
-        } else {
-            waited.contains(&section).then_some(Self::Nothing)
-        }
-    }
-}
-
+/// Stands in the place of rows.
 #[component]
 fn NoRowsLine(
     section: CatalogSection,
-    why: NoRows,
+    why: PartShows,
     asking: bool,
     on_try_again: Callback,
 ) -> Element {
@@ -947,11 +917,11 @@ fn NoRowsLine(
     };
     rsx! {
         match why {
-            NoRows::Pending => rsx! { SongRowsLoading { count: 1 } },
+            PartShows::Pending => rsx! { SongRowsLoading { count: 1 } },
             // As high as the row that kept the place.
             _ => rsx! {
                 div { class: "min-h-[62px] flex items-center",
-                    if why == NoRows::Missed {
+                    if why == PartShows::Missed {
                         MissedLine { id, words: missed, working: asking, on_try_again }
                     } else {
                         p { class: "text-[13px] leading-[18px] text-beet-text-tertiary", "{none}" }
@@ -962,61 +932,65 @@ fn NoRowsLine(
     }
 }
 
-/// The kinds always stand in the same order, and what comes later fills its own place.
+/// The parts of the answer that are there, from the top.
 #[component]
 fn CatalogMatches(
-    filter: SearchFilter,
-    artists: Vec<CatalogArtist>,
-    songs: Vec<CatalogTrack>,
-    albums: Vec<CatalogAlbum>,
-    rows: CatalogRows,
-    waited: Vec<CatalogSection>,
+    found: UnifiedCatalogSearch,
+    parts: Vec<CatalogPart>,
     asking: bool,
     on_try_again: Callback,
 ) -> Element {
+    use CatalogSection::{Albums, Artists, Tracks};
     let t = use_i18n();
-    let songs_shown = filter.shows_tracks() && !songs.is_empty();
-    let line = |section| {
-        let why = NoRows::of(section, &rows, &waited);
-        why.map(|why| rsx! { NoRowsLine { section, why, asking, on_try_again } })
+    let has_rows = |part: &CatalogPart| matches!(part.shows, PartShows::Rows(_));
+    let first = |kinds: &[CatalogSection]| {
+        parts.iter().position(|part| has_rows(part) && kinds.contains(&part.kind))
+    };
+    // Songs that come below albums have their own, and that of the albums stays.
+    let legends = [first(&[Tracks]), first(&[Tracks, Albums])];
+    let id_of = |at: usize| {
+        let kind = parts[at].kind;
+        let nth = parts[..at].iter().filter(|part| part.kind == kind).count();
+        format!("catalog-{kind:?}-{nth}").to_lowercase()
     };
 
     rsx! {
-        if filter.shows_artists() {
-            if !artists.is_empty() {
-                CatalogSubheading { title: t.library_artists() }
-                CatalogArtists { artists }
-            } else if let Some(line) = line(CatalogSection::Artists) {
-                CatalogSubheading { title: t.library_artists() }
-                {line}
-            }
-        }
-        if songs_shown {
-            CatalogSubheading { title: t.library_tracks(), FolderLegend {} }
-            div { class: SONG_ROWS, role: "list", aria_label: t.library_tracks(),
-                for track in songs {
-                    CatalogSong { key: "{track.id}", track }
-                }
-            }
-        } else if let Some(line) = line(CatalogSection::Tracks).filter(|_| filter.shows_tracks()) {
-            CatalogSubheading { title: t.library_tracks() }
-            {line}
-        }
-        if filter.shows_albums() {
-            if !albums.is_empty() {
-                CatalogSubheading { title: t.library_albums(),
-                    if !songs_shown {
-                        FolderLegend { songs: false }
+        for (at, CatalogPart { kind, shows, is_named }) in parts.iter().cloned().enumerate() {
+            div { key: "{id_of(at)}",
+                if is_named {
+                    CatalogSubheading {
+                        title: match kind {
+                            Tracks => t.library_tracks(),
+                            Albums => t.library_albums(),
+                            Artists => t.library_artists(),
+                        },
+                        if legends.contains(&Some(at)) {
+                            FolderLegend { songs: kind == Tracks }
+                        }
                     }
                 }
-                div { class: SONG_ROWS, role: "list", aria_label: t.library_albums(),
-                    for album in albums {
-                        CatalogAlbumRow { key: "{album.id}", album }
-                    }
+                match (shows, kind) {
+                    (PartShows::Rows(rows), Tracks) => rsx! {
+                        div { class: SONG_ROWS, role: "list", aria_label: t.library_tracks(),
+                            for track in rows.into_iter().map(|at| found.tracks[at].clone()) {
+                                CatalogSong { key: "{track.id}", track }
+                            }
+                        }
+                    },
+                    (PartShows::Rows(rows), Albums) => rsx! {
+                        div { class: SONG_ROWS, role: "list", aria_label: t.library_albums(),
+                            for album in rows.into_iter().map(|at| found.albums[at].clone()) {
+                                CatalogAlbumRow { key: "{album.id}", album }
+                            }
+                        }
+                    },
+                    (PartShows::Rows(rows), Artists) => rsx! {
+                        CatalogArtists { artists: rows.into_iter().map(|at| found.artists[at].clone()).collect::<Vec<_>>() }
+                    },
+                    (why, section) => rsx! {
+                        NoRowsLine { section, why, asking, on_try_again }
+                    },
                 }
-            } else if let Some(line) = line(CatalogSection::Albums) {
-                CatalogSubheading { title: t.library_albums() }
-                {line}
             }
         }
     }

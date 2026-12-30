@@ -1364,7 +1364,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     albums: deduped_remote_albums,
                                     on_try_sources: try_sources,
                                     on_settings: open_settings,
-                                    on_show_all: move |()| select_tab.call(SearchFilter::All),
+                                    on_tab: select_tab,
                                 }
                             }
                         },

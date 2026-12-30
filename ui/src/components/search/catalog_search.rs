@@ -7,8 +7,8 @@ use dioxus::core::Task;
 use dioxus::prelude::*;
 use futures::future::{select, Either};
 use shared::catalog_search::{
-    in_stages, CatalogAsk, CatalogMiss, CatalogSearch, CatalogTrouble, Staged,
-    CATALOG_PAGE_WAIT_SECS, CATALOG_WAIT_SECS,
+    in_stages, CatalogAsk, CatalogMiss, CatalogRows, CatalogSearch, CatalogTrouble, ResultsPage,
+    Staged, CATALOG_PAGE_WAIT_SECS, CATALOG_WAIT_SECS,
 };
 use shared::metadata::CatalogProvider;
 
@@ -50,6 +50,8 @@ pub struct CatalogSearcher<A: 'static> {
     ask: AskCatalog<A>,
     run: Callback<Pending<()>, Task>,
     task: Signal<Option<Task>>,
+    /// Kept while the page of an album or artist stands in the place of the results.
+    page: CopyValue<ResultsPage>,
 }
 
 impl<A> Clone for CatalogSearcher<A> {
@@ -67,6 +69,7 @@ pub fn use_catalog_search<A: Staged + Clone + 'static>(ask: AskCatalog<A>) -> Ca
         ask,
         run: use_callback(|work: Pending<()>| spawn(work)),
         task: use_signal(|| None),
+        page: use_hook(|| CopyValue::new(ResultsPage::default())),
     }
 }
 
@@ -74,6 +77,13 @@ impl<A: Staged + Clone + 'static> CatalogSearcher<A> {
     /// What was asked and what came of it. Redraws whoever reads it.
     pub fn state(self) -> ReadSignal<CatalogSearch<A>> {
         self.state.into()
+    }
+
+    /// The page that shows what is `found` by now of the answer to `question`.
+    pub(super) fn page(mut self, question: u64, found: &CatalogRows) -> ResultsPage {
+        let mut page = self.page.write();
+        page.take(question, found);
+        page.clone()
     }
 
     /// Asks once `wait_ms` are over without another question. Blank words clear instead.
@@ -114,16 +124,7 @@ impl<A: Staged + Clone + 'static> CatalogSearcher<A> {
                 sleep_ms(wait_ms).await;
             }
             let result = in_stages(
-                |seen| {
-                    let answer = within(CATALOG_WAIT_SECS, self.ask.call((ask.clone(), seen)));
-                    async move {
-                        let answer = answer.await;
-                        if seen > 0 {
-                            hold_rows().await;
-                        }
-                        answer
-                    }
-                },
+                |seen| within(CATALOG_WAIT_SECS, self.ask.call((ask.clone(), seen))),
                 |part: &A| {
                     state.write().show(round, part.clone());
                 },
