@@ -3,6 +3,8 @@
 //! Many albums enter MusicBrainz years after they came out, so a date finds only some of them.
 //! Leaving out what is known finds them all, mostly with one question.
 
+use std::fmt::Display;
+
 use itertools::Itertools;
 
 use super::*;
@@ -10,28 +12,54 @@ use crate::catalog_track::LateAlbum;
 
 /// So much of an MBID tells an album from the known ones. Whole ones would not fit an address.
 const KNOWN_START: usize = 5;
-/// Known albums that one question leaves out. MusicBrainz takes an address of 3.5 KB and refuses
+/// Known albums that one question leaves out. MusicBrainz takes an address of 3.6 KB and refuses
 /// one of 6.5 KB.
 const KNOWN_AT_ONCE: usize = 450;
+/// So much of an MBID finds a release.
+const RELEASE_START: usize = 8;
 const PAGE: u8 = 100;
 const PAGES: u16 = 3;
+/// What an MBID can start with.
+const DIGITS: &str = "0123456789abcdef";
 
-/// Lucene for the releases by `artist` on albums, EPs and singles that start like none of
-/// `known`, which are sorted, for the album MBIDs from `from` to `to`.
-fn question(artist: &str, known: &[&str], from: Option<&str>, to: Option<&str>) -> String {
+/// `rgid:(00a1b* 0c2d3*)`. Between words without an operator MusicBrainz reads OR, and an address
+/// has no room for it.
+fn starting_as(field: &str, starts: impl IntoIterator<Item = impl Display>) -> String {
+    let mut starts = starts.into_iter().map(|start| format!("{start}*"));
+    format!("{field}:({})", starts.join(" "))
+}
+
+/// `known`, which are sorted, in parts that one question can leave out, each with the first digits
+/// of all albums that the question is about.
+fn parts<'a>(known: &'a [&'a str]) -> Vec<(&'static str, &'a [&'a str])> {
+    let before = |digit: usize| match DIGITS.get(digit..=digit) {
+        Some(digit) => known.partition_point(|start| *start < digit),
+        None => known.len(),
+    };
+    let (mut parts, mut from) = (Vec::new(), 0);
+    for to in 1..=DIGITS.len() {
+        let is_last = to == DIGITS.len();
+        if is_last || before(to + 1) - before(from) > KNOWN_AT_ONCE {
+            parts.push((&DIGITS[from..to], &known[before(from)..before(to)]));
+            from = to;
+        }
+    }
+    parts
+}
+
+/// Lucene for the releases by `artist` on albums, EPs and singles with an MBID that starts with one
+/// of `digits` and as none of `known`. MusicBrainz ignores a range of MBIDs.
+fn question(artist: &str, digits: &str, known: &[&str]) -> String {
     let mut lucene = format!(
         "{} AND (primarytype:album OR primarytype:ep OR primarytype:single) \
          AND NOT (status:* AND NOT status:official)",
         phrase("arid", artist)
     );
-    if from.is_some() || to.is_some() {
-        let (from, to) = (from.unwrap_or("*"), to.unwrap_or("*"));
-        lucene += &format!(" AND rgid:[{from} TO {to}}}");
+    if digits != DIGITS {
+        lucene += &format!(" AND {}", starting_as("rgid", digits.chars()));
     }
     if !known.is_empty() {
-        // Between words without an operator MusicBrainz reads OR, and an address has no room for it.
-        let starts = known.iter().map(|start| format!("{start}*")).join(" ");
-        lucene += &format!(" AND NOT rgid:({starts})");
+        lucene += &format!(" AND NOT {}", starting_as("rgid", known));
     }
     query_param(&lucene)
 }
@@ -48,15 +76,9 @@ pub(super) async fn late_albums(
         .collect();
     starts.sort_unstable();
     starts.dedup();
-    let parts: Vec<&[&str]> = match starts.is_empty() {
-        true => vec![&[]],
-        false => starts.chunks(KNOWN_AT_ONCE).collect(),
-    };
     let mut releases = Vec::new();
-    for (at, part) in parts.iter().enumerate() {
-        let from = (at > 0).then(|| part[0]);
-        let to = parts.get(at + 1).map(|next| next[0]);
-        read_releases(client, &question(artist, part, from, to), &mut releases).await?;
+    for (digits, part) in parts(&starts) {
+        read_releases(client, &question(artist, digits, part), &mut releases).await?;
     }
     without_videos(client, albums_of(releases)).await
 }
@@ -148,13 +170,13 @@ async fn without_videos(
         format.is_none_or(|format| format.contains("Digital Media"))
     };
     let asked = albums.iter().filter(can_be).take(PAGE.into());
-    let releases = asked
-        .map(|late| format!("reid:{}", late.album.id))
-        .join(" OR ");
-    if releases.is_empty() {
+    let starts: Vec<&str> = asked
+        .filter_map(|late| late.album.id.get(..RELEASE_START))
+        .collect();
+    if starts.is_empty() {
         return Ok(albums);
     }
-    let lucene = query_param(&format!("video:true AND ({releases})"));
+    let lucene = query_param(&format!("video:true AND {}", starting_as("reid", starts)));
     let (_, places) = recording_search(client, lucene, PAGE).await?;
     let mut videos: HashMap<&str, u32> = HashMap::new();
     for release in places.values().flatten() {
@@ -264,29 +286,67 @@ mod tests {
         assert_eq!(shown, [id('e', 2)]);
     }
 
+    /// The MBIDs starting as in `rgid:(...)` after `before`. MusicBrainz ignores a range of them.
+    fn starts<'a>(asked: &'a str, before: &str) -> Option<Vec<&'a str>> {
+        let (_, starts) = asked.split_once(&format!("{before} rgid:("))?;
+        let (starts, _) = starts.split_once(')')?;
+        Some(
+            starts
+                .split(' ')
+                .map(|start| start.trim_end_matches('*'))
+                .collect(),
+        )
+    }
+
     #[tokio::test]
-    async fn many_known_albums_take_several_questions_that_leave_no_gap() {
-        let (base, seen) = serve_fn(|_| page("releases", vec![]));
-        let known: Vec<_> = (0..KNOWN_AT_ONCE * 2 + 1)
-            .map(|nth| format!("{nth:05x}001-1111-4111-8111-111111111111"))
+    async fn many_known_albums_take_several_questions_that_find_every_other_one() {
+        let group = |nth: usize| format!("{:05x}000-1111-4111-8111-111111111111", nth * 700);
+        let is_late = |nth: usize| nth % 300 == 7;
+        let (base, seen) = serve_fn(move |request| {
+            if request.target.starts_with("/ws/2/recording") {
+                return page("recordings", vec![]);
+            }
+            let asked = query(request);
+            let (only, not) = (starts(&asked, "AND"), starts(&asked, "NOT").unwrap());
+            let is_in =
+                |starts: &[&str], id: &str| starts.iter().any(|start| id.starts_with(start));
+            let rows = (0..1400).filter(|nth| {
+                only.as_ref().is_none_or(|only| is_in(only, &group(*nth)))
+                    && !is_in(&not, &group(*nth))
+            });
+            let rows = rows.take(PAGE.into()).map(|nth| {
+                let mut release = release(nth, 1, "Night Ferry", "1994", "CD");
+                release["release-group"]["id"] = group(nth).into();
+                release
+            });
+            page("releases", rows.collect())
+        });
+        let known: Vec<_> = (0..1400).filter(|nth| !is_late(*nth)).map(group).collect();
+        let found = late_albums(&stub_client(&base), ARTIST, &known)
+            .await
+            .unwrap();
+        let found: Vec<_> = (found.into_iter())
+            .filter_map(|late| late.album.release_group_mbid)
             .collect();
-        let found = late_albums(&stub_client(&base), ARTIST, &known).await;
-        assert_eq!(found.unwrap(), []);
+        assert_eq!(found, [7, 307, 607, 907, 1207].map(group));
         let seen = seen.lock().unwrap();
-        let ranges: Vec<_> = (seen.iter().map(query))
-            .map(|asked| {
-                let from = asked.find("rgid:[").unwrap();
-                asked[from..].split_once('}').unwrap().0.to_string()
-            })
-            .collect();
-        assert_eq!(
-            ranges,
-            [
-                "rgid:[* TO 001c2",
-                "rgid:[001c2 TO 00384",
-                "rgid:[00384 TO *"
-            ]
-        );
-        assert!(seen.iter().all(|request| request.target.len() < 3500));
+        assert!(seen.len() <= 5, "{} questions", seen.len());
+        assert!(seen.iter().all(|request| request.target.len() < 3600));
+    }
+
+    #[tokio::test]
+    async fn the_question_for_videos_fits_an_address_however_many_albums_are_late() {
+        let (base, seen) = serve_fn(|request| {
+            if request.target.starts_with("/ws/2/recording") {
+                return page("recordings", vec![]);
+            }
+            let rows = (0..99).map(|nth| release(nth, nth, "Night Ferry", "1994", "Digital Media"));
+            page("releases", rows.collect())
+        });
+        let found = late_albums(&stub_client(&base), ARTIST, &[]).await.unwrap();
+        assert_eq!(found.len(), 99);
+        let seen = seen.lock().unwrap();
+        let longest = seen.iter().map(|request| request.target.len()).max();
+        assert!(longest < Some(3600), "{longest:?}");
     }
 }
