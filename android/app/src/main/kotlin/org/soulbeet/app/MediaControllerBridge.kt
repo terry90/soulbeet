@@ -114,6 +114,22 @@ class MediaControllerBridge(
     @Volatile
     var onMusicChosen: (() -> Unit)? = null
 
+    /** Told when somebody moves to another place in the song. */
+    var onSeek: (() -> Unit)? = null
+
+    /** What a preview does to the music. It is no choice of the listener, so [onMusicChosen] is not told. */
+    internal val clipMusic = object : ClipMusic {
+        override val isUnderWay: Boolean get() = controller?.let(::isPlayingOrStarting) == true
+
+        override fun hold() {
+            controller?.pause()
+        }
+
+        override fun goOn() {
+            controller?.takeUnless(::isPlayingOrStarting)?.let(::prepareAndPlayFromCurrentState)
+        }
+    }
+
     private fun extractQueueTrackMetas(active: MediaController): List<QueueTrackMeta> {
         val count = active.mediaItemCount
         if (count <= 0) return emptyList()
@@ -432,6 +448,7 @@ class MediaControllerBridge(
             } else {
                 _playbackPositionMs.value = newPosition.positionMs.coerceAtLeast(0L)
             }
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) onSeek?.invoke()
             if (reason == Player.DISCONTINUITY_REASON_SEEK ||
                 reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
             ) {
@@ -877,6 +894,7 @@ class MediaControllerBridge(
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
         withControllerOrQueue { active ->
+            onSeek?.invoke()
             if (waitsForStart(active)) {
                 keepPlaceForStart(active, clamped)
                 return@withControllerOrQueue

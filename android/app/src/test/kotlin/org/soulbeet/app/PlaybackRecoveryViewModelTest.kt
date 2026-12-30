@@ -24,11 +24,17 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.soulbeet.core.FfiAudioQualityProfile
+import org.soulbeet.core.FfiClipAsk
+import org.soulbeet.core.FfiClipReport
+import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectRepeatMode
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiPersistedPlaybackSession
-import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiPlaybackSource
+import org.soulbeet.core.FfiRowClip
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.FailureAction
@@ -75,6 +81,7 @@ class PlaybackRecoveryViewModelTest {
     private fun core(ids: List<String>): CoreClient {
         val stub = ConnectRemoteControlTest.StubCoreClient(ids.associateWith { sampleTrack(it, it, "Artist") })
         return object : CoreClient by stub {
+            override suspend fun findClips(ask: FfiClipAsk) = clipAnswer(ask.keys)
             override suspend fun loadPlaybackSession() = FfiPersistedPlaybackSession(ids, 0u, 0uL, false, null, 1L)
             override suspend fun listOfflineTracks(): List<FfiDownloadOutcome> {
                 beforeSavedSongs()
@@ -254,6 +261,62 @@ class PlaybackRecoveryViewModelTest {
         vm.removeQueueItemAt(0)
         waitFor("the next song") { repository.playbackState.value.run { isPlaying && currentTrackId == "second" } }
         assertNull(notice)
+    }
+
+    @Test
+    fun aPreviewPausesTheMusicWhereItIsAndNothingElseOfItChanges() = withPausedSong { vm ->
+        val song = savedFile("first", wav(300))
+        source = { song }
+        val phone = FakeClipPhone()
+        vm.clipSound = { phone }
+        vm.clips.show(MUSIC_RESULTS)
+        vm.clips.list(MUSIC_RESULTS, "tidal", true, setOf("a"))
+        vm.clips.see(MUSIC_RESULTS, listOf("a"))
+        waitFor("the answer") { vm.clips.ui.value.rows[MUSIC_RESULTS]?.get("a") == FfiRowClip.READY }
+        fun music() = repository.playbackState.value
+        fun sounds(attempt: Int) {
+            vm.clips.tap(MUSIC_RESULTS, "a")
+            assertTrue("the music goes on until the preview is ready", music().playWhenReady)
+            phone.says(attempt, FfiClipReport.READY, FfiClipReport.SOUNDING)
+            waitFor("silence") { !music().isPlaying && !music().playWhenReady }
+        }
+        vm.togglePlayPause()
+        waitFor("music") { music().isPlaying && vm.playbackPositionMs.value > 1_000L }
+        val queue = music().queueTrackIds
+
+        sounds(1)
+        val place = vm.playbackPositionMs.value
+        val web = remoteSnapshot(listOf("pc"), pending = false)
+        val other = FfiConnectDevice("web", "PC", FfiDevicePlatform.WEB, true, 1L, web)
+        val online = FfiConnectState(true, listOf(other), other.deviceId, mapOf(other.deviceId to web))
+        vm.updateUiStateForTest { it.copy(config = it.config.copy(deviceId = "phone", followPlayingDevice = true)) }
+        vm.onConnectStateUpdated(online)
+        assertNull("a pause for a preview hands the music to nobody", vm.uiState.value.controlledDeviceId)
+        vm.onConnectStateUpdated(FfiConnectState(true, emptyList(), null, emptyMap()))
+        phone.says(1, FfiClipReport.ENDED)
+        assertTrue("from the same place", vm.playbackPositionMs.value - place in 0L..1_000L)
+        waitFor("the music again") { music().isPlaying }
+        assertEquals("first" to queue, music().currentTrackId to music().queueTrackIds)
+
+        sounds(2)
+        vm.seekTo(200_000L)
+        waitFor("another place") { vm.playbackPositionMs.value == 200_000L }
+        assertEquals("stop 2", phone.told.last())
+        assertNull(vm.clips.ui.value.live)
+        settle()
+        assertFalse("somebody moved it meanwhile", music().playWhenReady)
+
+        vm.togglePlayPause()
+        waitFor("music") { music().isPlaying }
+        sounds(3)
+        vm.togglePlayPause()
+        waitFor("the listener's own play") { music().isPlaying }
+        assertEquals("stop 3", phone.told.last())
+        assertEquals("first" to queue, music().currentTrackId to music().queueTrackIds)
+        vm.togglePlayPause()
+        waitFor("the listener's own pause") { !music().playWhenReady }
+        vm.onConnectStateUpdated(online)
+        assertEquals("a pause of the listener does", "web", vm.uiState.value.controlledDeviceId)
     }
 
     /** Like the original file of a music server: ranges work, a time in the address does not. */
