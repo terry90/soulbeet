@@ -130,6 +130,7 @@ struct Meant {
     asked: Asked,
     /// What the mistakes count.
     handicap: f64,
+    is_slip: bool,
 }
 
 /// A row with the words that it holds, which are other ones after a correction.
@@ -249,6 +250,9 @@ impl Search<'_> {
     /// The best rows for the typed words. When those are little known, and few or no title or name
     /// that was typed out, also the ones for what may have been meant, if that is all of a title
     /// or a name and better known by far.
+    ///
+    /// What was typed and is the name of an artist or a title stays before those, unless the title
+    /// has a word so much rarer than the right one that it is a slip.
     async fn best(
         &mut self,
         table: Table,
@@ -264,13 +268,18 @@ impl Search<'_> {
             found.ids = found.ids.into_iter().chain(deep).unique().collect();
             typed = self.ranked(table, asked, &found.ids, limit).await?;
         }
+        let is = |reading: Reading| typed.iter().any(|pick| pick.fit.reading == reading);
+        let (is_title, is_artist) = (is(Reading::Title), is(Reading::Artist));
+        let is_both = is(Reading::TitleAndArtist);
         let best = typed.first();
         let is_first_exact = best.is_some_and(|pick| pick.fit.is_exact());
         let best = best.map(|pick| pick.fit.score);
         let mut rows = rows_of(asked, typed);
         let is_enough = match best {
             None => effort == Effort::Strict,
-            Some(best) => best > WELL_KNOWN || is_first_exact && found.ids.len() > limit / 2,
+            Some(best) => {
+                is_both || best > WELL_KNOWN || is_first_exact && found.ids.len() > limit / 2
+            }
         };
         if is_enough || !self.has_time() {
             return Ok(rows);
@@ -295,8 +304,11 @@ impl Search<'_> {
         for row in &mut rows {
             row.pick.fit.score += AS_TYPED;
         }
+        let last_exact = rows.iter().rposition(|row| row.pick.fit.is_exact());
+        let is_kept = is_artist || is_title && !meant.is_slip;
+        let kept = last_exact.filter(|_| is_kept).map_or(0, |last| last + 1);
         rows.extend(rows_of(&meant.asked, others));
-        rows.sort_by(|a, b| b.pick.fit.score.total_cmp(&a.pick.fit.score));
+        rows[kept..].sort_by(|a, b| b.pick.fit.score.total_cmp(&a.pick.fit.score));
         Ok(rows)
     }
 
@@ -350,6 +362,7 @@ impl Search<'_> {
                 let meant = Meant {
                     asked: other.asked,
                     handicap,
+                    is_slip: other.is_slip,
                 };
                 best = Some((score, meant));
             }

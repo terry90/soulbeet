@@ -92,6 +92,8 @@ pub fn start_of(start: &str) -> String {
 pub struct Respelled {
     pub asked: Asked,
     pub mistakes: usize,
+    /// None of the words that were changed is one of its own.
+    pub is_slip: bool,
 }
 
 impl Asked {
@@ -174,7 +176,7 @@ impl Asked {
     pub fn respelled(&self, text: &str, near: &HashMap<&str, Vec<Near>>) -> Respelled {
         let has = |word: &str| text.split(' ').any(|own| edition_tokens_match(word, own));
         let last = self.words.len() - 1;
-        let mut mistakes = 0;
+        let (mut mistakes, mut is_slip) = (0, true);
         let words = self.words.iter().enumerate().map(|(at, word)| {
             let is_open = self.is_open && at == last;
             let is_start = is_open && text.split(' ').any(|own| own.starts_with(word));
@@ -187,6 +189,7 @@ impl Asked {
                 return word.clone();
             };
             mistakes += meant.mistakes;
+            is_slip &= meant.is_far_commoner;
             meant.word.clone()
         });
         let words = words.collect();
@@ -194,6 +197,7 @@ impl Asked {
         Respelled {
             asked: Self { words, is_open },
             mistakes,
+            is_slip,
         }
     }
 
@@ -350,26 +354,34 @@ mod tests {
 
     #[test]
     fn a_row_says_which_words_were_misspelled() {
-        let near = |word: &str| Near {
+        let near = |word: &str, is_far_commoner| Near {
             word: word.to_string(),
             mistakes: 1,
+            is_far_commoner,
         };
         let near = HashMap::from([
-            ("jeen", vec![near("been"), near("jean")]),
-            ("mickael", vec![near("michael")]),
-            ("spirt", vec![near("spirit")]),
+            ("jeen", vec![near("been", true), near("jean", true)]),
+            ("mickael", vec![near("michael", false)]),
+            ("spirt", vec![near("spirit", true)]),
         ]);
-        for (query, text, meant, mistakes) in [
-            ("mickael jeen", "billie jean michael", "michael jean", 2),
-            ("jeen", "ジーン", "been", 1),
-            ("jeen", "jeen", "jeen", 0),
-            ("spirt", "the spirit", "spirit", 1),
-            ("spirt", "spirto", "spirt", 0),
-            ("spirt ", "spirto", "spirit ", 1),
+        for (query, text, meant, mistakes, is_slip) in [
+            (
+                "mickael jeen",
+                "billie jean michael",
+                "michael jean",
+                2,
+                false,
+            ),
+            ("jeen", "ジーン", "been", 1, true),
+            ("jeen", "jeen", "jeen", 0, true),
+            ("spirt", "the spirit", "spirit", 1, true),
+            ("spirt", "spirto", "spirt", 0, true),
+            ("spirt ", "spirto", "spirit ", 1, true),
         ] {
             let expected = Respelled {
                 asked: asked(meant),
                 mistakes,
+                is_slip,
             };
             assert_eq!(asked(query).respelled(text, &near), expected, "{query:?}");
         }
