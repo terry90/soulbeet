@@ -593,6 +593,25 @@ fn one_fact_that_differs_is_enough() {
 }
 
 #[test]
+fn a_song_recorded_again_is_not_the_first_one() {
+    let rows = answer!("wildest_dreams_us");
+    let dreams =
+        |title: &str, album: &str, place, ms| track("Taylor Swift", title, album, place, ms);
+    let again = "Wildest Dreams (Taylor’s version)";
+    let single = dreams("Wildest Dreams", "Wildest Dreams", [1, 1, 1, 1], 220_440);
+    let single_again = dreams(again, again, [1, 1, 1, 1], 220_426);
+    let album = dreams("Wildest Dreams", "1989", [1, 1, 9, 13], 220_440);
+    let album_again = dreams(again, "1989 (Taylor’s version)", [1, 1, 9, 13], 220_426);
+    for lookup in [typed(), barcode()] {
+        assert_eq!(picked(&single_again, &rows, "US", &lookup), Ok(1586258772));
+        assert_eq!(picked(&album, &rows, "US", &lookup), Ok(1440936036));
+        for (track, id) in [(&single, 1586258772), (&album_again, 1440936036)] {
+            assert_eq!(why(track, &rows, id, &lookup), Some(Conflict::Title));
+        }
+    }
+}
+
+#[test]
 fn a_letter_of_a_name_does_not_join_two_names() {
     let mut rows = answer!("phuket_sunrise_fr");
     let id = rows[0].id;

@@ -17,6 +17,8 @@ const JOINING: &[&str] = &["and", "&", "+", "x", "vs", "/"];
 /// Before the name of a guest.
 const GUEST: &[&str] = &["feat", "ft", "featuring", "with"];
 
+const DASHES: &[&str] = &[" - ", " \u{2013} ", " \u{2014} "];
+
 /// Words that tell no version by themselves.
 const SILENT: &[&str] = &[
     "and",
@@ -119,8 +121,8 @@ pub(super) fn conflict(
         return Some(Conflict::Wording);
     }
 
-    let ours = track_words(track);
-    let theirs = row_words(row);
+    let ours = said_of_track(track);
+    let theirs = said_of_row(row);
     let titles = [&track.title, &track.recording_title];
     // Within a barcode, one name in another script is held by the place and the length.
     let is_held = has_barcode && has_length;
@@ -151,7 +153,7 @@ pub(super) fn conflict(
     let notes = [&track.edition, &track.recording_note]
         .into_iter()
         .flatten();
-    let says_edition = |word: &String| is_edition_word(word) && !is_explained(word, &theirs, false);
+    let says_edition = |word: &String| is_edition_word(word) && !is_explained(word, &theirs.facts);
     if !is_same_album
         || is_various(&credit_text(&track.release_credits))
             != is_various(row.album_artist.as_deref().unwrap_or(&row.artist))
@@ -177,43 +179,53 @@ fn is_silent(word: &str) -> bool {
     SILENT.contains(&word) || GUEST.contains(&word)
 }
 
-/// Every word with which the catalog describes the track, its release and its artists.
-fn track_words(track: &TrackOccurrence) -> Vec<String> {
+/// The words that one side says of a song.
+struct Said {
+    /// Of the song and its release.
+    facts: Vec<String>,
+    /// The names of its artists, which tell a guest and nothing else: "Taylor's Version" is not
+    /// known from the name of Taylor Swift.
+    names: Vec<String>,
+}
+
+fn said_of_track(track: &TrackOccurrence) -> Said {
     let credits = track.credits.iter().chain(&track.release_credits);
-    let names = credits.flat_map(|artist| [artist.name.as_str(), artist.own_name.as_str()]);
+    let names = credits.flat_map(|artist| [&artist.name, &artist.own_name]);
     let notes = [&track.recording_note, &track.edition]
         .into_iter()
         .flatten();
     let year = track.date.as_deref().and_then(|date| date.get(..4));
-    [&track.title, &track.recording_title, &track.release_title]
+    let facts = [&track.title, &track.recording_title, &track.release_title]
         .into_iter()
         .chain(notes)
         .map(String::as_str)
-        .chain(names)
         .chain(year)
-        .chain(track.variant.label())
-        .flat_map(words)
-        .collect()
+        .chain(track.variant.label());
+    Said {
+        facts: facts.flat_map(words).collect(),
+        names: names.flat_map(|name| words(name)).collect(),
+    }
 }
 
-fn row_words(row: &ClipRow) -> Vec<String> {
-    [&row.title, &row.album, &row.artist]
+fn said_of_row(row: &ClipRow) -> Said {
+    let facts = [&row.title, &row.album]
         .into_iter()
-        .chain(&row.album_artist)
         .chain(&row.year)
         .map(String::as_str)
-        .chain(row_variant(row).label())
-        .flat_map(words)
-        .collect()
+        .chain(row_variant(row).label());
+    let names = [&row.artist].into_iter().chain(&row.album_artist);
+    Said {
+        facts: facts.flat_map(words).collect(),
+        names: names.flat_map(|name| words(name)).collect(),
+    }
 }
 
 /// Whether `others`, said of the other one, tell `word` too.
-fn is_explained(word: &str, others: &[String], has_barcode: bool) -> bool {
+fn is_explained(word: &str, others: &[String]) -> bool {
     is_silent(word)
         || others
             .iter()
             .any(|other| edition_tokens_match(word, other) || is_same_stem(word, other))
-        || has_barcode && is_edition_word(word)
 }
 
 /// "recorded" and "recording".
@@ -222,32 +234,35 @@ fn is_same_stem(a: &str, b: &str) -> bool {
     a.is_ascii() && shared >= 5 && a.len().max(b.len()) - shared <= 3
 }
 
-/// The words of a name, those that follow its first bracket or dash apart.
-fn parted(name: &str) -> (Vec<String>, Vec<String>) {
+/// The words of a name, and those of each bracket or part after a dash that follows it.
+fn parted(name: &str) -> (Vec<String>, Vec<Vec<String>>) {
     let brackets = name
         .char_indices()
         .skip(1)
         .find(|(_, c)| matches!(c, '(' | '['));
-    let dashes = [" - ", " \u{2013} ", " \u{2014} "];
-    let dash = dashes.iter().filter_map(|dash| name.find(dash)).min();
+    let dash = DASHES.iter().filter_map(|dash| name.find(dash)).min();
     let cut = brackets.map(|(at, _)| at).into_iter().chain(dash).min();
     let (core, rest) = name.split_at(cut.unwrap_or(name.len()));
-    let rest = if rest.is_empty() {
-        Vec::new()
-    } else {
-        words(rest)
-    };
-    (words(core), rest)
+    let rest = DASHES
+        .iter()
+        .fold(rest.to_string(), |rest, dash| rest.replace(dash, "("));
+    let parts = rest.split(['(', ')', '[', ']']);
+    let parts = parts.filter(|part| !part.trim().is_empty());
+    (words(core), parts.map(words).collect())
+}
+
+/// The words of a part of a name that the other side does not tell.
+fn unexplained<'a>(part: &'a [String], others: &'a Said) -> impl Iterator<Item = &'a String> {
+    let guest = part.iter().position(|word| GUEST.contains(&word.as_str()));
+    let guest = guest.unwrap_or(part.len());
+    part.iter().enumerate().filter_map(move |(at, word)| {
+        let is_named = at > guest && others.names.contains(word);
+        (!is_named && !is_explained(word, &others.facts)).then_some(word)
+    })
 }
 
 /// Whether two names are one, and what either adds is known of the other.
-fn is_same_name(
-    ours: &str,
-    our_words: &[String],
-    theirs: &str,
-    their_words: &[String],
-    has_barcode: bool,
-) -> bool {
+fn is_same_name(ours: &str, we: &Said, theirs: &str, they: &Said, has_barcode: bool) -> bool {
     // "Soundtrack" and "Sound Track".
     if words(ours).concat() == words(theirs).concat() {
         return true;
@@ -262,11 +277,16 @@ fn is_same_name(
     let (our_tail, their_tail) = (&our_core[shared..], &their_core[shared..]);
     let mut tails = our_tail.iter().chain(their_tail);
     let is_version = |word: &String| is_silent(word) || is_edition_word(word);
+    let is_told = |tail: &[String], rest: &[Vec<String>], others: &Said| {
+        let parts = [tail].into_iter().chain(rest.iter().map(Vec::as_slice));
+        let mut missing = parts.flat_map(|part| unexplained(part, others));
+        missing.all(|word| has_barcode && is_edition_word(word))
+    };
     shared > 0
         && (our_tail.is_empty() || their_tail.is_empty())
         && tails.all(is_version)
-        && (our_tail.iter().chain(&our_rest)).all(|w| is_explained(w, their_words, has_barcode))
-        && (their_tail.iter().chain(&their_rest)).all(|w| is_explained(w, our_words, has_barcode))
+        && is_told(our_tail, &our_rest, they)
+        && is_told(their_tail, &their_rest, we)
 }
 
 /// Without " - Single" or " - EP", which Apple adds.
