@@ -125,6 +125,10 @@ fn CatalogView(
         .filter(|f| shortfall.is_none() || f.code != FailureCode::DownloadDiskFull)
         .map(|f| problem(f.code, t).unwrap_or(t.errors_try_again()));
     let has_catalog = status.active.is_some();
+    // Not after going back. Generations sort by time.
+    let is_newest = has_catalog
+        && status.active.as_ref().map(|s| &s.generation)
+            >= status.previous.as_ref().map(|s| &s.generation);
     // It still takes its space.
     let has_unusable =
         (status.last_failure.as_ref()).is_some_and(|f| f.code == FailureCode::MetadataUnavailable);
@@ -173,7 +177,7 @@ fn CatalogView(
                         p { class: TITLE, "{t.settings_catalog_new_version(date(&offer.snapshot))}" }
                     }
                     OfferFigures { offer: offer.clone() }
-                } else if has_catalog && status.checked_at.is_some() && failure.is_none() && refused.is_none() {
+                } else if is_newest && status.checked_at.is_some() && failure.is_none() && refused.is_none() {
                     p { role: "status", class: "text-[13px] leading-normal text-beet-leaf-text", "{t.settings_catalog_up_to_date()}" }
                 }
 
@@ -313,7 +317,7 @@ fn RunProgress(run: CatalogRun) -> Element {
         .map_or(100, |percent| percent.min(100));
     rsx! {
         div { class: "space-y-2",
-            p { class: "tabular-nums-mono text-[13px] leading-normal text-beet-text-primary", "{words}" }
+            p { class: "tabular-nums text-[13px] leading-normal text-beet-text-primary", "{words}" }
             div {
                 role: "progressbar",
                 aria_label: t.settings_catalog_title(),
@@ -495,6 +499,15 @@ mod tests {
             ("Check for updates", "Remove")
         );
         assert!(buttons[1].starts_with("Use the version from "));
+    }
+
+    #[test]
+    fn a_server_that_went_back_is_not_called_up_to_date() {
+        let html = render(CatalogStatus {
+            previous: Some(snapshot("2027-01-30")),
+            ..installed()
+        });
+        assert!(!html.contains("Up to date"), "{html}");
     }
 
     #[test]
