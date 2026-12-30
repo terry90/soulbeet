@@ -60,6 +60,11 @@ impl Catalog {
         let checked_at = checked_at.ok().flatten().and_then(|at| at.parse().ok());
         let first = until_next_check(checked_at, now());
         let mut next_look = Instant::now() + first + up_to(JITTER);
+        // Its time came while the server was off.
+        let is_late = (self.starts_at().await).is_some_and(|at| at <= now());
+        if is_late && lock(&self.retries).next.is_none() {
+            next_look = Instant::now();
+        }
         let mut halts = self.halt.subscribe();
         loop {
             let next = (self.next_attempt().await).map_or(next_look, |next| next.min(next_look));

@@ -1641,3 +1641,29 @@ async fn an_update_waits_for_the_space_of_the_catalog_it_removed() {
     updating.await.unwrap();
     assert_eq!(active_of(&catalog).as_deref(), Some(V2));
 }
+
+#[tokio::test]
+async fn an_update_that_ended_with_the_server_after_the_old_one_was_removed_goes_on_at_the_start() {
+    let world = World::new().await;
+    let (catalog, _) = world.with_room_for_one().await;
+    let signed = catalog.look().await.unwrap().unwrap();
+    let due = json!({"generation": signed.manifest.generation, "at": 1, "by_hand": false});
+    world.set(keys::CATALOG_DUE, &due.to_string()).await;
+    world.set_free(PLENTY);
+    catalog.deactivate().await.unwrap();
+    drop(catalog);
+
+    let catalog = world.started().await;
+    assert_eq!(active_of(&catalog), None);
+    catalog.finish_interrupted().await;
+    let updates = tokio::spawn({
+        let catalog = catalog.clone();
+        async move { catalog.update_daily().await }
+    });
+    until("the new one is installed", || {
+        active_of(&catalog).as_deref() == Some(V2)
+    })
+    .await;
+    catalog.close().await;
+    updates.await.unwrap();
+}
