@@ -9,15 +9,18 @@ use shared::failure::{Failure, RetryAdvice};
 use soulbeet::local_catalog::manifest::Generation;
 use tokio::time::Instant;
 
+use super::download::Wanted;
+use super::store::Kind;
 use super::trouble::{Halt, Trouble};
-use super::{blocking, lock, Catalog};
+use super::{blocking, lock, Catalog, Snapshot};
 use crate::models::app_config::{keys, AppConfig};
 
 pub(super) const DAY: Duration = Duration::from_secs(24 * 3600);
 /// Spreads the looks of the servers over time, so that they do not all ask at once.
 const JITTER: Duration = Duration::from_secs(2 * 3600);
-/// Spreads the downloads, which are large, from when each server first sees a new catalog.
-const SPREAD: Duration = Duration::from_secs(7 * 24 * 3600);
+/// Spreads the downloads of full catalogs, which are large, from when each server first sees one.
+const FULL_SPREAD: Duration = Duration::from_secs(7 * 24 * 3600);
+const ADDITIONS_SPREAD: Duration = DAY;
 /// The longest wait before the first attempt after a failed one. It doubles with each more.
 const FIRST_RETRY: Duration = Duration::from_secs(3600);
 
@@ -98,20 +101,20 @@ impl Catalog {
         let Ok(claim) = self.claim() else {
             return;
         };
-        let signed = match self.look().await {
-            Ok(Some(signed)) => signed,
+        let news = match self.look().await {
+            Ok(Some(news)) => news,
             Ok(None) | Err(Trouble::Halted(_)) => return,
             Err(trouble) => return self.record_failure(&trouble).await,
         };
-        if self.is_refused(signed.manifest.generation).await {
+        if self.is_refused(news[0].listed.generation).await {
             // Its failure stays in view.
             return;
         }
         let is_due = self.starts_at().await.is_some_and(|at| at <= now());
         // One that does not fit is not tried. The offer says what is missing.
-        if is_due && self.has_room(&signed).await.is_ok() {
-            self.show_run(&signed.manifest);
-            claim.install(signed).await;
+        if is_due && self.has_room(&news).await.is_ok() {
+            self.show_run(&news[0]);
+            claim.install(news).await;
             return;
         }
         // One that was cut off can still be dismissed or gone on with.
@@ -128,14 +131,19 @@ impl Catalog {
         refused == Some(generation.to_string()) && !self.due().await.is_some_and(asked_for)
     }
 
-    /// Chooses when `generation` is downloaded, once.
-    pub(super) async fn plan(&self, generation: Generation) -> Result<(), Trouble> {
-        let latest = now() + SPREAD.as_secs() as i64;
+    /// Chooses when `wanted` is downloaded, once.
+    pub(super) async fn plan(&self, wanted: &Wanted) -> Result<(), Trouble> {
+        let generation = wanted.listed.generation;
+        let spread = match wanted.kind {
+            Kind::Full => FULL_SPREAD,
+            Kind::Additions => ADDITIONS_SPREAD,
+        };
+        let latest = now() + spread.as_secs() as i64;
         let is_planned = |due: Due| due.generation == generation && due.at <= latest;
         if self.due().await.is_some_and(is_planned) {
             return Ok(());
         }
-        let at = now() + up_to(SPREAD).as_secs() as i64;
+        let at = now() + up_to(spread).as_secs() as i64;
         self.set_due(Due {
             generation,
             at,
@@ -144,9 +152,9 @@ impl Catalog {
         .await
     }
 
-    pub(super) async fn plan_now(&self, generation: Generation) -> Result<(), Trouble> {
+    pub(super) async fn plan_now(&self, wanted: &Wanted) -> Result<(), Trouble> {
         self.set_due(Due {
-            generation,
+            generation: wanted.listed.generation,
             at: now(),
             by_hand: true,
         })
@@ -160,6 +168,22 @@ impl Catalog {
             .map_err(Trouble::Database)
     }
 
+    /// What to save once `installed` is there: the additions that go with it come right after it,
+    /// also when the server ends in between.
+    pub(super) async fn due_after(&self, installed: &Snapshot) -> Option<String> {
+        let due = (self.due().await).filter(|due| due.generation == installed.generation())?;
+        let additions = self.last_seen()?.manifest.additions?;
+        let fits = additions.base == installed.generation()
+            && installed.additions.is_none()
+            && !self.withdrawn().contains(&additions.generation);
+        let next = Due {
+            generation: additions.generation,
+            at: now(),
+            by_hand: due.by_hand,
+        };
+        fits.then(|| serde_json::to_string(&next).expect("a date is plain data"))
+    }
+
     async fn due(&self) -> Option<Due> {
         let saved = self.setting(keys::CATALOG_DUE).await.ok().flatten()?;
         serde_json::from_str(&saved).ok()
@@ -167,7 +191,8 @@ impl Catalog {
 
     /// Unix seconds at which the offered catalog is installed, unless nobody wants that.
     pub(super) async fn starts_at(&self) -> Option<i64> {
-        let offered = lock(&self.offered).as_ref()?.manifest.generation;
+        let offered = lock(&self.offered).clone()?;
+        let offered = self.news(&offered).first()?.listed.generation;
         let due = (self.due().await).filter(|due| due.generation == offered)?;
         let is_on =
             (due.by_hand || self.updates_itself().await.unwrap_or(false)) && self.is_wanted().await;

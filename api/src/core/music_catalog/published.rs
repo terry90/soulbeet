@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 use soulbeet::local_catalog::manifest::{Generation, ManifestError};
 use tracing::{info, warn};
 
-use super::download::Signed;
+use super::download::{Signed, Wanted};
+use super::store::Kind;
 use super::trouble::Trouble;
 use super::{lock, Catalog, Snapshot};
 use crate::models::app_config::{keys, AppConfig};
@@ -52,18 +53,24 @@ impl Catalog {
 
     /// Offers what was found before the restart.
     pub(super) async fn offer_remembered(&self) {
-        let Ok(source) = self.source() else {
-            return;
-        };
-        if !self.is_wanted().await {
+        if self.source().is_err() || !self.is_wanted().await {
             return;
         }
+        self.offer_last_seen();
+        let looked_at = self.setting(keys::CATALOG_CHECKED_AT).await.ok().flatten();
+        *lock(&self.looked_at) = looked_at.and_then(|at| at.parse().ok());
+    }
+
+    /// Offers what the last manifest lists and is not here.
+    pub(super) fn offer_last_seen(&self) {
+        let last = self.last_seen();
+        *lock(&self.offered) = last.filter(|signed| !self.news(signed).is_empty());
+    }
+
+    pub(super) fn last_seen(&self) -> Option<Signed> {
         let saved = lock(&self.published).clone();
-        if let Ok(signed) = source.verified(saved.manifest.into_bytes(), saved.signature) {
-            *lock(&self.offered) = Some(signed).filter(|signed| self.is_news(signed));
-            let looked_at = self.setting(keys::CATALOG_CHECKED_AT).await.ok().flatten();
-            *lock(&self.looked_at) = looked_at.and_then(|at| at.parse().ok());
-        }
+        let source = self.source().ok()?;
+        (source.verified(saved.manifest.into_bytes(), saved.signature)).ok()
     }
 
     /// Asks for the published manifest and obeys what it withdraws.
@@ -89,39 +96,73 @@ impl Catalog {
         Ok(signed)
     }
 
-    /// Asks for the published catalog, and offers it when it is newer than what is here.
-    pub(super) async fn look(&self) -> Result<Option<Signed>, Trouble> {
+    /// Asks for the published catalog, and offers what is newer than what is here: at least one
+    /// file, the full catalog first.
+    pub(super) async fn look(&self) -> Result<Option<Vec<Wanted>>, Trouble> {
         // Its disk can be there by now.
         self.open_named().await;
         let signed = self.ask().await?;
-        let news = Some(signed).filter(|signed| self.is_news(signed));
-        *lock(&self.offered) = news.clone();
+        let news = self.news(&signed);
+        *lock(&self.offered) = Some(signed).filter(|_| !news.is_empty());
         let now = chrono::Utc::now().timestamp();
         *lock(&self.looked_at) = Some(now);
         AppConfig::set_in(&self.db, keys::CATALOG_CHECKED_AT, &now.to_string())
             .await
             .map_err(Trouble::Database)?;
-        match &news {
-            Some(signed) => self.plan(signed.manifest.generation).await?,
+        match news.first() {
+            Some(first) => self.plan(first).await?,
             None => {
                 self.forget_download_failure().await?;
                 self.discard_staged().await?;
             }
         }
-        Ok(news)
+        Ok(Some(news).filter(|news| !news.is_empty()))
     }
 
-    fn is_news(&self, signed: &Signed) -> bool {
-        let generation = signed.manifest.generation;
+    /// What `signed` lists that is newer than what is here, in the order to install it.
+    pub(super) fn news(&self, signed: &Signed) -> Vec<Wanted> {
+        let withdrawn = self.withdrawn();
+        let wanted = |kind: Kind| {
+            let listed = kind.listed_in(&signed.manifest)?;
+            let is_good = !withdrawn.contains(&listed.generation);
+            is_good.then(|| Wanted {
+                kind,
+                listed,
+                signed: signed.clone(),
+            })
+        };
+        let (active, previous) = (self.active(), self.previous());
         // One that was gone back from is still here, and is not news.
-        let here = (self.active().into_iter().chain(self.previous())).map(|s| s.generation);
-        here.max().is_none_or(|here| generation > here) && !self.withdrawn().contains(&generation)
+        let here = (active.iter().chain(&previous))
+            .map(|s| s.generation())
+            .max();
+        let full =
+            wanted(Kind::Full).filter(|w| here.is_none_or(|here| w.listed.generation > here));
+        let additions = wanted(Kind::Additions).filter(|additions| {
+            let of_active = active.as_ref().filter(|_| full.is_none());
+            match of_active {
+                None => full.is_some(),
+                Some(active) => {
+                    let has = active.additions.as_ref().map(|has| has.id.generation);
+                    active.generation() == signed.manifest.generation
+                        && has.is_none_or(|has| additions.listed.generation > has)
+                }
+            }
+        });
+        full.into_iter().chain(additions).collect()
     }
 
     /// Stops using what was withdrawn. The other copy takes over, else MusicBrainz is asked.
     pub(super) async fn leave_withdrawn(&self) -> Result<(), Trouble> {
         let withdrawn = self.withdrawn();
-        let is_good = |s: &Arc<Snapshot>| !withdrawn.contains(&s.generation);
+        let is_good = |s: &Arc<Snapshot>| !withdrawn.contains(&s.generation());
+        if let Some(active) = self.active().filter(is_good) {
+            let bad = (active.additions.as_ref()).filter(|a| withdrawn.contains(&a.id.generation));
+            if let Some(bad) = bad {
+                info!("The additions {} were withdrawn", bad.id.generation);
+                self.leave_additions(&active).await?;
+            }
+        }
         let (active, previous) = (self.active(), self.previous());
         if active.iter().chain(&previous).all(is_good) {
             return Ok(());
@@ -129,8 +170,11 @@ impl Catalog {
         if let Some(bad) = active.filter(|active| !is_good(active)) {
             let mut other = previous.filter(is_good);
             if let Some(found) = &other {
-                if let Err(e) = self.probe(found.path()).await {
-                    warn!("The music catalog {} cannot be used: {e}", found.generation);
+                if let Err(e) = self.probe(found.files()).await {
+                    warn!(
+                        "The music catalog {} cannot be used: {e}",
+                        found.generation()
+                    );
                     other = None;
                 }
             }
@@ -138,16 +182,17 @@ impl Catalog {
                 Some(other) => {
                     info!(
                         "{} was withdrawn, using {}",
-                        bad.generation, other.generation
+                        bad.generation(),
+                        other.generation()
                     );
                     self.activate(other).await?;
                 }
                 None => {
-                    info!("The music catalog {} was withdrawn", bad.generation);
+                    info!("The music catalog {} was withdrawn", bad.generation());
                     self.deactivate().await?;
                 }
             }
-            let about = serde_json::to_string(&bad.about).expect("a snapshot is plain data");
+            let about = serde_json::to_string(&bad.about()).expect("a snapshot is plain data");
             AppConfig::set_in(&self.db, keys::CATALOG_WITHDRAWN, &about)
                 .await
                 .map_err(Trouble::Database)?;

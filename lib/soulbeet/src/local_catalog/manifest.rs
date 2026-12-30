@@ -148,15 +148,15 @@ pub struct Additions {
 }
 
 /// One of the files that a manifest lists.
-#[derive(Debug, Clone, Copy)]
-pub struct Listed<'a> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
     pub generation: Generation,
     pub file_bytes: u64,
-    pub sha256: &'a str,
-    pub parts: &'a [Part],
+    pub sha256: String,
+    pub parts: Vec<Part>,
 }
 
-impl Listed<'_> {
+impl Listed {
     /// What a server downloads.
     pub fn transfer_bytes(&self) -> u64 {
         self.parts.iter().map(|part| part.bytes).sum()
@@ -164,12 +164,12 @@ impl Listed<'_> {
 }
 
 impl Additions {
-    pub fn listed(&self) -> Listed<'_> {
+    pub fn listed(&self) -> Listed {
         Listed {
             generation: self.generation,
             file_bytes: self.file_bytes,
-            sha256: &self.sha256,
-            parts: &self.parts,
+            sha256: self.sha256.clone(),
+            parts: self.parts.clone(),
         }
     }
 }
@@ -263,12 +263,12 @@ impl Manifest {
     }
 
     /// The full catalog.
-    pub fn full(&self) -> Listed<'_> {
+    pub fn full(&self) -> Listed {
         Listed {
             generation: self.generation,
             file_bytes: self.file_bytes,
-            sha256: &self.file_sha256,
-            parts: &self.parts,
+            sha256: self.file_sha256.clone(),
+            parts: self.parts.clone(),
         }
     }
 
@@ -286,16 +286,16 @@ fn valid(holds: bool, what: &'static str) -> Result<(), ManifestError> {
 }
 
 /// `names` are those of all parts, which lie in one folder.
-fn check_file<'a>(
-    file: Listed<'a>,
+fn check_file(
+    file: Listed,
     counts: &BTreeMap<String, u64>,
-    names: &mut HashSet<&'a str>,
+    names: &mut HashSet<String>,
 ) -> Result<(), ManifestError> {
     valid(
         (1..=MAX_FILE_BYTES).contains(&file.file_bytes),
         "file_bytes",
     )?;
-    valid(is_sha256(file.sha256), "file_sha256")?;
+    valid(is_sha256(&file.sha256), "file_sha256")?;
     valid(
         counts.len() <= MAX_COUNTS && counts.keys().all(|name| name.len() <= MAX_TEXT),
         "counts",
@@ -304,7 +304,7 @@ fn check_file<'a>(
     let mut offset = 0;
     for part in file.parts {
         valid(
-            is_file_name(&part.name) && names.insert(&part.name),
+            is_file_name(&part.name) && names.insert(part.name),
             "part name",
         )?;
         valid(is_sha256(&part.sha256), "part sha256")?;

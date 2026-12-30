@@ -11,7 +11,9 @@ use axum::Router;
 use futures::StreamExt;
 use serde_json::{json, Value};
 use shared::failure::FailureCode;
-use soulbeet::local_catalog::manifest::{pack, sign, PackMeta, SigningKey};
+use soulbeet::local_catalog::manifest::{
+    pack, pack_additions, sign, Manifest, PackMeta, Part, SigningKey, MANIFEST_FILE,
+};
 
 use url::Url;
 
@@ -22,11 +24,31 @@ use crate::db::test_db;
 const V1: &str = "20261230-002619-1";
 const V2: &str = "20270130-002619-1";
 const V3: &str = "20270228-002619-1";
+/// Additions, which come between V2 and V3.
+const A1: &str = "20270206-002619-1";
+const A2: &str = "20270213-002619-1";
 const PART: u64 = 20_000;
 const PLENTY: u64 = 1_000_000_000_000;
 
 fn key() -> SigningKey {
     SigningKey::from_bytes(&[7; 32])
+}
+
+fn pack_meta(generation: &str) -> PackMeta {
+    let day = match generation {
+        A1 => "2027-02-06",
+        A2 => "2027-02-13",
+        _ => "2026-12-30",
+    };
+    PackMeta {
+        generation: generation.parse().unwrap(),
+        issue: 1000,
+        source_date: day.parse().unwrap(),
+        counts: Default::default(),
+        popularity: None,
+        last_album: None,
+        part_bytes: PART,
+    }
 }
 
 #[derive(Clone)]
@@ -51,6 +73,13 @@ struct Site {
 impl Site {
     fn asked(&self) -> Vec<String> {
         std::mem::take(&mut *lock(&self.asked))
+    }
+
+    /// The parts of additions asked for since the last look, when no others were.
+    fn additions_asked(&self) -> Vec<usize> {
+        let is_other = |name: &String| name.starts_with("catalog-");
+        assert!(!lock(&self.asked).iter().any(is_other));
+        self.parts_asked()
     }
 
     /// The parts asked for since the last look, by number.
@@ -101,7 +130,7 @@ fn copies(catalog: &Path) -> usize {
     let snapshots = snapshots.into_iter().flatten().flatten();
     (snapshots.map(|entry| entry.path()))
         .chain([catalog.join("staging")])
-        .filter(|folder| folder.join(store::CATALOG_FILE).exists())
+        .filter(|folder| folder.join(Kind::Full.file()).exists())
         .count()
 }
 
@@ -147,6 +176,12 @@ impl World {
     }
 
     async fn publish(&self, generation: &str) -> Manifest {
+        let file = self.build(generation, 60_000).await;
+        self.publish_file(&file, generation)
+    }
+
+    /// A file that names itself, with this many bytes of noise.
+    async fn build(&self, generation: &str, noise: i64) -> PathBuf {
         let file = self.dir.path().join("built.db");
         let _ = std::fs::remove_file(&file);
         let url = format!("sqlite://{}?mode=rwc", file.display());
@@ -155,36 +190,51 @@ impl World {
             .execute(&db)
             .await
             .unwrap();
-        sqlx::query("INSERT INTO album VALUES (?, randomblob(60000))")
+        sqlx::query("INSERT INTO album VALUES (?, randomblob(?))")
             .bind(generation)
+            .bind(noise)
             .execute(&db)
             .await
             .unwrap();
         db.close().await;
-        self.publish_file(&file, generation)
+        file
     }
 
     fn publish_file(&self, file: &Path, generation: &str) -> Manifest {
+        let out = self.empty_folder();
+        let manifest = pack(file, &out, pack_meta(generation), &key()).unwrap();
+        assert!(manifest.parts.len() >= 3);
+        self.serve_folder(&out);
+        manifest
+    }
+
+    /// Lists additions beside the full catalog that is published.
+    async fn publish_additions(&self, generation: &str) -> Vec<Part> {
+        let file = self.build(generation, 40_000).await;
+        let out = self.empty_folder();
+        let full = Manifest::parse(&self.site.bytes(MANIFEST_FILE)).unwrap();
+        let both = pack_additions(&file, &out, pack_meta(generation), full).unwrap();
+        let signature = sign(&std::fs::read(out.join(MANIFEST_FILE)).unwrap(), &key());
+        std::fs::write(out.join("manifest.json.sig"), signature).unwrap();
+        self.serve_folder(&out);
+        let parts = both.additions.unwrap().parts;
+        assert_eq!(parts.len(), 3);
+        parts
+    }
+
+    fn empty_folder(&self) -> PathBuf {
         let out = self.dir.path().join("site");
         let _ = std::fs::remove_dir_all(&out);
-        let meta = PackMeta {
-            generation: generation.parse().unwrap(),
-            issue: 1000,
-            source_date: "2026-12-30".parse().unwrap(),
-            counts: Default::default(),
-            popularity: None,
-            last_album: None,
-            part_bytes: PART,
-        };
-        let manifest = pack(file, &out, meta, &key()).unwrap();
-        assert!(manifest.parts.len() >= 3);
-        for entry in std::fs::read_dir(&out).unwrap() {
+        out
+    }
+
+    fn serve_folder(&self, out: &Path) {
+        for entry in std::fs::read_dir(out).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap();
             self.site
                 .set(name, Answer::Bytes(std::fs::read(&path).unwrap()));
         }
-        manifest
     }
 
     /// Signs the published manifest again after a change.
@@ -206,18 +256,19 @@ impl World {
         let (heard, unreadable) = (self.activated.clone(), self.unreadable.clone());
         let move_takes = self.move_takes.clone();
         let reader = Reader {
-            probe: Box::new(move |file| {
+            probe: Box::new(move |files| {
                 let unreadable = lock(&unreadable).clone();
                 Box::pin(async move {
-                    let title = title(&file).await?;
-                    if unreadable.contains(&title) {
-                        return Err("no such column".into());
+                    for file in [Some(files.full), files.additions].into_iter().flatten() {
+                        if unreadable.contains(&title(&file).await?) {
+                            return Err("no such column".into());
+                        }
                     }
                     Ok(())
                 })
             }),
             activated: Box::new(move |snapshot| {
-                lock(&heard).push(snapshot.map(|s| s.generation().to_string()));
+                lock(&heard).push(snapshot.map(|s| named(&s)));
                 Box::pin(tokio::time::sleep(*lock(&move_takes)))
             }),
         };
@@ -321,12 +372,24 @@ async fn until(what: &str, holds: impl Fn() -> bool) {
     panic!("never: {what}");
 }
 
+/// The full catalog, and its additions behind a plus.
+fn named(snapshot: &Snapshot) -> String {
+    let generations: Vec<_> = (snapshot.ids().iter())
+        .map(|id| id.generation.to_string())
+        .collect();
+    generations.join("+")
+}
+
+fn with(full: &str, additions: &str) -> String {
+    format!("{full}+{additions}")
+}
+
 fn active_of(catalog: &Catalog) -> Option<String> {
-    catalog.active().map(|s| s.generation().to_string())
+    catalog.active().map(|s| named(&s))
 }
 
 fn previous_of(catalog: &Catalog) -> Option<String> {
-    catalog.previous().map(|s| s.generation().to_string())
+    catalog.previous().map(|s| named(&s))
 }
 
 fn code(failed: Result<CatalogStatus, Failure>) -> FailureCode {
@@ -384,9 +447,9 @@ async fn a_catalog_is_offered_with_its_cost_and_then_installed() {
     );
     assert_eq!(world.site.parts_asked(), [0, 1, 2, 3]);
     let snapshot = catalog.active().unwrap();
-    assert_eq!(title(&snapshot.path()).await.unwrap(), V1);
+    assert_eq!(title(&snapshot.files().full).await.unwrap(), V1);
     assert_eq!(
-        std::fs::read(snapshot.path()).unwrap(),
+        std::fs::read(snapshot.files().full).unwrap(),
         std::fs::read(world.dir.path().join("built.db")).unwrap()
     );
     assert_eq!(*lock(&world.activated), [Some(V1.to_string())]);
@@ -526,7 +589,10 @@ async fn an_installation_goes_on_after_the_server_restarts() {
     let catalog = world.started().await;
     catalog.control(CatalogControl::Install).await.unwrap();
     let status = catalog.status().await.unwrap();
-    assert_eq!(status.run.unwrap().total_bytes, manifest.full().transfer_bytes());
+    assert_eq!(
+        status.run.unwrap().total_bytes,
+        manifest.full().transfer_bytes()
+    );
     until("the third part is asked for", || {
         lock(&world.site.asked).contains(name)
     })
@@ -739,39 +805,43 @@ async fn a_second_installation_is_refused_while_one_runs() {
     assert_eq!(world.site.parts_asked(), [0, 1, 2, 3], "each once");
 }
 
+/// The first steps of an installation of what is new, up to a crash.
+async fn install_steps(catalog: &Arc<Catalog>, steps: usize) {
+    let wanted = catalog.look().await.unwrap().unwrap().remove(0);
+    if steps >= 1 {
+        catalog.make_room(&wanted).await.unwrap();
+    }
+    if steps >= 2 {
+        assert_eq!(catalog.stage(&wanted).await.unwrap(), 0);
+    }
+    if steps >= 3 {
+        catalog.download(&wanted, 0).await.unwrap();
+    }
+    if steps >= 4 {
+        catalog.check(&wanted).await.unwrap();
+    }
+    if steps >= 5 {
+        catalog.promote(wanted.id()).await.unwrap();
+    }
+    if steps >= 6 {
+        catalog.switch_to(wanted.id()).await.unwrap();
+    }
+}
+
 #[tokio::test]
 async fn a_crash_between_any_two_steps_leaves_a_working_catalog() {
     for steps in 0..=6 {
         let world = World::new().await;
         let catalog = world.with_installed(&[V1]).await;
-        let manifest = world.publish(V2).await;
-        let signed = catalog.look().await.unwrap().unwrap();
-        let generation = manifest.generation;
-        if steps >= 1 {
-            catalog.make_room(&signed).await.unwrap();
-        }
-        if steps >= 2 {
-            assert_eq!(catalog.stage(&signed).await.unwrap(), 0);
-        }
-        if steps >= 3 {
-            catalog.download(&signed, 0).await.unwrap();
-        }
-        if steps >= 4 {
-            catalog.check(&manifest).await.unwrap();
-        }
-        if steps >= 5 {
-            catalog.promote(generation).await.unwrap();
-        }
-        if steps >= 6 {
-            catalog.switch_to(generation).await.unwrap();
-        }
+        world.publish(V2).await;
+        install_steps(&catalog, steps).await;
         drop(catalog);
         world.site.asked();
 
         let catalog = world.started().await;
         let before = if steps == 6 { V2 } else { V1 };
         assert_eq!(active_of(&catalog).as_deref(), Some(before), "{steps}");
-        let file = catalog.active().unwrap().path();
+        let file = catalog.active().unwrap().files().full;
         assert_eq!(title(&file).await.unwrap(), before, "{steps}");
 
         catalog.finish_interrupted().await;
@@ -830,7 +900,7 @@ async fn a_removed_catalog_stays_on_the_disk_until_its_last_reader_is_done() {
     let status = catalog.control(CatalogControl::Remove).await.unwrap();
     assert!(status.active.is_none() && status.previous.is_none());
     assert_eq!(lock(&world.activated).last(), Some(&None));
-    assert_eq!(title(&held.path()).await.unwrap(), V2);
+    assert_eq!(title(&held.files().full).await.unwrap(), V2);
     assert_eq!(copies(&world.catalog_dir()), 1, "the unread one is gone");
     drop(held);
     assert_eq!(copies(&world.catalog_dir()), 0);
@@ -854,7 +924,7 @@ async fn there_are_never_three_copies_on_the_disk() {
     catalog.control(CatalogControl::Install).await.unwrap();
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
-    assert_eq!(title(&held.path()).await.unwrap(), V1);
+    assert_eq!(title(&held.files().full).await.unwrap(), V1);
     drop(held);
     ended(&catalog).await;
     assert_eq!(active_of(&catalog).as_deref(), Some(V3));
@@ -959,7 +1029,7 @@ async fn updates_wait_for_the_administrator_when_they_are_off() {
 async fn a_broken_catalog_gives_way_to_the_one_before_it_and_is_repaired() {
     let world = World::new().await;
     let catalog = world.with_installed(&[V1, V2]).await;
-    let broken = catalog.active().unwrap().path();
+    let broken = catalog.active().unwrap().files().full;
     drop(catalog);
     std::fs::write(&broken, b"cut").unwrap();
 
@@ -1155,7 +1225,12 @@ async fn a_start_leaves_a_folder_alone_that_is_not_its_own() {
 
 #[tokio::test]
 async fn a_start_finishes_a_deletion_that_a_power_cut_stopped() {
-    for left in [store::CATALOG_FILE, "manifest.json", "manifest.json.sig"] {
+    for left in [
+        "catalog.db",
+        "additions.db",
+        "manifest.json",
+        "manifest.json.sig",
+    ] {
         let world = World::new().await;
         let staging = world.catalog_dir().join("staging");
         std::fs::create_dir_all(&staging).unwrap();
@@ -1476,7 +1551,7 @@ async fn an_update_removes_the_old_catalog_first_only_when_that_is_allowed_and_n
     })
     .await;
     world.site.asked();
-    assert_eq!(title(&held.path()).await.unwrap(), V1);
+    assert_eq!(title(&held.files().full).await.unwrap(), V1);
     world.set_free(one);
     drop(held);
     updating.await.unwrap();
@@ -1647,8 +1722,8 @@ async fn an_update_waits_for_the_space_of_the_catalog_it_removed() {
 async fn an_update_that_ended_with_the_server_after_the_old_one_was_removed_goes_on_at_the_start() {
     let world = World::new().await;
     let (catalog, _) = world.with_room_for_one().await;
-    let signed = catalog.look().await.unwrap().unwrap();
-    let due = json!({"generation": signed.manifest.generation, "at": 1, "by_hand": false});
+    catalog.look().await.unwrap().unwrap();
+    let due = json!({"generation": V2, "at": 1, "by_hand": false});
     world.set(keys::CATALOG_DUE, &due.to_string()).await;
     world.set_free(PLENTY);
     catalog.deactivate().await.unwrap();
@@ -1684,4 +1759,469 @@ async fn a_clock_that_was_ahead_does_not_keep_the_other_copy_for_years() {
         saved.parse::<i64>().unwrap() < year - 1000,
         "a week from now"
     );
+}
+
+/// Additions on the disk of the server, whole or not.
+fn additions_kept(world: &World) -> usize {
+    let folders = std::fs::read_dir(world.catalog_dir().join("additions"));
+    folders.into_iter().flatten().count()
+}
+
+impl World {
+    /// A server with V2 and A1, and V1 to go back to.
+    async fn with_additions(&self) -> Arc<Catalog> {
+        let catalog = self.with_installed(&[V1, V2]).await;
+        self.publish_additions(A1).await;
+        install(&catalog).await.unwrap();
+        assert_eq!(active_of(&catalog), Some(with(V2, A1)));
+        self.site.asked();
+        catalog
+    }
+}
+
+#[tokio::test]
+async fn an_installation_takes_the_full_catalog_and_then_its_additions() {
+    let world = World::new().await;
+    let full = world.publish(V2).await;
+    let additions = world.publish_additions(A1).await;
+    let catalog = world.started().await;
+    let status = catalog.control(CatalogControl::Check).await.unwrap();
+    let offer = status.offer.unwrap();
+    let monthly: u64 = additions.iter().map(|part| part.bytes).sum();
+    let quarterly = full.full().transfer_bytes();
+    assert_eq!(offer.transfer_bytes, quarterly + monthly);
+    assert_eq!(
+        (offer.quarterly_bytes, offer.monthly_bytes),
+        (Some(quarterly), Some(monthly))
+    );
+    let raw: u64 = additions.iter().map(|part| part.raw_bytes).sum();
+    assert_eq!(offer.snapshot.installed_bytes, full.file_bytes + raw);
+    assert_eq!(
+        offer.needed_bytes,
+        full.file_bytes + raw + CATALOG_RESERVE_BYTES
+    );
+    assert_eq!(offer.snapshot.source_date, "2027-02-06");
+    world.site.asked();
+
+    let status = install(&catalog).await.unwrap();
+    let active = status.active.unwrap();
+    assert_eq!(
+        (&*active.generation, &*active.source_date),
+        (V2, "2027-02-06")
+    );
+    assert_eq!(active.installed_bytes, full.file_bytes + raw);
+    assert_eq!((status.offer, status.last_failure), (None, None));
+    assert_eq!(world.site.parts_asked(), [0, 1, 2, 3, 0, 1, 2]);
+    assert_eq!(
+        *lock(&world.activated),
+        [Some(V2.to_string()), Some(with(V2, A1))],
+        "the full one answers while the rest is on its way"
+    );
+    let files = catalog.active().unwrap().files();
+    assert_eq!(title(&files.additions.unwrap()).await.unwrap(), A1);
+
+    drop(catalog);
+    let restarted = world.started().await;
+    assert_eq!(active_of(&restarted), Some(with(V2, A1)));
+    assert!(!world.catalog_dir().join("staging").exists());
+    assert_eq!(world.setting(keys::CATALOG_DUE).await, None);
+}
+
+#[tokio::test]
+async fn additions_come_at_a_moment_within_a_day_and_only_with_automatic_updates() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1, V2]).await;
+    world.publish_additions(A1).await;
+    let mut moments = Vec::new();
+    for _ in 0..8 {
+        catalog.update().await;
+        assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+        let at = catalog.status().await.unwrap().starts_at.unwrap();
+        let wait = at - chrono::Utc::now().timestamp();
+        assert!((-1..=24 * 3600).contains(&wait), "{wait}");
+        drop(world.started().await);
+        catalog.update().await;
+        assert_eq!(catalog.status().await.unwrap().starts_at, Some(at));
+        moments.push(at);
+        world.set(keys::CATALOG_DUE, "").await;
+    }
+    moments.sort_unstable();
+    moments.dedup();
+    assert!(moments.len() > 1, "each server has its own");
+
+    let off = CatalogControl::UpdateItself(false);
+    catalog.control(off).await.unwrap();
+    update_due(&catalog).await;
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+    let status = catalog.status().await.unwrap();
+    assert_eq!(status.offer.unwrap().snapshot.source_date, "2027-02-06");
+    let on = CatalogControl::UpdateItself(true);
+    catalog.control(on).await.unwrap();
+    update_due(&catalog).await;
+    assert_eq!(active_of(&catalog), Some(with(V2, A1)));
+    assert_eq!(world.site.additions_asked(), [0, 1, 2]);
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V1), "not touched");
+}
+
+#[tokio::test]
+async fn an_update_by_hand_takes_both_files_also_when_automatic_updates_are_off() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1]).await;
+    let off = CatalogControl::UpdateItself(false);
+    catalog.control(off).await.unwrap();
+    world.publish(V2).await;
+    let additions = world.publish_additions(A1).await;
+    let whole = world.site.bytes(&additions[1].name);
+    world.site.set(&additions[1].name, Answer::Stalls);
+    let status = install(&catalog).await.unwrap();
+    assert_eq!(
+        last_code(&status),
+        Some(FailureCode::TransferConnectionFailed)
+    );
+    assert_eq!(status.active.unwrap().generation, V2, "it stays in use");
+    let offer = status.offer.expect("the rest can be asked for again");
+    assert_eq!(offer.snapshot.source_date, "2027-02-06");
+    assert!(lock(&catalog.retries).is_waiting());
+    drop(catalog);
+    world.site.asked();
+
+    // It was asked for, so the rest goes on by itself.
+    let catalog = world.started().await;
+    world.site.set(&additions[1].name, Answer::Bytes(whole));
+    catalog.update().await;
+    assert_eq!(active_of(&catalog), Some(with(V2, A1)));
+    assert_eq!(world.site.additions_asked(), [1, 2]);
+}
+
+#[tokio::test]
+async fn a_crash_between_any_two_steps_of_additions_leaves_a_working_catalog() {
+    for steps in 0..=6 {
+        let world = World::new().await;
+        let catalog = world.with_additions().await;
+        world.publish_additions(A2).await;
+        install_steps(&catalog, steps).await;
+        drop(catalog);
+        world.site.asked();
+
+        let catalog = world.started().await;
+        let before = with(V2, if steps == 6 { A2 } else { A1 });
+        assert_eq!(active_of(&catalog), Some(before), "{steps}");
+        catalog.finish_interrupted().await;
+        let after = with(V2, if steps >= 2 { A2 } else { A1 });
+        assert_eq!(active_of(&catalog), Some(after), "{steps}");
+        assert_eq!(previous_of(&catalog).as_deref(), Some(V1), "{steps}");
+        let parts: &[usize] = if steps == 2 { &[0, 1, 2] } else { &[] };
+        assert_eq!(world.site.additions_asked(), parts, "{steps}");
+        assert!(!world.catalog_dir().join("staging").exists(), "{steps}");
+        assert_eq!(world.setting(keys::CATALOG_INSTALLING).await, None);
+        assert_eq!(additions_kept(&world), 1, "{steps}");
+    }
+}
+
+#[tokio::test]
+async fn a_power_cut_between_the_two_files_keeps_the_first_and_fetches_the_second() {
+    for steps in [5, 6] {
+        let world = World::new().await;
+        let catalog = world.with_installed(&[V1]).await;
+        let off = CatalogControl::UpdateItself(false);
+        catalog.control(off).await.unwrap();
+        world.publish(V2).await;
+        world.publish_additions(A1).await;
+        let by_hand = json!({"generation": V2, "at": 1, "by_hand": true});
+        world.set(keys::CATALOG_DUE, &by_hand.to_string()).await;
+        install_steps(&catalog, steps).await;
+        drop(catalog);
+        world.site.asked();
+
+        let catalog = world.started().await;
+        catalog.finish_interrupted().await;
+        assert_eq!(active_of(&catalog).as_deref(), Some(V2), "{steps}");
+        let updates = tokio::spawn({
+            let catalog = catalog.clone();
+            async move { catalog.update_daily().await }
+        });
+        until("the additions are there", || {
+            active_of(&catalog) == Some(with(V2, A1))
+        })
+        .await;
+        assert_eq!(world.site.additions_asked(), [0, 1, 2], "{steps}");
+        catalog.close().await;
+        updates.await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn broken_additions_never_take_the_full_catalog_away() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1, V2]).await;
+    lock(&world.unreadable).push(A1.into());
+    world.publish_additions(A1).await;
+    update_due(&catalog).await;
+    assert_eq!(world.site.additions_asked(), [0, 1, 2]);
+    let status = catalog.status().await.unwrap();
+    assert_eq!(
+        last_code(&status),
+        Some(FailureCode::TransferChecksumMismatch)
+    );
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V1));
+    assert_eq!(additions_kept(&world), 0);
+    update_due(&catalog).await;
+    assert_eq!(
+        world.site.additions_asked(),
+        Vec::<usize>::new(),
+        "not every day"
+    );
+
+    lock(&world.unreadable).clear();
+    world.publish_additions(A2).await;
+    update_due(&catalog).await;
+    assert_eq!(active_of(&catalog), Some(with(V2, A2)));
+}
+
+#[tokio::test]
+async fn additions_that_are_damaged_or_gone_from_the_disk_are_fetched_again() {
+    for is_gone in [false, true] {
+        let world = World::new().await;
+        let catalog = world.with_additions().await;
+        let file = catalog.active().unwrap().files().additions.unwrap();
+        drop(catalog);
+        if is_gone {
+            std::fs::remove_dir_all(file.parent().unwrap()).unwrap();
+        } else {
+            std::fs::write(&file, "cut").unwrap();
+        }
+
+        let catalog = world.started().await;
+        assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+        assert_eq!(previous_of(&catalog).as_deref(), Some(V1));
+        assert_eq!(catalog.status().await.unwrap().last_failure, None);
+        update_due(&catalog).await;
+        assert_eq!(active_of(&catalog), Some(with(V2, A1)));
+        assert_eq!(world.site.additions_asked(), [0, 1, 2]);
+    }
+}
+
+#[tokio::test]
+async fn newer_additions_replace_the_ones_before_once_nobody_reads_them() {
+    let world = World::new().await;
+    let catalog = world.with_additions().await;
+    let held = catalog.active().unwrap();
+    let old = held.files().additions.unwrap();
+    world.publish_additions(A2).await;
+    update_due(&catalog).await;
+    assert_eq!(active_of(&catalog), Some(with(V2, A2)));
+    assert_eq!(world.site.additions_asked(), [0, 1, 2]);
+    assert_eq!(title(&old).await.unwrap(), A1, "a request still reads it");
+    drop(held);
+    assert_eq!(additions_kept(&world), 1);
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V1));
+
+    // Older ones never come back.
+    world.publish_additions(A1).await;
+    update_due(&catalog).await;
+    install(&catalog).await.unwrap();
+    assert_eq!(active_of(&catalog), Some(with(V2, A2)));
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+}
+
+#[tokio::test]
+async fn the_next_full_catalog_drops_the_additions_of_the_one_before() {
+    let world = World::new().await;
+    let catalog = world.with_additions().await;
+    world.publish(V3).await;
+    world.withdraw(2000, &[]);
+    update_due(&catalog).await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V3));
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V2));
+    assert_eq!(additions_kept(&world), 0);
+    assert_eq!(world.setting(keys::CATALOG_ADDITIONS).await, None);
+
+    catalog.control(CatalogControl::GoBack).await.unwrap();
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+    drop(catalog);
+    let catalog = world.started().await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+}
+
+#[tokio::test]
+async fn additions_go_with_their_own_full_catalog_only() {
+    let world = World::new().await;
+    let catalog = world.with_additions().await;
+    let status = catalog.control(CatalogControl::GoBack).await.unwrap();
+    assert_eq!(status.offer, None);
+    assert_eq!(active_of(&catalog).as_deref(), Some(V1));
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V2));
+    assert_eq!(additions_kept(&world), 0);
+    update_due(&catalog).await;
+    install(&catalog).await.unwrap();
+    assert_eq!(active_of(&catalog).as_deref(), Some(V1));
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+
+    // Back on the newer one, they fit again.
+    let status = catalog.control(CatalogControl::GoBack).await.unwrap();
+    assert_eq!(status.offer.unwrap().snapshot.source_date, "2027-02-06");
+    update_due(&catalog).await;
+    assert_eq!(active_of(&catalog), Some(with(V2, A1)));
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V1));
+}
+
+#[tokio::test]
+async fn additions_that_are_still_read_are_not_removed_under_the_ones_that_come_back() {
+    let world = World::new().await;
+    let catalog = world.with_additions().await;
+    let held = catalog.active().unwrap();
+    catalog.control(CatalogControl::GoBack).await.unwrap();
+    catalog.control(CatalogControl::GoBack).await.unwrap();
+    catalog.control(CatalogControl::Install).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(world.site.additions_asked(), Vec::<usize>::new());
+    let file = held.files().additions.unwrap();
+    assert_eq!(title(&file).await.unwrap(), A1);
+    drop(held);
+    ended(&catalog).await;
+    assert_eq!(active_of(&catalog), Some(with(V2, A1)));
+    let file = catalog.active().unwrap().files().additions.unwrap();
+    assert_eq!(title(&file).await.unwrap(), A1);
+}
+
+#[tokio::test]
+async fn withdrawn_additions_are_dropped_and_the_full_catalog_stays() {
+    let world = World::new().await;
+    let catalog = world.with_additions().await;
+    let off = CatalogControl::UpdateItself(false);
+    catalog.control(off).await.unwrap();
+    world.withdraw(2000, &[A1]);
+    catalog.update().await;
+    let status = catalog.status().await.unwrap();
+    let (active, withdrawn) = (status.active.unwrap(), status.withdrawn.unwrap());
+    assert_eq!(active.source_date, "2026-12-30");
+    assert_eq!(withdrawn.source_date, "2027-02-06");
+    assert_eq!((status.offer, status.last_failure), (None, None));
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V1));
+    assert_eq!(lock(&world.activated).last(), Some(&Some(V2.to_string())));
+    assert_eq!(additions_kept(&world), 0);
+    drop(catalog);
+
+    let catalog = world.started().await;
+    install(&catalog).await.unwrap();
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+    world.publish_additions(A2).await;
+    world.withdraw(2001, &[A1]);
+    install(&catalog).await.unwrap();
+    assert_eq!(active_of(&catalog), Some(with(V2, A2)));
+    assert_eq!(catalog.status().await.unwrap().withdrawn, None);
+}
+
+#[tokio::test]
+async fn a_withdrawn_full_catalog_takes_its_additions_with_it() {
+    let world = World::new().await;
+    let catalog = world.with_additions().await;
+    world.withdraw(2000, &[V2]);
+    catalog.update().await;
+    let status = catalog.status().await.unwrap();
+    assert_eq!(status.withdrawn.unwrap().generation, V2);
+    assert_eq!(active_of(&catalog).as_deref(), Some(V1));
+    assert_eq!((previous_of(&catalog), status.offer), (None, None));
+    let kept = (copies(&world.catalog_dir()), additions_kept(&world));
+    assert_eq!(kept, (1, 0));
+}
+
+#[tokio::test]
+async fn additions_withdrawn_while_others_download_do_not_end_that() {
+    let world = World::new().await;
+    let catalog = world.with_additions().await;
+    let additions = world.publish_additions(A2).await;
+    let whole = world.site.bytes(&additions[2].name);
+    world.site.set(&additions[2].name, Answer::Stalls);
+    catalog.control(CatalogControl::Install).await.unwrap();
+    until("the third part is asked for", || {
+        lock(&world.site.asked).contains(&additions[2].name)
+    })
+    .await;
+    world.withdraw(2000, &[A1]);
+    world.site.set(&additions[2].name, Answer::Bytes(whole));
+    ended(&catalog).await;
+    assert_eq!(active_of(&catalog), Some(with(V2, A2)));
+    assert_eq!(catalog.status().await.unwrap().withdrawn, None);
+    assert_eq!(additions_kept(&world), 1);
+}
+
+#[tokio::test]
+async fn additions_that_do_not_fit_on_the_disk_cost_nothing_that_is_there() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1, V2]).await;
+    let additions = world.publish_additions(A1).await;
+    let raw: u64 = additions.iter().map(|part| part.raw_bytes).sum();
+    world.set_free(CATALOG_RESERVE_BYTES + raw - 1);
+    let allow = CatalogControl::ReplaceFirst(true);
+    catalog.control(allow).await.unwrap();
+    update_due(&catalog).await;
+    assert_eq!(code(install(&catalog).await), FailureCode::DownloadDiskFull);
+    let offer = catalog.status().await.unwrap().offer.unwrap();
+    assert_eq!((offer.shortfall(), offer.replaces_first), (Some(1), false));
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V1));
+    world.set_free(CATALOG_RESERVE_BYTES + raw);
+    install(&catalog).await.unwrap();
+    assert_eq!(active_of(&catalog), Some(with(V2, A1)));
+}
+
+#[tokio::test]
+async fn stopping_during_the_second_file_keeps_the_first() {
+    let world = World::new().await;
+    world.publish(V2).await;
+    let additions = world.publish_additions(A1).await;
+    world.site.set(&additions[1].name, Answer::Stalls);
+    let catalog = world.started().await;
+    catalog.control(CatalogControl::Install).await.unwrap();
+    until("the second file is on its way", || {
+        lock(&world.site.asked).contains(&additions[1].name)
+    })
+    .await;
+    let run = catalog.status().await.unwrap().run.unwrap();
+    let monthly: u64 = additions.iter().map(|part| part.bytes).sum();
+    assert_eq!(run.total_bytes, monthly);
+    catalog.control(CatalogControl::Cancel).await.unwrap();
+    ended(&catalog).await;
+    let status = catalog.status().await.unwrap();
+    assert_eq!((status.run, status.last_failure), (None, None));
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+    assert!(!world.catalog_dir().join("staging").exists());
+}
+
+#[tokio::test]
+async fn the_additions_are_those_that_are_published_when_the_full_catalog_is_there() {
+    let world = World::new().await;
+    let full = world.publish(V2).await;
+    let old = world.publish_additions(A1).await;
+    let whole = world.site.bytes(&full.parts[3].name);
+    world.site.set(&full.parts[3].name, Answer::Stalls);
+    let catalog = world.started().await;
+    catalog.control(CatalogControl::Install).await.unwrap();
+    until("the last part is asked for", || {
+        lock(&world.site.asked).contains(&full.parts[3].name)
+    })
+    .await;
+    // A month later on a slow line.
+    world.publish_additions(A2).await;
+    for part in old {
+        world.site.set(&part.name, Answer::Missing);
+    }
+    world.site.set(&full.parts[3].name, Answer::Bytes(whole));
+    ended(&catalog).await;
+    assert_eq!(active_of(&catalog), Some(with(V2, A2)));
+    assert_eq!(catalog.status().await.unwrap().last_failure, None);
+}
+
+#[tokio::test]
+async fn removing_the_catalog_removes_its_additions() {
+    let world = World::new().await;
+    let catalog = world.with_additions().await;
+    catalog.control(CatalogControl::Remove).await.unwrap();
+    let kept = (copies(&world.catalog_dir()), additions_kept(&world));
+    assert_eq!(kept, (0, 0));
+    assert_eq!(world.setting(keys::CATALOG_ADDITIONS).await, None);
 }
