@@ -61,6 +61,7 @@ fn region(code: &str) -> ClipRegion {
 fn sold(track: &TrackOccurrence) -> ClipRow {
     ClipRow {
         id: track.position.into(),
+        release: 1,
         is_video: false,
         region: Some(region("FR")),
         artist: track.credits[0].name.clone(),

@@ -19,6 +19,8 @@ pub const CLIP_SECS: u32 = 30;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClipRow {
     pub id: u64,
+    /// The edition that has it.
+    pub release: u64,
     pub is_video: bool,
     /// None: a region that is not known.
     pub region: Option<ClipRegion>,

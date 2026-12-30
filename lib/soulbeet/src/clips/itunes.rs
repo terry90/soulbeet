@@ -104,6 +104,7 @@ struct Answer {
 struct Track {
     kind: String,
     track_id: u64,
+    collection_id: u64,
     artist_name: String,
     track_name: String,
     collection_name: String,
@@ -135,6 +136,7 @@ impl From<Track> for ClipRow {
         let country = track.country;
         Self {
             id: track.track_id,
+            release: track.collection_id,
             is_video: track.kind != "song",
             region: ClipRegion::all().find(|region| region.long_code() == country),
             artist: track.artist_name,
