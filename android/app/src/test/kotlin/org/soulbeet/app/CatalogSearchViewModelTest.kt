@@ -440,6 +440,40 @@ class CatalogSearchViewModelTest {
     }
 
     @Test
+    fun whatWasChangedInSourcesIsStillThereAfterALookAtMusic() = test { model ->
+        model.setSearchFilter(SearchFilter.ALBUMS)
+        search(model, "driftwood").finds(album)
+        model.openSources()
+        model.typeInSources("driftwood flac")
+        model.direct.setScope(FfiDirectScope.FILES)
+        advanceUntilIdle()
+        model.searchSources()
+        advanceUntilIdle()
+        fun lookAtMusicAndBack() {
+            model.closeSources()
+            model.openSources()
+        }
+        fun isAsItWas() {
+            assertEquals("driftwood flac", model.direct.ui.value.words)
+            assertEquals(FfiDirectScope.FILES, model.direct.ui.value.scope)
+            assertEquals("driftwood flac", (model.direct.picks.shown.value?.of?.target as FfiPickTarget.Words).text)
+        }
+        lookAtMusicAndBack()
+        isAsItWas()
+        model.setSearchFilter(SearchFilter.ALL)
+        model.onSearchQueryChanged("")
+        lookAtMusicAndBack()
+        isAsItWas()
+
+        model.setSearchFilter(SearchFilter.ALBUMS)
+        search(model, "codes").finds(album)
+        lookAtMusicAndBack()
+        assertEquals("codes", model.direct.ui.value.words)
+        assertEquals(FfiDirectScope.FOLDERS, model.direct.ui.value.scope)
+        assertNull(model.direct.picks.shown.value)
+    }
+
+    @Test
     fun somethingElseMayBeSearchedForAtOnce() = test { model ->
         model.openSources()
         model.typeInSources("driftwood")
