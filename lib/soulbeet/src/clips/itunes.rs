@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use itertools::Itertools;
 use reqwest::redirect::Policy;
 use reqwest::StatusCode;
 use serde::Deserialize;
@@ -141,7 +142,7 @@ impl From<Track> for ClipRow {
             region: ClipRegion::all().find(|region| region.long_code() == country),
             artist: track.artist_name,
             title: track.track_name,
-            album: track.collection_name,
+            album: one_line(&track.collection_name),
             album_artist: track.collection_artist_name,
             disc: track.disc_number,
             disc_count: track.disc_count,
@@ -154,6 +155,13 @@ impl From<Track> for ClipRow {
             address: track.preview_url.map(ClipAddress::new),
         }
     }
+}
+
+/// Without what breaks a line or turns the direction of the text around it.
+fn one_line(name: &str) -> String {
+    let is_turning = |c: char| matches!(c, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let name = name.replace(is_turning, "").replace(char::is_control, " ");
+    name.split_whitespace().join(" ")
 }
 
 fn wording(said: Option<&str>) -> Wording {

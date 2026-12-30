@@ -116,6 +116,13 @@ fn later(minutes: u32) -> Vec<ClipState> {
     vec![ClipState::Later { retry_secs }; 2]
 }
 
+/// The clock stands still only here: a paused one gives up on a busy catalog.
+async fn pass(time: Duration) {
+    tokio::time::pause();
+    tokio::time::advance(time).await;
+    tokio::time::resume();
+}
+
 fn words(text: &str) -> ClipLookup {
     ClipLookup::Words(text.to_string())
 }
@@ -128,7 +135,6 @@ async fn a_release_is_asked_once_and_remembered_for_ten_minutes() {
     let rows: Vec<_> = tracks.iter().map(sold).collect();
     let (clips, source) = FakeSource::new(move |_| Ok(rows.clone()));
     let ask = ask_for(&tracks);
-    tokio::time::pause();
 
     let states = found(&clips, &open.catalog, &ask).await;
     assert!(
@@ -140,10 +146,10 @@ async fn a_release_is_asked_once_and_remembered_for_ten_minutes() {
         [ClipLookup::Barcode("0720642442524".to_string())]
     );
 
-    tokio::time::advance(KEPT - Duration::from_secs(5)).await;
+    pass(KEPT - Duration::from_secs(5)).await;
     found(&clips, &open.catalog, &ask_for(&tracks[..1])).await;
     assert_eq!(source.asked().len(), 1);
-    tokio::time::advance(Duration::from_secs(10)).await;
+    pass(Duration::from_secs(10)).await;
     found(&clips, &open.catalog, &ask).await;
     assert_eq!(source.asked().len(), 2);
 }
@@ -169,6 +175,26 @@ async fn another_edition_is_named_also_from_what_is_remembered() {
         assert_eq!(named, [None, Some("Nevermind (Deluxe Edition)")]);
     }
     assert_eq!(source.asked().len(), 1);
+}
+
+#[tokio::test]
+async fn listeners_of_two_countries_never_share_an_answer() {
+    let open = small_catalog().await;
+    let tracks = tracks_of(&open.catalog, 2).await;
+    let rows: Vec<_> = tracks.iter().map(sold).collect();
+    let (clips, source) = FakeSource::new(move |_| Ok(rows.clone()));
+    let ask = ask_for(&tracks);
+    assert!(found(&clips, &open.catalog, &ask)
+        .await
+        .iter()
+        .all(is_ready));
+    // The rows are of the French store.
+    let answer = clips.find(&open.catalog, region("US"), &ask, 0).await;
+    let states = answer.clips.iter().map(|clip| &clip.state);
+    assert_eq!(states.filter(|state| is_ready(state)).count(), 0);
+    let asked = source.asked.lock().unwrap();
+    assert_eq!(asked[0].0, region("FR"));
+    assert!(asked[1..].iter().all(|(of, _)| *of == region("US")) && asked.len() > 1);
 }
 
 #[tokio::test]
@@ -300,12 +326,11 @@ async fn a_refusal_closes_for_longer_each_time() {
     let tracks = tracks_of(&open.catalog, 2).await;
     let (clips, source) = FakeSource::new(|_| Err(ClipError::Refused));
     let ask = ask_for(&tracks);
-    tokio::time::pause();
     for (nth, minutes) in [1, 2, 4, 8, 16, 30, 30].into_iter().enumerate() {
         assert_eq!(found(&clips, &open.catalog, &ask).await, later(minutes));
         assert_eq!(found(&clips, &open.catalog, &ask).await, later(minutes));
         assert_eq!(source.asked().len(), nth + 1);
-        tokio::time::advance(Duration::from_secs(u64::from(minutes) * 60)).await;
+        pass(Duration::from_secs(u64::from(minutes) * 60)).await;
     }
     source.answers(|_| Ok(Vec::new()));
     found(&clips, &open.catalog, &ask).await;
