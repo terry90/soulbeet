@@ -211,6 +211,7 @@ struct RowKey {
     row: Discriminant<DownloadState>,
     failure: Option<FailureCode>,
     index: Option<Discriminant<IndexState>>,
+    tries_again_at: Option<i64>,
     /// The transfer's source and id.
     transfer: (String, String),
 }
@@ -222,6 +223,7 @@ impl RowKey {
             row: std::mem::discriminant(&row.state),
             failure: row.failure.as_ref().map(|f| f.code),
             index: row.index.as_ref().map(std::mem::discriminant),
+            tries_again_at: row.tries_again_at,
             transfer: (row.source.clone(), row.id.clone()),
         }
     }
@@ -334,6 +336,9 @@ impl Entry {
             JobState::Failed => "failed",
             JobState::Cancelled => "cancelled",
             JobState::Dismissed => "dismissed",
+            JobState::NeedsDecision if state.tries_again_at(row).is_some() => {
+                "waiting_to_try_again"
+            }
             JobState::NeedsDecision => "waiting_for_decision",
             JobState::Searching | JobState::NeedsSourceChoice | JobState::Queued => return None,
         };

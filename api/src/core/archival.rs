@@ -1913,6 +1913,12 @@ pub(crate) async fn reconcile_downloading_upgrades_with_deps_in(
         let tracks = store::tracks_of(db, ledger_job_id)
             .await
             .map_err(|e| database_failure(Stage::Index, e))?;
+        // Its import comes by itself: another download would only be a second one.
+        let tries_again =
+            |track: &store::JobTrack| track.state.tries_again_at(track.row.as_ref()).is_some();
+        if tracks.iter().any(tries_again) {
+            continue;
+        }
 
         let (state, fallback_reason, job_failure) = if !tracks.is_empty() {
             let slot_states: Vec<JobState> = tracks.iter().map(|t| t.state).collect();
@@ -3551,6 +3557,78 @@ mod tests {
             ArchivalUpgradeStatus::Failed
         );
         assert_eq!(c_after.attempts, MAX_UPGRADE_ATTEMPTS);
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_whose_import_tries_again_by_itself_is_not_downloaded_again() {
+        let db = test_db::migrated().await;
+        let (ctx, folder_id, _dir) = seed_user_and_folder(&db).await;
+        let ledger = Ledger::start(db.clone());
+        let upgrade = ArchivalUpgradeRow::insert_in(
+            &db,
+            NewArchivalUpgrade {
+                fast_acquisition_id: None,
+                user_id: &ctx.user_id,
+                folder_id: &folder_id,
+                navidrome_song_id: None,
+                artist: "Artist B",
+                title: "Track B",
+                album: None,
+                recording_mbid: Some("mbid-b"),
+                original_codec: "mp3",
+                original_backend: "fast-net",
+                original_duration_s: None,
+                trigger_reason: "keep",
+            },
+        )
+        .await
+        .unwrap();
+        let job = NewJob {
+            id: "job-b".into(),
+            user: ctx.id(),
+            folder_id,
+            wanted: DownloadQuery::new(vec![]),
+            import_mode: ImportMode::Singleton,
+            state: JobState::Downloading,
+            search_id: None,
+            picked: vec![(0, item_on("slskd", "peer", "Track B", "b.flac"))],
+            kind: JobKind::Track,
+            options: None,
+        };
+        ledger.create(job, None).await.unwrap();
+        let downloading = ArchivalUpgradeStatus::Downloading;
+        ArchivalUpgradeRow::mark_status_in(&db, &upgrade.id, downloading, Some("job-b"), 0, None)
+            .await
+            .unwrap();
+        let refused = Failure::new(
+            FailureCode::ImportLookupFailed,
+            Stage::Import,
+            RetryAdvice::SameSourceLater,
+            "Lookup failed in MusicBrainz: too many 503 error responses",
+        );
+
+        for (tries_again_at, reconciled) in [(Some(4_102_444_800), 0), (None, 1)] {
+            let slot = JobSlot {
+                job: "job-b".into(),
+                slot: 0,
+            };
+            let row = DownloadProgress::failed(
+                "t-b".into(),
+                "peer".into(),
+                "b.flac".into(),
+                refused.clone(),
+            );
+            ledger.record(JobEvent::Slots {
+                state: JobState::NeedsDecision,
+                rows: vec![DownloadProgress {
+                    tries_again_at,
+                    ..row.with_job(slot)
+                }],
+            });
+            ledger.settled().await;
+            let count = reconcile_downloading_upgrades_in(&db).await.unwrap();
+            assert_eq!(count, reconciled, "{tries_again_at:?}");
+        }
     }
 
     #[tokio::test]

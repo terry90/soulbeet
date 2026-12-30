@@ -833,6 +833,18 @@ pub(crate) fn no_match_with_files(candidates: u16) -> ImportResult {
     }
 }
 
+/// A run nobody answered what its files are.
+pub(crate) fn lookup_refused() -> ImportResult {
+    ImportResult {
+        outcome: ImportOutcome::LookupFailed {
+            source: "MusicBrainz".into(),
+            message: "too many 503 error responses".into(),
+        },
+        choices: None,
+        ..no_match(0)
+    }
+}
+
 /// alice's MCP job for Marrow Choir - Song Number 1 whose download, "01 - Song Number 1.flac" in
 /// "Come Over [1f2e3d4c]" under `acq`'s download folder, the import queue ran with `result` (its
 /// files read from that download) and kept for a decision, as the queue's finish records it.

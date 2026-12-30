@@ -26,7 +26,7 @@ use super::facts::{
     JOB_DOCUMENT_MAX_CHARS,
 };
 use super::keys::{keyed, request_key, Keyed};
-use super::next::next_calls;
+use super::next::{next_calls, seconds_until};
 use super::paging::{fit, leave_out, length, Keep, Page, RESULT_MAX_CHARS};
 use super::refs::{filters, filters_schema, page_schema, request_key_schema, wait_schema};
 use super::server::{common_codes, ToolSpec};
@@ -83,7 +83,7 @@ pub(crate) const GET_JOBS: ToolSpec = ToolSpec {
     title: "Show jobs",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Shows jobs by job_ids, or by batch_id and states. Summary detail gives each job's state and failure code; full detail gives the current download with live bytes, speed, place in the source's queue and whether the source is online, earlier attempts with their failures (tried), the timeline, what beets applied and Navidrome lists (or, while Navidrome has not listed it yet, when the import ended and whether a scan was asked for; get_status says whether Navidrome is scanning), and next: the calls that can be made for the job now. A full document longer than {JOB_DOCUMENT_MAX_CHARS} characters leaves items out whole, the oldest timeline entries and earlier attempts first, then the last items of each import, then each import's library_songs_failure cause.raw (its facts.omitted naming it), then the last items of missing_titles, of results and of slots, each list's {{list}}_omitted counting them. wait_seconds (0 to 30) waits on the server until wait_for holds: any_change (a job changed after since, or without since after the call came), needs_action (a job needs action: needs_source_choice, needs_decision or failed; with since, one that changed after it) or all_terminal (every job is done, failed, cancelled or dismissed); needs_action also ends when every job is. Each answer has change_cursor: pass it as since, so a wait does not end again for what was already seen; while a job is searching, queued, downloading, importing or indexing, next offers this call again with since set to it (and a 30 second wait for any_change when this call waited for nothing); a job waiting for a source choice or an import decision changes only once you act, through its own next. Job ids stay valid 30 days after the job ends. Failure codes: {common}, unknown_handle (a job id this user has no job for; facts.unknown_job_ids names them).")
+        format!("Shows jobs by job_ids, or by batch_id and states. Summary detail gives each job's state and failure code; full detail gives the current download with live bytes, speed, place in the source's queue and whether the source is online, earlier attempts with their failures (tried), the timeline, what beets applied and Navidrome lists (or, while Navidrome has not listed it yet, when the import ended and whether a scan was asked for; get_status says whether Navidrome is scanning), and next: the calls that can be made for the job now. A full document longer than {JOB_DOCUMENT_MAX_CHARS} characters leaves items out whole, the oldest timeline entries and earlier attempts first, then the last items of each import, then each import's library_songs_failure cause.raw (its facts.omitted naming it), then the last items of missing_titles, of results and of slots, each list's {{list}}_omitted counting them. wait_seconds (0 to 30) waits on the server until wait_for holds: any_change (a job changed after since, or without since after the call came), needs_action (a job needs action: needs_source_choice, needs_decision or failed; with since, one that changed after it) or all_terminal (every job is done, failed, cancelled or dismissed); needs_action also ends when every job is. Each answer has change_cursor: pass it as since, so a wait does not end again for what was already seen; while a job is searching, queued, downloading, importing or indexing, next offers this call again with since set to it (and a 30 second wait for any_change when this call waited for nothing); a job waiting for a source choice or an import decision changes only once you act, through its own next. An import nobody could look up, or whose library was locked, is run again by Soulbeet itself: the job stays importing and tries_again_at says when. Nothing has to be decided: wait, or come back after that time, and never import such a song as_is to have it sooner, which leaves it without its tags. Job ids stay valid 30 days after the job ends. Failure codes: {common}, unknown_handle (a job id this user has no job for; facts.unknown_job_ids names them).")
     },
     input_schema: concat!(
         r#"{"type": "object", "additionalProperties": false, "properties": {"job_ids": {"type": "array", "minItems": 1, "maxItems": 100, "items": {"type": "string", "minLength": 1}}, "batch_id": {"type": "string", "minLength": 1}, "states": {"type": "array", "items": {"enum": ["searching", "queued", "downloading", "importing", "indexing", "done", "needs_source_choice", "needs_decision", "failed", "cancelled", "dismissed"]}}, "detail": {"enum": ["summary", "full"]}, "since": {"type": "integer", "minimum": 0}, "#,
@@ -133,7 +133,7 @@ impl WaitFor {
                     Since::Now(_) => true,
                 };
                 jobs.iter()
-                    .any(|job| needs_action(job.state) && unseen(job))
+                    .any(|job| needs_action(job.told_state()) && unseen(job))
                     || all_terminal()
             }
             WaitFor::AllTerminal => all_terminal(),
@@ -281,7 +281,7 @@ pub(crate) async fn get_jobs(
             let records = wait::until(
                 &acquire.ledger,
                 call.wait,
-                || job_records(&acquire.db, &caller.ctx, &call.select),
+                || told_records(&acquire.db, &caller.ctx, &call.select),
                 // An id that is no job of the caller's fails the call at once.
                 |records| {
                     !unknown_ids(&call.select, records).is_empty()
@@ -300,7 +300,7 @@ pub(crate) async fn get_jobs(
             // the next start does not change before it, one waiting for a person not before
             // they act.
             let unfinished = (records.iter())
-                .any(|job| job.state.moves_on_its_own() && !acquire.ledger.stranded(&job.id));
+                .any(|job| job.told_state().moves_on_its_own() && !acquire.ledger.stranded(&job.id));
             let mut fields = Map::new();
             fields.insert("change_cursor".into(), json!(cursor));
             let mut again = args.as_value();
@@ -308,7 +308,9 @@ pub(crate) async fn get_jobs(
                 // A page cursor names a place in the listing as this answer read it.
                 given.remove("cursor");
             }
-            let follow = unfinished.then(|| since_call("get_jobs", again, cursor, JOB_FOLLOW));
+            let follow = unfinished
+                .then(|| since_call("get_jobs", again, cursor, JOB_FOLLOW))
+                .map(|call| until_next_run(call, &records));
             fields.insert("next".into(), json!(follow.iter().collect::<Vec<_>>()));
             let page = (records.into_iter())
                 .skip(call.page.offset)
@@ -374,6 +376,40 @@ pub(crate) fn since_call(
         }
     }
     NextCall::new(tool, args)
+}
+
+/// `call`, with how long it takes until something can change when all of `jobs` that are not at
+/// their end or up to a person only wait for the next run of their import.
+pub(crate) fn until_next_run(call: NextCall, jobs: &[JobRecord]) -> NextCall {
+    if jobs.iter().any(|job| job.state.moves_on_its_own()) {
+        return call;
+    }
+    match jobs.iter().filter_map(|job| job.tries_again_at).min() {
+        Some(at) => call.with("retry_after_seconds", json!(seconds_until(at))),
+        None => call,
+    }
+}
+
+/// `job_records`, with the states of `select` as the documents show them (`told_state`).
+async fn told_records(
+    db: &SqlitePool,
+    ctx: &UserCtx,
+    select: &JobSelect,
+) -> Result<Vec<JobRecord>, Failure> {
+    let JobSelect::Filter { batch_id, states } = select else {
+        return job_records(db, ctx, select).await;
+    };
+    let mut kept = states.clone();
+    if states.contains(&JobState::Importing) {
+        kept.push(JobState::NeedsDecision);
+    }
+    let select = JobSelect::Filter {
+        batch_id: batch_id.clone(),
+        states: kept,
+    };
+    let mut records = job_records(db, ctx, &select).await?;
+    records.retain(|job| states.is_empty() || states.contains(&job.told_state()));
+    Ok(records)
 }
 
 /// Each of `views`' untried candidates, the sources' recent failures read once.
@@ -770,7 +806,7 @@ impl JobTool {
         if let Some(job) = job {
             match self.read(job).await {
                 Ok(Some((view, untried))) => {
-                    facts.insert("state".into(), json!(view.job.state.as_str()));
+                    facts.insert("state".into(), json!(view.job.told_state().as_str()));
                     let offered = next_calls(&view, &untried, self.caller.allow_delete);
                     next.extend(
                         (offered.into_iter())

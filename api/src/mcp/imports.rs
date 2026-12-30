@@ -63,7 +63,7 @@ pub(crate) const RESOLVE_IMPORT: ToolSpec = ToolSpec {
     title: "Decide an import",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Decides the import a job waiting for an import decision (needs_decision) kept, with choice: retry (beets matches again on its own), as_is (the files are imported with their own tags; optional tag_overrides with required artist and title and optional album stamps tags onto the file before importing as-is, supported for single-track imports only), candidate (one of get_import_choices' candidates, by its data_source and id), musicbrainz (the MusicBrainz recording, for a track job, or release, for an album job, given as an MBID or a musicbrainz.org link), or discard (deletes the downloaded copy Soulbeet kept, never a library file, and dismisses the job's slots waiting for it; a file it could not delete stays on disk, listed in files_left as dismiss_job lists it, and the slots are dismissed all the same). musicbrainz and as_is work without candidates, so a recording found with search_music can always be applied. An import the web page started that would replace an earlier library copy of the music replaces it only with deletion switched on for this app, as this app's deletion (counted in the {DAILY_APP_DELETIONS} tracks a day connected apps may delete and named in the deletion history); without the switch the copy stays and the job ends import_already_in_library. slot as get_import_choices takes it. Answers the job's full document, as get_jobs gives it; the import then runs, so follow it with get_jobs. Failure codes: {common}, unknown_handle (no job of this user has this id, or another decision already took the kept import), wrong_job_state (the job is not waiting for an import decision), import_files_gone (the kept files were deleted; the job's slots fail), import_choice_invalid (a candidate beets did not find, a MusicBrainz link to the wrong entity), already_running (a call with this request_key still runs).")
+        format!("Decides the import a job waiting for an import decision (needs_decision) kept. A job with tries_again_at imports by itself and needs no decision. choice is one of: retry (beets matches again on its own), as_is (the files are imported with their own tags and without a match, for a user who wants them as they are; optional tag_overrides with required artist and title and optional album stamps tags onto the file before importing as-is, supported for single-track imports only), candidate (one of get_import_choices' candidates, by its data_source and id), musicbrainz (the MusicBrainz recording, for a track job, or release, for an album job, given as an MBID or a musicbrainz.org link), or discard (deletes the downloaded copy Soulbeet kept, never a library file, and dismisses the job's slots waiting for it; a file it could not delete stays on disk, listed in files_left as dismiss_job lists it, and the slots are dismissed all the same). musicbrainz and as_is work without candidates, so a recording found with search_music can always be applied. An import the web page started that would replace an earlier library copy of the music replaces it only with deletion switched on for this app, as this app's deletion (counted in the {DAILY_APP_DELETIONS} tracks a day connected apps may delete and named in the deletion history); without the switch the copy stays and the job ends import_already_in_library. slot as get_import_choices takes it. Answers the job's full document, as get_jobs gives it; the import then runs, so follow it with get_jobs. Failure codes: {common}, unknown_handle (no job of this user has this id, or another decision already took the kept import), wrong_job_state (the job is not waiting for an import decision), import_files_gone (the kept files were deleted; the job's slots fail), import_choice_invalid (a candidate beets did not find, a MusicBrainz link to the wrong entity), already_running (a call with this request_key still runs).")
     },
     input_schema: concat!(
         r#"{"type": "object", "additionalProperties": false, "required": ["job_id", "choice"], "properties": {"job_id": {"type": "string", "minLength": 1}, "slot": {"type": "integer", "minimum": 0}, "choice": {"enum": ["retry", "as_is", "candidate", "musicbrainz", "discard"]}, "data_source": {"type": "string", "minLength": 1}, "id": {"type": "string", "minLength": 1}, "musicbrainz": {"type": "string", "minLength": 1}, "tag_overrides": {"type": "object", "additionalProperties": false, "required": ["artist", "title"], "properties": {"artist": {"type": "string", "minLength": 1}, "title": {"type": "string", "minLength": 1}, "album": {"type": "string"}}}, "#,
@@ -106,7 +106,7 @@ async fn refusal_error(
     }
     let mut next = vec![];
     if let Some(view) = &refused.job {
-        facts.insert("state".into(), json!(view.job.state.as_str()));
+        facts.insert("state".into(), json!(view.job.told_state().as_str()));
         let now = chrono::Utc::now().timestamp();
         match untried(&acquire.db, view, now).await {
             Ok(untried) => {
@@ -373,8 +373,8 @@ mod tests {
     use crate::connection::test_util::{app_of, call_tool, document, jobs_app};
     use crate::core::folder_of;
     use crate::core::jobs::test_support::{
-        downloading_track_job, kept_album_job, kept_track_job_with, no_match_with_files,
-        track_job_of,
+        downloading_track_job, kept_album_job, kept_track_job_with, lookup_refused,
+        no_match_with_files, track_job_of,
     };
     use soulbeet::DriverChoice;
     use std::time::Duration;
@@ -486,6 +486,61 @@ mod tests {
                 "{decision}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_song_nobody_could_look_up_goes_on_by_itself_and_asks_for_no_decision() {
+        let (db, acq, effects, token) = jobs_app().await;
+        let app = app_of(&db, &acq);
+        let job = kept_track_job_with(&acq, &effects, lookup_refused()).await;
+        let read = |tool: &'static str, args: serde_json::Value| {
+            let (app, token) = (app.clone(), token.clone());
+            async move { document(&call_tool(app, &token, tool, args).await) }
+        };
+        let soon = |seconds: &serde_json::Value| (1..=66).contains(&seconds.as_u64().unwrap());
+
+        let doc = read("get_jobs", json!({"job_ids": [job], "detail": "full"})).await;
+        let song = &doc["jobs"][0];
+        assert_eq!(song["state"], "importing", "{song}");
+        assert_eq!(song["slots"][0]["state"], "importing");
+        assert!(song["tries_again_at"].is_string());
+        let warning = &song["slots"][0]["warning"];
+        assert_eq!(warning["code"], "import_lookup_failed");
+        assert!(soon(&warning["retry_after_seconds"]));
+        assert_eq!(offered(song), ["get_jobs", "dismiss_job"]);
+        assert!(soon(&song["next"][0]["retry_after_seconds"]));
+        assert!(soon(&doc["next"][0]["retry_after_seconds"]));
+        let last = song["timeline"].as_array().unwrap().last().unwrap();
+        assert_eq!(last["event"], "waiting_to_try_again");
+        for word in ["as_is", "needs_decision", "resolve_import", "waiting_for_decision"] {
+            assert!(!doc.to_string().contains(word), "{word}: {doc}");
+        }
+
+        for (state, shown) in [("importing", 1), ("needs_decision", 0)] {
+            let doc = read("get_jobs", json!({"states": [state]})).await;
+            assert_eq!(doc["jobs"].as_array().unwrap().len(), shown, "{state}");
+        }
+
+        let batch = json!({"batch_id": song["batch_id"], "wait_for": "needs_action"});
+        let doc = read("get_batch", batch).await;
+        assert_eq!(doc["summary"], json!({"importing": 1}));
+        assert_eq!(doc["needs_action"], json!([]));
+        assert_eq!(offered(&doc), ["get_batch"]);
+        assert!(soon(&doc["next"][0]["retry_after_seconds"]));
+
+        // Someone who wants the files as they are has them at once.
+        let choice = json!({"job_id": job, "choice": "as_is"});
+        let doc = read("resolve_import", choice).await;
+        assert_eq!(doc["ok"], true, "{doc}");
+        assert_eq!(doc["tries_again_at"], serde_json::Value::Null);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while effects.importer().calls() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the decided import runs");
+        assert_eq!(effects.importer().choices().last(), Some(&DriverChoice::AsIs));
     }
 
     #[tokio::test]

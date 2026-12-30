@@ -107,6 +107,20 @@ pub struct JobRecord {
     /// Its current pick's send is recorded (a monitor batch or a backend request): the files are
     /// a monitor's, or reconciliation's after a restart, never the job runner's to send again.
     pub sent: bool,
+    /// When the import queue next runs, by itself, an import the job keeps, in Unix seconds. None
+    /// also when another import it keeps waits for a person.
+    pub tries_again_at: Option<i64>,
+}
+
+impl JobRecord {
+    /// The state an app is told. An import that only waits for its next run needs no decision,
+    /// though one can still be made for it.
+    pub fn told_state(&self) -> JobState {
+        match self.tries_again_at {
+            Some(_) => JobState::Importing,
+            None => self.state,
+        }
+    }
 }
 
 #[derive(sqlx::FromRow)]
@@ -134,6 +148,7 @@ struct JobRow {
     user_seq: i64,
     failure: Option<String>,
     sent: bool,
+    tries_again_at: Option<i64>,
 }
 
 /// The query of a JobRow, from `jobs j` joined with its user `u`, folder `f` and batch `b`.
@@ -142,7 +157,12 @@ const JOB_SELECT: &str = "SELECT j.id, j.user_id, u.username, u.role, j.folder_i
             j.batch_id, b.origin, j.kind, j.import_mode, j.wanted, j.options, \
             j.state, j.search_id, j.excluded_sources, j.created_at, j.updated_at, \
             j.changed_seq, j.user_seq, j.failure, \
-            j.monitor_batch_id IS NOT NULL OR j.request IS NOT NULL AS sent \
+            j.monitor_batch_id IS NOT NULL OR j.request IS NOT NULL AS sent, \
+            CASE j.state WHEN 'needs_decision' THEN (\
+                SELECT CASE WHEN count(*) = count(json_extract(t.last_row, '$.tries_again_at')) \
+                    THEN min(json_extract(t.last_row, '$.tries_again_at')) END \
+                FROM job_tracks t WHERE t.job_id = j.id AND t.state = 'needs_decision') \
+            END AS tries_again_at \
      FROM jobs j JOIN users u ON u.id = j.user_id JOIN folders f ON f.id = j.folder_id \
      JOIN batches b ON b.id = j.batch_id";
 
@@ -308,6 +328,7 @@ fn job_of(row: JobRow) -> Result<JobRecord, sqlx::Error> {
         user_seq: row.user_seq,
         failure: row.failure.as_deref().map(json).transpose()?,
         sent: row.sent,
+        tries_again_at: row.tries_again_at,
     })
 }
 

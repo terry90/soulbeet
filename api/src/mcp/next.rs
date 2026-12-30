@@ -16,11 +16,13 @@ const CHOICES_OFFERED: usize = 3;
 
 /// The calls that can be made for the job now. A running job: a wait for its next change, unless
 /// it is stranded until the next start, when no change comes before it. A job
+/// whose import only waits for its next run: the same wait, with how long that takes. A job
 /// waiting for a source choice: download_source for each of its first untried candidates, with
 /// that candidate's facts. Each retry_job mode `allowed` accepts, with its deciding facts, unless
 /// the job's failure needs a person (its user_action says what; retry_job still accepts a mode
 /// once they acted). A job waiting for an import decision: get_import_choices and resolve_import's
-/// retry for each import it keeps, naming its slot when it keeps several. dismiss_job and
+/// retry for each import it keeps that does not run again by itself, naming its slot when it keeps
+/// several. dismiss_job and
 /// cancel_job where those transitions apply. A web UI job is offered only the wait, the import
 /// decision and dismiss_job: its own pipeline runs it. With `deletion_enabled` (D14) an app's job
 /// follows the retry entries with previews, never a deletion, of what it left behind
@@ -35,12 +37,16 @@ pub(crate) fn next_calls(
     let id = &job.id;
     let mcp = job.origin.uses_job_runner();
     let mut next = Vec::new();
-    if !view.stranded && job.state.moves_on_its_own() {
-        next.push(NextCall::new(
+    if !view.stranded && job.told_state().moves_on_its_own() {
+        let follow = NextCall::new(
             "get_jobs",
             json!({"job_ids": [id], "detail": "full", "wait_seconds": 30,
                 "wait_for": "any_change"}),
-        ));
+        );
+        next.push(match job.tries_again_at {
+            Some(at) => follow.with("retry_after_seconds", json!(seconds_until(at))),
+            None => follow,
+        });
     }
     // The search's query holds an album's tracklist.
     let wanted = view.search.as_ref().map_or(&job.wanted, |s| &s.query);
@@ -58,7 +64,7 @@ pub(crate) fn next_calls(
     }
     if job.state == NeedsDecision {
         let kept = kept_imports(view);
-        for import in &kept {
+        for import in kept.iter().filter(|import| !import.tries_again) {
             let mut args = json!({"job_id": id});
             if kept.len() > 1 {
                 args["slot"] = json!(import.slots[0]);
@@ -95,6 +101,12 @@ pub(crate) fn next_calls(
         next.push(job_call("cancel_job"));
     }
     next
+}
+
+/// The seconds left until `at`, in Unix seconds.
+pub(crate) fn seconds_until(at: i64) -> u32 {
+    let left = at.saturating_sub(chrono::Utc::now().timestamp());
+    u32::try_from(left.max(0)).unwrap_or(u32::MAX)
 }
 
 /// preview_delete_tracks, reason replaced, of what the job left behind (D14): for a slot failed
