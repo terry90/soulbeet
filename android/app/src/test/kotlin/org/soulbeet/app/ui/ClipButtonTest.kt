@@ -11,6 +11,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
@@ -19,13 +20,17 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasStateDescription
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -66,8 +71,10 @@ import org.soulbeet.app.ui.screens.RemoteArtistDetailSheet
 import org.soulbeet.app.ui.screens.SearchScreen
 import org.soulbeet.core.FfiClipAnswer
 import org.soulbeet.core.FfiClipAsk
+import org.soulbeet.core.FfiClipReport.FAILED
 import org.soulbeet.core.FfiClipReport.READY
 import org.soulbeet.core.FfiClipReport.SOUNDING
+import org.soulbeet.core.FfiOnlineTrackMatch
 import org.soulbeet.core.FfiRemoteArtistDetail
 import org.soulbeet.core.FfiSearchResults
 import org.soulbeet.corebindings.CoreClient
@@ -146,7 +153,9 @@ class ClipButtonTest {
         )
     }
 
-    private fun showAlbum() = show(4L) {
+    private fun showAlbum() = showAlbum(songs)
+
+    private fun showAlbum(songs: List<FfiOnlineTrackMatch>) = show(4L) {
         RemoteAlbumDetailSheet(
             RemoteAlbumDetailUi(catalogAlbum("Driftwood Codes"), tracks = songs, isLoading = false, turn = 4L),
             state, actions, onDismiss = {}, onRetry = {}, onSettings = {},
@@ -177,7 +186,8 @@ class ClipButtonTest {
         listOf("Download and play Tidal Memory", "Download and play Rust and Salt", "Play Here Already").map { node(it).box() }
 
     private fun words(id: Int, vararg with: String) = compose.activity.getString(id, *with)
-    private fun texts() = compose.onAllNodes(hasText("", substring = true), useUnmergedTree = true).fetchSemanticsNodes()
+    private fun texts() =
+        compose.onAllNodes(hasText("", substring = true) or hasTestTag("ClipNotice"), useUnmergedTree = true).fetchSemanticsNodes()
 
     /** Where every text and every button is. A text may end elsewhere, but not start there. */
     private fun everything() =
@@ -238,9 +248,8 @@ class ClipButtonTest {
         assertEquals("$view", 1, clips.ui.value.rows.size)
     }
 
-    private fun notices() = texts().count { node ->
-        node.config[SemanticsProperties.Text].any { "Preview from another edition: Tidal Memory (Deluxe)" == it.text }
-    }
+    /** The rows that say on the screen where the preview is from. */
+    private fun notices() = compose.onAllNodesWithTag("ClipNotice", useUnmergedTree = true).fetchSemanticsNodes().size
 
     private fun count(title: String) =
         compose.onAllNodesWithContentDescription("review", substring = true).fetchSemanticsNodes()
@@ -290,10 +299,10 @@ class ClipButtonTest {
                 }
                 val at = "$name $kind $state"
                 assertEquals(at, still, everything())
-                val said = texts().filter { node -> node.config[SemanticsProperties.Text].any { it.text == notice } }
-                assertEquals(at, if (notice == null) 0 else 1, said.size)
-                // One word is wider than its place there. A phone sets a hyphen, Robolectric has none.
-                if (name != "de-320-2x") assertEquals(at, emptyList<String>(), compose.brokenWords())
+                assertEquals(at, if (notice == null) 0 else 1, notices())
+                val stop = node(words(R.string.clip_stop, "Tidal Memory"))
+                notice?.let { stop.assert(hasStateDescription(it)) }
+                assertEquals(at, emptyList<String>(), compose.brokenWords())
                 if (kind != "far") compose.saveScreen("notice-$name-$kind-$state")
             }
             node(words(R.string.clip_stop, "Tidal Memory")).performClick()
@@ -313,6 +322,93 @@ class ClipButtonTest {
         pass(0)
         assertEquals(1, notices())
         assertEquals(still, everything())
+    }
+
+    /** What somebody who cannot see the screen gets to hear of it, one entry for every place that says it. */
+    private fun spoken(notice: String) = compose.onAllNodes(hasText(notice, substring = true) or hasStateDescription(notice))
+        .fetchSemanticsNodes()
+
+    @Test
+    fun aScreenReaderSaysTheOtherEditionOnce() {
+        val notice = "Preview from another edition: Tidal Memory (Deluxe)"
+        for (show in listOf(::showSearch, ::showArtist, ::showAlbum)) {
+            show()
+            found("a", edition = "Tidal Memory (Deluxe)")
+            assertEquals("before the press", 1, spoken(notice).size)
+            play.performClick()
+            pass(0)
+            assertEquals(1, notices())
+            val places = spoken(notice).map { it.config.getOrNull(SemanticsProperties.ContentDescription) }
+            assertEquals(listOf(listOf("Stop preview of Tidal Memory")), places)
+            stop.performClick()
+            pass(0)
+        }
+    }
+
+    @Test
+    fun strangeNamesAndASongThatIsListedTwiceMoveNothing() {
+        val listed = listOf(songs[0], songs[0].copy(id = "again", nameKey = "again"), songs[1].copy(artist = ""))
+        val rows = catalogRows(tracks = listed)
+        state = state.copy(
+            searchResults = state.searchResults?.copy(onlineTracks = listed),
+            catalog = CatalogSearch().begin(CatalogAsk("tidal")).answered(rows),
+        )
+        val names = listOf("Driftwood Codes", "W".repeat(200), "Tidal\nMemory\r\n(Live)", "ذاكرة المد (نسخة فاخرة)", "潮の記憶".repeat(50))
+        for ((turn, name) in names.withIndex()) {
+            clips.forget(MUSIC_RESULTS)
+            compose.activityRule.scenario.recreate()
+            showSearch()
+            answer = clipAnswer(listOf("a", "b"), editions = mapOf("a" to name, "b" to name))
+            pass(400)
+            val still = everything()
+            val notice = "Preview from another edition: " + name.replace(Regex("\\s+"), " ")
+            compose.onAllNodesWithContentDescription("Preview Tidal Memory")[1].performClick()
+            pass(180)
+            assertEquals("both rows are the song that is heard: $name", 2, notices())
+            compose.onAllNodes(hasStateDescription(notice)).assertCountEquals(3)
+            assertEquals(still, everything())
+            node("Preview Rust and Salt").performClick()
+            pass(180)
+            assertEquals("a row without an artist", 1, notices())
+            assertEquals("only the notice is new", 1, (everything() - still.toSet()).size)
+            compose.saveScreen("notice-strange-$turn")
+            phone.says(phone.addresses.size, FAILED)
+            pass(0)
+            assertEquals("it failed before it was heard", 0, notices())
+            assertEquals(still, everything())
+        }
+    }
+
+    @Test
+    fun oneAfterTheOtherOnlyTheOneThatIsHeardSaysWhereItIsFrom() {
+        showSearch()
+        found("a", "b", edition = "Tidal Memory (Deluxe)")
+        play.performClick()
+        node("Preview Rust and Salt").performClick()
+        pass(0)
+        assertEquals(0, notices())
+        play.performClick()
+        pass(0)
+        assertEquals(1, notices())
+        node("Stop preview of Tidal Memory").assertIsEnabled()
+        node("Preview Rust and Salt").assertIsEnabled()
+    }
+
+    @Test
+    fun aRowThatWasOutOfSightStillSaysIt() {
+        showAlbum(songs + List(40) { catalogSong("Song $it").copy(key = "k$it") })
+        found("a", edition = "Tidal Memory (Deluxe)")
+        play.performClick()
+        phone.says(1, READY, SOUNDING)
+        pass(1_000)
+        val list = compose.onNode(hasScrollToIndexAction())
+        list.performScrollToIndex(30)
+        pass(500)
+        assertEquals(0, notices())
+        list.performScrollToIndex(0)
+        pass(500)
+        stop.assertIsEnabled()
+        assertEquals(1, notices())
     }
 
     @Test
