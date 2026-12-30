@@ -142,6 +142,7 @@ impl Credits {
         rows.map(|row| CreditedArtist {
             mbid: row.mbid.as_deref().map(mbid_text).unwrap_or_default(),
             name: row.name().to_string(),
+            own_name: row.own.clone().unwrap_or_default(),
             join_phrase: row.join_phrase.clone().unwrap_or_default(),
         })
         .collect()

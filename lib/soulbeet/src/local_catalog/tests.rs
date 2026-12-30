@@ -595,6 +595,18 @@ async fn a_track_key_leads_to_that_very_track() {
         .map(|c| (c.name.as_str(), c.join_phrase.as_str()))
         .collect();
     assert_eq!(credits, [("Daft Punk", " feat. "), ("Romanthony", "")]);
+
+    let live = catalog.one(&track_key(4, 9)).await;
+    let note = live.recording_note.unwrap();
+    assert!(note.starts_with("live, 1993-11-18"), "{note}");
+    assert_eq!(live.release_mbid, mbid('c', 4));
+
+    let romanized = catalog.one(&track_key(7, 17)).await;
+    let artist = &romanized.credits[0];
+    assert_eq!(
+        (&*artist.name, &*artist.own_name),
+        ("Sheena Ringo", "椎名林檎")
+    );
 }
 
 #[tokio::test]
