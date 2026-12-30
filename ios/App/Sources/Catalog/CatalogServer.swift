@@ -7,6 +7,10 @@ struct SongRequest: Equatable, Sendable {
     var album: String?
     var recordingID: String?
     var seconds: UInt32?
+    /// Those of the row of the catalog, so that a song that waits can still be told apart.
+    var catalogKey: String?
+    var disc: UInt32?
+    var position: UInt32?
     /// Somebody waits to hear it, so the fastest source goes first.
     var plays: Bool
 }
@@ -25,6 +29,9 @@ struct Edition: Decodable, Identifiable, Equatable, Sendable {
     let disambiguation: String?
     let format: String?
     let trackCount: Int
+    /// As far as it is known: YYYY, YYYY-MM or YYYY-MM-DD.
+    var date: String?
+    var barcode: String?
 }
 
 /// The server will not download it.
@@ -54,6 +61,8 @@ struct CatalogServer: CatalogAsking {
                 let prefer_fast, play_now: Bool
                 let album, recording_mbid: String?
                 let duration_s: UInt32?
+                let key: String?
+                let disc, position: UInt32?
             }
             let req: Song
         }
@@ -69,7 +78,8 @@ struct CatalogServer: CatalogAsking {
             req: .init(
                 artist: song.artist, title: song.title, prefer_fast: song.plays, play_now: song.plays,
                 album: song.album?.unlessBlank, recording_mbid: song.recordingID?.unlessBlank,
-                duration_s: song.seconds.flatMap { $0 > 0 ? $0 : nil }))
+                duration_s: song.seconds.flatMap { $0 > 0 ? $0 : nil }, key: song.catalogKey, disc: song.disc,
+                position: song.position))
         do {
             let answer = try await post(Answer.self, "api/acquire-and-play", fields)
             if answer.status.kind == "already_owned", let id = answer.status.navidromeSongId?.unlessBlank {

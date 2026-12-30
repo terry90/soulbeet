@@ -66,7 +66,7 @@ struct MusicRequestsTests {
         requests.tell = { world.said.append($0) }
         requests.offerSources = { target, found in
             switch target {
-            case .song(let title, _, _, _, _): world.offered.append("\(title) \(found?.searchId ?? "nil")")
+            case .song(let title, _, _, _, _, _, _, _): world.offered.append("\(title) \(found?.searchId ?? "nil")")
             case .album(_, let title, _): world.offered.append("\(title) \(found?.searchId ?? "nil")")
             case .words: break
             }
@@ -243,7 +243,7 @@ struct MusicRequestsTests {
 
     @Test func aMissedEndIsLookedUp() async throws {
         requests.queued(
-            .song(title: "Tide", artist: "Artist", album: nil, recordingMbid: nil, seconds: nil),
+            .song(title: "Tide", artist: "Artist", album: nil, recordingMbid: nil, seconds: nil, key: nil, disc: nil, position: nil),
             FfiPickQueued(queued: 1, alreadyRunning: 0, album: nil, services: ["Soulseek"], transfers: ["t1"]))
         #expect(requests.slot(of: tide) == .getting(percent: nil, isOld: false))
         world.afterSync = OwnedMusic(songs: [song("Tide")], albums: [])
@@ -338,7 +338,7 @@ struct MusicRequestsTests {
         #expect(world.offered == ["Tide q1"] && server.asked.count == 1)
         // The choice was made, here or on another device.
         requests.queued(
-            .song(title: "Tide", artist: "Artist", album: nil, recordingMbid: nil, seconds: nil),
+            .song(title: "Tide", artist: "Artist", album: nil, recordingMbid: nil, seconds: nil, key: nil, disc: nil, position: nil),
             FfiPickQueued(queued: 1, alreadyRunning: 0, album: nil, services: [], transfers: ["t1"]))
         #expect(requests.slot(of: tide) == .getting(percent: nil, isOld: false))
     }
@@ -346,7 +346,8 @@ struct MusicRequestsTests {
     @Test func offersTheSourcesTheListKnows() async throws {
         core.answers.waitingSources["j9"] = found
         let waiting = FfiWaiting(
-            jobId: "j9", target: .song(title: "Tide", artist: "Artist", album: nil, recordingMbid: nil, seconds: nil),
+            jobId: "j9", target: .song(title: "Tide", artist: "Artist", album: nil, recordingMbid: nil, seconds: nil,
+                key: nil, disc: nil, position: nil),
             nameKey: tide.nameKey)
         requests.received(Self.list(waiting: [waiting]))
         #expect(requests.slot(of: tide) == .choose)
@@ -452,10 +453,20 @@ struct MusicRequestsTests {
     /// Without the sources that were found, for one on the list of transfers.
     @Test func asksAgainForWhatWaits() async throws {
         let waiting = FfiWaiting(
-            jobId: "j1", target: .song(title: "Tide", artist: "Harbor", album: nil, recordingMbid: "m1", seconds: 200), nameKey: "k")
+            jobId: "j1", target: .song(title: "Tide", artist: "Harbor", album: nil, recordingMbid: "m1", seconds: 200,
+                key: nil, disc: nil, position: nil), nameKey: "k")
         requests.askAgain(waiting)
         try await eventually { server.asked.count == 1 }
         #expect(server.asked[0].title == "Tide" && server.asked[0].recordingID == "m1" && !server.asked[0].plays)
+        requests.askAgain(
+            FfiWaiting(
+                jobId: "j3",
+                target: .song(
+                    title: "Shore", artist: "Harbor", album: nil, recordingMbid: nil, seconds: nil, key: "mb:track:r:t", disc: 2,
+                    position: 7),
+                nameKey: "s"))
+        try await eventually { server.asked.count == 2 }
+        #expect(server.asked[1].catalogKey == "mb:track:r:t" && server.asked[1].disc == 2 && server.asked[1].position == 7)
         requests.askAgain(
             FfiWaiting(jobId: "j2", target: .album(id: "deezer:Morning", title: "Morning", artist: "Artist"), nameKey: nil))
         try await eventually { core.journal.all.contains("get album deezer:Morning") }
@@ -466,7 +477,8 @@ struct MusicRequestsTests {
         for title in ["Tide", "Shore"] {
             requests.askAgain(
                 FfiWaiting(
-                    jobId: title, target: .song(title: title, artist: "Harbor", album: nil, recordingMbid: nil, seconds: nil),
+                    jobId: title, target: .song(title: title, artist: "Harbor", album: nil, recordingMbid: nil, seconds: nil,
+                        key: nil, disc: nil, position: nil),
                     nameKey: nil))
         }
         try await eventually { server.asked.count == 2 }

@@ -100,7 +100,8 @@ extension FfiOnlineTrackMatch {
         return keyedAlbum(
             album: FfiOnlineAlbumMatch(
                 id: id, title: album, artist: artist, artistId: artistId, releaseDate: year.map { "\($0)" }, coverUrl: coverUrl,
-                mbid: releaseMbid, releaseTypes: [], trackCount: nil, provider: provider, nameKey: nil, libraryKey: nil))
+                mbid: releaseMbid, releaseTypes: [], trackCount: nil, provider: provider, nameKey: nil, libraryKey: nil,
+                releaseGroupMbid: releaseGroupMbid))
     }
 }
 

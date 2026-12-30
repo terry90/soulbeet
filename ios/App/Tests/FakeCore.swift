@@ -768,7 +768,7 @@ extension FfiPickSong {
 }
 
 extension FakeCore {
-    func searchRemote(query: String, provider: String?, limit: UInt32) async throws -> FfiRemoteCatalogResults {
+    func searchRemote(query: String, provider: String?, limit: UInt32, seen: UInt32?) async throws -> FfiRemoteCatalogResults {
         let words = [query, provider].compactMap(\.self).joined(separator: " ")
         journal.add("catalog \(words)")
         if let delay = answers.catalogDelays[words] {
@@ -985,7 +985,9 @@ extension FfiTransferGroup {
     static func waiting(_ id: String, title: String) -> FfiTransferGroup {
         var group = fake(id, .needsSource, title: title)
         group.waiting = FfiWaiting(
-            jobId: id, target: .song(title: title, artist: "Static Harbor", album: nil, recordingMbid: nil, seconds: nil), nameKey: nil)
+            jobId: id, target: .song(
+                title: title, artist: "Static Harbor", album: nil, recordingMbid: nil, seconds: nil, key: nil, disc: nil, position: nil),
+            nameKey: nil)
         group.main = .pickSource
         group.menu = [.tryAgain, .removeFromList]
         return group

@@ -702,7 +702,8 @@ struct ScreenPictures {
         list.holdsRequests = false
         var waiting = FfiTransferGroup.fake("waits", .needsSource)
         waiting.waiting = FfiWaiting(
-            jobId: "j1", target: .song(title: "Choose", artist: "Artist", album: nil, recordingMbid: nil, seconds: nil),
+            jobId: "j1", target: .song(title: "Choose", artist: "Artist", album: nil, recordingMbid: nil, seconds: nil,
+                key: nil, disc: nil, position: nil),
             nameKey: key("Choose"))
         list.groups = [waiting]
         list.onItsWay = .fake(

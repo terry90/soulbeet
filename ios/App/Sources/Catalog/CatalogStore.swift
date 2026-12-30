@@ -126,7 +126,7 @@ final class CatalogStore {
             guard let core = core() else { return running = nil }
             let answer: Result<FfiRemoteCatalogResults, any Error>
             do {
-                answer = .success(try await core.searchRemote(query: new.words, provider: new.provider, limit: Self.limit))
+                answer = .success(try await core.searchRemote(query: new.words, provider: new.provider, limit: Self.limit, seen: nil))
             } catch {
                 answer = .failure(error)
             }

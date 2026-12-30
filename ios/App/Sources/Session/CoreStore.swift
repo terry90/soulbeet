@@ -109,7 +109,7 @@ protocol SessionCore: AnyObject, Sendable {
     func clearTransferHistory(items: [String]) async throws -> UInt32
 
     /// Without a provider, the server chooses the catalog.
-    func searchRemote(query: String, provider: String?, limit: UInt32) async throws -> FfiRemoteCatalogResults
+    func searchRemote(query: String, provider: String?, limit: UInt32, seen: UInt32?) async throws -> FfiRemoteCatalogResults
     func getRemoteAlbum(albumId: String, title: String) async throws -> FfiRemoteAlbumDetail
     func getRemoteArtist(artistId: String, name: String?) async throws -> FfiRemoteArtistDetail
     /// Gives the batch it downloads as.
