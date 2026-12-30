@@ -508,9 +508,14 @@ impl Search<'_> {
                 continue;
             }
             if !unread_songs(best, &songs).is_empty() {
-                let unread = unread_songs(&picks, &songs);
+                let unread = if looked_up < songs.len() {
+                    unread_songs(&picks, &songs)
+                } else {
+                    // Other recordings of a song that `picks` has may take its place one by one.
+                    songs.iter().map(|song| song.id).collect()
+                };
                 self.files.read_albums(&mut songs, &unread).await?;
-                looked_up *= 4;
+                looked_up = looked_up.saturating_mul(4);
                 continue;
             }
             // The plain recording of the first song may be too little known to be among them.
