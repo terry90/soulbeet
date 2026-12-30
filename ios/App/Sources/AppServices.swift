@@ -38,6 +38,7 @@ final class AppServices {
     let devices: DeviceService
     let mover: MusicMover
     let catalog: CatalogStore
+    let covers: CatalogCovers
     let requests: MusicRequests
     /// Where the source of a download is chosen.
     let picks: SourcePicks
@@ -86,6 +87,10 @@ final class AppServices {
         self.inbox = inbox
         let catalog = CatalogStore(library: library, connection: connection) { session.core }
         self.catalog = catalog
+        let covers = CatalogCovers(
+            serves: { session.servesCovers }, isOffline: { connection.settings.isOfflineOnly }, network: network
+        ) { session.core }
+        self.covers = covers
         let reader = ServerReader(session: session, connection: connection)
         let activity = ServerActivity(reader: reader)
         self.activity = activity
@@ -228,6 +233,7 @@ final class AppServices {
             library.deletedPlaylists = []
             soundDetails.close()
             catalog.close()
+            covers.close()
             requests.close()
             picks.close()
             direct.close()
