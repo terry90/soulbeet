@@ -892,6 +892,7 @@
         <item quantity="other">%1$d reproducciones</item>
     </plurals>
     <string name="clip_none">No hay fragmento de %1$s</string>
+    <string name="clip_other_edition">Fragmento de otra edición: %1$s</string>
     <string name="clip_play">Escuchar un fragmento de %1$s</string>
     <string name="clip_stop">Detener el fragmento de %1$s</string>
     <string name="dashboard_albums_and_artists">%1$s · %2$s</string>

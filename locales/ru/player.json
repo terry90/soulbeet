@@ -330,5 +330,6 @@
   "player.preview_wont_count": "Это превью не попадёт в историю прослушиваний.",
   "clip.play": "Слушать отрывок: {title}",
   "clip.stop": "Остановить отрывок: {title}",
-  "clip.none": "Нет отрывка: {title}"
+  "clip.none": "Нет отрывка: {title}",
+  "clip.other_edition": "Отрывок из другого издания: {edition}"
 }
