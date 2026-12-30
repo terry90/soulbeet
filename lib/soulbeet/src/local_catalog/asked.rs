@@ -58,6 +58,11 @@ fn quoted(word: &str) -> String {
     format!("\"{}\"", word.replace('"', "\"\""))
 }
 
+/// Too few letters to look up what starts with them. Two signs of Han or kana are few enough rows.
+fn is_short(word: &str) -> bool {
+    word.chars().count() < 3 && !word.chars().all(is_han_or_kana)
+}
+
 /// The FTS5 expression for the rows with every one of `words`.
 pub fn all_of<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
     words.into_iter().map(quoted).join(" ")
@@ -99,6 +104,25 @@ impl Asked {
         (!core.is_empty() && core.len() < sought.len()).then_some(core)
     }
 
+    /// Whether `title` was typed word for word, but for the small ones.
+    pub fn has_in_order(&self, title: &str) -> bool {
+        let last = self.words.len() - 1;
+        let is_open = |at: usize| self.is_open && at == last;
+        let typed: Vec<(usize, &String)> = (self.words.iter().enumerate())
+            .filter(|(at, word)| is_open(*at) || !SMALL.contains(&word.as_str()))
+            .collect();
+        let title = title.split(' ').filter(|word| !SMALL.contains(word));
+        let title: Vec<&str> = title.collect();
+        let is_at = |start: usize| {
+            title.iter().zip(start..).all(|(word, nth)| {
+                typed.get(nth).is_some_and(|(at, own)| {
+                    edition_tokens_match(own, word) || is_open(*at) && word.starts_with(*own)
+                })
+            })
+        };
+        (0..=typed.len()).any(is_at)
+    }
+
     /// Whatever at the start or the end of the words can be the name of an artist.
     pub fn possible_names(&self) -> Vec<String> {
         let starts = (1..=self.words.len()).map(|end| &self.words[..end]);
@@ -115,8 +139,7 @@ impl Asked {
             .filter(|last| self.is_open && !is_glue(last))?;
         let mut sought = self.sought();
         sought.retain(|word| word != last);
-        let is_long_enough = last.chars().count() >= 3 || last.chars().all(is_han_or_kana);
-        if is_long_enough {
+        if !is_short(last) {
             return Some(
                 format!("{} {}*", all_of(sought), quoted(last))
                     .trim_start()
@@ -197,6 +220,12 @@ impl Left<'_> {
         }
     }
 
+    /// Nothing has accounted for a last word of a letter or two.
+    pub fn has_short_open(&self) -> bool {
+        self.open
+            .is_some_and(|open| is_short(open) && !is_glue(open))
+    }
+
     pub fn intent(&self) -> QueryVariantIntent {
         QueryVariantIntent::from_query(&self.words.join(" "))
     }
@@ -274,6 +303,25 @@ mod tests {
         );
         assert_eq!(asked("live 1994").without_version(), None);
         assert_eq!(asked("Get Lucky").without_version(), None);
+    }
+
+    #[test]
+    fn the_order_of_a_title_shows_whatever_is_typed_around_it() {
+        for (query, title, is_in_order) in [
+            ("bjork one day", "one day", true),
+            ("day one", "one day", false),
+            ("come as you a", "come as you are", true),
+            ("day you and i", "you i", true),
+            ("guns roses", "guns n roses", true),
+            ("one", "one day", false),
+            ("anything", "the", true),
+        ] {
+            assert_eq!(
+                asked(query).has_in_order(title),
+                is_in_order,
+                "{query}: {title}"
+            );
+        }
     }
 
     #[test]

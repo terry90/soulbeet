@@ -711,24 +711,58 @@ async fn a_deezer_number_leads_to_its_mbids() {
     }
 }
 
-/// The fixture with the rows of every table in another order.
-fn shuffled_export(folder: &Path) -> PathBuf {
-    let export = folder.join("shuffled");
+/// The fixture with `change` made to the rows of each table, beside `file`.
+fn changed_export(file: &Path, change: impl Fn(&str, String) -> String) -> PathBuf {
+    let export = file.with_file_name("export");
     std::fs::create_dir_all(export.join("mbdump")).unwrap();
-    let from = options(Path::new("")).export;
+    let from = options(file).export;
     for name in ["TIMESTAMP", "SCHEMA_SEQUENCE"] {
         std::fs::copy(from.join(name), export.join(name)).unwrap();
     }
-    for file in std::fs::read_dir(from.join("mbdump")).unwrap() {
-        let file = file.unwrap();
-        let text = std::fs::read_to_string(file.path()).unwrap();
-        let mut rows: Vec<&str> = text.split_inclusive('\n').collect();
-        let third = rows.len() / 3;
-        rows.rotate_left(third);
-        rows.reverse();
-        std::fs::write(export.join("mbdump").join(file.file_name()), rows.concat()).unwrap();
+    for table in std::fs::read_dir(from.join("mbdump")).unwrap() {
+        let table = table.unwrap();
+        let name = table.file_name().into_string().unwrap();
+        let rows = std::fs::read_to_string(table.path()).unwrap();
+        std::fs::write(export.join("mbdump").join(&name), change(&name, rows)).unwrap();
     }
     export
+}
+
+fn shuffled(rows: String) -> String {
+    let mut rows: Vec<&str> = rows.split_inclusive('\n').collect();
+    let third = rows.len() / 3;
+    rows.rotate_left(third);
+    rows.reverse();
+    rows.concat()
+}
+
+#[tokio::test]
+async fn a_little_known_title_of_common_words_is_found_below_hundreds_that_hold_them() {
+    let catalog = snapshot_of(|file| {
+        let row = |nth: u32, title: &str, credit: u32| {
+            let mbid = mbid('d', nth);
+            format!("{nth}\t{mbid}\t{title}\t{credit}\t\\N\t\t0\t2026-01-01 00:00:00+00\tf\n")
+        };
+        let known = 1000..1600;
+        let export = changed_export(file, |table, rows| match table {
+            "recording" => {
+                let longer = |nth: u32| row(nth, &format!("The Day of the Night {nth}"), 2);
+                rows + &row(900, "The Night", 4) + &known.clone().map(longer).collect::<String>()
+            }
+            _ => rows,
+        });
+        let counts = file.with_file_name("listeners.tsv");
+        let lines = known
+            .clone()
+            .map(|nth| format!("{}\t500\n", mbid('d', nth)));
+        std::fs::write(&counts, lines.collect::<String>()).unwrap();
+        let mut options = options(file);
+        options.export = export;
+        options.listeners = Some(counts);
+        build(&options).unwrap();
+    })
+    .await;
+    assert_eq!(catalog.songs("the night").await[0], "The Night / Tavares");
 }
 
 #[tokio::test]
@@ -737,7 +771,7 @@ async fn a_key_leads_to_the_same_track_after_a_rebuild_that_renumbers_everything
     // Listener counts give other ids to nearly every row.
     let after = snapshot_of(|file| {
         let mut options = options(file);
-        options.export = shuffled_export(file.parent().unwrap());
+        options.export = changed_export(file, |_, rows| shuffled(rows));
         options.listeners = Some(listeners());
         build(&options).unwrap();
     })

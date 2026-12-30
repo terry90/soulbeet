@@ -9,7 +9,7 @@ use shared::search_norm::{is_karaoke_or_tribute_artist, search_text};
 use sqlx::{FromRow, SqliteConnection};
 
 use super::asked::{all_of, is_version_word, Asked, Left, Typed};
-use super::rank::{select_albums, select_songs, Pick, Title, Version};
+use super::rank::{select_albums, select_songs, Album, Pick, Title, Version};
 use super::rows::{self, json_list, Codes, TypedNames};
 use super::schema::decode_date;
 use super::spelling;
@@ -214,11 +214,12 @@ impl Search<'_> {
         }
 
         let mut meant = HashMap::new();
-        for word in if unknown.is_empty() {
+        let suspects = if unknown.is_empty() {
             &checked
         } else {
             &unknown
-        } {
+        };
+        for word in suspects {
             meant.insert(*word, spelling::meant(self.db, word).await?);
         }
         // Words that nothing holds must all be other ones. Of known ones the odd one out is
@@ -360,8 +361,8 @@ impl Search<'_> {
             note: Option<String>,
             date: Option<i64>,
         }
-        let sql =
-            "SELECT t.id AS track, t.title, a.title AS album, e.title AS edition, e.note, e.date
+        let sql = "SELECT t.id AS track, t.title, a.title AS album, e.title AS edition, e.note,
+                          e.date
                      FROM (SELECT home AS id, 0 AS at FROM recording WHERE id = ?1 AND home NOT NULL
                            UNION ALL
                            SELECT * FROM (SELECT track, 1 FROM appearance WHERE recording = ?1
@@ -542,11 +543,11 @@ impl Search<'_> {
         Ok(best.take(limit).map(|(_, id)| id).collect())
     }
 
-    /// The album that `artist` and `title` name.
+    /// The best known album for which `misses` is lowest. None of it is for another album.
     pub async fn album_named(
         &mut self,
         asked: &Asked,
-        is_it: impl Fn(&super::rank::Album) -> Option<u32>,
+        misses: impl Fn(&Album) -> Option<u32>,
     ) -> sqlx::Result<Option<i64>> {
         let found = self
             .candidates(Table::Albums, asked, 1, Effort::Strict)
@@ -554,7 +555,7 @@ impl Search<'_> {
         let albums = rows::albums(self.db, self.codes, &TypedNames::new(), &found.ids).await?;
         let named = albums
             .iter()
-            .filter_map(|album| Some((is_it(album)?, album.id)));
+            .filter_map(|album| Some((misses(album)?, album.id)));
         Ok(named.min().map(|(_, id)| id))
     }
 }
@@ -565,5 +566,7 @@ fn take_edition(left: &mut Left, album: &str, texts: [&Option<String>; 3], date:
     for text in texts.into_iter().flatten() {
         left.take(&search_text(text));
     }
-    left.take(&decode_date(date.unwrap_or_default())[..4]);
+    if let Some(date) = date.map(decode_date) {
+        left.take(&date[..4]);
+    }
 }
