@@ -283,9 +283,9 @@ Beside the search field you choose where Search looks. **Music** is your library
 
 ### Previews of songs you do not have
 
-With [song previews](configuration.md#song-previews) on, every song under **Music** that is not in your library has a round Play button, on the website and in the desktop app. It plays up to 30 seconds straight from Apple. The button is dimmed while Soulbeet looks for a preview, when there is none and while there is no connection. Press it again to stop.
+With [song previews](configuration.md#song-previews) on, every song under **Music** that is not in your library has a round Play button, in every app. It plays up to 30 seconds straight from Apple. The button is dimmed while Soulbeet looks for a preview, when there is none and while there is no connection. Press it again to stop.
 
-Music that plays on this device pauses when the preview starts and goes on after it, unless you touched the player in between. Queue, saved position, history and scrobbles stay as they are. A preview that does not start within a second and a half is dropped, and the music never stops for it. Leaving the page, **Sources**, hiding the window and a change of the sound output end a preview. While you control another player there are none.
+Music that plays on this device pauses when the preview starts and goes on after it, unless you or another device touched the player in between. Queue, saved position, history and scrobbles stay as they are. While the music waits, your other devices show it as paused. A preview that does not start within a second and a half is dropped, and the music never stops for it. Leaving the page, **Sources**, turning **Offline only** on, putting the app or the window away, a call and a change of the sound output end a preview. On a phone, so does opening anything on top of the page. While you control another player there are none.
 
 ### 1-Tap Acquire & Play and quality upgrades
 
