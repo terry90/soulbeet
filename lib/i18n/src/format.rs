@@ -29,6 +29,15 @@ pub fn format_number(locale: Locale, value: u64) -> String {
 /// Format a byte size with locale-appropriate units (French uses `o`/`Ko`/`Mo`/`Go`/`To`)
 /// and decimal separators.
 pub fn format_bytes(locale: Locale, bytes: u64) -> String {
+    scaled_bytes(locale, bytes, 1024)
+}
+
+/// Format space on a disk in decimal units, as disks are sold and file managers count.
+pub fn format_disk_space(locale: Locale, bytes: u64) -> String {
+    scaled_bytes(locale, bytes, 1000)
+}
+
+fn scaled_bytes(locale: Locale, bytes: u64, step: u64) -> String {
     let units: [&str; 5] = match locale {
         Locale::Fr => ["o", "Ko", "Mo", "Go", "To"],
         Locale::Ru => ["Б", "КБ", "МБ", "ГБ", "ТБ"],
@@ -37,14 +46,14 @@ pub fn format_bytes(locale: Locale, bytes: u64) -> String {
         Locale::Pseudo => ["B", "KB", "MB", "GB", "TB"],
     };
 
-    if bytes < 1024 {
+    if bytes < step {
         return format!("{} {}", format_number(locale, bytes), units[0]);
     }
 
     let mut val = bytes as f64;
     let mut unit_idx = 0usize;
-    while val >= 1024.0 && unit_idx + 1 < units.len() {
-        val /= 1024.0;
+    while val >= step as f64 && unit_idx + 1 < units.len() {
+        val /= step as f64;
         unit_idx += 1;
     }
 
@@ -180,7 +189,17 @@ pub const fn format_short_month(locale: Locale, month: u8) -> &'static str {
         "ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sept", "oct", "nov", "dic",
     ];
     const RU: [&str; 12] = [
-        "янв.", "февр.", "мар.", "апр.", "мая", "июн.", "июл.", "авг.", "сент.", "окт.", "нояб.",
+        "янв.",
+        "февр.",
+        "мар.",
+        "апр.",
+        "мая",
+        "июн.",
+        "июл.",
+        "авг.",
+        "сент.",
+        "окт.",
+        "нояб.",
         "дек.",
     ];
 

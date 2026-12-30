@@ -397,6 +397,16 @@ fn locale_aware_formatters() {
         "3,0 ГБ"
     );
 
+    assert_eq!(
+        format::format_disk_space(Locale::En, 15_000_000_000),
+        "15.0 GB"
+    );
+    assert_eq!(
+        format::format_disk_space(Locale::Fr, 1_636_278_272),
+        "1,6 Go"
+    );
+    assert_eq!(format::format_disk_space(Locale::De, 999), "999 B");
+
     assert_eq!(format::format_duration(Locale::En, 45), "45s");
     assert_eq!(format::format_duration(Locale::Fr, 3720), "1 h 2 min");
     assert_eq!(format::format_duration(Locale::De, 3720), "1 Std. 2 Min.");
