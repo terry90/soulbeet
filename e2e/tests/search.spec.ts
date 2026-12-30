@@ -637,8 +637,8 @@ test('Enter and Space on a row open it or download once, whichever has the focus
 /** Where the head and the tabs stand. */
 async function placesOf(page: Page) {
   const field = page.locator('#search-query');
-  const tabs = page.getByRole('tab');
-  return Promise.all([field, ...(await tabs.all())].map((part: Locator) => part.boundingBox()));
+  const others = page.getByRole('radio').or(page.getByRole('tab'));
+  return Promise.all([field, ...(await others.all())].map((part: Locator) => part.boundingBox()));
 }
 
 for (const width of [320, 390, 1280]) {
@@ -699,19 +699,23 @@ test('a link with words fills the field, and Back leads to what was found', asyn
   );
 });
 
-test('Direct search and the way back from it have names of their own', async ({ context, page }) => {
-  await freshSession(context, page, 'search-direct-names');
+test('Music and Sources are one choice, by keyboard too', async ({ context, page }) => {
+  await freshSession(context, page, 'search-in');
   await openSoulseekSearch(page);
-  const direct = page.getByRole('button', { name: 'Direct search', exact: true });
-  const back = page.getByRole('button', { name: 'Direct search, back to search', exact: true });
-  await expect(direct).toHaveCount(1);
-  await expect(back).toHaveCount(0);
-  await direct.click();
-  await expect(page.getByRole('heading', { name: 'Direct search', exact: true })).toBeVisible();
-  await expect(direct).toHaveCount(0);
-  await back.click();
-  await expect(direct).toBeVisible();
-  await expect(page.getByRole('tab', { name: 'All', exact: true })).toBeVisible();
+  const choice = (name: string) => page.getByRole('radio', { name, exact: true });
+  const [music, sources] = [choice('Music'), choice('Sources')] as const;
+  await expect(music).toBeChecked();
+  await expect(page.getByRole('button', { name: /^Direct search/ })).toHaveCount(0);
+  await page.locator('#search-query').focus();
+  await page.keyboard.press('Tab');
+  await expect(music).toBeFocused();
+  for (const [key, chosen] of [['ArrowRight', sources], ['ArrowLeft', music], ['End', sources], ['Home', music]] as const) {
+    await page.keyboard.press(key);
+    await expect(chosen).toBeFocused();
+    await expect(chosen).toBeChecked();
+  }
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('tab', { name: 'All', exact: true })).toBeFocused();
 });
 
 test('the shortcut for Search opens it with the field ready for the next letters', async ({
@@ -778,7 +782,6 @@ test.describe('on a phone', () => {
     const dots = page.getByRole('banner').getByRole('button', { name: /^More/ });
     await dots.tap();
     for (const name of [
-      'Direct search',
       'Search MusicBrainz',
       'Transfers',
       'Notifications',

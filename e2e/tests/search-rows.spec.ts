@@ -1,0 +1,383 @@
+// How Search stands while its answer comes in parts, and what Music keeps while the listener is in
+// Sources. The catalog is made up here, so each part and each picture can be late, fail or be gone.
+
+import { type BrowserContext, expect, type Page, type Route, test } from '@playwright/test';
+import { catalogRow, freshSession, noticeCard, openSoulseekSearch, performSearch } from '../helpers/app.js';
+
+const CATALOG = '**/api/metadata/search/unified';
+const COVERS = 'http://covers.invalid';
+
+const song = (title: string, over: object = {}) => ({
+  id: `song:${title}`, title, artist: 'Static Harbor', artist_id: 'artist:1', album_id: 'album:1',
+  album_title: 'Driftwood Codes', duration_secs: 245, provider: 'deezer', ...over,
+});
+const album = (title: string, over: object = {}) => ({
+  id: `album:${title}`, title, artist: 'Static Harbor', artist_id: 'artist:1', release_date: '2019-05-10',
+  release_types: ['Album'], track_count: 3, provider: 'deezer', ...over,
+});
+const artist = (name: string) => ({ id: `artist:${name}`, name, provider: 'deezer' });
+const many = (count: number, over: (at: number) => object = () => ({})) =>
+  Array.from({ length: count }, (_, at) => song(`Wave ${at}`, over(at)));
+
+type Asked = { query: string; seen: number };
+type Answer = object | ((route: Route) => Promise<void>);
+
+/** The catalog gives these answers one after the other, and the last one from then on. */
+async function answerCatalog(page: Page, ...answers: Answer[]): Promise<Asked[]> {
+  const asked: Asked[] = [];
+  await page.route(CATALOG, async (route) => {
+    const { input } = route.request().postDataJSON() as { input: { query: string; seen?: number } };
+    asked.push({ query: input.query, seen: input.seen ?? 0 });
+    const answer = answers.length > 1 ? answers.shift()! : answers[0]!;
+    if (typeof answer === 'function') return answer(route);
+    await route.fulfill({
+      json: { query: input.query, provider: 'deezer', tracks: [], albums: [], artists: [], ...answer },
+    });
+  });
+  return asked;
+}
+
+/** Something to wait for, and what ends the waiting. */
+function gate(): [Promise<void>, () => void] {
+  let open = () => {};
+  return [new Promise<void>((resolve) => { open = resolve; }), () => open()];
+}
+
+/** An answer that waits for `held`. */
+const late = (held: Promise<void>, answer: object) => async (route: Route) => {
+  await held;
+  await route.fulfill({
+    json: { query: 'wave', provider: 'deezer', tracks: [], albums: [], artists: [], ...answer },
+  });
+};
+
+const field = (page: Page) => page.locator('#search-query');
+const choice = (page: Page, name: string) => page.getByRole('main').getByRole('radio', { name, exact: true });
+const button = (page: Page, name: string) => page.getByRole('main').getByRole('button', { name, exact: true });
+const headings = (page: Page) => page.getByRole('tabpanel').getByRole('heading', { level: 3 });
+const scrolled = (page: Page) => page.getByRole('main').evaluate((main) => main.scrollTop);
+const overflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+const placeOf = async (page: Page, title: string) => Math.round((await catalogRow(page, title).boundingBox())!.y);
+
+test.describe('back in Music', () => {
+  for (const viewport of [{ width: 390, height: 700 }, { width: 1280, height: 700 }]) {
+    test(`everything is where it was left, at ${viewport.width} px`, async ({ context, page }) => {
+      await page.setViewportSize(viewport);
+      const asked = await answerCatalog(page, { tracks: many(40), albums: [album('Glasshouse')] });
+      await freshSession(context, page, 'rows-return');
+      await performSearch(page, 'wave', 'ALL');
+      await page.getByRole('tab', { name: 'Tracks', exact: true }).click();
+      await catalogRow(page, 'Wave 25').scrollIntoViewIfNeeded();
+      await page.waitForTimeout(100);
+      const [top, place] = [await scrolled(page), await placeOf(page, 'Wave 25')];
+      expect(top).toBeGreaterThan(300);
+
+      // By keyboard, as the selector is out of sight.
+      const music = choice(page, 'Music');
+      const scrollBack = () => page.getByRole('main').evaluate((main, to) => { main.scrollTop = to; }, top);
+      await music.evaluate((radio) => (radio as HTMLElement).focus({ preventScroll: true }));
+      await scrollBack();
+      await page.waitForTimeout(100);
+      await page.keyboard.press('ArrowRight');
+      await expect(choice(page, 'Sources')).toBeChecked();
+      await expect(catalogRow(page, 'Wave 25')).toBeHidden();
+      await expect(field(page)).toHaveValue('wave');
+      await expect(choice(page, 'Files / Tracks')).toBeChecked();
+      await field(page).fill('something else');
+
+      await choice(page, 'Music').click();
+      await expect(field(page)).toHaveValue('wave');
+      await expect(page.getByRole('tab', { name: 'Tracks', exact: true })).toHaveAttribute('aria-selected', 'true');
+      await expect.poll(() => scrolled(page)).toBe(top);
+      expect(await placeOf(page, 'Wave 25')).toBe(place);
+      expect(asked).toHaveLength(1);
+    });
+  }
+
+  test('an open album stays open, and its songs are not asked for again', async ({ context, page }) => {
+    await answerCatalog(page, { albums: [album('Glasshouse')] });
+    let opened = 0;
+    await page.route('**/api/metadata/album/detail', (route) => {
+      opened += 1;
+      return route.fulfill({ json: { album: album('Glasshouse'), tracks: many(3) } });
+    });
+    await freshSession(context, page, 'rows-open-album');
+    await performSearch(page, 'wave', 'ALL');
+    await catalogRow(page, 'Glasshouse').getByRole('button', { name: 'Glasshouse', exact: true }).click();
+    const songs = page.getByRole('tabpanel').getByRole('listitem');
+    await expect(songs).toHaveCount(3);
+    await choice(page, 'Sources').click();
+    await expect(songs).toHaveCount(0);
+    await expect(choice(page, 'Folders / Albums')).toBeChecked();
+    await choice(page, 'Music').click();
+    await expect(page.getByRole('heading', { name: 'Glasshouse', exact: true })).toBeVisible();
+    await expect(songs).toHaveCount(3);
+    expect(opened).toBe(1);
+  });
+});
+
+// The release test of the catalog: a song that was never looked up, its artist, one edition with
+// its songs in order, and when that edition is gone the way to Sources and back.
+test('from a song to the exact edition, and through Sources back to the same results', async ({ context, page }) => {
+  const edition = (id: string, over: object) => ({
+    id, title: 'Driftwood Codes', year: '2009', country: 'GB', track_count: 3, format: '2xCD', ...over,
+  });
+  const [first, gone] = ['49cb7f86-ab04-4108-a527-3b73e2961584', '5cb7f86a-ab04-4108-a527-3b73e2961585'];
+  const discs = [[1, 1], [1, 2], [2, 1]].map(([disc, position]) =>
+    song(`Side ${disc}.${position}`, { disc, position, key: `mb:track:${disc}:${position}` }));
+  const asked = await answerCatalog(page, { tracks: [song('Tidal Memory')], artists: [artist('Static Harbor')] });
+  await page.route('**/api/metadata/artist', (route) => route.fulfill({
+    json: { artist: artist('Static Harbor'), provider: 'deezer', albums: [album('Driftwood Codes')], top_tracks: [] },
+  }));
+  await page.route('**/api/metadata/editions', (route) => route.fulfill({
+    json: [
+      edition(first, { disambiguation: 'Remaster', date: '2009-09-09', barcode: '0724' }),
+      edition(gone, { disambiguation: 'Remaster', date: '2009-10-01', barcode: '0731' }),
+    ],
+  }));
+  await page.route('**/api/metadata/album/detail', (route) => {
+    const { input } = route.request().postDataJSON() as { input: { id: string } };
+    if (input.id !== first) return route.fulfill({ json: { album: album('Driftwood Codes'), tracks: many(3) } });
+    return route.fulfill({
+      json: {
+        album: album('Driftwood Codes', {
+          id: first, mbid: first, first_release_date: '1997', release_date: '2009-09-09', country: 'GB', format: '2xCD',
+          edition: 'Remaster', provider: 'musicbrainz',
+        }),
+        tracks: discs,
+      },
+    });
+  });
+  const acquired: { key?: string; disc?: number; position?: number }[] = [];
+  await page.route('**/api/acquire-and-play', (route) => {
+    acquired.push((route.request().postDataJSON() as { req: object }).req);
+    return route.fulfill({ json: { request_id: 'r', status: { kind: 'started', batch_id: 'b', job_id: 'j', backend_ids: ['slskd'] } } });
+  });
+  await freshSession(context, page, 'rows-release');
+  await performSearch(page, 'tidal', 'ALL');
+  await page.getByRole('tabpanel').getByRole('button', { name: /^Static Harbor/ }).first().click();
+  await page.getByRole('tabpanel').getByRole('button', { name: 'Driftwood Codes', exact: true }).click();
+  await page.getByRole('main').getByRole('button', { name: 'More options for Driftwood Codes' }).click();
+  await page.getByRole('menuitem', { name: 'Choose album edition' }).click();
+
+  // They differ only by their date.
+  const picker = page.getByRole('dialog');
+  await expect(picker.getByRole('option')).toHaveCount(2);
+  const days = await picker.getByRole('option').allInnerTexts();
+  expect(days[0]).not.toBe(days[1]);
+  await picker.getByRole('option').first().click();
+
+  await expect(headings(page)).toHaveText(['Disc 1', 'Disc 2']);
+  await expect(page.getByText('2009 · GB · 2xCD · Remaster', { exact: true })).toBeVisible();
+  const songs = page.getByRole('tabpanel').getByRole('listitem');
+  await expect(songs).toHaveCount(3);
+  await expect(songs).toContainText(['Side 1.1', 'Side 1.2', 'Side 2.1']);
+  expect((await songs.allInnerTexts()).map((text) => text.split('\n')[0])).toEqual(['1', '2', '1']);
+  await songs.last().getByRole('button', { name: /^Download and play/ }).click();
+  await expect.poll(() => acquired.length).toBe(1);
+  expect(acquired[0]).toMatchObject({ key: 'mb:track:2:1', disc: 2, position: 1 });
+
+  await choice(page, 'Sources').click();
+  await expect(field(page)).toHaveValue('tidal');
+  await expect(choice(page, 'Folders / Albums')).toBeChecked();
+  await choice(page, 'Music').click();
+  await expect(headings(page)).toHaveText(['Disc 1', 'Disc 2']);
+  expect(asked).toHaveLength(1);
+});
+
+test('an edition that is gone keeps its name and leads to the others', async ({ context, page }) => {
+  await answerCatalog(page, { albums: [album('Glasshouse')] });
+  await page.route('**/api/metadata/album/detail', (route) => {
+    const details = {
+      code: 'metadata_not_found', stage: 'metadata', message: 'gone', cause: null, retry: 'not_retryable',
+      retry_after_seconds: null, user_action: null,
+    };
+    return route.fulfill({
+      status: 500, json: { message: 'gone', code: 500, data: { ServerError: { message: 'gone', code: 500, details } } },
+    });
+  });
+  await page.route('**/api/metadata/editions', (route) => route.fulfill({
+    json: [{ id: 'e', title: 'Glasshouse (Deluxe)', track_count: 12 }],
+  }));
+  await freshSession(context, page, 'rows-gone');
+  await performSearch(page, 'glass', 'ALL');
+  await catalogRow(page, 'Glasshouse').getByRole('button', { name: 'Glasshouse', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Glasshouse', exact: true })).toBeVisible();
+  await noticeCard(page).getByRole('button', { name: 'Other editions' }).click();
+  await expect(page.getByRole('dialog')).toContainText('Glasshouse (Deluxe)');
+});
+
+test.describe('an answer that comes in parts', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  for (const [name, end] of [
+    ['has them', { artists: [artist('Low Tide'), artist('High Tide'), artist('Slack Water')] }],
+    ['has none', {}],
+    ['fails', { unanswered: ['artists'] }],
+  ] as const) {
+    test(`no row moves when the slow part ${name}`, async ({ context, page }) => {
+      const [held, letItCome] = gate();
+      const songs = { tracks: many(4) };
+      const asked = await answerCatalog(
+        page,
+        { ...songs, pending: ['artists', 'albums'], stage: 1 },
+        late(held, { ...songs, albums: [album('Glasshouse')], stage: 2, ...end }),
+      );
+      await freshSession(context, page, 'rows-parts');
+      await openSoulseekSearch(page);
+      await field(page).fill('wave');
+      await expect(headings(page)).toHaveText(['Artists', 'Tracks', 'Albums']);
+      const title = catalogRow(page, 'Wave 1').getByRole('button', { name: 'Wave 1', exact: true });
+      await title.focus();
+      const place = await placeOf(page, 'Wave 1');
+      letItCome();
+      await expect(catalogRow(page, 'Glasshouse')).toBeVisible();
+      await expect.poll(() => placeOf(page, 'Wave 1')).toBe(place);
+      await expect(title).toBeFocused();
+      await expect(headings(page)).toHaveText(['Artists', 'Tracks', 'Albums']);
+      expect(asked.map(({ seen }) => seen)).toEqual([0, 1]);
+    });
+  }
+
+  test('a part that failed is asked again in its place', async ({ context, page }) => {
+    const songs = { tracks: many(2) };
+    const asked = await answerCatalog(
+      page, { ...songs, unanswered: ['albums'] }, { ...songs, albums: [album('Glasshouse')] },
+    );
+    await freshSession(context, page, 'rows-failed');
+    await performSearch(page, 'wave', 'ALL');
+    await expect(page.getByText('Albums couldn’t be loaded.', { exact: true })).toBeVisible();
+    const place = await placeOf(page, 'Wave 1');
+    await button(page, 'Try again').click();
+    await expect(catalogRow(page, 'Glasshouse')).toBeVisible();
+    expect(await placeOf(page, 'Wave 1')).toBe(place);
+    expect(asked).toHaveLength(2);
+  });
+
+  test('an empty tab leads to the other matches and to Sources', async ({ context, page }) => {
+    await answerCatalog(page, { tracks: many(2) });
+    await freshSession(context, page, 'rows-empty');
+    await performSearch(page, 'wave', 'ALL');
+    await page.getByRole('tab', { name: 'Albums', exact: true }).click();
+    await expect(noticeCard(page)).toContainText('No albums');
+    await button(page, 'Show all').click();
+    await expect(catalogRow(page, 'Wave 1')).toBeVisible();
+    await page.getByRole('tab', { name: 'Albums', exact: true }).click();
+    await button(page, 'Try sources').click();
+    await expect(field(page)).toHaveValue('wave');
+    await expect(choice(page, 'Folders / Albums')).toBeChecked();
+    await expect(button(page, 'Search sources')).toBeFocused();
+  });
+});
+
+const PIXEL = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+test.describe('covers', () => {
+  test.use({ viewport: { width: 390, height: 700 } });
+
+  /** Rows with a cover each, which wait for `held`. Those in `broken` do not come. */
+  async function openCovers(context: BrowserContext, page: Page, held: Promise<void> = Promise.resolve(), broken: number[] = []) {
+    const pictures: string[] = [];
+    await page.route(`${COVERS}/**`, async (route) => {
+      const at = Number(new URL(route.request().url()).pathname.slice(1));
+      pictures.push(String(at));
+      await held;
+      if (broken.includes(at)) return route.fulfill({ status: 404 }).catch(() => {});
+      await route.fulfill({
+        contentType: 'image/png', body: PIXEL, headers: { 'cache-control': 'max-age=600' },
+      }).catch(() => {});
+    });
+    await answerCatalog(page, { tracks: many(150, (at) => ({ cover_url: `${COVERS}/${at}` })) });
+    await freshSession(context, page, 'rows-covers');
+    await performSearch(page, 'wave', 'ALL');
+    return pictures;
+  }
+  const art = (page: Page, at: number) =>
+    page.getByRole('list', { name: 'Tracks' }).getByRole('listitem').nth(at).locator('.beet-art');
+
+  test('a record stands there, a late picture fades in once, and a broken one leaves the record', async ({ context, page }) => {
+    const [held, letThemCome] = gate();
+    await openCovers(context, page, held, [1]);
+    await expect(art(page, 0)).toHaveAttribute('data-art', 'loading');
+    const size = await art(page, 0).boundingBox();
+    const glint = (at: number) => art(page, at).locator('.beet-art-record')
+      .evaluate((record) => getComputedStyle(record, '::before').animationName);
+    expect(await glint(0)).toBe('beet-glint');
+    await page.waitForTimeout(200);
+    letThemCome();
+    await expect(art(page, 0)).toHaveAttribute('data-art', 'fades');
+    await expect(art(page, 1)).toHaveAttribute('data-art', 'still');
+    expect(await glint(1)).toBe('none');
+    await expect(art(page, 1).locator('img')).toHaveCount(0);
+    const fade = await art(page, 0).locator('img').evaluate((img) => getComputedStyle(img).transitionDuration);
+    expect(fade).toBe('0.42s');
+    expect(await art(page, 0).boundingBox()).toEqual(size);
+    // Once it was seen it is there at once.
+    await page.getByRole('tab', { name: 'Tracks', exact: true }).click();
+    await expect(art(page, 0)).toHaveAttribute('data-art', /fades|there/);
+    await choice(page, 'Sources').click();
+    await choice(page, 'Music').click();
+    await expect(art(page, 0)).not.toHaveAttribute('data-art', 'loading');
+  });
+
+  test('only what comes near the screen asks for its picture, and only once', async ({ context, page }) => {
+    const pictures = await openCovers(context, page);
+    await expect.poll(() => pictures.length).toBeGreaterThan(3);
+    await page.waitForTimeout(500);
+    expect(pictures.length).toBeLessThan(120);
+    expect(pictures).not.toContain('149');
+    const main = page.getByRole('main');
+    await main.evaluate((it) => { it.scrollTop = it.scrollHeight; });
+    await expect.poll(() => pictures).toContain('149');
+    await main.evaluate((it) => { it.scrollTop = 0; });
+    await page.waitForTimeout(500);
+    expect(new Set(pictures).size).toBe(pictures.length);
+  });
+
+  test('without motion nothing glints or fades', async ({ context, page }) => {
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    const [held, letThemCome] = gate();
+    await openCovers(context, page, held);
+    const record = art(page, 0).locator('.beet-art-record');
+    expect(await record.evaluate((it) => getComputedStyle(it, '::before').content)).toBe('none');
+    await page.waitForTimeout(200);
+    letThemCome();
+    await expect(art(page, 0)).toHaveAttribute('data-art', 'fades');
+    const fade = await art(page, 0).locator('img').evaluate((img) => getComputedStyle(img).transitionDuration);
+    expect(fade).toBe('0s');
+  });
+});
+
+for (const locale of ['en-US', 'de', 'fr', 'es', 'ru']) {
+  test.describe(`at 320 px in ${locale}`, () => {
+    test.use({ locale, viewport: { width: 320, height: 640 } });
+
+    test('the choice of Music and Sources fits', async ({ context, page }) => {
+      await answerCatalog(page, { tracks: many(2) });
+      await freshSession(context, page, 'rows-narrow');
+      await page.goto('/search?q=wave');
+      await expect(page.getByText('Wave 1', { exact: true })).toBeVisible();
+      const whole = async () => {
+        expect(await overflow(page)).toBeLessThanOrEqual(0);
+        for (const radio of await page.getByRole('main').getByRole('radio').all()) {
+          const box = (await radio.boundingBox())!;
+          expect(box.height).toBeGreaterThanOrEqual(44);
+          expect(box.width).toBeGreaterThanOrEqual(44);
+          expect(box.x).toBeGreaterThanOrEqual(0);
+          expect(box.x + box.width).toBeLessThanOrEqual(320);
+          expect(await radio.evaluate((it) => it.scrollWidth - it.clientWidth)).toBeLessThanOrEqual(0);
+        }
+      };
+      await whole();
+      const [music, sources] = await page.getByRole('main').getByRole('radio').all();
+      expect((await music!.boundingBox())!.y).toBe((await sources!.boundingBox())!.y);
+      await sources!.click();
+      await expect(sources!).toBeChecked();
+      await expect(page.locator('#search-sources')).toBeVisible();
+      await whole();
+    });
+  });
+}

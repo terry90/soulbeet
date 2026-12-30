@@ -270,7 +270,7 @@ export async function performSearch(
 
 /** The card that says why there are no rows of the catalog, or no files. */
 export function noticeCard(page: Page): Locator {
-  return page.locator('[data-notice-card]');
+  return page.locator('[data-notice-card]').filter({ visible: true });
 }
 
 /** What the catalogs have, below what stands in the library. */

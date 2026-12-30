@@ -678,7 +678,7 @@ test('the same direct search again does not offer a queued song', async ({ conte
   await freshSession(context, page, 'options-direct-again');
   const sent = await answerQueue(page, new Map());
   await openSoulseekSearch(page);
-  await page.getByRole('button', { name: /^Direct search/ }).click();
+  await page.getByRole('radio', { name: 'Sources', exact: true }).click();
   const field = page.locator('#search-query');
   const search = async (text: string) => {
     await field.fill(text);
@@ -885,7 +885,7 @@ test('the sources of a direct search stay where they are when it ends', async ({
     ]),
   );
   await openSoulseekSearch(page);
-  await page.getByRole('button', { name: /^Direct search/ }).click();
+  await page.getByRole('radio', { name: 'Sources', exact: true }).click();
   const field = page.locator('#search-query');
   await field.fill(glassAtlas.title);
   await field.press('Enter');
@@ -909,7 +909,7 @@ test('the message of a direct search stands above the player', async ({ context,
   await freshSession(context, page, 'options-direct');
   await answerQueue(page, new Map());
   await openSoulseekSearch(page);
-  await page.getByRole('button', { name: /^Direct search/ }).click();
+  await page.getByRole('radio', { name: 'Sources', exact: true }).click();
   const field = page.locator('#search-query');
   await field.fill(glassAtlas.title);
   await field.press('Enter');
@@ -920,7 +920,7 @@ test('the message of a direct search stands above the player', async ({ context,
   await expect(page.getByTestId('download-notice')).toBeVisible();
   await expectMessageAbove(page, barOf(page));
   expect(await barOf(page).boundingBox()).toEqual(bar);
-  await page.getByRole('button', { name: 'Direct search, back to search', exact: true }).click();
+  await page.getByRole('radio', { name: 'Music', exact: true }).click();
   await expectMessageAbove(page, playerOf(page));
 });
 
