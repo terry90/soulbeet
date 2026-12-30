@@ -8,7 +8,7 @@ use super::itunes::{parse, Itunes};
 use super::matching::{conflict, Conflict};
 use super::*;
 use crate::catalog_track::{CreditedArtist, TrackOccurrence};
-use crate::test_http::{serve, Reply};
+use crate::test_http::{serve, serve_with_headers, Reply};
 use crate::traits::ClipSource;
 
 macro_rules! answer {
@@ -695,4 +695,20 @@ async fn a_refusal_is_told_from_an_outage() {
     }
     let page = asked(200, "<html>".to_string(), typed()).await;
     assert_eq!(page.0, Err(ClipError::Unavailable));
+}
+
+#[tokio::test]
+async fn a_redirect_is_not_followed() {
+    let (elsewhere, seen_elsewhere) = serve(vec![Reply {
+        status: 200,
+        body: ROW.to_string(),
+    }]);
+    let moved = Reply {
+        status: 302,
+        body: String::new(),
+    };
+    let (url, _) = serve_with_headers(vec![(moved, vec![("Location", elsewhere)])]);
+    let found = Itunes::at(&url).unwrap().find(&typed(), region("FR")).await;
+    assert_eq!(found, Err(ClipError::Unavailable));
+    assert_eq!(seen_elsewhere.lock().unwrap().len(), 0);
 }

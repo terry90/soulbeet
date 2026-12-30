@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use async_trait::async_trait;
+use reqwest::redirect::Policy;
 use reqwest::StatusCode;
 use serde::Deserialize;
 use shared::clips::{ClipAddress, ClipRegion};
@@ -31,6 +32,8 @@ impl Itunes {
     pub(super) fn at(base_url: &str) -> Result<Self, reqwest::Error> {
         let http = reqwest::Client::builder()
             .user_agent(USER_AGENT)
+            // It would be a second request, with the words of the listener for another host.
+            .redirect(Policy::none())
             .timeout(TIMEOUT);
         Ok(Self {
             http: http.build()?,
