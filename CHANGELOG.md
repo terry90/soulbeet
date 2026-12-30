@@ -2,12 +2,14 @@
 
 ## Unreleased
 
-### Share the living room remote
+### Search from your own server and share the living room remote
 
-Someone else on your Soulbeet server can now control the music on a device you choose, even if you have different libraries.
+Your server can now keep its own copy of the music listings to search in. Someone else on it can control the music on a device you choose, even if you have different libraries.
 
-- **Share controls**: In Devices, pick a player and enter the member’s username to let them see the current song, even when paused.
-- **Shared with you**: Open a shared player to pause, resume, skip, seek or adjust the volume where supported, without moving the music or changing your own queue.
+- **Music catalog**: Admins can install it in Settings > System once the first one is published. New music is then found faster, also while online services are down. An album shows all of its editions.
+- **Music and Sources**: In Search, look for artists, albums and songs under Music, or for files in your download services under Sources. Your words come along when you switch.
+- **Search without Deezer**: Search now uses the catalog and MusicBrainz. Artists you find there show their initials in place of a photo. Without the catalog, they have no Top Tracks.
+- **Share controls**: In Devices, pick a player and enter the member’s username. They see the current song, even when paused, and can pause, resume, skip, seek or adjust the volume where supported, without moving the music or changing their own queue.
 - **Your privacy**: Sharing starts off for every device, and you can remove access even when the player is offline.
 
 ## 1.0.1 - 2026-12-29
