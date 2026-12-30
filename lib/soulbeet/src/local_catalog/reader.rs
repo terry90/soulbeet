@@ -27,6 +27,7 @@ use super::schema::{
     decode_date, encode_mbid, Kind, RecordingFlags, SCHEMA_VERSION, STATUS_OFFICIAL,
 };
 use super::search::{Found, Search};
+use super::spelling::Words;
 use crate::catalog_track::{
     ArtistRef, DeezerId, EditionsOf, LinkedToDeezer, TrackFound, TrackOccurrence, MAX_OCCURRENCES,
 };
@@ -66,6 +67,7 @@ pub struct LocalCatalog {
     pool: SqlitePool,
     generation: String,
     codes: Codes,
+    words: Words,
 }
 
 /// A connection for one lookup, which stops what it runs when it is dropped or takes too long.
@@ -125,11 +127,13 @@ impl LocalCatalog {
         let generation = sqlx::query_scalar("SELECT value FROM meta WHERE key = 'generation'");
         let generation = generation.fetch_one(&mut *db).await.map_err(unreadable)?;
         let codes = Codes::load(&mut db).await.map_err(unreadable)?;
+        let words = Words::load(&mut db).await.map_err(unreadable)?;
         drop(db);
         Ok(Self {
             pool,
             generation,
             codes,
+            words,
         })
     }
 
@@ -201,6 +205,7 @@ impl LocalCatalog {
             started: lookup.started,
             db: &mut lookup.db,
             codes: &self.codes,
+            words: &self.words,
         }
     }
 
@@ -298,10 +303,9 @@ impl LocalCatalog {
         let best_known: Vec<i64> = (best_known.bind(TOP_TRACK_CANDIDATES))
             .fetch_all(&mut *db)
             .await?;
-        let top = top_songs(
-            &rows::songs(db, &TypedNames::new(), &best_known).await?,
-            TOP_TRACKS,
-        );
+        let mut songs = rows::songs(db, &TypedNames::new(), &best_known).await?;
+        rows::read_albums(db, &mut songs, &best_known).await?;
+        let top = top_songs(&songs, TOP_TRACKS);
         let homes = sqlx::query_as(
             "SELECT r.id, r.home FROM json_each(?) j CROSS JOIN recording r ON r.id = j.value
               ORDER BY j.key",
