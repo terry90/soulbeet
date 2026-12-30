@@ -284,11 +284,15 @@ data class AlbumEditionUi(
     val disambiguation: String?,
     val trackCount: Int,
     val format: String?,
+    /** As far as it is known: YYYY, YYYY-MM or YYYY-MM-DD. */
+    val date: String? = null,
+    val barcode: String? = null,
 ) {
     /** The catalog finds the songs of the edition by its release id. */
     fun asAlbum(artist: String) = FfiOnlineAlbumMatch(
-        id = id, title = title, artist = artist, artistId = null, releaseDate = year, coverUrl = null,
+        id = id, title = title, artist = artist, artistId = null, releaseDate = date ?: year, coverUrl = null,
         mbid = id, releaseTypes = emptyList(), trackCount = trackCount.toUInt(), provider = "musicbrainz",
+        country = country, format = format, edition = disambiguation,
     )
 }
 
@@ -807,6 +811,9 @@ class SoulbeetApiClient(
         album: String?,
         recordingMbid: String?,
         durationSecs: Long?,
+        catalogKey: String?,
+        disc: UInt?,
+        position: UInt?,
         playNow: Boolean,
     ): AcquireAndPlayOutcome = withContext(Dispatchers.IO) {
         try {
@@ -820,6 +827,9 @@ class SoulbeetApiClient(
             if (!album.isNullOrBlank()) inner.put("album", album)
             if (!recordingMbid.isNullOrBlank()) inner.put("recording_mbid", recordingMbid)
             if (durationSecs != null && durationSecs > 0L) inner.put("duration_s", durationSecs)
+            if (catalogKey != null) inner.put("key", catalogKey)
+            if (disc != null) inner.put("disc", disc.toLong())
+            if (position != null) inner.put("position", position.toLong())
 
             val payload = JSONObject().put("req", inner).toString()
             val request = Request.Builder()
@@ -1004,6 +1014,8 @@ class SoulbeetApiClient(
                     disambiguation = edition.optNonNullString("disambiguation"),
                     trackCount = edition.optInt("track_count"),
                     format = edition.optNonNullString("format"),
+                    date = edition.optNonNullString("date"),
+                    barcode = edition.optNonNullString("barcode"),
                 )
             }
         }

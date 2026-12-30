@@ -66,7 +66,7 @@ class CatalogSearchViewModelTest {
     private val stub = ConnectRemoteControlTest.StubCoreClient(emptyMap())
     private val core = object : CoreClient by stub {
         // Answers even when nobody waits for it any more, as the core can.
-        override suspend fun searchRemote(query: String, provider: String?, limit: UInt) =
+        override suspend fun searchRemote(query: String, provider: String?, limit: UInt, seen: UInt?) =
             Question(query, provider).also(questions::add).answer.await()
 
         override suspend fun getRemoteAlbum(albumId: String, title: String) =

@@ -197,6 +197,9 @@ internal fun AppUiState.downloading(of: SourcePickFor, songs: FfiPickQueued): Ap
                     album = target.album,
                     recordingMbid = target.recordingMbid,
                     durationSecs = target.seconds?.toLong(),
+                    catalogKey = target.key,
+                    disc = target.disc,
+                    position = target.position,
                     plays = null,
                 )
                 ),

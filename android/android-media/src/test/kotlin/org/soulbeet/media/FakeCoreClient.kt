@@ -552,6 +552,7 @@ open class FakeCoreClient : CoreClient {
         query: String,
         provider: String?,
         limit: UInt,
+        seen: UInt?,
     ): FfiRemoteCatalogResults = throw UnsupportedOperationException()
     override suspend fun getRemoteAlbum(albumId: String, title: String): FfiRemoteAlbumDetail =
         throw UnsupportedOperationException()

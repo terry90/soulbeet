@@ -491,6 +491,9 @@ sealed interface TrackAcquireState {
         val album: String? = null,
         val recordingMbid: String? = null,
         val durationSecs: Long? = null,
+        val catalogKey: String? = null,
+        val disc: UInt? = null,
+        val position: UInt? = null,
         val startedAtMs: Long = System.currentTimeMillis(),
         /** Whether files were sent for, so the transfers would list it. */
         val hasFiles: Boolean = false,
@@ -8518,6 +8521,7 @@ class MainViewModel @JvmOverloads constructor(
                 releaseTypes = emptyList(),
                 trackCount = null,
                 provider = match.provider,
+                releaseGroupMbid = match.releaseGroupMbid,
             ),
         )
     }
@@ -8573,6 +8577,9 @@ class MainViewModel @JvmOverloads constructor(
                     album = match.album.trim().takeIf { it.isNotEmpty() },
                     recordingMbid = match.mbid.trim().takeIf { it.isNotEmpty() },
                     seconds = match.durationSecs.takeIf { it > 0u },
+                    key = match.key,
+                    disc = match.disc,
+                    position = match.position,
                 ),
             ),
         )
@@ -8648,6 +8655,9 @@ class MainViewModel @JvmOverloads constructor(
             album = match.album.trim().takeIf { it.isNotEmpty() },
             recordingMbid = match.mbid.trim().takeIf { it.isNotEmpty() },
             durationSecs = match.durationSecs.toLong().takeIf { it > 0L },
+            catalogKey = match.key,
+            disc = match.disc,
+            position = match.position,
             shared = match.takeIf { listed != null && !play },
             plays = if (play) musicChoice() else null,
         )
@@ -8671,6 +8681,9 @@ class MainViewModel @JvmOverloads constructor(
                     album = asked.album,
                     recordingMbid = asked.recordingMbid,
                     durationSecs = asked.durationSecs,
+                    catalogKey = asked.catalogKey,
+                    disc = asked.disc,
+                    position = asked.position,
                     playNow = play,
                 )
                 if (sessionGen.get() != mySessionGen) return@launch
@@ -9169,6 +9182,9 @@ class MainViewModel @JvmOverloads constructor(
                 album = state.request.album,
                 recordingMbid = state.request.recordingMbid,
                 seconds = state.request.durationSecs?.toUInt(),
+                key = state.request.catalogKey,
+                disc = state.request.disc,
+                position = state.request.position,
             ),
             reason = FfiManualReason.NoConfidentMatch,
             searchId = state.searchId,

@@ -381,7 +381,8 @@ class AlbumMenuViewModelTest {
         val gate = CountDownLatch(1)
         held[path] = gate
         answers[path] = """[{"id": "r1", "title": "Night Garden", "year": "2019", "country": "GB",
-            "disambiguation": null, "track_count": 9, "format": "CD"}]"""
+            "disambiguation": null, "track_count": 9, "format": "CD",
+            "date": "2019-05-10", "barcode": "0012345678905"}]"""
         vm.openAlbumEditions("al-1", "Night Garden", "Hollow Pines")
         val again = vm.uiState.value.albumEditions!!
         assertNull(again.editions)
@@ -391,6 +392,10 @@ class AlbumMenuViewModelTest {
         assertFalse(found.failed)
         assertEquals(listOf("2019", "GB", "CD"), found.editions!!.single().let { listOf(it.year, it.country, it.format) })
         assertNull(found.editions!!.single().disambiguation)
+        val edition = found.editions!!.single()
+        assertEquals("2019-05-10" to "0012345678905", edition.date to edition.barcode)
+        val album = edition.asAlbum("Hollow Pines")
+        assertEquals(listOf("2019-05-10", "GB", "CD"), listOf(album.releaseDate, album.country, album.format))
 
         vm.dismissAlbumEditions()
         vm.openAlbumEditions("al-1", "Night Garden", "Hollow Pines")

@@ -2083,7 +2083,7 @@ class ConnectRemoteControlTest {
         override suspend fun savePlaybackSession(session: FfiPersistedPlaybackSession) = Unit
         override suspend fun search(query: String, limit: UInt): FfiSearchResults = throw UnsupportedOperationException()
         override suspend fun searchLocal(query: String, limit: UInt): FfiSearchResults = throw UnsupportedOperationException()
-        override suspend fun searchRemote(query: String, provider: String?, limit: UInt): FfiRemoteCatalogResults = throw UnsupportedOperationException()
+        override suspend fun searchRemote(query: String, provider: String?, limit: UInt, seen: UInt?): FfiRemoteCatalogResults = throw UnsupportedOperationException()
         override suspend fun setAcceptShares(acceptShares: Boolean): Boolean = acceptShares
         override fun oneStarDeletion(): Boolean? = oneStarKnown.takeIf { it == true || oneStarLine }
         override fun oneStarDeletionRead(): Boolean? = oneStarKnown
