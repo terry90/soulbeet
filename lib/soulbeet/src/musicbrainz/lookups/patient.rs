@@ -25,7 +25,7 @@ pub struct Patience {
     pub refused: Duration,
     /// The same once a question was given up, until MusicBrainz answers one.
     pub given_up: Duration,
-    /// The pause after a refusal, longer with each in a row up to five times this.
+    /// The pause after a refusal, longer with each in a row up to three times this.
     pub pause: Duration,
 }
 
@@ -109,7 +109,7 @@ impl Patient {
             let since = *first_refused.get_or_insert_with(Instant::now);
             let mut weather = self.weather();
             weather.refused_in_a_row += 1;
-            let pause = self.patience.pause * weather.refused_in_a_row.min(5);
+            let pause = self.patience.pause * weather.refused_in_a_row.min(3);
             weather.next = Instant::now() + refusal.pause.max(pause).min(LONGEST_PAUSE);
             let patience = if weather.has_given_up {
                 self.patience.given_up

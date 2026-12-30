@@ -107,7 +107,7 @@ pub type MbLimiter = governor::DefaultDirectRateLimiter;
 const MB_INTERVAL: Duration = Duration::from_millis(1100);
 
 /// The longest that one request of an import lets others go first.
-const MB_STEPS_BACK: Duration = Duration::from_secs(10);
+const MB_STEPS_BACK: Duration = Duration::from_secs(5);
 
 static MB_TURNS: LazyLock<Arc<MbTurns>> = LazyLock::new(|| Arc::new(MbTurns::every(MB_INTERVAL)));
 
