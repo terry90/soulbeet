@@ -37,6 +37,10 @@ use tokio::time::sleep;
 use tracing::{info, warn};
 
 use crate::knowledge::{self, search_cache_fragment, TTL_MUSICBRAINZ_SEARCH};
+use crate::release_rules::{
+    country_preference_rank, format_preference_rank, format_summary, is_audio_recording,
+    is_non_audio_medium_format, PrimaryType, ReleaseStanding, SECONDARY_TYPES,
+};
 use crate::traits::KnowledgeCache;
 use crate::MetadataError;
 
@@ -383,66 +387,30 @@ pub enum SearchType {
     Album,
 }
 
-/// Release tier for canonical release selection on a recording (lower is better):
-/// - Tier 0: Official studio album (Album + empty secondary types)
-/// - Tier 1: Official Single or EP (empty secondary types)
-/// - Tier 2: Official Soundtrack album (not Compilation/Live/Remix/DJ-mix)
-/// - Tier 3: Official Compilation (or no-status Album with empty secondary types)
-/// - Tier 4: Official Live / Remix / DJ-mix (or other secondary types)
-/// - Tier 5: No-status other
-/// - Tier 6: Promotion / Bootleg / Pseudo-Release / unrecognized
 fn recording_release_tier(release: &Release) -> u8 {
-    let (primary, secondary) = match release.release_group.as_ref() {
-        Some(rg) => (rg.primary_type.as_ref(), rg.secondary_types.as_slice()),
-        None => (None, &[][..]),
-    };
-    let has_sec = |t: ReleaseGroupSecondaryType| secondary.contains(&t);
-    let has_non_ost_variant = has_sec(ReleaseGroupSecondaryType::Compilation)
-        || has_sec(ReleaseGroupSecondaryType::Live)
-        || has_sec(ReleaseGroupSecondaryType::Remix)
-        || has_sec(ReleaseGroupSecondaryType::DjMix);
-
-    match release.status {
-        Some(ReleaseStatus::Official) => {
-            if primary == Some(&ReleaseGroupPrimaryType::Album) && secondary.is_empty() {
-                0
-            } else if matches!(
-                primary,
-                Some(ReleaseGroupPrimaryType::Single | ReleaseGroupPrimaryType::Ep)
-            ) && secondary.is_empty()
-            {
-                1
-            } else if primary == Some(&ReleaseGroupPrimaryType::Album)
-                && has_sec(ReleaseGroupSecondaryType::Soundtrack)
-                && !has_non_ost_variant
-            {
-                2
-            } else if has_sec(ReleaseGroupSecondaryType::Compilation) {
-                3
-            } else if has_sec(ReleaseGroupSecondaryType::Live)
-                || has_sec(ReleaseGroupSecondaryType::Remix)
-                || has_sec(ReleaseGroupSecondaryType::DjMix)
-            {
-                4
-            } else if secondary.is_empty() {
-                3
-            } else {
-                4
+    let group = release.release_group.as_ref();
+    let secondary = group.map_or(&[][..], |g| g.secondary_types.as_slice());
+    let has = |kind: ReleaseGroupSecondaryType| secondary.contains(&kind);
+    ReleaseStanding {
+        is_official: release.status.as_ref().map(|s| *s == ReleaseStatus::Official),
+        primary: match group.and_then(|g| g.primary_type.as_ref()) {
+            Some(ReleaseGroupPrimaryType::Album) => PrimaryType::Album,
+            Some(ReleaseGroupPrimaryType::Single | ReleaseGroupPrimaryType::Ep) => {
+                PrimaryType::SingleOrEp
             }
-        }
-        None => {
-            if primary == Some(&ReleaseGroupPrimaryType::Album) && secondary.is_empty() {
-                3
-            } else {
-                5
-            }
-        }
-        Some(_) => 6,
+            _ => PrimaryType::Other,
+        },
+        has_secondary_type: !secondary.is_empty(),
+        is_soundtrack: has(ReleaseGroupSecondaryType::Soundtrack),
+        is_compilation: has(ReleaseGroupSecondaryType::Compilation),
+        is_live: has(ReleaseGroupSecondaryType::Live),
+        is_remix: has(ReleaseGroupSecondaryType::Remix) || has(ReleaseGroupSecondaryType::DjMix),
     }
+    .tier()
 }
 
 /// Picks the most canonical release from a recording's release list:
-/// lowest `recording_release_tier`, then non-compilation album titles,
+/// lowest `ReleaseStanding::tier`, then non-compilation album titles,
 /// then earliest non-empty release date, then earliest index in list.
 fn best_recording_release(recording: &Recording) -> Option<&Release> {
     let releases = recording.releases.as_deref()?;
@@ -861,7 +829,7 @@ fn rank_and_select_albums(
     }
 
     let intent = QueryVariantIntent::from_query(query);
-    let edition_tokens = crate::catalog_rank::query_edition_tokens(query);
+    let edition_tokens = crate::edition_words::query_edition_tokens(query);
     let mut scored: Vec<(usize, RankedAlbum, f64, String, usize)> = Vec::new();
 
     for (idx, group) in release_groups.into_iter().enumerate() {
@@ -883,7 +851,7 @@ fn rank_and_select_albums(
         let mut score = relevance_score(query, artist_filter, &album.artist, &album.title);
         let group_disambig = (!group.disambiguation.trim().is_empty())
             .then_some(group.disambiguation.as_str());
-        let edition_matches = crate::catalog_rank::album_edition_match_count(
+        let edition_matches = crate::edition_words::album_edition_match_count(
             &album.title,
             group_disambig,
             &edition_tokens,
@@ -1417,21 +1385,6 @@ const SINGLES_MAX: usize = 400;
 /// Rows a discography lists at most: its albums and EPs, then its singles.
 pub const DISCOGRAPHY_MAX: usize = ALBUMS_MAX + SINGLES_MAX;
 
-/// The order albums and EPs with secondary types list in, by those types.
-const SECONDARY_ORDER: [ReleaseGroupSecondaryType; 11] = [
-    ReleaseGroupSecondaryType::Compilation,
-    ReleaseGroupSecondaryType::Soundtrack,
-    ReleaseGroupSecondaryType::Live,
-    ReleaseGroupSecondaryType::Remix,
-    ReleaseGroupSecondaryType::DjMix,
-    ReleaseGroupSecondaryType::MixtapeStreet,
-    ReleaseGroupSecondaryType::Demo,
-    ReleaseGroupSecondaryType::Spokenword,
-    ReleaseGroupSecondaryType::Interview,
-    ReleaseGroupSecondaryType::Audiobook,
-    ReleaseGroupSecondaryType::AudioDrama,
-];
-
 /// The part of a discography one search reads: the albums and EPs with no
 /// secondary type, those with one, or the singles. A search with only an
 /// artist clause scores every group alike and answers them in index order,
@@ -1509,7 +1462,7 @@ async fn tier_groups(
 }
 
 /// Where `group` lists in a discography: albums with no secondary type,
-/// then such EPs, then those with secondary types in SECONDARY_ORDER, then
+/// then such EPs, then those with secondary types in SECONDARY_TYPES, then
 /// singles whatever their secondary types; each oldest first, an undated
 /// one last, then by title and id.
 fn discography_key(group: &ReleaseGroup) -> (u8, u8, Vec<usize>, bool, String, String, String) {
@@ -1523,9 +1476,9 @@ fn discography_key(group: &ReleaseGroup) -> (u8, u8, Vec<usize>, bool, String, S
     } else {
         (group.secondary_types.iter())
             .map(|t| {
-                (SECONDARY_ORDER.iter())
-                    .position(|o| o == t)
-                    .unwrap_or(SECONDARY_ORDER.len())
+                (SECONDARY_TYPES.iter())
+                    .position(|o| *o == serde_name(t))
+                    .unwrap_or(SECONDARY_TYPES.len())
             })
             .collect()
     };
@@ -1737,60 +1690,6 @@ pub async fn find_catalog_album_detail(
     Ok(catalog_album_detail_from_release(release))
 }
 
-/// Returns true when a MusicBrainz medium format represents non-audio video or
-/// data-only media (DVD-Video, Blu-ray, VCD, LaserDisc, VHS, CD-ROM, Data CD, etc.)
-/// so bonus video discs do not inflate audio album tracklists.
-///
-/// Explicitly preserves audio-only high-resolution formats like `DVD-Audio`,
-/// `Blu-ray Audio`, and `SACD`.
-pub(crate) fn is_non_audio_medium_format(format: Option<&str>) -> bool {
-    let Some(raw) = format.map(str::trim).filter(|s| !s.is_empty()) else {
-        return false;
-    };
-    let lower = raw.to_ascii_lowercase();
-
-    // High-resolution audio formats that contain "dvd" or "blu-ray" in their names.
-    if lower.contains("dvd-audio")
-        || lower.contains("dvd audio")
-        || lower.contains("blu-ray audio")
-        || lower.contains("bluray audio")
-        || lower.contains("pure audio")
-    {
-        return false;
-    }
-
-    lower.contains("dvd")
-        || lower.contains("blu-ray")
-        || lower.contains("bluray")
-        || lower == "bd-r"
-        || lower == "bd-rom"
-        || lower == "vcd"
-        || lower == "svcd"
-        || lower.contains("video cd")
-        || lower.contains("video")
-        || lower.contains("laserdisc")
-        || lower.contains("laser disc")
-        || lower == "vhs"
-        || lower == "s-vhs"
-        || lower.contains("betamax")
-        || lower.contains("betacam")
-        || lower == "umd"
-        || lower == "ced"
-        || lower == "hi8"
-        || lower == "video8"
-        || lower == "minidv"
-        || lower.contains("data cd")
-        || lower.contains("cd-rom")
-        || lower.contains("cdrom")
-        || lower == "cd-i"
-        || lower.contains("floppy")
-}
-
-/// Older releases may have no video flag. Only an explicit video is excluded.
-pub(crate) fn is_audio_recording(video: Option<bool>) -> bool {
-    video != Some(true)
-}
-
 /// One audio track of a release and the disc it is on.
 struct Placed<'a> {
     disc: u32,
@@ -1927,27 +1826,7 @@ fn extract_year(date: Option<&str>) -> Option<String> {
 /// Summarizes the audio media formats of a release (e.g. `"CD"`, `"2xCD"`,
 /// `"Digital Media"`, `"CD + 12\" Vinyl"`).
 fn format_audio_media_summary(audio_media: &[&Media]) -> Option<String> {
-    let mut counts: Vec<(String, usize)> = Vec::new();
-    for m in audio_media {
-        let Some(fmt) = m.format.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        if let Some((_, count)) = counts.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case(fmt))
-        {
-            *count += 1;
-        } else {
-            counts.push((fmt.to_string(), 1));
-        }
-    }
-    if counts.is_empty() {
-        return None;
-    }
-    let summary = counts
-        .into_iter()
-        .map(|(name, n)| if n > 1 { format!("{n}x{name}") } else { name })
-        .collect::<Vec<_>>()
-        .join(" + ");
-    Some(summary)
+    format_summary(audio_media.iter().filter_map(|m| m.format.as_deref()))
 }
 
 fn audio_track_count_for_medium(medium: &Media) -> u32 {
@@ -1961,34 +1840,6 @@ fn audio_track_count_for_medium(medium: &Media) -> u32 {
             .count() as u32
     } else {
         medium.track_count
-    }
-}
-
-fn format_preference_rank(format: Option<&str>) -> u8 {
-    let Some(f) = format.map(|s| s.to_ascii_lowercase()) else {
-        return 5;
-    };
-    if f.contains("digital") {
-        0
-    } else if f == "cd" || f.ends_with("xcd") || f.contains("cd") {
-        1
-    } else if f.contains("vinyl") {
-        2
-    } else if f.contains("sacd") || f.contains("dvd-audio") || f.contains("blu-ray audio") {
-        3
-    } else {
-        4
-    }
-}
-
-fn country_preference_rank(country: Option<&str>) -> u8 {
-    match country.map(str::trim) {
-        Some("XW") => 0,
-        Some("US") => 1,
-        Some("GB") => 2,
-        Some("XE") => 3,
-        Some(c) if !c.is_empty() => 4,
-        _ => 5,
     }
 }
 
@@ -2189,7 +2040,7 @@ fn contains_word_sequence(haystack: &[&str], needle: &[&str]) -> bool {
         && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-fn edition_title_matches(rg_title: &str, target_title: &str) -> bool {
+pub(crate) fn edition_title_matches(rg_title: &str, target_title: &str) -> bool {
     if rg_title.is_empty() || target_title.is_empty() {
         return false;
     }
@@ -2215,7 +2066,7 @@ fn edition_title_matches(rg_title: &str, target_title: &str) -> bool {
     shared >= 2 && shared * 2 >= union
 }
 
-fn edition_artist_matches(rg_artist: &str, target_artist: &str) -> bool {
+pub(crate) fn edition_artist_matches(rg_artist: &str, target_artist: &str) -> bool {
     if target_artist.is_empty() {
         return true;
     }
@@ -4609,46 +4460,6 @@ mod tests {
         let q = lucene(&titled_query("recording", &huge, "artistname", None));
         let expected_phrase = format!(r#"recording:"{}" AND NOT video:true"#, "é".repeat(MAX_QUERY_CHARS));
         assert_eq!(q, expected_phrase);
-    }
-
-    #[test]
-    fn non_audio_medium_formats_are_filtered_while_audio_formats_are_preserved() {
-        for rejected in [
-            "DVD",
-            "DVD-Video",
-            "DVD-R",
-            "Blu-ray",
-            "Blu-ray-R",
-            "VCD",
-            "SVCD",
-            "LaserDisc",
-            "VHS",
-            "Data CD",
-            "CD-ROM",
-            "HD-DVD",
-            "DualDisc (DVD-Video side)",
-        ] {
-            assert!(
-                is_non_audio_medium_format(Some(rejected)),
-                "expected {rejected:?} to be filtered out as non-audio"
-            );
-        }
-        for kept in [
-            None,
-            Some("CD"),
-            Some("Enhanced CD"),
-            Some("Digital Media"),
-            Some("12\" Vinyl"),
-            Some("Cassette"),
-            Some("SACD"),
-            Some("DVD-Audio"),
-            Some("Blu-ray Audio"),
-        ] {
-            assert!(
-                !is_non_audio_medium_format(kept),
-                "expected {kept:?} to be preserved as audio"
-            );
-        }
     }
 
     #[tokio::test]

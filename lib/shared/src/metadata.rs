@@ -143,7 +143,7 @@ pub struct AlbumWithTracks {
 }
 
 /// An official audio edition (pressing) within an album's release group.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct AlbumEdition {
     /// Release identifier (MusicBrainz release MBID).
     pub id: String,
@@ -172,6 +172,11 @@ pub struct AlbumEdition {
     /// As text, so that leading zeroes stay.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub barcode: Option<String>,
+}
+
+/// Formats a non-zero duration in seconds as `MM:SS`.
+pub fn format_duration_secs(secs: u32) -> Option<String> {
+    (secs > 0).then(|| format!("{:02}:{:02}", secs / 60, secs % 60))
 }
 
 /// Which remote catalog provider served a unified search or detail lookup.
@@ -247,9 +252,8 @@ impl CatalogTrack {
             album_id: self.album_id.clone(),
             album_title: self.album_title.clone(),
             release_date: self.release_date.clone(),
-            duration: self.duration.clone().or_else(|| {
-                self.duration_secs.map(|s| format!("{:02}:{:02}", s / 60, s % 60))
-            }),
+            duration: (self.duration.clone())
+                .or_else(|| self.duration_secs.and_then(format_duration_secs)),
             mbid: self.mbid.clone(),
             release_mbid: self.release_mbid.clone(),
             key: self.key.clone(),

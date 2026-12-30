@@ -6,8 +6,8 @@ use serde_json::Value;
 use shared::playlist_import::{ExternalPlaylist, ExternalTrack, PlaylistPlatform};
 
 use crate::listenbrainz::client::ListenBrainzClient;
-use crate::musicbrainz::{is_audio_recording, is_non_audio_medium_format};
 use crate::polite::{Pace, RemoteError, USER_AGENT};
+use crate::release_rules::{is_audio_recording, is_non_audio_medium_format};
 
 use super::{
     pinned_https_redirect, read_bounded_bytes, PlaylistImportError, MAX_PLAYLIST_TRACKS,

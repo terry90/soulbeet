@@ -5,8 +5,8 @@ use reqwest::redirect::Policy;
 use serde::de::DeserializeOwned;
 use shared::catalog_search::CatalogSection;
 use shared::metadata::{
-    AlbumWithTracks, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist,
-    CatalogProvider, CatalogTrack, UnifiedCatalogSearch,
+    format_duration_secs, AlbumWithTracks, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail,
+    CatalogArtist, CatalogProvider, CatalogTrack, UnifiedCatalogSearch,
 };
 use shared::recommendation::fold_name;
 use shared::search_norm::classify_track_variant;
@@ -19,8 +19,8 @@ use super::models::{
 };
 use crate::catalog_rank::{
     clean_release_date, date_albums, dedup_and_order_artist_albums, dedup_artist_top_tracks,
-    format_duration_secs, map_record_type, pick_url, rank_and_dedup_deezer_albums,
-    rank_and_dedup_deezer_artists, rank_and_dedup_deezer_tracks,
+    map_record_type, pick_url, rank_and_dedup_deezer_albums, rank_and_dedup_deezer_artists,
+    rank_and_dedup_deezer_tracks,
 };
 use crate::knowledge::{
     bound_cache_fragment, cached, search_cache_fragment, KnowledgeError, TTL_DEEZER_ARTIST, TTL_DEEZER_DETAIL, TTL_DEEZER_RADIO,

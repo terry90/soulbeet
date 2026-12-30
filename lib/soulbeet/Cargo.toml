@@ -35,5 +35,6 @@ uuid = { version = "1.19.0", features = ["v4"] }
 sqlx = { version = "0.8.6", features = ["runtime-tokio-rustls", "sqlite"] }
 
 [dev-dependencies]
+catalog-builder = { path = "../../tools/catalog-builder" }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
