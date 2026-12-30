@@ -14,6 +14,10 @@ The app keeps library information, a playback queue, artwork, offline audio, sel
 
 Your server receives searches, music requests, playback reports, ratings, favorites and playlist edits. The app can send pending changes when you reconnect. Soulbeet Connect shares a device identifier, the device name and playback state with your server so you can control playback from other devices on your account.
 
+[Sharing controls with another member](../docs/clients.md#share-controls-with-another-member) is off by default. If you allow a member of your server to control a player, they can see your username, the device name, the current song’s title and artist, playback status, position, duration and volume where supported. This includes paused songs and Discovery previews even when you exclude previews from listening history. The remote gives them no access to the audio files, queue, favorites or ratings. Members cannot change your iPhone’s volume.
+
+Your server records the permission with both account identifiers and the device identifier and name. Signing out or closing the app leaves the permission in place. The server deletes the record when you choose **Remove access** in **Devices > Share controls** or when either account is deleted.
+
 The server operator controls storage, retention and any services connected to that server, including Navidrome and listening history services. Ask the operator to delete server data or your account.
 
 ## Other connections

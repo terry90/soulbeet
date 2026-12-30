@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex as StdMutex};
+use std::sync::{Arc, Mutex as StdMutex, Weak};
 use std::time::Duration;
 
 use futures::{SinkExt, StreamExt};
@@ -31,6 +31,34 @@ const WS_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const READ_LIVENESS_GRACE: Duration = Duration::from_secs(10);
 const OUTBOUND_CHANNEL_CAPACITY: usize = 128;
 const BROADCAST_EVENT_CAPACITY: usize = 256;
+
+/// Local to one live socket, even when the same player reconnects automatically.
+#[derive(Debug, Clone)]
+pub struct MemberDelivery {
+    pub(crate) received: Instant,
+    socket: Weak<MemberSocket>,
+}
+
+#[derive(Debug)]
+struct MemberSocket {
+    generation: u64,
+    current: Arc<AtomicU64>,
+}
+
+impl MemberDelivery {
+    pub fn is_fresh(&self) -> bool {
+        self.received.elapsed() < Duration::from_secs(2)
+            && self.socket.upgrade().is_some_and(|socket| {
+                socket.current.load(Ordering::SeqCst) == socket.generation
+            })
+    }
+}
+
+impl PartialEq for MemberDelivery {
+    fn eq(&self, other: &Self) -> bool {
+        self.received == other.received && self.socket.ptr_eq(&other.socket)
+    }
+}
 
 type ConnectWsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -344,8 +372,19 @@ impl ConnectClient {
     }
 
     pub async fn update_state(&self, snapshot: PlaybackSnapshotDto) -> CoreResult<()> {
-        self.send(ConnectClientMessageDto::UpdateState { snapshot })
-            .await
+        self.update_state_for_member(snapshot, None).await
+    }
+
+    pub(crate) async fn update_state_for_member(
+        &self,
+        snapshot: PlaybackSnapshotDto,
+        member_volume: Option<bool>,
+    ) -> CoreResult<()> {
+        self.send(ConnectClientMessageDto::UpdateState {
+            snapshot,
+            member_volume,
+        })
+        .await
     }
 
     pub async fn send_command(
@@ -614,6 +653,11 @@ async fn run_single_connection(
     let mut reader_shutdown_rx = shutdown_rx;
     let reader_events_tx = events_tx.clone();
     let reader_out_tx = out_tx;
+    let socket = Arc::new(MemberSocket {
+        generation: gen,
+        current: conn_gen.clone(),
+    });
+    let live_socket = Arc::downgrade(&socket);
     workers.spawn(async move {
         loop {
             let frame = tokio::select! {
@@ -633,6 +677,7 @@ async fn run_single_connection(
             let Ok(msg) = frame else {
                 break;
             };
+            let received = Instant::now();
             let decoded: Option<ConnectServerEventDto> = match msg {
                 Message::Text(text) => match serde_json::from_str::<ConnectServerEventDto>(&text) {
                     Ok(ev) => Some(ev),
@@ -660,6 +705,12 @@ async fn run_single_connection(
             };
 
             if let Some(mut event) = decoded {
+                if let ConnectServerEventDto::MemberCommand { delivery, .. } = &mut event {
+                    *delivery = Some(MemberDelivery {
+                        received,
+                        socket: live_socket.clone(),
+                    });
+                }
                 // The server only believes so far that the music it sent somewhere plays there.
                 let told: Vec<&mut PlaybackSnapshotDto> = match &mut event {
                     ConnectServerEventDto::DeviceList { devices, .. } => {
@@ -707,7 +758,8 @@ async fn run_single_connection(
                                 }
                                 Some(st.clone())
                             }
-                            ConnectServerEventDto::Command { .. } => None,
+                            ConnectServerEventDto::Command { .. }
+                            | ConnectServerEventDto::MemberCommand { .. } => None,
                         };
                         (true, state_snapshot)
                     }
@@ -728,6 +780,7 @@ async fn run_single_connection(
         _ = cancel_rx.changed() => {}
         _ = workers.join_next() => {}
     }
+    drop(socket);
     workers.abort_all();
     while workers.join_next().await.is_some() {}
 }
@@ -841,6 +894,83 @@ mod tests {
             receipt: None,
             moved_away: false,
         }
+    }
+
+    #[tokio::test]
+    async fn member_remote_is_offered_per_update_and_never_joins_the_device_list() {
+        use shared::client::{ConnectClientMessage, ConnectServerEvent};
+        use shared::member_remote::{MemberAction, MemberCommand};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (tcp, _) = listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(tcp).await.unwrap();
+            for expected in [None, Some(false), Some(true)] {
+                loop {
+                    let Some(Ok(Message::Text(frame))) = ws.next().await else {
+                        panic!("expected state update");
+                    };
+                    let update: ConnectClientMessage = serde_json::from_str(&frame).unwrap();
+                    if let ConnectClientMessage::UpdateState { member_volume, .. } = update {
+                        assert_eq!(member_volume, expected);
+                        assert_eq!(frame.contains("member_volume"), expected.is_some());
+                        break;
+                    }
+                }
+            }
+            let event = ConnectServerEvent::MemberCommand {
+                command: MemberCommand {
+                    song_id: "song-1".into(),
+                    queue_index: 0,
+                    playing: true,
+                    action: MemberAction::Next,
+                },
+            };
+            let frame = serde_json::to_string(&event).unwrap();
+            ws.send(Message::Text(frame.into())).await.unwrap();
+            while let Some(Ok(_)) = ws.next().await {}
+        });
+        let client = ConnectClient::new(
+            "desk-1".into(),
+            "Desk".into(),
+            DevicePlatform::Desktop,
+            Arc::new(RwLock::new(None)),
+        );
+        let mut events = client.subscribe();
+        client
+            .connect(&format!("http://{addr}"), Duration::from_secs(30))
+            .await
+            .unwrap();
+        client.update_state(sample_snapshot(true)).await.unwrap();
+        for volume in [false, true] {
+            client
+                .update_state_for_member(sample_snapshot(true), Some(volume))
+                .await
+                .unwrap();
+        }
+        let event = tokio::time::timeout(Duration::from_secs(3), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let ConnectServerEventDto::MemberCommand {
+            command,
+            delivery: Some(delivery),
+        } = event else {
+            panic!("expected a member command from the live socket");
+        };
+        assert_eq!(command.action, MemberAction::Next);
+        assert_eq!(command.song_id, "song-1");
+        assert!(delivery.is_fresh());
+        let mut delayed = delivery.clone();
+        delayed.received -= Duration::from_secs(3);
+        assert!(!delayed.is_fresh());
+        let state = client.state().await;
+        assert!(state.devices.is_empty() && state.snapshots.is_empty());
+        assert!(state.active_device_id.is_none());
+        client.disconnect().await;
+        server.await.unwrap();
+        assert!(!delivery.is_fresh());
     }
 
     #[tokio::test]

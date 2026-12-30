@@ -416,6 +416,30 @@ struct ScreenPictures {
         try await page("none")
         try await hear([kitchen, long])
         try await page("list")
+
+        let shared = FfiMemberPlayer(
+            grantId: "grant", session: "music", owner: "Sam", deviceName: "Living room", title: "Kestrel",
+            artist: "Paper Harbor", playing: true, positionMs: 73_000, durationMs: 198_000, volume: 0.4)
+        let grant = FfiMemberGrant(grantId: "offline", deviceId: "tv", deviceName: "Upstairs TV", username: "Alex")
+        core.members.state.withLock {
+            $0.players = [shared]
+            $0.access.grants = [grant]
+        }
+        try await page("shared")
+        try await page("member-controls", ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                DeviceText(name: shared.deviceName, line: shared.owner)
+                MemberPlayerControls(player: shared) { _ in Issue.record("Opening Devices sent a command") }
+                MemberAccessEditor(member: MemberRemote(), grants: [grant])
+            }
+            .padding(16).card().padding(16)
+        })
+        #expect(core.members.state.withLock { $0.commands.isEmpty && $0.edits.isEmpty })
+        core.members.state.withLock {
+            $0.players = []
+            $0.access.grants = []
+        }
+
         // Asked while the page is open. Closing the page takes the question back.
         try await stage.show(DevicesScreen(), size: size, most: 8)
         services.mover.move(to: "kitchen")

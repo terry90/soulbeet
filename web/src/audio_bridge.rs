@@ -721,6 +721,11 @@ impl JsAudioBridge {
         }
     }
 
+    /// iOS WebKit reserves playback volume for the device's own controls.
+    pub fn can_set_volume(&self) -> bool {
+        self.call_method_no_args("isIos").and_then(|v| v.as_bool()) == Some(false)
+    }
+
     pub fn snapshot(&self) -> BridgeEngineSnapshot {
         self.call_method_no_args("getSnapshot")
             .and_then(|val| js_sys::JSON::stringify(&val).ok())

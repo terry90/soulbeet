@@ -92,7 +92,7 @@ final class SystemControls {
         addCommands()
         on(AVAudioSession.interruptionNotification) { $0.interrupted($1) }
         on(AVAudioSession.routeChangeNotification) {
-            if pausesForRouteChange($1), !$0.player.isElsewhere { $0.player.pause() }
+            if pausesForRouteChange($1), !$0.player.isElsewhere { $0.player.pauseForSystem() }
             $0.silent?.look()
         }
     }
@@ -105,7 +105,7 @@ final class SystemControls {
         case .pause:
             // The player itself can notice the call first.
             wasPlaying = player.isActive || player.wasStoppedBySystem
-            player.pause()
+            player.pauseForSystem()
         case .resume:
             wasPlaying = false
             player.resume()

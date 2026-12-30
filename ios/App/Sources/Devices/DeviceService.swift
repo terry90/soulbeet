@@ -35,6 +35,12 @@ final class DeviceService {
     }
     @ObservationIgnored private var observers: [(News) -> Void] = []
 
+    /// The local player may still hold a song while another output takes over.
+    @ObservationIgnored private var memberBlocked: @MainActor () -> Bool = { false }
+    @ObservationIgnored var loadingMusic = false {
+        didSet { if loadingMusic != oldValue { report() } }
+    }
+
     /// Commands that bring songs, and every pause, because it also stops songs that are still on their way.
     @ObservationIgnored var onMusic: (FfiConnectCommand, _ sender: String) -> Void = { _, _ in }
     /// The answer to music that was sent here.
@@ -89,6 +95,7 @@ final class DeviceService {
         // Hearts and ratings of the song.
         follow({ [weak self] in self?.player.currentSong }) { [weak self] _ in self?.report() }
         follow({ [weak self] in self?.player.hasEndless }) { [weak self] _ in self?.report() }
+        follow({ [weak self] in self?.player.canShareSong }) { [weak self] _ in self?.report() }
         follow({ connection.settings.isOfflineOnly }) { [weak self] _ in self?.update() }
         follow({ connection.isOnline }) { [weak self] isOnline in
             if isOnline, let self, reach != .connected { retry() }
@@ -97,6 +104,43 @@ final class DeviceService {
 
     func observe(_ action: @escaping (News) -> Void) { observers.append(action) }
     private func notify(_ news: News) { for observer in observers { observer(news) } }
+
+    // MARK: Members
+
+    var memberCore: (any MemberRemoteCore)? {
+        guard reach == .connected, connection.isOnline, let linked, linked === wanted else { return nil }
+        return linked.memberService
+    }
+
+    func blockMembers(while blocked: @escaping @MainActor () -> Bool) {
+        memberBlocked = blocked
+        follow(blocked) { [weak self] _ in self?.report() }
+    }
+
+    private var canSharePlayback: Bool {
+        guard memberCore != nil, !memberBlocked(), !loadingMusic, !isControlling, !player.isElsewhere,
+            player.canShareSong
+        else { return false }
+        return player.duration <= 0 || player.exactPosition < player.duration
+    }
+
+    private func obeyMember(_ command: FfiMemberCommand) {
+        guard canSharePlayback, activeID == ownID, ownListed?.movedAway != true, ownListed?.receipt?.settled != false,
+            let index = player.queue.currentIndex,
+            memberCommandMatches(
+                command: command, songId: player.queue.current?.songID, queueIndex: UInt64(index),
+                playing: player.state == .playing, durationMs: milliseconds(player.duration), canVolume: false)
+        else { return }
+        switch command.action {
+        case .play: player.resume()
+        case .pause: player.pause()
+        case .next: player.next()
+        case .previous: player.previous()
+        case .seek(let milliseconds): player.seek(to: Double(milliseconds) / 1000)
+        case .volume: return
+        }
+        report()
+    }
 
     // MARK: Names
 
@@ -250,6 +294,7 @@ final class DeviceService {
         switch news {
         case .state(let state): received(state)
         case .event(.command(let sender, let command)): obey(command, from: sender)
+        case .event(.memberCommand(let command)): obeyMember(command)
         case .event(.playbackUpdated(let id, let music)):
             guard id != ownID else { return }
             // The next list may take a while.
@@ -344,7 +389,8 @@ final class DeviceService {
         guard reach == .connected, let linked else { return }
         var music = ownMusic()
         music.receipt = receipt()
-        inOrder { [music] in try await linked.connectUpdateState(snapshot: music) }
+        let volume: Bool? = canSharePlayback ? false : nil
+        inOrder { [music] in try await linked.connectUpdateStateForMember(snapshot: music, volume: volume) }
     }
 
     /// The place, now and then.
@@ -408,6 +454,10 @@ private final class DeviceListener: CoreEventListener {
     func onCacheChanged(stats: FfiCacheStats) {}
 
     private func send(_ news: DeviceNews) {
-        DispatchQueue.main.async { [deliver] in deliver(news) }
+        let received = ContinuousClock.now
+        DispatchQueue.main.async { [deliver] in
+            if case .event(let event) = news, !event.canDeliver(received: received) { return }
+            deliver(news)
+        }
     }
 }

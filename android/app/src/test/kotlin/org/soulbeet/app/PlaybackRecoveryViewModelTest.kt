@@ -26,6 +26,7 @@ import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiException
+import org.soulbeet.core.FfiMemberAction
 import org.soulbeet.core.FfiPersistedPlaybackSession
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiPlaybackSource
@@ -135,6 +136,49 @@ class PlaybackRecoveryViewModelTest {
     private fun MainViewModel.fail(cause: PlaybackFailure) {
         repository.setNotice(PlaybackNotice.Failed(cause))
         waitFor("the message") { uiState.value.playback.notice == PlaybackNotice.Failed(cause) }
+    }
+
+    @Test
+    fun memberCommandsNeedFreshLocalMedia3Playback() = withPausedSong { vm ->
+        val song = savedFile("first", wav(180))
+        source = { song }
+        val bridge = MediaControllerBridge(ApplicationProvider.getApplicationContext())
+        val volumes = mutableListOf<Float>()
+        fun press(state: MediaPlaybackUiState, action: FfiMemberAction) =
+            bridge.controlByMember(state, action) { volumes.add(it) }
+        try {
+            bridge.onMusicChosen = { error("A member cannot supersede the owner's queue") }
+            assertFalse(press(repository.playbackState.value, FfiMemberAction.Play))
+            bridge.connect()
+            waitFor("controller") { bridge.isConnected.value }
+            vm.togglePlayPause()
+            val volume = FfiMemberAction.Volume(0.35f)
+            // Robolectric drains the WAV almost immediately, so press as soon as both the
+            // service and its controller report the same song playing.
+            waitForPlayer("volume available while the song plays", stepMs = 5, mostMs = 30_000) {
+                val here = repository.playbackState.value
+                here.currentTrackId == "first" && here.isPlaying && press(here, volume)
+            }
+            val playing = repository.playbackState.value
+            assertFalse(press(playing.copy(currentTrackId = "second"), volume))
+            assertFalse(press(playing.copy(currentIndex = 1), volume))
+            assertTrue(press(playing, FfiMemberAction.Pause))
+            waitForPlayer("pause", stepMs = 5, mostMs = 30_000) {
+                repository.playbackState.value.run { !isPlaying && !playWhenReady }
+            }
+            assertFalse(press(playing, volume))
+            assertEquals(listOf(0.35f), volumes)
+            // Media3 can still be buffering when it acknowledges a pause.
+            waitForPlayer("ready to resume", stepMs = 5, mostMs = 30_000) {
+                val here = repository.playbackState.value
+                !here.isBuffering && !here.playWhenReady && press(here, FfiMemberAction.Play)
+            }
+            waitForPlayer("the same song again", stepMs = 5, mostMs = 30_000) {
+                repository.playbackState.value.run { isPlaying && currentTrackId == "first" }
+            }
+        } finally {
+            bridge.release()
+        }
     }
 
     @Test

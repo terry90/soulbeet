@@ -219,11 +219,12 @@ mod tests {
     use shared::client::DevicePlatform;
     use shared::device_move::{MovePhase, MoveReceipt, MOVE_SHOWN_MS};
     use shared::download::AcquireAndPlayRequest;
+    use shared::member_remote::{MemberAction, MemberCommand};
     use ui::{DeviceAct, MoveMusic, PlayerCommand, PlayerTrack};
 
     use super::*;
     use crate::web_player::connect::{
-        dispatch_remote_player_command, own_update, PendingConnectTransfer,
+        dispatch_remote_player_command, own_update, take_member_command, PendingConnectTransfer,
     };
     use crate::web_player::player_host::dispatch_local_player_command;
     use crate::web_player::sync_ws::AcquireEffect;
@@ -288,6 +289,7 @@ mod tests {
             let mut tab = Self { dom, host, sent };
             tab.run(|host| {
                 let mut studio = host.studio;
+                studio.member_volume.set(Some(true));
                 studio.connect_outbound.set(Some(tx));
                 studio.connect_devices.set(devices);
             });
@@ -623,13 +625,99 @@ mod tests {
         }
     }
 
+    fn member_volume(host: &Tab) -> Option<bool> {
+        match own_update(&host.studio, host.player) {
+            ConnectClientMessage::UpdateState { member_volume, .. } => member_volume,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn member_press(host: &Tab, queue_index: u64, playing: bool, action: MemberAction) {
+        let command = MemberCommand { song_id: "s1".into(), queue_index, playing, action };
+        take_member_command(&host.studio, host.player, command);
+    }
+
+    #[test]
+    fn member_remote_respects_browser_volume_support() {
+        let mut tab = Website::new(room());
+        tab.plays(PlaybackStatus::Playing);
+        assert_eq!(tab.run(member_volume), Some(true));
+        tab.run(|host| {
+            let mut studio = host.studio;
+            studio.member_volume.set(Some(false));
+            assert_eq!(member_volume(host), Some(false));
+            let before = host.playback.player_state.peek().volume;
+            member_press(host, 2, true, MemberAction::Volume { volume: 0.1 });
+            assert_eq!(host.playback.player_state.peek().volume, before);
+            member_press(host, 2, true, MemberAction::Pause);
+        });
+        assert_eq!(tab.status(), PlaybackStatus::Paused);
+        assert_eq!(tab.run(member_volume), Some(false));
+        tab.run(|host| member_press(host, 2, false, MemberAction::Play));
+        assert_eq!(tab.status(), PlaybackStatus::Playing);
+    }
+
+    #[test]
+    fn member_remote_never_follows_the_browser_to_another_player() {
+        let mut tab = Website::new(room());
+        tab.plays(PlaybackStatus::Playing);
+        tab.run(|host| {
+            let mut studio = host.studio;
+            let generation = *studio.transfer_gen.peek();
+            studio.connect_hydration_gen.set(Some(generation));
+            assert_eq!(member_volume(host), None);
+            member_press(host, 2, true, MemberAction::Pause);
+            studio.connect_hydration_gen.set(None);
+        });
+        assert_eq!(tab.status(), PlaybackStatus::Playing);
+        tab.controls("s1");
+        assert_eq!(tab.run(member_volume), None);
+        tab.run(|host| member_press(host, 0, true, MemberAction::Pause));
+        assert_eq!(tab.status(), PlaybackStatus::Playing);
+        assert_eq!(tab.controlled().as_deref(), Some("kitchen"));
+        assert!(tab.moves_sent().is_empty(), "never forward a member action");
+    }
+
+    #[tokio::test]
+    async fn member_remote_cannot_resume_music_while_it_moves_elsewhere() {
+        let mut tab = Website::new(room());
+        tab.plays(PlaybackStatus::Playing);
+        tab.run(|host| host.move_to("kitchen", None));
+        assert_eq!(tab.run(member_volume), None);
+        tab.run(|host| member_press(host, 2, false, MemberAction::Play));
+        assert_eq!(tab.status(), PlaybackStatus::Paused);
+        assert!(tab.run(|host| host.studio.device_moves.is_moving()));
+    }
+
+    #[test]
+    fn member_remote_cannot_start_a_song_that_never_finished_arriving() {
+        let mut tab = Website::new(room());
+        tab.plays(PlaybackStatus::Paused);
+        assert!(tab.run(|host| host.studio.device_moves.arrives(Some("m1"), &snapshot("s1", true))));
+        assert_eq!(tab.run(member_volume), None);
+        tab.run(|host| member_press(host, 2, false, MemberAction::Play));
+        assert_eq!(tab.status(), PlaybackStatus::Paused);
+    }
+
+    #[test]
+    fn member_remote_cannot_resume_a_queue_that_was_sent_away() {
+        let mut spoken = snapshot("s1", false);
+        let played = spoken.clone();
+        spoken.moved_away = true;
+        assert!(!crate::web_player::connect::snapshots_visibly_equal(Some(&played), Some(&spoken)));
+        let mut tab = Website::new(vec![device(HERE, true, Some(spoken))]);
+        tab.plays(PlaybackStatus::Paused);
+        tab.run(|host| member_press(host, 2, false, MemberAction::Play));
+        assert_eq!(tab.status(), PlaybackStatus::Paused);
+    }
+
     #[test]
     fn what_this_tab_says_about_itself_carries_its_answer() {
         let mut tab = Website::new(room());
         let said = |tab: &mut Website, status: PlaybackStatus| {
             tab.plays(status);
             tab.run(|host| match own_update(&host.studio, host.player) {
-                ConnectClientMessage::UpdateState { snapshot } => snapshot.receipt,
+                ConnectClientMessage::UpdateState { snapshot, .. } => snapshot.receipt,
                 other => panic!("{other:?}"),
             })
         };
@@ -1019,7 +1107,7 @@ mod tests {
         let mut tab = Website::new(room());
         let says = |tab: &mut Website| {
             tab.run(|host| match own_update(&host.studio, host.player) {
-                ConnectClientMessage::UpdateState { snapshot } => {
+                ConnectClientMessage::UpdateState { snapshot, .. } => {
                     (snapshot.is_playing, snapshot.receipt)
                 }
                 other => panic!("{other:?}"),

@@ -578,3 +578,29 @@ async fn equal_names_keep_their_number_in_every_sentence() {
     assert!(html.contains(r#"title="Play on Kitchen (2)""#), "{html}");
     assert!(html.contains("Kitchen (2) did not answer"), "{html}");
 }
+
+#[tokio::test(start_paused = true)]
+async fn returning_to_connect_can_restore_sharing_but_never_reopens_a_remote() {
+    fn supported(case: Case) -> Element {
+        use_context_provider(members::tests::player_without_access);
+        app(case)
+    }
+
+    let offline = Case { devices: vec![], status: ConnectHubStatus::Unavailable, ..Case::default() };
+    let mut dom = VirtualDom::new_with_props(supported, offline.clone());
+    dom.rebuild_in_place();
+    testing::settle(&mut dom);
+    let mut sheet = Sheet { dom };
+    assert!(!sheet.html().contains("Share controls"));
+    sheet.show(|case| *case = Case::default());
+    assert!(sheet.html().contains("Share controls"));
+    sheet.press_on("Alex");
+    assert!(sheet.html().contains("Signals"));
+    sheet.show(|case| *case = offline);
+    assert!(!sheet.html().contains("Signals"));
+    sheet.show(|case| *case = Case::default());
+    assert!(sheet.html().contains("Shared player unavailable"));
+    assert!(!sheet.html().contains("Signals"));
+    sheet.escape();
+    assert!(sheet.html().contains("Shared with you"));
+}

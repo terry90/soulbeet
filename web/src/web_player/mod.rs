@@ -160,6 +160,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
     let connect_status = use_signal(|| ConnectHubStatus::Connecting);
     let local_device_id = use_signal(load_or_create_device_id);
     let local_device_name = use_signal(load_or_detect_device_name);
+    let member_volume = use_signal(|| None);
     let mut controlled_device_id = use_signal(|| None::<String>);
     let connect_outbound = use_signal(|| None::<UnboundedSender<ConnectClientMessage>>);
     let connect_ui_action = use_signal(|| None::<Callback<ui::DeviceAct>>);
@@ -300,6 +301,7 @@ pub fn WebStudioProvider(children: Element) -> Element {
         connect_status,
         local_device_id,
         local_device_name,
+        member_volume,
         controlled_device_id,
         connect_outbound,
         connect_ui_action,
@@ -860,6 +862,36 @@ pub fn WebStudioProvider(children: Element) -> Element {
 
     // Publish the configured player, including the listener's queue feedback.
     use_context_provider(|| player_ctx);
+    use_context_provider(move || ui::MemberRemote {
+        account: Rc::new(move || auth.user_id()),
+        access: Rc::new(move |account| {
+            Box::pin(async move { auth.call(api::member_access(account)).await.map_err(|_| ()) })
+        }),
+        grant: Rc::new(move |account, revision, device_id, username| {
+            Box::pin(async move {
+                auth.call(api::grant_member(account, revision, device_id, username))
+                    .await
+                    .map_err(|_| ())
+            })
+        }),
+        revoke: Rc::new(move |account, revision, grant_id| {
+            Box::pin(async move {
+                auth.call(api::revoke_member(account, revision, grant_id))
+                    .await
+                    .map_err(|_| ())
+            })
+        }),
+        players: Rc::new(move |account| {
+            Box::pin(async move { auth.call(api::member_players(account)).await.map_err(|_| ()) })
+        }),
+        control: Rc::new(move |account, grant_id, session, action| {
+            Box::pin(async move {
+                auth.call(api::control_member(account, grant_id, session, action))
+                    .await
+                    .map_err(|_| ())
+            })
+        }),
+    });
     ui::use_queue_after_preview(player_ctx, move || {
         (studio.connect_hydration_gen)() == Some((studio.transfer_gen)())
     });

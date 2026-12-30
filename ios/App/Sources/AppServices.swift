@@ -150,6 +150,10 @@ final class AppServices {
         self.mover = mover
         let remote = RemotePlayer(devices: devices, arriving: arriving, mover: mover, player: player, library: library)
         self.remote = remote
+        devices.blockMembers { [weak remote, weak mover, weak cast, weak route] in
+            remote?.device != nil || mover?.open != nil || mover?.question != nil
+                || cast?.state != CastService.State.none || route?.speaker?.kind == .car
+        }
         follow({ remote.device != nil }) { isThere in if isThere { cast.release() } }
         let outside = OutsidePress(player: player, cast: cast, devices: devices, remote: remote, silent: silent)
         self.outside = outside

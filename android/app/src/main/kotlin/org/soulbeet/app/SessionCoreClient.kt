@@ -9,6 +9,7 @@ import org.soulbeet.core.FfiEndlessSettings
 import org.soulbeet.core.FfiHttpHeader
 import org.soulbeet.core.FfiImportChoice
 import org.soulbeet.core.FfiImportControl
+import org.soulbeet.core.FfiMemberAction
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiPlaybackSource
 import org.soulbeet.core.FfiShareDirection
@@ -60,6 +61,15 @@ internal class SessionCoreClient(
     // Existing Connect commands use the already authenticated socket.
     override suspend fun connectWs(heartbeatIntervalSecs: ULong) = read { delegate.connectWs(heartbeatIntervalSecs) }
     override suspend fun connectTransfersWs() = read { delegate.connectTransfersWs() }
+
+    override suspend fun memberAccess() = read { delegate.memberAccess() }
+    override suspend fun memberPlayers() = read { delegate.memberPlayers() }
+    override suspend fun grantMember(revision: String, deviceId: String, username: String) =
+        write { delegate.grantMember(revision, deviceId, username) }
+    override suspend fun revokeMember(revision: String, grantId: String) =
+        write { delegate.revokeMember(revision, grantId) }
+    override suspend fun controlMember(grantId: String, session: String, action: FfiMemberAction) =
+        write { delegate.controlMember(grantId, session, action) }
 
     override suspend fun classifyDiscovery(trackId: String) = prepare { delegate.classifyDiscovery(trackId) }
     override suspend fun refreshDiscoveryHistory() = read { delegate.refreshDiscoveryHistory() }

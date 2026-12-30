@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SoulbeetCore
 import Testing
 
@@ -240,6 +241,107 @@ struct DeviceServiceTests {
         core.hear(.setEndless(enabled: true))
         try await bench.eventually { core.answers.reports.count > before }
         #expect(player.state == .paused && core.answers.reports.last?.endless == false)
+    }
+
+    // MARK: Members
+
+    private func startSharedPlayback() async throws {
+        try await connect()
+        core.hear([me, kitchen], active: "me")
+        await player.play(bench.songs, at: 0, shuffled: false)
+        try await bench.eventually { devices.activeID == "me" && core.answers.memberVolume == false }
+    }
+
+    private func member(_ action: FfiMemberAction, song: String = "a", index: UInt64 = 0, playing: Bool = true) {
+        core.hearMember(FfiMemberCommand(songId: song, queueIndex: index, playing: playing, action: action))
+    }
+
+    @Test func memberCommandsControlOnlyThisSongWithoutSystemVolume() async throws {
+        try await startSharedPlayback()
+        member(.pause)
+        try await bench.eventually { player.state == .paused }
+        member(.next, playing: false)
+        member(.seek(positionMs: 42_000), playing: false)
+        try await bench.eventually { player.position == 42 }
+        #expect(player.state == .paused && player.currentSong?.id == "a")
+        member(.play, playing: false)
+        try await bench.eventually { player.state == .playing }
+        member(.next)
+        try await bench.eventually { player.state == .playing && player.currentSong?.id == "b" }
+        member(.pause)
+        member(.next, song: "b", index: 0)
+        member(.seek(positionMs: 500_000), song: "b", index: 1)
+        try await quiet()
+        #expect(player.state == .playing && player.currentSong?.id == "b" && player.position == 0)
+        #expect(core.answers.commands.isEmpty && core.answers.moved.isEmpty)
+        #expect(core.answers.memberVolume == false)
+    }
+
+    @Test func blockedOutputAndInactiveDevicesRejectStaleCommands() async throws {
+        try await startSharedPlayback()
+        let blocked = Choice()
+        devices.blockMembers { blocked.isOn }
+        member(.pause)
+        try await quiet()
+        #expect(player.isActive)
+        blocked.isOn = false
+        core.hear([me, kitchen], active: "kitchen")
+        member(.pause)
+        try await quiet()
+        #expect(player.isActive)
+        core.hear([me, kitchen], active: "me")
+        devices.isControlling = true
+        member(.pause)
+        try await quiet()
+        #expect(player.isActive)
+        devices.isControlling = false
+        bench.connection.update(isOnline: false, isLimited: false)
+        member(.pause)
+        try await quiet()
+        #expect(player.isActive)
+    }
+
+    @Test func aSystemInterruptionCannotBeResumedByAMember() async throws {
+        try await startSharedPlayback()
+        bench.engine.onEvent?(.paused)
+        try await bench.eventually { player.wasStoppedBySystem && core.answers.memberVolume == nil }
+        member(.play, playing: false)
+        try await quiet()
+        #expect(player.state == .paused)
+    }
+
+    @Test func unpluggingAfterPausingAlsoWithdrawsMemberAccess() async throws {
+        try await startSharedPlayback()
+        player.pause()
+        try await bench.eventually { core.answers.reports.last?.isPlaying == false && core.answers.memberVolume == false }
+        player.pauseForSystem()
+        try await bench.eventually { core.answers.memberVolume == nil }
+        member(.play, playing: false)
+        try await quiet()
+        #expect(player.state == .paused)
+        player.resume()
+        try await bench.eventually { player.state == .playing && core.answers.memberVolume == false }
+    }
+
+    @Test func noMemberPlaybackForAnIncomingQueueOrAfterTheLastSong() async throws {
+        try await startSharedPlayback()
+        let arriving = ArrivingMusic(devices: devices, player: player, reporter: bench.reporter) { core }
+        core.answers.holdsLookups = true
+        defer { core.answers.holdsLookups = false }
+        core.hear(.loadQueue(songIds: ["x"], startIndex: 0, startPositionMs: 0, autoplay: true))
+        try await bench.eventually { count("look up x") == 1 && core.answers.memberVolume == nil }
+        member(.next)
+        try await quiet()
+        #expect(player.currentSong?.id == "a")
+        arriving.musicChosen()
+        core.answers.holdsLookups = false
+        try await bench.eventually { core.answers.memberVolume == false }
+        await player.play([bench.songs[0]], at: 0, shuffled: false)
+        bench.engine.finish()
+        try await bench.eventually { player.state == .paused && core.answers.memberVolume == nil }
+        member(.play, playing: false)
+        try await quiet()
+        #expect(player.state == .paused)
     }
 
     // MARK: Names

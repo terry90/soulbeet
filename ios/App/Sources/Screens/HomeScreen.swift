@@ -9,6 +9,7 @@ struct HomeScreen: View {
     @State private var home: HomeContent?
     @State private var error: String?
     @State private var isShowingSettings = false
+    @State private var isShowingDevices = false
     @State private var isShowingNotifications = false
     @State private var isSigningIn = false
     @ScaledMetric(relativeTo: .subheadline) private var cardSide: CGFloat = 140
@@ -55,6 +56,8 @@ struct HomeScreen: View {
         }
         .pageTop("Home", .first) {
             HStack(spacing: 4) {
+                Button { isShowingDevices = true } label: { CountedIcon(icon: "hifispeaker.2") }
+                    .accessibilityLabel(memberText("player.devices"))
                 Button { isShowingNotifications = true } label: { CountedIcon(icon: "bell", count: services.inbox.unread) }
                     .accessibilityLabel("Notifications")
                     .accessibilityValue(services.inbox.unread > 0 ? "\(services.inbox.unread) unread" : "")
@@ -74,6 +77,7 @@ struct HomeScreen: View {
                 if home == nil { self.error = plainText(error) }
             }
         }
+        .sheet(isPresented: $isShowingDevices) { DevicesScreen() }
         .sheet(isPresented: $isShowingSettings) { SettingsScreen(account: account) }
         .sheet(isPresented: $isShowingNotifications) { NotificationsScreen() }
         .signInAgain(isPresented: $isSigningIn, account: account)

@@ -35,6 +35,8 @@ final class PlayerService {
     var isActive: Bool { state == .playing || state == .loading }
     /// Stopped by iOS, for example for a call. False as soon as the listener decides something.
     private(set) var wasStoppedBySystem = false
+    /// Only a deliberate pause of this play lets another member resume it.
+    private var pausedByChoice: UUID?
     private(set) var position = 0.0
     /// Between two reports of the engine, too. Does not tell when it changes.
     var exactPosition: Double { state == .playing && current != nil ? engine.position : position }
@@ -116,6 +118,11 @@ final class PlayerService {
     var currentSong: FfiTrack? { queue.current.flatMap { songs[$0.songID] } }
     /// What the song that plays comes from. Nil while it is looked for.
     var heard: EngineSong? { current?.song }
+    /// Excludes a restored queue, a failed load and a switch to another copy of the same song.
+    var canShareSong: Bool {
+        guard let current, current.song != nil, current.entry.id == queue.current?.id else { return false }
+        return state == .playing || (state == .paused && pausedByChoice == current.id)
+    }
     var duration: Double { engineDuration ?? Double(currentSong?.durationSecs ?? 0) }
     private var engineDuration: Double? { current == nil ? nil : engine.duration }
 
@@ -215,9 +222,15 @@ final class PlayerService {
     func pause() {
         wasStoppedBySystem = false
         guard isActive else { return }
+        pausedByChoice = state == .playing ? current?.id : nil
         wantsToPlay = false
         engine.pause()
         state = .paused
+    }
+
+    func pauseForSystem() {
+        pause()
+        pausedByChoice = nil
     }
 
     func resume() {
@@ -667,7 +680,7 @@ final class PlayerService {
             watchStall()
         case .paused:
             guard isActive else { return }
-            pause()
+            pauseForSystem()
             wasStoppedBySystem = !isElsewhere
         case .resumed:
             guard current != nil else { return }

@@ -82,6 +82,9 @@ import org.soulbeet.core.FfiRemoteAlbumDetail
 import org.soulbeet.core.FfiRemoteArtistDetail
 import org.soulbeet.core.FfiRemoteCatalogResults
 import org.soulbeet.core.FfiSearchResults
+import org.soulbeet.core.FfiMemberAccess
+import org.soulbeet.core.FfiMemberAction
+import org.soulbeet.core.FfiMemberPlayer
 import org.soulbeet.core.FfiShareBatchDetail
 import org.soulbeet.core.FfiShareDirection
 import org.soulbeet.core.FfiShareHistoryEntry
@@ -1065,6 +1068,15 @@ class ShareViewModelTest {
             return saveTiming(enabled)
         }
 
+        override suspend fun memberAccess() = FfiMemberAccess("", emptyList())
+        override suspend fun memberPlayers() = emptyList<FfiMemberPlayer>()
+        override suspend fun grantMember(revision: String, deviceId: String, username: String): FfiMemberAccess =
+            throw UnsupportedOperationException()
+        override suspend fun revokeMember(revision: String, grantId: String): FfiMemberAccess =
+            throw UnsupportedOperationException()
+        override suspend fun controlMember(grantId: String, session: String, action: FfiMemberAction): Unit =
+            throw UnsupportedOperationException()
+
         override suspend fun getAcceptShares(): Boolean =
             getAcceptSharesHandler?.invoke() ?: acceptSharesFlag
 
@@ -1102,6 +1114,7 @@ class ShareViewModelTest {
         override suspend fun connectTransferPlaybackTo(targetDeviceId: String, snapshot: FfiPlaybackSnapshot, moveId: String?) = Unit
         override suspend fun connectTransfersWs() = Unit
         override suspend fun connectUpdateState(snapshot: FfiPlaybackSnapshot) = Unit
+        override suspend fun connectUpdateStateForMember(snapshot: FfiPlaybackSnapshot, volume: Boolean?) = Unit
         override suspend fun connectWs(heartbeatIntervalSecs: ULong) = Unit
         override suspend fun coverArtLocalPath(coverArtId: String): String? = null
         override fun coverArtLocalPathSync(coverArtId: String): String? = null

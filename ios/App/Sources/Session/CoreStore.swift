@@ -30,7 +30,8 @@ protocol SessionCore: AnyObject, Sendable {
     func setEventListener(listener: any CoreEventListener)
     func connectWs(heartbeatIntervalSecs: UInt64) async throws
     func disconnectWs() async throws
-    func connectUpdateState(snapshot: FfiPlaybackSnapshot) async throws
+    func connectUpdateStateForMember(snapshot: FfiPlaybackSnapshot, volume: Bool?) async throws
+    var memberService: any MemberRemoteCore { get }
     func connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) async throws
     func connectClaimActive() async throws
     func connectRenameDevice(name: String) async throws
@@ -138,7 +139,9 @@ protocol SessionCore: AnyObject, Sendable {
     func takeRefusedDecisions() async throws -> [FfiRefusedDecision]
 }
 
-extension SoulbeetCoreHandle: SessionCore {
+extension SoulbeetCoreHandle: SessionCore, MemberRemoteCore {
+    var memberService: any MemberRemoteCore { self }
+
     func sourcePick(
         for target: FfiPickTarget, found: FfiPickFound?, listener: any SourcePickListener
     ) -> any SourcePickHandleProtocol {

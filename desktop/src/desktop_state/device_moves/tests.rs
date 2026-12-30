@@ -8,6 +8,7 @@ use client_core::models::{CachePolicy, ClientConfig, DevicePlatform as CorePlatf
 use futures_util::{SinkExt, StreamExt};
 use shared::client::ConnectServerEvent;
 use shared::device_move::{MoveReceipt, MOVE_SHOWN_MS};
+use shared::member_remote::{MemberAction, MemberCommand};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
 use ui::{MoveMusic, PlayerCommand, Recovery};
@@ -297,7 +298,7 @@ impl Desktop {
             self.pass(20).await;
             while let Ok(message) = self.sent.try_recv() {
                 match message {
-                    ConnectClientMessage::UpdateState { snapshot } => own.push(snapshot),
+                    ConnectClientMessage::UpdateState { snapshot, .. } => own.push(snapshot),
                     ConnectClientMessage::TransferTo { target_device_id, snapshot, move_id } => {
                         assert_eq!(target_device_id, "kitchen");
                         return (own, move_id.unwrap(), snapshot);
@@ -312,11 +313,16 @@ impl Desktop {
     /// The next state of this app that reaches the other devices: whether it plays, where, and what
     /// it answers.
     async fn says(&mut self) -> (bool, u64, Option<MoveReceipt>) {
+        let (snapshot, _) = self.next_update().await;
+        (snapshot.is_playing, snapshot.position_ms, snapshot.receipt)
+    }
+
+    async fn next_update(&mut self) -> (PlaybackSnapshot, Option<bool>) {
         for _ in 0..100 {
             self.pass(20).await;
             while let Ok(message) = self.sent.try_recv() {
-                if let ConnectClientMessage::UpdateState { snapshot } = message {
-                    return (snapshot.is_playing, snapshot.position_ms, snapshot.receipt);
+                if let ConnectClientMessage::UpdateState { snapshot, member_volume } = message {
+                    return (snapshot, member_volume);
                 }
             }
         }
@@ -707,4 +713,138 @@ async fn a_cut_connection_holds_a_song_that_was_sent_until_the_listener_plays_it
     app.server.send(Some(serde_json::to_string(&list).unwrap())).unwrap();
     app.until("listed", |host| host.studio.connect_devices.peek().len() == 2).await;
     assert_eq!(app.status(), PlaybackStatus::Paused);
+}
+
+fn loaded(host: &App) {
+    let mut source = host.studio.live_source_gen;
+    source.set(Some(host.studio.load_gen.peek().load(Ordering::SeqCst)));
+    host.player.duration_signal().set(200.0);
+}
+
+#[tokio::test]
+async fn member_remote_over_the_socket_only_controls_the_current_local_song() {
+    let mut app = Desktop::new(two_devices()).await;
+    app.plays(PlaybackStatus::Playing);
+    app.run(|host| {
+        loaded(host);
+        let mut studio = host.studio;
+        let core = studio.core.peek().clone().unwrap();
+        studio.start_supervised_connect(core, host.player);
+    });
+    let (here, volume) = app.next_update().await;
+    assert_eq!(volume, Some(true));
+    let list = ConnectServerEvent::DeviceList {
+        devices: vec![device(HERE, true, Some(here)), device("kitchen", false, None)],
+        active_device_id: Some(HERE.into()),
+    };
+    let send = |app: &Desktop, message| {
+        app.server.send(Some(serde_json::to_string(&message).unwrap())).unwrap()
+    };
+    send(&app, list);
+    let command = |queue_index, playing, action| ConnectServerEvent::MemberCommand {
+        command: MemberCommand { song_id: "s1".into(), queue_index, playing, action },
+    };
+    // A previous occurrence of the very same song.
+    send(&app, command(0, true, MemberAction::Pause));
+    send(&app, command(2, true, MemberAction::Seek { position_ms: 58_000 }));
+    app.until("seek", |host| *host.player.position_signal().peek() == 58.0).await;
+    assert_eq!(app.status(), PlaybackStatus::Playing);
+    assert!(matches!(app.mpv.try_recv(), Ok(MpvCommand::Seek(58.0))));
+    assert_eq!(app.next_update().await.1, Some(true));
+
+    send(&app, command(2, true, MemberAction::Pause));
+    send(&app, command(2, true, MemberAction::Pause));
+    let (paused, volume) = app.next_update().await;
+    assert!(!paused.is_playing);
+    assert_eq!(volume, Some(true), "can resume a deliberate pause");
+    assert!(matches!(app.mpv.try_recv(), Ok(MpvCommand::Pause)));
+    app.run(|host| host.control("kitchen"));
+    let (saved, volume) = app.next_update().await;
+    assert_eq!(saved.song_id.as_deref(), Some("s1"));
+    assert_eq!(volume, None, "a saved queue cannot be shared");
+
+    // Wait until a subsequent frame is read before checking that Play had no effect.
+    send(&app, command(2, false, MemberAction::Play));
+    send(&app, ConnectServerEvent::DeviceList {
+        devices: vec![device("kitchen", true, None)],
+        active_device_id: Some("kitchen".into()),
+    });
+    app.until("list", |host| host.studio.connect_devices.peek().len() == 1).await;
+    assert_eq!(app.controlled().as_deref(), Some("kitchen"));
+    assert!(app.mpv.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn member_remote_cannot_cancel_a_load_or_resume_a_move() {
+    let mut app = Desktop::new(two_devices()).await;
+    app.plays(PlaybackStatus::Playing);
+    app.run(|host| {
+        let mut studio = host.studio;
+        assert!(!studio.offers_member_controls(host.player), "no mpv source");
+        loaded(host);
+        assert!(studio.offers_member_controls(host.player));
+        studio.connect_queue_edits.write().begin_load(0);
+        let pause = MemberCommand {
+            song_id: "s1".into(),
+            queue_index: 2,
+            playing: true,
+            action: MemberAction::Pause,
+        };
+        studio.apply_member_command(host.player, pause.clone());
+        assert_eq!(host.player.status(), PlaybackStatus::Playing);
+        assert!(studio.connect_queue_edits.peek().is_loading(0));
+        studio.connect_queue_edits.write().cancel();
+        host.move_to("kitchen", None);
+        loaded(host);
+        assert!(!studio.offers_member_controls(host.player));
+        let play = MemberCommand { playing: false, action: MemberAction::Play, ..pause };
+        studio.apply_member_command(host.player, play);
+        assert_eq!(host.player.status(), PlaybackStatus::Paused);
+        assert!(studio.device_moves.is_moving());
+    });
+}
+
+#[tokio::test]
+async fn member_remote_cannot_resume_a_move_interrupted_by_a_disconnect() {
+    let mut app = Desktop::new(two_devices()).await;
+    app.plays(PlaybackStatus::Loading);
+    app.run(|host| {
+        let mut studio = host.studio;
+        assert!(studio.device_moves.arrives(Some("m1"), &snapshot("s1", true)));
+        host.loses_the_others();
+        host.listed(&first_list(true, None));
+        loaded(host);
+        assert!(!studio.offers_member_controls(host.player));
+        let play = MemberCommand {
+            song_id: "s1".into(),
+            queue_index: 2,
+            playing: false,
+            action: MemberAction::Play,
+        };
+        studio.apply_member_command(host.player, play);
+        assert_eq!(host.player.status(), PlaybackStatus::Paused);
+        host.player.toggle_play_pause();
+        assert!(studio.offers_member_controls(host.player), "the owner resumed it here");
+    });
+}
+
+#[tokio::test]
+async fn member_remote_rejects_an_old_sheet_after_account_change_or_offline_only() {
+    let mut app = Desktop::new(two_devices()).await;
+    app.run(|host| {
+        let mut studio = host.studio;
+        let client = studio.member_remote();
+        assert_eq!((client.account)(), None);
+        studio.config.write().soulbeet_base_url = Some("https://music.example".to_string());
+        studio.config.write().auth_token = Some("first".to_string());
+        let prior = (client.account)().unwrap();
+        studio.account_tasks.peek().invalidate();
+        let now = (client.account)().unwrap();
+        assert_ne!(prior, now);
+        let revoke = (client.revoke)(prior, "revision".into(), "grant".into());
+        assert_eq!(revoke.now_or_never(), Some(Err(())));
+        studio.core.peek().as_ref().unwrap().set_offline_only(true);
+        assert_eq!((client.account)(), None);
+        assert_eq!((client.players)(now).now_or_never(), Some(Err(())));
+    });
 }
