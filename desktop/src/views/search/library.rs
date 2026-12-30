@@ -7,8 +7,8 @@ use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 use ui::{
     focus_if, use_player, ArtistAvatar, CatalogActions, CatalogSubheading, DecisionSong, IconDisc3,
-    IconPlay, IconRefreshCw, NoLibraryRows, PlayerTrack, SearchBack, SearchFilter, SearchHeading, SongDecision,
-    SongRowsLoading, TrackRow, TrackRowState, SONG_ROWS,
+    IconPlay, IconRefreshCw, NoLibraryRows, PlayerTrack, SearchBack, SearchFilter, SearchHeading,
+    SongDecision, SongRowsLoading, TrackRow, TrackRowState, SONG_ROWS,
 };
 
 use crate::desktop_state::{desktop_cover_art_url, load_artist_detail, use_desktop_studio};

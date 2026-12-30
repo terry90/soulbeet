@@ -25,7 +25,8 @@ use shared::search_norm::{
 use shared::standing::{has_whole_album, OnItsWay};
 use soulbeet_i18n::use_i18n;
 use ui::{
-    catalog_page, edition_album, focus_sources_button, friendly_error, hold_rows, search_for_album, use_album_asks, use_catalog_search,
+    catalog_page, edition_album, focus_sources_button, friendly_error, hold_rows,
+    search_for_album, use_album_asks, use_catalog_search,
     use_focus_after_press, use_folder_answer, use_player, use_search_commands, use_search_places,
     AlbumEditionsPickerModal, AskedSong, CatalogActions, CatalogAlbumPage, CatalogArtistPage,
     CatalogResults, CatalogSlot, CatalogSongPage, DownloadOptions, FolderCheck, MissedLine,

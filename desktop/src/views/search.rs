@@ -17,8 +17,8 @@ use shared::search_norm::album_dedup_key;
 use shared::standing::OnItsWay;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
-    catalog_page, edition_album, focus_sources_button, use_catalog_search, use_player, use_search_places, AcquireStageBadge, AskedSong,
-    CatalogActions, CatalogAlbumPage, CatalogArtistPage, CatalogResults, CatalogSlot,
+    catalog_page, edition_album, focus_sources_button, use_catalog_search, use_player,
+    use_search_places, AcquireStageBadge, AskedSong, CatalogActions, CatalogAlbumPage, CatalogArtistPage, CatalogResults, CatalogSlot,
     CatalogSongPage, CatalogState, DownloadOptions, FolderCheck, IconSearch,
     NoticeCard, PageMiss, Pending, ReleaseKind, SearchBack, SearchCommandSet, SearchFilter,
     SearchHead, SearchIn, SearchMixes, SearchTabs, SourcesPart, StudioNavSection, SEARCH_PARTS_ID,
