@@ -32,13 +32,13 @@ struct Live {
 /// Loads `source` silently and lets it sound when told to, unless that is too late. Ends with the
 /// clip or once nobody can give an order any more.
 async fn play(
+    tapped: Instant,
     source: MpvPlaybackSource,
     options: MpvInitOptions,
     muted: bool,
     mut orders: mpsc::UnboundedReceiver<Order>,
     report: impl Fn(ClipReport),
 ) {
-    let began = Instant::now();
     let Ok(Ok(mut engine)) = spawn_blocking(move || MpvEngine::with_options(options)).await else {
         return report(ClipReport::Failed);
     };
@@ -55,14 +55,14 @@ async fn play(
         start_paused: true,
         start_position_secs: None,
     });
+    let is_late = || tapped.elapsed() >= Duration::from_millis(CLIP_DEADLINE_MS - OUTPUT_MS);
     let mut is_released = false;
     loop {
         tokio::select! {
             order = orders.recv() => match order {
                 None => break,
                 Some(Order::Sound) => {
-                    let late = Duration::from_millis(CLIP_DEADLINE_MS - OUTPUT_MS);
-                    if !is_released && began.elapsed() <= late {
+                    if !is_released && !is_late() {
                         is_released = true;
                         tell(MpvCommand::Play);
                         tell(MpvCommand::WatchOutputs);
@@ -75,6 +75,8 @@ async fn play(
             },
             event = events.recv() => match event {
                 None => return report(ClipReport::Failed),
+                // Before the music is paused for nothing.
+                Some(MpvEvent::Ready(_)) if !is_released && is_late() => report(ClipReport::Failed),
                 Some(MpvEvent::Ready(_)) if !is_released => report(ClipReport::Ready),
                 Some(MpvEvent::StateChanged(MpvPlaybackState::Playing, _)) => report(ClipReport::Sounding),
                 Some(MpvEvent::OutputsChanged) => report(ClipReport::Interrupted),
@@ -92,6 +94,7 @@ pub(crate) fn use_clips(studio: DesktopStudio, player: PlayerContext) -> ClipHos
     let mut live = use_hook(|| CopyValue::new(None::<Live>));
     let mut slot = use_hook(|| CopyValue::new(None::<ClipHost>));
     let start = use_callback(move |(attempt, address): (u64, ClipAddress)| {
+        let tapped = Instant::now();
         let Some(core) = studio.core.peek().clone() else {
             return;
         };
@@ -105,7 +108,7 @@ pub(crate) fn use_clips(studio: DesktopStudio, player: PlayerContext) -> ClipHos
         let source = MpvPlaybackSource::remote(&core, address.reveal().to_string(), false);
         let (orders, inbox) = mpsc::unbounded_channel();
         live.set(Some(Live { attempt, orders }));
-        spawn(play(source, options, muted, inbox, move |report| {
+        spawn(play(tapped, source, options, muted, inbox, move |report| {
             if let Some(host) = *slot.peek() {
                 host.report(attempt, report);
             }

@@ -28,6 +28,10 @@ impl Clip {
 
 /// Plays silence of that length without an output of this computer, and gives what comes of it.
 async fn with_clip<F: Future<Output = ()>>(seconds: u32, test: impl FnOnce(Clip) -> F) {
+    with_clip_tapped(Instant::now(), seconds, test).await;
+}
+
+async fn with_clip_tapped<F: Future<Output = ()>>(at: Instant, seconds: u32, test: impl FnOnce(Clip) -> F) {
     let folder = tempfile::tempdir().unwrap();
     let path: PathBuf = folder.path().join("clip.wav");
     if seconds > 0 {
@@ -38,7 +42,7 @@ async fn with_clip<F: Future<Output = ()>>(seconds: u32, test: impl FnOnce(Clip)
     let (orders, inbox) = mpsc::unbounded_channel();
     let (tell, said) = mpsc::unbounded_channel();
     let reports = Rc::new(RefCell::new(tell));
-    let player = play(source, options, false, inbox, move |report| {
+    let player = play(at, source, options, false, inbox, move |report| {
         let _ = reports.borrow().send(report);
     });
     tokio::join!(player, test(Clip { orders: Some(orders), said }));
@@ -75,6 +79,15 @@ async fn a_clip_that_may_sound_too_late_never_does() {
         tokio::time::sleep(Duration::from_millis(CLIP_DEADLINE_MS)).await;
         clip.sound();
         clip.is_quiet(400).await;
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_clip_that_is_ready_too_late_never_asks_for_the_silence_of_the_music() {
+    let tapped = Instant::now() - Duration::from_millis(CLIP_DEADLINE_MS - OUTPUT_MS);
+    with_clip_tapped(tapped, 20, |mut clip| async move {
+        assert_eq!(clip.says().await, Some(ClipReport::Failed));
     })
     .await;
 }
