@@ -173,6 +173,7 @@ impl World {
             source_date: "2026-12-30".parse().unwrap(),
             counts: Default::default(),
             popularity: None,
+            last_album: None,
             part_bytes: PART,
         };
         let manifest = pack(file, &out, meta, &key()).unwrap();
@@ -366,7 +367,7 @@ async fn a_catalog_is_offered_with_its_cost_and_then_installed() {
     let offer = status.offer.unwrap();
     assert_eq!(offer.snapshot.generation, V1);
     assert_eq!(offer.snapshot.source_date, "2026-12-30");
-    assert_eq!(offer.transfer_bytes, manifest.transfer_bytes());
+    assert_eq!(offer.transfer_bytes, manifest.full().transfer_bytes());
     assert_eq!(
         offer.needed_bytes,
         manifest.file_bytes + CATALOG_RESERVE_BYTES
@@ -525,7 +526,7 @@ async fn an_installation_goes_on_after_the_server_restarts() {
     let catalog = world.started().await;
     catalog.control(CatalogControl::Install).await.unwrap();
     let status = catalog.status().await.unwrap();
-    assert_eq!(status.run.unwrap().total_bytes, manifest.transfer_bytes());
+    assert_eq!(status.run.unwrap().total_bytes, manifest.full().transfer_bytes());
     until("the third part is asked for", || {
         lock(&world.site.asked).contains(name)
     })

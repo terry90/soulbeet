@@ -319,7 +319,7 @@ impl Catalog {
         match self.cost(&signed).await {
             Ok(cost) => Some(CatalogOffer {
                 snapshot: about(&signed.manifest),
-                transfer_bytes: signed.manifest.transfer_bytes(),
+                transfer_bytes: signed.manifest.full().transfer_bytes(),
                 needed_bytes: cost.needed,
                 free_bytes: cost.free,
                 replaces_first: cost.replaces_first,
@@ -457,7 +457,7 @@ impl Catalog {
             step: CatalogStep::Downloading,
             generation: manifest.generation.to_string(),
             done_bytes: 0,
-            total_bytes: manifest.transfer_bytes(),
+            total_bytes: manifest.full().transfer_bytes(),
             is_stopping: false,
         });
     }

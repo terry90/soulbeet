@@ -257,7 +257,7 @@ impl Catalog {
 
     pub(super) async fn download(&self, signed: &Signed, done: usize) -> Result<(), Trouble> {
         let manifest = &signed.manifest;
-        let total = manifest.transfer_bytes();
+        let total = manifest.full().transfer_bytes();
         // Other files grow while a slow line downloads for hours.
         // The active one is not removed under way.
         let fits = || async {

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chrono::NaiveDate;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use soulbeet::local_catalog::manifest::{
     self, Generation, Manifest, PackMeta, SigningKey, MANIFEST_FILE, PART_BYTES, SIGNATURE_SUFFIX,
 };
@@ -18,27 +18,51 @@ use crate::error::{BuildError, Result};
 /// The signing key, 32 bytes in base64. Never an argument, which others on the machine can see.
 pub const SIGNING_KEY: &str = "CATALOG_SIGNING_KEY";
 
+const META: &str = "SELECT value FROM meta WHERE key = ?";
+
 fn unix_time() -> u64 {
     chrono::Utc::now().timestamp().max(0) as u64
 }
 
-/// Writes the parts of the catalog and their manifest to `out`, without a signature.
+/// Writes the parts of the catalog and their manifest to `out`, without a signature. Additions
+/// need the manifest of the full catalog they belong to, and come with a copy that lists them.
 pub fn pack(
     file: &Path,
     out: &Path,
     generation: Generation,
     source_date: NaiveDate,
+    additions_to: Option<&Path>,
 ) -> Result<Manifest> {
+    let about = About::read(file)?;
+    let full = additions_to.map(|path| {
+        let bytes = fs::read(path).map_err(BuildError::file(path))?;
+        Ok::<_, BuildError>(Manifest::parse(&bytes)?)
+    });
+    let full = full.transpose()?;
+    let base = full.as_ref().map(|full| full.generation.to_string());
+    if about.base != base {
+        let named = |base: &Option<String>| match base {
+            Some(base) => format!("additions to {base}"),
+            None => "a full catalog".to_string(),
+        };
+        let problem = format!("it is {}, not {}", named(&about.base), named(&base));
+        return Err(BuildError::Snapshot(problem));
+    }
     let meta = PackMeta {
         generation,
         issue: unix_time(),
         source_date,
-        counts: rows(file)?,
+        counts: about.rows,
         popularity: None,
+        last_album: about.last_album,
         part_bytes: PART_BYTES,
     };
     remove_signature(&out.join(MANIFEST_FILE))?;
-    manifest::pack_unsigned(file, out, meta).map_err(BuildError::file(out))
+    match full {
+        Some(full) => manifest::pack_additions(file, out, meta, full),
+        None => manifest::pack_unsigned(file, out, meta),
+    }
+    .map_err(BuildError::file(out))
 }
 
 /// The signature of an earlier manifest does not fit a new one.
@@ -60,19 +84,33 @@ pub fn withdraw(manifest: &Path, generation: Generation) -> Result<()> {
     fs::write(manifest, bytes).map_err(BuildError::file(manifest))
 }
 
-/// The rows of each table of a catalog this version of the builder wrote.
-fn rows(file: &Path) -> Result<BTreeMap<String, u64>> {
-    let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let schema: u32 = db.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |row| {
-        row.get(0)
-    })?;
-    if schema != SCHEMA_VERSION {
-        let problem = format!("it has schema {schema}, and this packs {SCHEMA_VERSION}");
-        return Err(BuildError::Snapshot(problem));
+/// What a file this version of the builder wrote says about itself.
+struct About {
+    rows: BTreeMap<String, u64>,
+    last_album: Option<u64>,
+    /// The full catalog of additions.
+    base: Option<String>,
+}
+
+impl About {
+    fn read(file: &Path) -> Result<Self> {
+        let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let schema: u32 = db.query_row(META, ["schema"], |row| row.get(0))?;
+        if schema != SCHEMA_VERSION {
+            let problem = format!("it has schema {schema}, and this packs {SCHEMA_VERSION}");
+            return Err(BuildError::Snapshot(problem));
+        }
+        let mut rows =
+            db.prepare("SELECT substr(key, 6), value FROM meta WHERE key GLOB 'rows.*'")?;
+        let rows = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(Self {
+            rows: rows.collect::<rusqlite::Result<_>>()?,
+            last_album: db
+                .query_row(META, ["last_album"], |row| row.get(0))
+                .optional()?,
+            base: db.query_row(META, ["base"], |row| row.get(0)).optional()?,
+        })
     }
-    let mut rows = db.prepare("SELECT substr(key, 6), value FROM meta WHERE key GLOB 'rows.*'")?;
-    let rows = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
 fn signature_of(manifest: &Path) -> PathBuf {
@@ -127,6 +165,7 @@ mod tests {
             &out,
             "20261230-002619-2".parse().unwrap(),
             "2026-12-30".parse().unwrap(),
+            None,
         )
         .unwrap();
         (out, manifest)
@@ -170,11 +209,55 @@ mod tests {
                 &dir.path().join("out"),
                 "20261230-002619-1".parse().unwrap(),
                 "2026-12-30".parse().unwrap(),
+                None,
             );
             assert!(packed.is_err(), "{}", file.display());
         }
         assert!(!dir.path().join("missing.db").exists());
         assert!(!dir.path().join("out").join(MANIFEST_FILE).exists());
+    }
+
+    /// Additions as far as packing looks at them.
+    fn additions(file: &Path, base: &str) {
+        let db = Connection::open(file).unwrap();
+        db.execute_batch("CREATE TABLE meta (key, value)").unwrap();
+        for (key, value) in [("schema", "1"), ("rows.album", "7"), ("base", base)] {
+            let value = value.parse::<i64>().map_or_else(
+                |_| rusqlite::types::Value::from(value.to_string()),
+                rusqlite::types::Value::from,
+            );
+            db.execute("INSERT INTO meta VALUES (?, ?)", (key, value))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn additions_are_packed_only_with_the_catalog_they_belong_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, full) = packed(dir.path());
+        let of = out.join(MANIFEST_FILE);
+        let new = dir.path().join("new");
+        let day = "2027-01-30".parse().unwrap();
+        let generation = "20270130-002619-1".parse().unwrap();
+        let pack_it = |file: &Path, of: Option<&Path>| pack(file, &new, generation, day, of);
+
+        let (right, wrong) = (dir.path().join("right.db"), dir.path().join("wrong.db"));
+        additions(&right, "20261230-002619-2");
+        additions(&wrong, "20261230-002619-1");
+        assert!(pack_it(&wrong, Some(&of)).is_err());
+        assert!(pack_it(&right, None).is_err());
+        assert!(pack_it(&dir.path().join("catalog.db"), Some(&of)).is_err());
+        assert!(!new.exists());
+
+        let both = pack_it(&right, Some(&of)).unwrap();
+        let listed = both.additions.unwrap();
+        assert_eq!(
+            (listed.base, listed.generation),
+            (full.generation, generation)
+        );
+        assert_eq!(listed.counts, [("album".to_string(), 7)].into());
+        assert_eq!((both.generation, both.parts), (full.generation, full.parts));
+        assert!(new.join(&listed.parts[0].name).exists());
     }
 
     #[test]

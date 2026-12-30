@@ -8,6 +8,7 @@ use soulbeet::local_catalog::manifest::Generation;
 const USAGE: &str = "usage: catalog-builder --export <folder> --out <file> --generation <name>
                        [--listeners <file>] [--report] [--remove-export]
        catalog-builder pack --file <catalog> --out <folder> --generation <name> --source-date <day>
+                       [--additions-to <manifest>]
        catalog-builder withdraw --manifest <file> --generation <name>
        catalog-builder sign --manifest <file>
        catalog-builder keygen --out <file>
@@ -19,7 +20,8 @@ Without a command, a catalog is built from an export:
   --report      print the bytes of each table and index as JSON
   --remove-export  delete the tables once they are read, when the disk is small
 
-pack      cuts a catalog into compressed parts and lists them in manifest.json
+pack      cuts a catalog into compressed parts and lists them in manifest.json. Additions are
+          listed beside the full catalog in a copy of its manifest
 withdraw  lists a catalog in manifest.json that servers must stop using. Sign it again after that
 sign      writes manifest.json.sig with the key in CATALOG_SIGNING_KEY
 keygen    writes a new signing key to a file and prints the public key";
@@ -34,6 +36,7 @@ enum Asked {
         out: PathBuf,
         generation: Generation,
         source_date: NaiveDate,
+        additions_to: Option<PathBuf>,
     },
     Withdraw {
         manifest: PathBuf,
@@ -52,12 +55,20 @@ fn asked(mut args: impl Iterator<Item = String>) -> Option<Asked> {
     Some(match first.as_str() {
         "pack" => {
             let names = ["--file", "--out", "--generation", "--source-date"];
-            let [file, out, generation, source_date] = values(args, names)?;
+            let (mut needed, mut additions_to) = (Vec::new(), None);
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--additions-to" => additions_to = Some(args.next()?.into()),
+                    _ => needed.push(arg),
+                }
+            }
+            let [file, out, generation, source_date] = values(needed.into_iter(), names)?;
             Asked::Pack {
                 file: file.into(),
                 out: out.into(),
                 generation: generation.parse().ok()?,
                 source_date: source_date.parse().ok()?,
+                additions_to,
             }
         }
         "withdraw" => {
@@ -165,13 +176,19 @@ fn run(asked: Asked) -> Result<()> {
             out,
             generation,
             source_date,
+            additions_to,
         } => {
-            let manifest = pack::pack(&file, &out, generation, source_date)?;
+            let of = additions_to.as_deref();
+            let manifest = pack::pack(&file, &out, generation, source_date, of)?;
+            let packed = match &manifest.additions {
+                Some(additions) => additions.listed(),
+                None => manifest.full(),
+            };
             eprintln!(
                 "{} parts, {} bytes to download, {} bytes installed",
-                manifest.parts.len(),
-                manifest.transfer_bytes(),
-                manifest.file_bytes
+                packed.parts.len(),
+                packed.transfer_bytes(),
+                packed.file_bytes
             );
         }
         Asked::Withdraw {
