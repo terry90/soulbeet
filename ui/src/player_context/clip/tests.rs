@@ -48,7 +48,7 @@ fn app() -> Element {
         stop: use_callback(|attempt| tell(format!("stop {attempt}"))),
     };
     let find = use_callback(|_| Box::pin(async { None }) as Pending<Option<ClipAnswer>>);
-    let host = use_clip_host(player, backend, move || on(), None, find);
+    let host = use_clip_host(player, backend, move || on.cloned(), None, find);
     use_hook(|| PARTS.set(Some(Parts { host, player, on })));
     rsx! {}
 }
@@ -100,7 +100,7 @@ impl App {
     }
 
     fn tap(&mut self, key: &str) -> String {
-        let clip = Clip { address: ClipAddress::new(ADDRESS.into()), seconds: 30 };
+        let clip = Clip { address: ClipAddress::new(ADDRESS.into()), seconds: 30, other_edition: None };
         self.told(|on| on.host.tap(key, clip)).replace(ADDRESS, "it")
     }
 
@@ -242,7 +242,7 @@ async fn a_clip_is_silent_whatever_is_asked_right_after_a_touch() {
     let asks: [fn(Parts); 3] = [
         |on| on.host.stop("x"),
         |on| on.host.stop("y"),
-        |on| on.host.tap("y", Clip { address: ClipAddress::new(ADDRESS.into()), seconds: 30 }),
+        |on| on.host.tap("y", Clip { address: ClipAddress::new(ADDRESS.into()), seconds: 30, other_edition: None }),
     ];
     for (nth, ask) in asks.into_iter().enumerate() {
         let mut app = App::with_music();

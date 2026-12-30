@@ -64,6 +64,7 @@ struct SystemControlsTests {
         bench.engine.onEvent?(.paused)
         #expect(bench.player.state == .paused)
         controls.interrupted(interruption(.began))
+        #expect(!bench.player.canShareSong)
         controls.interrupted(interruption(.ended, resume: true))
         #expect(bench.player.state == .playing)
     }
@@ -73,9 +74,10 @@ struct SystemControlsTests {
         let controls = SystemControls(player: bench.player, artwork: ArtworkStore { nil })
         await bench.player.play(bench.songs, at: 0, shuffled: false)
         bench.player.togglePlay()
+        #expect(bench.player.canShareSong)
         controls.interrupted(interruption(.began))
         controls.interrupted(interruption(.ended, resume: true))
-        #expect(bench.player.state == .paused)
+        #expect(bench.player.state == .paused && !bench.player.canShareSong)
     }
 
     // MARK: Music on another device

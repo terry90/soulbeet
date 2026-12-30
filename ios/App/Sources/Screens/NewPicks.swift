@@ -180,7 +180,7 @@ struct DecisionRow: View {
     }
 
     @ViewBuilder private func buttons(isBelow: Bool) -> some View {
-        button("Drop", "trash", Palette.red, Palette.redSurface, isBelow) { services.edits.drop(song) }
+        button("Drop", "hand.thumbsdown", Palette.red, Palette.redSurface, isBelow) { services.edits.drop(song) }
         button("Favorite & Keep", "heart", Palette.pink, Palette.pinkSurface, isBelow) {
             decide { await services.edits.favoriteAndKeep(song) }
         }
@@ -211,5 +211,66 @@ struct DecisionRow: View {
             .contentShape(.rect)
         }
         .accessibilityLabel(title)
+    }
+}
+
+/// Every new song that waits for a decision, in the library.
+struct WaitingSongsList: View {
+    @Environment(AppServices.self) private var services
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    var body: some View {
+        let deck = services.edits.deck
+        let songs = deck.map(\.song)
+        ZStack {
+            if deck.isEmpty {
+                NothingHere(
+                    text: "All Caught Up", icon: "sparkles", explanation: "New songs from Discovery wait here until you keep or drop them.")
+            } else {
+                PlainList {
+                    PlayRow(songs: songs)
+                    ForEach(deck) { pick in
+                        VStack(alignment: .leading, spacing: 12) {
+                            SongRow(song: pick.song, decides: true) { services.play(songs, at: deck.firstIndex(of: pick)) }
+                            if textSize.isAccessibilitySize { DecisionRow(song: pick.song) }
+                        }
+                        .swipeToQueue(pick.song)
+                    }
+                }
+            }
+        }
+        .refreshable { await services.sync.syncNow() }
+    }
+}
+
+/// Drop and Keep at the end of a row. The heart is in the menu of the song.
+struct DecisionCircles: View {
+    let song: FfiTrack
+    @Environment(AppServices.self) private var services
+    /// A second tap would decide about a song that is decided.
+    @State private var isDeciding = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            circle("Drop", "hand.thumbsdown", Palette.red, Palette.redSurface) { services.edits.drop(song) }
+            circle("Keep", "checkmark", Palette.green, Palette.greenSurface) {
+                isDeciding = true
+                Task {
+                    await services.edits.keep(song)
+                    isDeciding = false
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(isDeciding)
+    }
+
+    private func circle(_ title: String, _ icon: String, _ color: Color, _ fill: Color, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(color)
+                .frame(width: 36, height: 36).background(fill, in: .circle)
+                .frame(width: 44, height: 44).contentShape(.rect)
+        }
+        .accessibilityLabel("\(title) \(song.title)")
     }
 }

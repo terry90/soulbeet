@@ -7,17 +7,18 @@ use std::path::Path;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use reqwest::{redirect, Client, Response};
+use reqwest::{header::RANGE, redirect, Client, RequestBuilder, Response};
 use soulbeet::local_catalog::manifest::{
-    Manifest, Part, Unpacker, VerifyingKey, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES,
+    Listed, Manifest, Part, Unpacker, VerifyingKey, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES,
     SIGNATURE_SUFFIX,
 };
 use tokio::sync::{mpsc, watch};
 use tracing::warn;
 use url::Url;
 
+use super::blocking;
+use super::store::{Id, Kind, Store};
 use super::trouble::{Halt, Trouble};
-use super::{blocking, store::Store};
 use crate::capped_body::{read_capped, CappedBodyError};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -62,6 +63,23 @@ pub(super) struct Signed {
     pub manifest: Manifest,
     pub bytes: Vec<u8>,
     pub signature: String,
+}
+
+/// One file to install, with the manifest that lists it.
+#[derive(Clone)]
+pub(super) struct Wanted {
+    pub kind: Kind,
+    pub listed: Listed,
+    pub signed: Signed,
+}
+
+impl Wanted {
+    pub(super) fn id(&self) -> Id {
+        Id {
+            kind: self.kind,
+            generation: self.listed.generation,
+        }
+    }
 }
 
 pub(super) struct Source {
@@ -114,6 +132,10 @@ impl Source {
         })
     }
 
+    pub(super) fn address(&self) -> &str {
+        self.manifest_url.as_str()
+    }
+
     pub(super) async fn manifest(&self) -> Result<Signed, Trouble> {
         let mut signature_url = self.manifest_url.clone();
         signature_url.set_path(&format!("{}{SIGNATURE_SUFFIX}", self.manifest_url.path()));
@@ -133,8 +155,25 @@ impl Source {
             })
     }
 
+    /// Whether `parts` can be downloaded, without doing that.
+    pub(super) async fn are_served(&self, parts: &[Part]) -> Result<(), Trouble> {
+        for part in parts {
+            let first_byte = (self.client.get(self.part_url(part)?)).header(RANGE, "bytes=0-0");
+            self.send(first_byte).await?;
+        }
+        Ok(())
+    }
+
+    fn part_url(&self, part: &Part) -> Result<Url, Trouble> {
+        (self.manifest_url.join(&part.name)).map_err(|e| Trouble::Unreachable(e.to_string()))
+    }
+
     async fn get(&self, url: Url) -> Result<Response, Trouble> {
-        let response = (self.client.get(url).send().await).map_err(unreachable_server)?;
+        self.send(self.client.get(url)).await
+    }
+
+    async fn send(&self, request: RequestBuilder) -> Result<Response, Trouble> {
+        let response = (request.send().await).map_err(unreachable_server)?;
         let status = response.status();
         match status.as_u16() {
             _ if status.is_success() => Ok(response),
@@ -149,15 +188,16 @@ impl Source {
     /// the disk. `progress` hears how many bytes of the transfer are here.
     pub(super) async fn parts<F: Future<Output = bool>>(
         &self,
-        manifest: &Manifest,
+        wanted: &Wanted,
         done: usize,
         store: &Store,
         halts: &Halts,
         fits: impl Fn() -> F,
         progress: impl Fn(u64),
     ) -> Result<(), Trouble> {
-        let mut here: u64 = manifest.parts[..done].iter().map(|part| part.bytes).sum();
-        for (n, part) in manifest.parts.iter().enumerate().skip(done) {
+        let (parts, file) = (&wanted.listed.parts, store.staged_file(wanted.kind));
+        let mut here: u64 = parts[..done].iter().map(|part| part.bytes).sum();
+        for (n, part) in parts.iter().enumerate().skip(done) {
             let mut pauses = self.pauses.iter();
             let mut was_damaged = false;
             loop {
@@ -166,9 +206,7 @@ impl Source {
                     return Err(Trouble::NoRoom);
                 }
                 let got = self
-                    .part(part, &store.staged_file(), halts, |bytes| {
-                        progress(here + bytes)
-                    })
+                    .part(part, &file, halts, |bytes| progress(here + bytes))
                     .await;
                 let Err(trouble) = got else {
                     break;
@@ -225,9 +263,7 @@ impl Source {
         chunks: mpsc::Sender<Bytes>,
         progress: impl Fn(u64),
     ) -> Result<(), Trouble> {
-        let url = (self.manifest_url.join(&part.name))
-            .map_err(|e| Trouble::Unreachable(e.to_string()))?;
-        let mut response = self.get(url).await?;
+        let mut response = self.get(self.part_url(part)?).await?;
         let mut received = 0;
         while let Some(chunk) = response.chunk().await.map_err(unreachable_server)? {
             received += chunk.len() as u64;

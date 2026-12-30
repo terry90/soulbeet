@@ -1,11 +1,12 @@
 //! Where the button for a clip stands. What it does is tested beside it.
 
 use dioxus_ssr::render;
+use shared::catalog_search::ArtistPage;
 use shared::clips::{ClipAnswer, ClipAsk};
 
 use super::*;
 use crate::components::search::use_catalog_search;
-use crate::components::simple::testing::{listening_now, scroll};
+use crate::components::simple::testing::{come_into_view, listening_now};
 use crate::{use_clip_host, ClipPlayer, PlayerContext, PlayerState};
 
 thread_local! {
@@ -78,18 +79,23 @@ fn artist_page() -> Element {
         mbid: None,
         provider: CatalogProvider::Deezer,
     };
+    let catalog = ArtistCatalog {
+        artist,
+        provider: CatalogProvider::Deezer,
+        top_tracks: songs(),
+        albums: vec![album("Driftwood Codes")],
+        albums_complete: true,
+        singles_complete: true,
+        others: vec![],
+        stage: 0,
+        pending: vec![],
+    };
+    let mut page = ArtistPage::default();
+    page.take(catalog);
     rsx! {
         CatalogArtistPage {
             name: "Static Harbor",
-            catalog: ArtistCatalog {
-                artist,
-                provider: CatalogProvider::Deezer,
-                top_tracks: songs(),
-                albums: vec![album("Driftwood Codes")],
-                albums_complete: true,
-                singles_complete: true,
-                others: vec![],
-            },
+            page,
             miss: None,
             back: "Search",
             on_back: |()| {},
@@ -97,6 +103,8 @@ fn artist_page() -> Element {
             on_settings: |()| {},
             releases: None,
             on_releases: |_| {},
+            on_albums_seen: |()| {},
+            on_late: |()| {},
         }
     }
 }
@@ -123,7 +131,7 @@ async fn every_list_of_songs_has_the_button_and_albums_have_none() {
             assert_eq!(html.matches(&format!("aria-label=\"Preview {title}\"")).count(), buttons, "{html}");
         }
         for element in listening_now(&dom, "visible") {
-            scroll(&mut dom, element, true);
+            come_into_view(&mut dom, element);
         }
         tokio::time::advance(std::time::Duration::from_millis(401)).await;
         settle(&mut dom);

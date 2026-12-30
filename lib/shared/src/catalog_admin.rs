@@ -10,7 +10,7 @@ pub const CATALOG_RESERVE_BYTES: u64 = 2_000_000_000;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CatalogSnapshot {
     pub generation: String,
-    /// Day of the MusicBrainz export it was built from, YYYY-MM-DD.
+    /// Day up to which it knows new music, YYYY-MM-DD.
     pub source_date: String,
     pub installed_bytes: u64,
 }
@@ -23,12 +23,28 @@ pub struct CatalogOffer {
     /// On top of what is on the disk now, reserve included.
     pub needed_bytes: u64,
     pub free_bytes: u64,
+    /// The installed catalog is removed first, as there is no room for both.
+    #[serde(default)]
+    pub replaces_first: bool,
+    /// Download of a whole catalog, which comes four times a year.
+    #[serde(default)]
+    pub quarterly_bytes: Option<u64>,
+    /// Download in the months between, None while nothing was published in one.
+    #[serde(default)]
+    pub monthly_bytes: Option<u64>,
 }
 
 impl CatalogOffer {
     /// None when it fits.
     pub fn shortfall(&self) -> Option<u64> {
         (self.needed_bytes.checked_sub(self.free_bytes)).filter(|short| *short > 0)
+    }
+
+    /// What is missing for a later update next to this catalog once it is installed. None when
+    /// there is room.
+    pub fn update_shortfall(&self) -> Option<u64> {
+        let both = self.needed_bytes + self.snapshot.installed_bytes;
+        (both.checked_sub(self.free_bytes)).filter(|short| *short > 0)
     }
 }
 
@@ -61,6 +77,15 @@ pub struct CatalogStatus {
     /// Unix seconds.
     pub checked_at: Option<i64>,
     pub updates_itself: bool,
+    /// Unix seconds at which the offer is installed without being asked for.
+    #[serde(default)]
+    pub starts_at: Option<i64>,
+    /// Whether an update may remove the installed catalog first when there is no room for both.
+    #[serde(default)]
+    pub may_replace_first: bool,
+    /// Was in use until its publisher withdrew it.
+    #[serde(default)]
+    pub withdrawn: Option<CatalogSnapshot>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -69,10 +94,12 @@ pub enum CatalogControl {
     Check,
     /// Installs or updates to the offered one.
     Install,
+    /// Stops an installation, or dismisses what is told about the last one.
     Cancel,
     GoBack,
     Remove,
     UpdateItself(bool),
+    ReplaceFirst(bool),
 }
 
 #[cfg(test)]
@@ -90,9 +117,14 @@ mod tests {
             transfer_bytes: 3,
             needed_bytes: 8,
             free_bytes,
+            replaces_first: false,
+            quarterly_bytes: None,
+            monthly_bytes: None,
         };
         assert_eq!(offer(8).shortfall(), None);
         assert_eq!(offer(9).shortfall(), None);
         assert_eq!(offer(5).shortfall(), Some(3));
+        assert_eq!(offer(14).update_shortfall(), None);
+        assert_eq!(offer(9).update_shortfall(), Some(5));
     }
 }

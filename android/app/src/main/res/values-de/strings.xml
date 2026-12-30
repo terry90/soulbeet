@@ -1292,6 +1292,19 @@
     <string name="library_tab_discovery">Entdecken</string>
     <string name="library_tab_stats">Statistiken</string>
     <string name="library_title">Mediathek</string>
+    <string name="member_access_error">Zugriff konnte nicht aktualisiert werden. Versuche es erneut.</string>
+    <string name="member_allow">Steuerung erlauben</string>
+    <string name="member_device">Gerät auswählen</string>
+    <string name="member_failed">Zugriff konnte nicht geändert werden. Prüfe den Benutzernamen und versuche es erneut.</string>
+    <string name="member_help">Dieses Mitglied sieht deinen Benutzernamen, den Gerätenamen und den aktuellen Titel, auch bei pausierter Wiedergabe. Es kann die Wiedergabe steuern und je nach Gerät die Medienlautstärke ändern. Deine Warteschlange kann es weder sehen noch ändern.</string>
+    <string name="member_manage">Wer deine Geräte steuern kann</string>
+    <string name="member_remote">Fernbedienung</string>
+    <string name="member_remove">Zugriff entziehen</string>
+    <string name="member_share">Steuerung teilen</string>
+    <string name="member_shared">Mit dir geteilt</string>
+    <string name="member_unavailable">Geteilter Player nicht verfügbar</string>
+    <string name="member_username">Benutzername des Mitglieds</string>
+    <string name="member_web">Nur für diesen Browser-Tab</string>
     <string name="mix_detail_actions_menu_aria">Mix-Aktionen</string>
     <string name="mix_detail_refresh_failed_toast">Aktualisierung fehlgeschlagen: %1$s</string>
     <string name="mix_detail_refresh_mix">Mix aktualisieren</string>
@@ -1502,6 +1515,7 @@
     <string name="player_remove_from_queue">Aus Warteschlange entfernen</string>
     <string name="player_remove_track_from_queue_aria">%1$s aus Warteschlange entfernen</string>
     <string name="player_removed_song">%1$s entfernt</string>
+    <string name="player_seek_aria">Wiedergabeposition wählen</string>
     <string name="player_shuffle">Zufall</string>
     <plurals name="player_song_count">
         <item quantity="one">%1$d Titel</item>
@@ -1510,6 +1524,7 @@
     <string name="player_song_place">%1$s, %2$s von %3$d</string>
     <string name="player_unfavorite_track">Aus Favoriten entfernen</string>
     <string name="player_up_next">Als Nächstes</string>
+    <string name="player_volume_aria">Lautstärke</string>
     <string name="playlists_checking_library">Mediathek wird geprüft...</string>
     <string name="playlists_enter_name">Gib einen Namen für die Playlist ein.</string>
     <string name="playlists_folder_missing_banner">Wähle vor dem Import unter Einstellungen &gt; Meine Mediathek einen Musikordner aus.</string>
@@ -1795,6 +1810,10 @@
     <string name="search_released_in_europe">Europa</string>
     <string name="search_released_worldwide">Weltweit</string>
     <string name="search_releases_incomplete">Nicht alle aufgeführt</string>
+    <plurals name="search_releases_more">
+        <item quantity="one">Noch %1$d zeigen</item>
+        <item quantity="other">Noch %1$d zeigen</item>
+    </plurals>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s eingereiht, %1$d braucht eine Quelle</item>
         <item quantity="other">%2$s eingereiht, %1$d brauchen eine Quelle</item>

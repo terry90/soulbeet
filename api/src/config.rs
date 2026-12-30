@@ -11,7 +11,10 @@ use crate::auth::RegistrationMode;
 #[cfg(feature = "server")]
 use crate::base_url::{BaseUrl, BaseUrlError};
 #[cfg(feature = "server")]
-use soulbeet::{local_catalog::manifest::VerifyingKey, ImportMode};
+use soulbeet::{
+    local_catalog::{manifest::VerifyingKey, schema::SCHEMA_VERSION},
+    ImportMode,
+};
 
 /// Default maximum number of `/api/auth/register` attempts admitted per 5-minute window.
 #[cfg(feature = "server")]
@@ -567,9 +570,13 @@ impl ProxyAuthConfig {
     }
 }
 
+/// Each layout of the catalog has a release of its own, so that an older Soulbeet keeps finding the
+/// last catalog it can read.
 #[cfg(feature = "server")]
-const CATALOG_MANIFEST_URL: &str =
-    "https://github.com/terry90/soulbeet/releases/download/catalog/manifest.json";
+fn published_catalog() -> String {
+    let release = format!("catalog-{SCHEMA_VERSION}");
+    format!("https://github.com/terry90/soulbeet/releases/download/{release}/manifest.json")
+}
 
 /// Where the optional music catalog is kept and where it comes from.
 #[cfg(feature = "server")]
@@ -601,12 +608,11 @@ impl CatalogConfig {
                 .unwrap_or_else(|| PathBuf::from("."))
         };
         let source = || {
-            let manifest_url = get("CATALOG_MANIFEST_URL");
-            let manifest_url =
-                url::Url::parse(manifest_url.as_deref().unwrap_or(CATALOG_MANIFEST_URL))
-                    .ok()
-                    .filter(|url| matches!(url.scheme(), "http" | "https"))
-                    .ok_or("CATALOG_MANIFEST_URL is not a web address")?;
+            let manifest_url = get("CATALOG_MANIFEST_URL").unwrap_or_else(published_catalog);
+            let manifest_url = url::Url::parse(&manifest_url)
+                .ok()
+                .filter(|url| matches!(url.scheme(), "http" | "https"))
+                .ok_or("CATALOG_MANIFEST_URL is not a web address")?;
             let public_key = get("CATALOG_PUBLIC_KEY")
                 .map(|key| {
                     (base64::Engine::decode(&base64::engine::general_purpose::STANDARD, key).ok())
@@ -1075,7 +1081,10 @@ mod tests {
         assert_eq!(
             unset.source,
             Ok(CatalogSource {
-                manifest_url: CATALOG_MANIFEST_URL.parse().unwrap(),
+                manifest_url:
+                    "https://github.com/terry90/soulbeet/releases/download/catalog-1/manifest.json"
+                        .parse()
+                        .unwrap(),
                 public_key: None,
             })
         );

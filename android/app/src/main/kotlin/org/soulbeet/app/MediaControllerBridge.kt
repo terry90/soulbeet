@@ -8,6 +8,7 @@ import android.os.SystemClock
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
+import androidx.media3.common.DeviceInfo
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
@@ -39,12 +40,14 @@ import kotlinx.coroutines.sync.withLock
 import org.soulbeet.app.data.QueueCuts
 import org.soulbeet.app.data.TakenByOthers
 import org.soulbeet.core.FfiConnectQueueItem
+import org.soulbeet.core.FfiMemberAction
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.core.connectRowToRemove
 import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.AutoCustomActions
 import org.soulbeet.media.CoverArtContentProvider
+import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.QueueTrackMeta
 import org.soulbeet.media.SoulbeetDataSourceFactory
 import org.soulbeet.media.SoulbeetMediaLibraryService
@@ -827,15 +830,36 @@ class MediaControllerBridge(
         }
     }
 
-    fun skipNext() {
-        chooseMusic { active ->
-            clearPendingSeek(updateRepo = true)
-            // Also offered on the last New pick, which the queue from before follows.
-            if (active.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)) {
-                active.seekToNextMediaItem()
-            } else {
-                active.pause()
-            }
+    /** On the main looper. A member must never start a new controller or cancel a local choice. */
+    internal fun controlByMember(pb: MediaPlaybackUiState, action: FfiMemberAction, volume: (Float) -> Unit): Boolean {
+        val active = controller ?: return false
+        if (released || !active.isConnected || active.playbackState != Player.STATE_READY ||
+            active.deviceInfo.playbackType != DeviceInfo.PLAYBACK_TYPE_LOCAL ||
+            active.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
+            currentTrackIdOf(active) != pb.currentTrackId || active.currentMediaItemIndex != pb.currentIndex ||
+            active.isPlaying != pb.isPlaying || active.playWhenReady != pb.isPlaying ||
+            pendingSeekTargetMs != null
+        ) return false
+        when (action) {
+            FfiMemberAction.Play -> active.play()
+            FfiMemberAction.Pause -> active.pause()
+            FfiMemberAction.Next -> skipNextHere(active)
+            FfiMemberAction.Previous -> skipPreviousHere(active)
+            is FfiMemberAction.Seek -> seekTo(action.positionMs.toLong())
+            is FfiMemberAction.Volume -> volume(action.volume)
+        }
+        return true
+    }
+
+    fun skipNext() = chooseMusic(::skipNextHere)
+
+    private fun skipNextHere(active: MediaController) {
+        clearPendingSeek(updateRepo = true)
+        // Also offered on the last New pick, which the queue from before follows.
+        if (active.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM)) {
+            active.seekToNextMediaItem()
+        } else {
+            active.pause()
         }
     }
 
@@ -875,18 +899,18 @@ class MediaControllerBridge(
         _snapshotTriggerFlow.tryEmit(Unit)
     }
 
-    fun skipPrevious() {
-        chooseMusic { active ->
-            clearPendingSeek(updateRepo = true)
-            if (effectivePositionMs(active) > 3_000L) {
-                restartCurrentItemAtZero(active)
+    fun skipPrevious() = chooseMusic(::skipPreviousHere)
+
+    private fun skipPreviousHere(active: MediaController) {
+        clearPendingSeek(updateRepo = true)
+        if (effectivePositionMs(active) > 3_000L) {
+            restartCurrentItemAtZero(active)
+        } else {
+            val prevIdx = active.previousMediaItemIndex
+            if (prevIdx != C.INDEX_UNSET) {
+                active.seekTo(prevIdx, C.TIME_UNSET)
             } else {
-                val prevIdx = active.previousMediaItemIndex
-                if (prevIdx != C.INDEX_UNSET) {
-                    active.seekTo(prevIdx, C.TIME_UNSET)
-                } else {
-                    restartCurrentItemAtZero(active)
-                }
+                restartCurrentItemAtZero(active)
             }
         }
     }

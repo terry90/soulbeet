@@ -75,6 +75,8 @@ pub struct Credits {
 
 #[derive(Default)]
 pub struct Albums {
+    /// What the export numbers them. It gives a new one a higher number than all before.
+    pub numbers: Vec<u32>,
     pub mbids: Vec<Mbid>,
     pub titles: Texts,
     pub credits: Vec<u32>,
@@ -457,7 +459,9 @@ fn albums(folder: &Path, credits: &Credits, urls: &DeezerUrls) -> Result<Albums>
     let mut albums = Albums::default();
     let columns = ["id", "gid", "name", "artist_credit", "type"];
     tables::RELEASE_GROUP.read(folder, columns, |row, [id, mbid, title, credit, kind]| {
-        albums.ids.put(row.int(id)?, albums.mbids.len());
+        let number = row.int(id)?;
+        albums.ids.put(number, albums.mbids.len());
+        albums.numbers.push(number);
         albums.mbids.push(row.mbid(mbid)?);
         albums.titles.push(&row.text(title)?)?;
         let credit = known(row, &credits.ids, row.int(credit)?)?;

@@ -30,6 +30,7 @@ import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.core.FfiMoveReceipt
 import org.soulbeet.media.PlaybackContinuation
+import org.soulbeet.core.CatalogArtistListener
 import org.soulbeet.core.CatalogSearchListener
 import org.soulbeet.core.CoreEventListener
 import org.soulbeet.core.FfiAlbum
@@ -95,6 +96,9 @@ import org.soulbeet.core.FfiRemoteAlbumDetail
 import org.soulbeet.core.FfiRemoteArtistDetail
 import org.soulbeet.core.FfiRemoteCatalogResults
 import org.soulbeet.core.FfiSearchResults
+import org.soulbeet.core.FfiMemberAccess
+import org.soulbeet.core.FfiMemberAction
+import org.soulbeet.core.FfiMemberPlayer
 import org.soulbeet.core.FfiShareBatchDetail
 import org.soulbeet.core.FfiShareDirection
 import org.soulbeet.core.FfiShareHistoryPage
@@ -1767,7 +1771,13 @@ class ConnectRemoteControlTest {
         /** The songs whose places are still known. */
         var places = emptySet<String>()
         val returned = mutableListOf<Pair<String, Int>>()
+        val memberActions = mutableListOf<FfiMemberAction>()
 
+        override fun controlByMember(pb: MediaPlaybackUiState, action: FfiMemberAction, volume: (Float) -> Unit): Boolean {
+            memberActions.add(action)
+            if (action is FfiMemberAction.Volume) volume(action.volume)
+            return true
+        }
         override fun play() { playCount++ }
         override fun pause() { pauseCount++ }
         override fun togglePlayPause() = Unit
@@ -1917,6 +1927,9 @@ class ConnectRemoteControlTest {
         override suspend fun connectUpdateState(snapshot: FfiPlaybackSnapshot) {
             published.add(snapshot)
         }
+        override suspend fun connectUpdateStateForMember(snapshot: FfiPlaybackSnapshot, volume: Boolean?) {
+            connectUpdateState(snapshot)
+        }
         override suspend fun connectWs(heartbeatIntervalSecs: ULong) = Unit
         override suspend fun coverArtLocalPath(coverArtId: String): String? = null
         override fun coverArtLocalPathSync(coverArtId: String): String? = null
@@ -2009,12 +2022,21 @@ class ConnectRemoteControlTest {
         override suspend fun getLibraryPreferences() = FfiLibraryPreferences(getAcceptShares(), null)
         override suspend fun setLrclibWordTiming(enabled: Boolean) = enabled
 
+        override suspend fun memberAccess() = FfiMemberAccess("", emptyList())
+        override suspend fun memberPlayers() = emptyList<FfiMemberPlayer>()
+        override suspend fun grantMember(revision: String, deviceId: String, username: String): FfiMemberAccess =
+            throw UnsupportedOperationException()
+        override suspend fun revokeMember(revision: String, grantId: String): FfiMemberAccess =
+            throw UnsupportedOperationException()
+        override suspend fun controlMember(grantId: String, session: String, action: FfiMemberAction): Unit =
+            throw UnsupportedOperationException()
+
         override suspend fun getAcceptShares(): Boolean = true
         override suspend fun getAlbum(albumId: String): FfiAlbum? = null
         override suspend fun getArtist(artistId: String): FfiArtist? = null
         override suspend fun getOrFetchCoverArt(coverArtId: String, size: UInt?): String = ""
         override suspend fun getRemoteAlbum(albumId: String, title: String): FfiRemoteAlbumDetail = throw UnsupportedOperationException()
-        override suspend fun getRemoteArtist(artistId: String, name: String?): FfiRemoteArtistDetail = throw UnsupportedOperationException()
+        override suspend fun getRemoteArtist(artistId: String, name: String?, more: CatalogArtistListener): FfiRemoteArtistDetail = throw UnsupportedOperationException()
         override suspend fun getShareHistory(direction: FfiShareDirection, limit: UInt?, offset: UInt?): FfiShareHistoryPage = throw UnsupportedOperationException()
         override fun isOfflineOnly(): Boolean = false
         var stats: FfiLibraryStats? = null

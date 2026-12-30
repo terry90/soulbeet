@@ -902,6 +902,8 @@ pub(super) fn use_web_audio_engine(
         };
         let bridge = Rc::new(bridge);
         *bridge_weak.borrow_mut() = Rc::downgrade(&bridge);
+        let mut member_volume = studio.member_volume;
+        member_volume.set(Some(bridge.can_set_volume()));
 
         {
             let init_st = player_state.peek().clone();

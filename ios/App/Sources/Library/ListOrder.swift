@@ -3,7 +3,7 @@ import SoulbeetCore
 
 /// What a list can be sorted by.
 enum SortKey: String {
-    case recentlyAdded, recentlyDownloaded, title, artist, album, year
+    case recentlyAdded, recentlyDownloaded, title, artist, album, plays, rating, year, duration
     /// The order on the server.
     case custom
 
@@ -14,26 +14,40 @@ enum SortKey: String {
         case .title: "Title"
         case .artist: "Artist"
         case .album: "Album"
+        case .plays: "Most Played"
+        case .rating: "Rating"
         case .year: "Year"
+        case .duration: "Duration"
         case .custom: "Custom Order"
+        }
+    }
+
+    /// Names start with A. Everything else starts with the newest, the most or the longest.
+    fileprivate var startsLow: Bool {
+        switch self {
+        case .title, .artist, .album, .custom: true
+        case .recentlyAdded, .recentlyDownloaded, .plays, .rating, .year, .duration: false
         }
     }
 }
 
-/// Dates and years start with the newest, names with A.
 struct ListOrder: Equatable {
     var key: SortKey
+    /// Not as the option starts by itself.
     var isReversed = false
+    /// From A to Z, or from the lowest to the highest.
+    var isAscending: Bool { key.startsLow != isReversed }
 }
 
 /// The lists that can be sorted. Each has its own choice.
 enum SortedList: Hashable {
-    case songs, favorites, downloaded
+    case songs, albums, favorites, downloaded
     case playlist(id: String, isMix: Bool)
 
     var options: [SortKey] {
         switch self {
-        case .songs: [.title, .artist, .album, .recentlyAdded]
+        case .songs: [.title, .artist, .album, .recentlyAdded, .plays, .rating, .year, .duration]
+        case .albums: [.title, .artist, .recentlyAdded, .year]
         case .favorites: [.recentlyAdded, .title, .artist, .album]
         case .downloaded: [.recentlyDownloaded, .title, .artist, .album, .year]
         case .playlist: [.recentlyAdded, .title, .artist, .album, .custom]
@@ -94,9 +108,17 @@ func sorted(_ songs: [FfiTrack], by order: ListOrder, given: GivenOrder) -> [Ffi
         return songs.sorted(order, { names($0.artistName, $1.artistName) }) { first(album($0, $1), names($0.title, $1.title)) }
     case .album:
         return songs.sorted(order, { names($0.albumName, $1.albumName) }) { first(album($0, $1), names($0.title, $1.title)) }
-    case .year:
-        return years(songs, order, \.year) { first(album($0, $1), names($0.title, $1.title)) }
+    case .year, .rating:
+        return knownFirst(songs, order, order.key == .year ? \.year : \.rating) { first(album($0, $1), names($0.title, $1.title)) }
+    case .plays:
+        return songs.sorted(order, { values($1.playCount, $0.playCount) }) { first(album($0, $1), names($0.title, $1.title)) }
+    case .duration:
+        return songs.sorted(order, { values($1.durationSecs, $0.durationSecs) }) { first(album($0, $1), names($0.title, $1.title)) }
     }
+}
+
+extension FfiTrack {
+    fileprivate var rating: Int64? { userRating }
 }
 
 /// The same, but away from the main thread: thousands of songs take long enough to stop an animation.
@@ -105,21 +127,26 @@ func sortedAside(_ songs: [FfiTrack], by order: ListOrder, given: GivenOrder) as
     sorted(songs, by: order, given: given)
 }
 
-/// The newest download comes first in `albums`.
+/// Away from the main thread, too. The newest comes first in `albums` when they are sorted by that.
+@concurrent
+func sortedAside(_ albums: [FfiAlbum], by order: ListOrder) async -> [FfiAlbum] { sorted(albums, by: order) }
+
+/// The newest download comes first in `albums`. They have no plays or stars.
 func sorted(_ albums: [FfiAlbum], by order: ListOrder) -> [FfiAlbum] {
     switch order.key {
-    case .recentlyAdded, .recentlyDownloaded, .custom: order.isReversed ? albums.reversed() : albums
+    case .recentlyAdded, .recentlyDownloaded, .custom, .plays, .rating: order.isReversed ? albums.reversed() : albums
     case .title, .album: albums.sorted(order, { names($0.name, $1.name) }) { names($0.artistName, $1.artistName) }
     case .artist: albums.sorted(order, { names($0.artistName, $1.artistName) }) { names($0.name, $1.name) }
-    case .year: years(albums, order, \.year) { names($0.name, $1.name) }
+    case .year: knownFirst(albums, order, \.year) { names($0.name, $1.name) }
+    case .duration: albums.sorted(order, { values($1.durationSecs, $0.durationSecs) }) { names($0.name, $1.name) }
     }
 }
 
-/// The newest download comes first in `playlists`. They have no artist, album or year.
+/// The newest download comes first in `playlists`. They have nothing else than a name.
 func sorted(_ playlists: [FfiPlaylist], by order: ListOrder) -> [FfiPlaylist] {
     switch order.key {
     case .recentlyAdded, .recentlyDownloaded, .custom: order.isReversed ? playlists.reversed() : playlists
-    case .title, .artist, .album, .year: playlists.sorted(order, { names($0.name, $1.name) }) { _, _ in .orderedSame }
+    case .title, .artist, .album, .year, .plays, .rating, .duration: playlists.sorted(order, { names($0.name, $1.name) }) { _, _ in .orderedSame }
     }
 }
 
@@ -135,12 +162,12 @@ private func values<Value: Comparable>(_ a: Value, _ b: Value) -> ComparisonResu
 /// The first one that is not equal.
 private func first(_ results: ComparisonResult...) -> ComparisonResult { results.first { $0 != .orderedSame } ?? .orderedSame }
 
-/// The newest first. Those without a year come last in both directions.
-private func years<Item>(
-    _ items: [Item], _ order: ListOrder, _ year: (Item) -> Int64?, then: (Item, Item) -> ComparisonResult
+/// The highest first. Those without a year or stars come last in both directions.
+private func knownFirst<Item>(
+    _ items: [Item], _ order: ListOrder, _ number: (Item) -> Int64?, then: (Item, Item) -> ComparisonResult
 ) -> [Item] {
-    let known = items.filter { year($0) ?? 0 > 0 }, unknown = items.filter { year($0) ?? 0 <= 0 }
-    return known.sorted(order, { values(year($1) ?? 0, year($0) ?? 0) }, then: then)
+    let known = items.filter { number($0) ?? 0 > 0 }, unknown = items.filter { number($0) ?? 0 <= 0 }
+    return known.sorted(order, { values(number($1) ?? 0, number($0) ?? 0) }, then: then)
         + unknown.sorted(ListOrder(key: order.key), { _, _ in .orderedSame }, then: then)
 }
 

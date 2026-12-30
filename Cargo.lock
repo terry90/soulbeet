@@ -769,6 +769,7 @@ dependencies = [
  "chrono",
  "getrandom 0.3.3",
  "rusqlite",
+ "serde",
  "serde_json",
  "shared",
  "soulbeet",

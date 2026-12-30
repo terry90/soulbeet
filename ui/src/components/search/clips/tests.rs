@@ -7,7 +7,9 @@ use shared::clips::{ClipAddress, ClipAnswer, ClipAsk, ClipOf, ClipReport, ClipSt
 
 use super::*;
 use crate::components::search::Pending;
-use crate::components::simple::testing::{click, listening_now, opening_tag, scroll, settle};
+use crate::components::simple::testing::{
+    click, come_into_view, leave_view, listening_now, opening_tag, settle,
+};
 use crate::{use_clip_host, use_transfers_link_provider, Attempt, ClipPlayer, PlayerContext, PlayerState};
 
 type Answer = oneshot::Sender<Option<ClipAnswer>>;
@@ -49,7 +51,7 @@ fn app() -> Element {
         Box::pin(async move { answer.await.ok().flatten() }) as Pending<Option<ClipAnswer>>
     });
     let is_offered = use_signal(|| true);
-    let host = use_clip_host(player, backend, move || is_offered(), Some("FR".into()), find);
+    let host = use_clip_host(player, backend, move || is_offered.cloned(), Some("FR".into()), find);
     let freshness = use_signal(|| Freshness::Live);
     use_transfers_link_provider(freshness.into(), use_callback(|()| Box::pin(async {}) as Attempt));
     let rows = use_signal(|| vec![(Some("k1"), "One", false), (Some("k2"), "Two", false)]);
@@ -111,7 +113,7 @@ impl App {
     fn sees(&mut self, rows: &[usize]) {
         for row in rows {
             let button = self.buttons()[*row];
-            scroll(&mut self.dom, button, true);
+            come_into_view(&mut self.dom, button);
         }
     }
 
@@ -162,7 +164,7 @@ impl App {
 }
 
 fn ready() -> ClipState {
-    ClipState::Ready { address: ClipAddress::new("https://clips.example.test/1.m4a".into()), seconds: 28 }
+    ClipState::Ready { address: ClipAddress::new("https://clips.example.test/1.m4a".into()), seconds: 28, other_edition: None }
 }
 
 #[tokio::test(start_paused = true)]
@@ -195,7 +197,7 @@ async fn only_rows_that_can_be_seen_are_asked_for() {
     app.answer(&[]);
     assert_eq!(app.shown(), ["Preview One", "No preview for Two"]);
     let button = app.buttons()[1];
-    scroll(&mut app.dom, button, false);
+    leave_view(&mut app.dom, button);
     app.sees(&[0]);
     app.wait(401).await;
     assert_eq!(app.asks(), ["k1"]);
@@ -273,7 +275,7 @@ async fn a_clip_ends_with_its_row() {
     let mut app = App::answered().await;
     app.tap(0);
     let button = app.buttons()[0];
-    scroll(&mut app.dom, button, false);
+    leave_view(&mut app.dom, button);
     app.act(|mut page| page.rows.write()[1] = (Some("k3"), "Three", false));
     assert!(TOLD.take().is_empty(), "scrolling and other rows change nothing");
 }

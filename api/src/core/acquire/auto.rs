@@ -1070,7 +1070,7 @@ mod tests {
             (failed.code, failed.message.as_str()),
             (
                 FailureCode::MetadataNotFound,
-                "'Winter Songs' came from a Last.fm search, which Soulbeet no longer uses: search for it again"
+                "'Winter Songs' can no longer be opened. Search for it by name."
             )
         );
         assert_eq!(stored, failed);

@@ -81,6 +81,18 @@ pub enum EditionsOf<'a> {
     },
 }
 
+/// Late albums are looked up for artists with up to so many known ones. Thousands take so many
+/// questions that nobody else gets a turn.
+pub const LATE_ALBUMS_KNOWN: usize = 1800;
+
+/// An album that MusicBrainz has beside those that were known.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LateAlbum {
+    pub album: CatalogAlbum,
+    /// Its releases by MBID. One that is known tells that the album only got another MBID.
+    pub releases: Vec<String>,
+}
+
 /// An id that Soulbeet kept from a catalog it no longer reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum DeezerId {

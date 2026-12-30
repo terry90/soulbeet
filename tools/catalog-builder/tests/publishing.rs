@@ -8,6 +8,7 @@ use std::process::{Command, Output};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use catalog_builder::fixture;
 use soulbeet::local_catalog::manifest::{Manifest, VerifyingKey, TRUSTED_KEYS};
+use soulbeet::local_catalog::schema::SCHEMA_VERSION;
 
 fn builder(args: &[&str], key: Option<&str>) -> Output {
     let mut command = Command::new(env!("CARGO_BIN_EXE_catalog-builder"));
@@ -74,6 +75,39 @@ fn a_catalog_packed_and_signed_by_hand_is_one_a_server_accepts() {
     assert!(sign.status.success(), "{}", told(&sign));
     assert!(!told(&sign).contains(key.trim()));
     assert!(accepted(&manifest, public));
+}
+
+#[test]
+fn a_catalog_is_withdrawn_by_hand_and_the_manifest_signed_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = packed(dir.path());
+    let (key, sign) = (BASE64.encode([7; 32]), ["sign", "--manifest", &manifest]);
+    assert!(builder(&sign, Some(&key)).status.success());
+    let before = Manifest::parse(&fs::read(&manifest).unwrap()).unwrap();
+
+    let name = "20261230-002619-1";
+    let withdraw = ["withdraw", "--manifest", &manifest, "--generation", name];
+    let output = builder(&withdraw, None);
+    assert!(output.status.success(), "{}", told(&output));
+    assert!(!Path::new(&format!("{manifest}.sig")).exists());
+    let after = Manifest::parse(&fs::read(&manifest).unwrap()).unwrap();
+    assert_eq!(after.withdrawn, [name.parse().unwrap()]);
+    assert!(after.issue > before.issue);
+    assert_eq!(after.parts, before.parts);
+
+    assert!(builder(&sign, Some(&key)).status.success());
+    let ours = soulbeet::local_catalog::manifest::SigningKey::from_bytes(&[7; 32]);
+    assert!(accepted(&manifest, ours.verifying_key()));
+}
+
+#[test]
+fn the_release_is_named_after_the_layout() {
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/catalog/release.sh"
+    );
+    let output = Command::new("bash").arg(script).output().unwrap();
+    assert_eq!(told(&output).trim(), format!("catalog-{SCHEMA_VERSION}"));
 }
 
 #[test]

@@ -24,6 +24,10 @@ pub(super) enum Trouble {
     /// Every part is right, but the whole is not a usable catalog.
     Broken(String),
     Manifest(ManifestError),
+    /// An older manifest than one that was seen before.
+    Outdated,
+    /// The publisher took it back.
+    Withdrawn,
     NoRoom,
     Disk(std::io::Error),
     Database(String),
@@ -46,7 +50,25 @@ impl Trouble {
 
     /// Whether the parts that were checked can be used by the next attempt.
     pub(super) fn keeps_parts(&self) -> bool {
-        !matches!(self, Self::Halted(Halt::Cancel) | Self::Broken(_))
+        !matches!(
+            self,
+            Self::Halted(Halt::Cancel) | Self::Broken(_) | Self::Withdrawn
+        )
+    }
+
+    /// Whether the next attempt can go better without anybody doing something.
+    pub(super) fn may_pass(&self) -> bool {
+        matches!(
+            self,
+            Self::Unreachable(_)
+                | Self::NotServed(_)
+                | Self::Damaged(_)
+                | Self::Manifest(ManifestError::Signature)
+                | Self::Outdated
+                | Self::Disk(_)
+                | Self::Database(_)
+                | Self::StillRead
+        )
     }
 
     pub(super) fn failure(&self) -> Failure {
@@ -79,6 +101,12 @@ impl Trouble {
                 "There is no music catalog to download right now. Try again later.",
             )
             .with_cause(Service::Soulful, Some((*status).into()), "not served"),
+            Self::Outdated | Self::Withdrawn => told(
+                FailureCode::TransferDisappeared,
+                Stage::Transfer,
+                SameSourceLater,
+                "There is no music catalog to download right now. Try again later.",
+            ),
             Self::Damaged(cause) | Self::Broken(cause) => told(
                 FailureCode::TransferChecksumMismatch,
                 Stage::Verify,
@@ -86,11 +114,11 @@ impl Trouble {
                 "The downloaded music catalog was damaged, so it was not used.",
             )
             .with_cause(Service::Soulful, None, cause),
-            Self::Manifest(ManifestError::NeedsNewerSoulbeet) => told(
+            Self::Manifest(ManifestError::NeedsNewerSoulbeet | ManifestError::UnknownKey) => told(
                 FailureCode::BackendResponseUnreadable,
                 Stage::Verify,
                 NeedsUser,
-                "The music catalog needs a newer version of Soulbeet. Update Soulbeet, then try again.",
+                "This version of Soulbeet cannot use the newest music catalog. It may need an update.",
             )
             .with_user_action(UserAction::new(
                 UserActionCode::UpdateSoulfulOrBackend,

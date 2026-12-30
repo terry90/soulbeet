@@ -15,7 +15,7 @@ The developer does **not** operate any central backend for the app, does **not**
 
 ## Data Handled by the App
 
-To function as a client for your own server, the app handles the following information strictly between your device and the server URL you enter:
+The app exchanges the following information with the servers you configure.
 
 - **Server connection and authentication:** Your self-hosted server URL, username, and session tokens (obtained via password sign-in, QR device pairing, or native Browser SSO). On Android, session credentials are encrypted on-device using Android Keystore (AES-256-GCM) and stored locally. Android also keeps an encrypted renewal credential so it can reconnect after extended time offline. Only your Soulbeet server receives it. The server stores its digest and invalidates it when you sign out online or your password changes.
 - **Music library metadata and offline cache:** Track, album, artist, and playlist metadata mirrored into a local on-device SQLite database, along with cached audio files, cover art, and compact top-15 similarity neighbor graphs (when connected to a `:full` server) for offline playback, offline Endless continuations, offline Track Sound Profile similarity, and Android Auto browsing.
@@ -24,6 +24,12 @@ To function as a client for your own server, the app handles the following infor
 - **Shared links (OS Share Sheet):** Links you explicitly share to Soulbeet from other apps (Spotify, YouTube Music, Deezer, or ListenBrainz) are sent only to your own Soulbeet server to match against your library or queue a download.
 
 None of this data is transmitted to the developer or to third-party trackers.
+
+## Sharing playback controls
+
+[Sharing controls](docs/clients.md#share-controls-with-another-member) is off by default. If you allow a member of your server to control one of your players, they can see your username, the device name, the current song’s title and artist, playback status, position, duration and volume where supported. This includes paused songs and Discovery previews even when you exclude previews from listening history. The remote gives them no access to the audio files, queue, favorites or ratings. On Android, remote volume changes affect the device’s media volume and can unmute it.
+
+Your server records the permission with both account identifiers and the device identifier and name. Signing out or closing the app leaves the permission in place. The server deletes the record when you choose **Remove access** in **Devices > Share controls** or when either account is deleted.
 
 ## Jump Back In
 

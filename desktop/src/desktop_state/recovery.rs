@@ -1305,7 +1305,7 @@ mod tests {
         let core = rig.core.clone();
         rig.act(|studio, player| {
             let host = use_context::<ui::ClipHost>();
-            host.tap("x", Clip { address: ClipAddress::new("https://clips.example.test/1".into()), seconds: 30 });
+            host.tap("x", Clip { address: ClipAddress::new("https://clips.example.test/1".into()), seconds: 30, other_edition: None });
             player.state_signal().write().status = PlaybackStatus::Paused;
             assert_ne!(host.phase("x"), ClipPhase::Idle);
             apply_connect_command(*studio, player, core, 0, ConnectCommandDto::Pause);

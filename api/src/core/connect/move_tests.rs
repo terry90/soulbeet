@@ -45,7 +45,7 @@ impl Room {
     async fn says(&self, device: &'static str, snapshot: PlaybackSnapshot) {
         let conn = self.conns[device];
         self.hub
-            .update_state_conn(&self.user, device, conn, device, DevicePlatform::Web, snapshot)
+            .update_state_conn(&self.user, device, conn, device, DevicePlatform::Web, snapshot, None)
             .await;
     }
 

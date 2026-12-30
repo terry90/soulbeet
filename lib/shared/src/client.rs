@@ -772,6 +772,9 @@ pub enum ConnectClientMessage {
     Heartbeat,
     UpdateState {
         snapshot: PlaybackSnapshot,
+        /// Absent for older players and while local playback cannot be shared.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        member_volume: Option<bool>,
     },
     SendCommand {
         target_device_id: String,
@@ -795,6 +798,9 @@ pub enum ConnectClientMessage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ConnectServerEvent {
+    MemberCommand {
+        command: crate::member_remote::MemberCommand,
+    },
     DeviceList {
         devices: Vec<ConnectDevice>,
         active_device_id: Option<String>,

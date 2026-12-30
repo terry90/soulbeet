@@ -146,6 +146,14 @@
       "code"
     ]
   },
+  "player.seek_aria": {
+    "context": "Accessible name for the playback position slider",
+    "android": "app"
+  },
+  "player.volume_aria": {
+    "context": "Accessible name for the volume slider",
+    "android": "app"
+  },
   "player.connect_reconnecting": {
     "slot": "status",
     "context": "In place of the name of the controlled device while the connection to it is gone for a moment",
@@ -425,6 +433,70 @@
   },
   "player.devices_radio_queued": {
     "context": "After \"Start Radio\" while another device is controlled"
+  },
+  "member.share": {
+    "slot": "device_action",
+    "max_chars": 24,
+    "context": "Opens sharing controls for individual devices in Devices",
+    "android": "app"
+  },
+  "member.shared": {
+    "slot": "panel_title",
+    "max_chars": 28,
+    "context": "Heading for devices other listeners let you control",
+    "android": "app"
+  },
+  "member.help": {
+    "context": "What the selected member can see and control on this device",
+    "android": "app"
+  },
+  "member.web": {
+    "context": "Browser sharing applies only to the selected tab",
+    "android": "app"
+  },
+  "member.device": {
+    "slot": "device_action",
+    "max_chars": 24,
+    "context": "Prompt to choose which of your devices to share",
+    "android": "app"
+  },
+  "member.username": {
+    "context": "Account name of the person you want to allow to control your device",
+    "android": "app"
+  },
+  "member.allow": {
+    "slot": "device_action",
+    "max_chars": 24,
+    "context": "Give this member permission to control the selected device",
+    "android": "app"
+  },
+  "member.remove": {
+    "slot": "device_action",
+    "max_chars": 20,
+    "context": "Remove one member’s access to one device",
+    "android": "app"
+  },
+  "member.failed": {
+    "context": "Shown if sharing controls could not be updated",
+    "android": "app"
+  },
+  "member.access_error": {
+    "context": "Could not load the list of members or remove access",
+    "android": "app"
+  },
+  "member.unavailable": {
+    "context": "Shown when the selected player is no longer available for shared control",
+    "android": "app"
+  },
+  "member.manage": {
+    "context": "Heading for existing device access permissions",
+    "android": "app"
+  },
+  "member.remote": {
+    "slot": "panel_title",
+    "max_chars": 24,
+    "context": "Limited playback controls for another listener’s device",
+    "android": "app"
   },
   "player.keep": {
     "slot": "compact_pill",

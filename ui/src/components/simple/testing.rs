@@ -113,21 +113,24 @@ fn image(load_error: bool) -> PlatformEventData {
 
 /// Tells `target` that it was scrolled into view.
 pub(crate) fn come_into_view(dom: &mut VirtualDom, target: ElementId) {
-    scroll(dom, target, true);
+    fire(dom, "visible", visible(true), target);
 }
 
-/// Tells `target` whether it can be seen now.
-pub(crate) fn scroll(dom: &mut VirtualDom, target: ElementId, is_in_view: bool) {
+pub(crate) fn leave_view(dom: &mut VirtualDom, target: ElementId) {
+    fire(dom, "visible", visible(false), target);
+}
+
+fn visible(is_intersecting: bool) -> PlatformEventData {
     let place = || serde_json::json!({
         "x": 0.0, "y": 0.0, "width": 44.0, "height": 44.0,
         "top": 0.0, "right": 44.0, "bottom": 44.0, "left": 0.0,
     });
     let data: SerializedVisibleData = serde_json::from_value(serde_json::json!({
         "bounding_client_rect": place(), "intersection_ratio": 1.0, "intersection_rect": place(),
-        "is_intersecting": is_in_view, "root_bounds": place(), "time_ms": 0,
+        "is_intersecting": is_intersecting, "root_bounds": place(), "time_ms": 0,
     }))
     .unwrap();
-    fire(dom, "visible", PlatformEventData::new(Box::new(data)), target);
+    PlatformEventData::new(Box::new(data))
 }
 
 /// Tells `target` that it is in the page, or that the keyboard focus came into it.

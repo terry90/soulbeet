@@ -314,6 +314,52 @@ struct CatalogStoreTests {
         #expect(other.end.words == "Harbor")
     }
 
+    private func artist(_ albums: String..., pending: Bool = false) -> FfiRemoteArtistDetail {
+        FfiRemoteArtistDetail(
+            artist: .fake("Harbor"), provider: "musicbrainz", others: [], topTracks: [], albums: albums.map { .fake($0) },
+            albumsPending: pending)
+    }
+
+    @Test func theAlbumsOfAnArtistAreThereBeforeTheRest() async throws {
+        core.answers.artistParts["a"] = artist("Morning", pending: true)
+        core.answers.remoteArtists["a"] = artist("Tide", "Morning")
+        core.answers.holdsArtists = true
+        let store = makeStore()
+        var shown: [[String]] = []
+        let page = Task { await store.artist(id: "a", name: "Harbor") { shown.append($0.albums.map(\.title)) } }
+        try await eventually { !shown.isEmpty }
+        #expect(shown == [["Morning"]])
+        core.answers.holdsArtists = false
+        #expect(try await page.value.get().albums.map(\.title) == ["Tide", "Morning"])
+        #expect(shown.count == 1)
+    }
+
+    @Test func lateAlbumsMoveNothingThatWasSeen() {
+        let (first, whole) = (artist("Morning", pending: true), artist("Tide", "Morning", "Night"))
+        func titles(_ page: ArtistPage) -> [String] { page.detail.albums.map(\.title) }
+        #expect(titles(.after(ArtistPage(first), whole)) == ["Tide", "Morning", "Night"])
+
+        var page = ArtistPage.after(nil, first)
+        page.hasSeenAlbums = true
+        page = .after(page, whole)
+        #expect(titles(page) == ["Morning"] && page.late.map(\.title) == ["Tide", "Night"])
+        #expect(!page.detail.albumsPending)
+        page.showLate()
+        #expect(titles(page) == ["Tide", "Night", "Morning"] && page.late.isEmpty)
+    }
+
+    @Test func anAlbumThatAnotherCatalogShowsByAnotherEditionIsNotOfferedAgain() {
+        func stage(_ id: String) -> FfiRemoteArtistDetail {
+            var stage = artist("Morning")
+            stage.albums[0].id = id
+            stage.albums[0].releaseGroupMbid = "group"
+            return stage
+        }
+        var page = ArtistPage(stage("cd"))
+        page.hasSeenAlbums = true
+        #expect(ArtistPage.after(page, stage("vinyl")).late.isEmpty)
+    }
+
     @Test func anArtistWithoutAnIDIsSearchedByName() async throws {
         core.answers.catalog["Harbor"] = .fake("Harbor", artists: ["Harbor"])
         let store = makeStore()

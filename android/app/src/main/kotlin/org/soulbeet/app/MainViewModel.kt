@@ -165,6 +165,7 @@ import org.soulbeet.app.ui.screens.isCleartextNonPrivateUrl
 import org.soulbeet.app.ui.screens.notice
 import org.soulbeet.app.ui.screens.openWord
 import org.soulbeet.app.ui.screens.problemText
+import org.soulbeet.core.CatalogArtistListener
 import org.soulbeet.core.CatalogSearchListener
 import org.soulbeet.core.FfiAcquireAndPlayEvent
 import org.soulbeet.core.FfiAcquireAndPlayStage
@@ -472,8 +473,24 @@ data class RemoteArtistDetailUi(
     /** Why the page could not be shown. It stays while it is asked for again. */
     val miss: FfiCatalogEnd? = null,
     override val turn: Long = 0L,
+    /** The listener got to the albums, so none of them may move by itself any more. */
+    val hasSeenAlbums: Boolean = false,
+    /** Albums that came after that. They are offered, and shown over the others when asked for. */
+    val late: List<FfiOnlineAlbumMatch> = emptyList(),
 ) : CatalogPage {
     override val name get() = artist.name
+
+    internal fun taking(stage: FfiRemoteArtistDetail): RemoteArtistDetailUi {
+        val page = copy(artist = stage.artist, detail = stage, isLoading = false, miss = null)
+        val shown = detail?.takeIf { hasSeenAlbums } ?: return page
+        val known = shown.albums.flatMapTo(HashSet()) { listOfNotNull(it.id, it.releaseGroupMbid) }
+        return page.copy(
+            detail = shown.copy(albumsPending = stage.albumsPending),
+            late = stage.albums.filterNot { it.id in known || it.releaseGroupMbid in known },
+        )
+    }
+
+    internal fun withLate() = copy(detail = detail?.let { it.copy(albums = late + it.albums) }, late = emptyList())
 }
 
 /** A song of the catalog that has no album to show it on. */
@@ -1502,6 +1519,16 @@ class MainViewModel @JvmOverloads constructor(
         canAsk = { !_uiState.value.config.offlineOnly },
         notices = pickNotices,
     )
+    private val AppUiState.memberAccount: String?
+        get() = if (showConnectSheet && config.isConfigured && !staysOffline && !config.offlineOnly && !needsSignIn) {
+            config.account
+        } else null
+
+    internal val memberRemote = MemberRemote(viewModelScope, { ioDispatcher }) {
+        val account = _uiState.value.memberAccount
+        if (account == null || !SoulbeetApplication.isAppInForeground.value || signOut.isRunning) null
+        else MemberConnection(coreClientProvider()?.takeUnless { it.isOfflineOnly() }, account)
+    }
     val shareInbox = ShareInbox(
         scope = viewModelScope,
         context = appContext,
@@ -1948,6 +1975,13 @@ class MainViewModel @JvmOverloads constructor(
 
         // Observe Application-scoped Connect & Transfers controller state.
         viewModelScope.launch {
+            combine(
+                _uiState.map { it.memberAccount }.distinctUntilChanged(),
+                SoulbeetApplication.isAppInForeground,
+                SoulbeetCoreProvider.clients,
+            ) { _, _, _ -> Unit }.collect { memberRemote.sync() }
+        }
+        viewModelScope.launch {
             connectController.connectState.collect { st ->
                 onConnectStateUpdated(st)
             }
@@ -2308,6 +2342,7 @@ class MainViewModel @JvmOverloads constructor(
 
     override fun onCleared() {
         isClosed = true
+        memberRemote.close()
         stopDiscoveryProgressPolling()
         sharedBatchJob?.cancel()
         sharedBatchPollJob?.cancel()
@@ -2659,6 +2694,7 @@ class MainViewModel @JvmOverloads constructor(
     private fun leaveAccount() {
         clips.clear()
         interruptedRefresh = null
+        memberRemote.close()
         sessionGen.incrementAndGet()
         SoulbeetCoreProvider.getOrNull()?.let { core ->
             runCatching { core.setWeatherCoordinates(null, null) }
@@ -4496,6 +4532,7 @@ class MainViewModel @JvmOverloads constructor(
     fun setShowConnectSheet(show: Boolean) {
         if (!show) closeMoveQuestion()
         _uiState.update { it.copy(showConnectSheet = show) }
+        memberRemote.sync()
         if (show) {
             reconnectConnect(force = false)
         }
@@ -8377,6 +8414,28 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    private fun changeArtistPage(turn: Long, change: (RemoteArtistDetailUi) -> RemoteArtistDetailUi) {
+        _uiState.update { state ->
+            state.copy(
+                catalogPages = state.catalogPages.map { if (it is RemoteArtistDetailUi && it.turn == turn) change(it) else it },
+            )
+        }
+    }
+
+    fun sawArtistAlbums(turn: Long) = changeArtistPage(turn) { it.copy(hasSeenAlbums = true) }
+
+    fun showLateAlbums(turn: Long) = changeArtistPage(turn) { it.withLate() }
+
+    /** The page as it is known here, and once more when the rest of the albums was looked up. */
+    private fun stagesOf(core: CoreClient, artist: FfiOnlineArtistMatch): Flow<FfiRemoteArtistDetail> = channelFlow {
+        val more = object : CatalogArtistListener {
+            override fun onPart(found: FfiRemoteArtistDetail) {
+                trySend(found)
+            }
+        }
+        send(core.getRemoteArtist(artist.id, artist.name, more))
+    }.buffer(Channel.CONFLATED).flowOn(ioDispatcher)
+
     private fun loadCatalogPage(page: CatalogPage) {
         val (asked, missed) = when (page) {
             is RemoteAlbumDetailUi -> page.copy(isLoading = true) to
@@ -8402,9 +8461,11 @@ class MainViewModel @JvmOverloads constructor(
                         answerCatalogPage(asked.copy(album = album, tracks = found.tracks, isLoading = false, miss = null), owned)
                     }
                     is RemoteArtistDetailUi -> {
-                        val found = withContext(ioDispatcher) { core.getRemoteArtist(asked.artist.id, asked.artist.name) }
-                        val owned = withContext(ioDispatcher) { resolveOwnedRemoteTracks(core, found.topTracks, emptyList()) }
-                        answerCatalogPage(asked.copy(artist = found.artist, detail = found, isLoading = false, miss = null), owned)
+                        stagesOf(core, asked.artist).collect { found ->
+                            val owned = withContext(ioDispatcher) { resolveOwnedRemoteTracks(core, found.topTracks, emptyList()) }
+                            _uiState.update { it.copy(ownedRemoteTrackIds = it.ownedRemoteTrackIds + owned) }
+                            changeArtistPage(asked.turn) { it.taking(found) }
+                        }
                     }
                     is RemoteSongDetailUi -> Unit
                 }

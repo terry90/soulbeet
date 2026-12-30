@@ -29,11 +29,25 @@ struct PlaylistServerTests {
     @Test func updateSendsOnlyWhatChanged() async throws {
         let bench = try await ServerBench()
         bench.replies["/api/playlists/update"] = Self.saved
-        try await server(bench).update(id: "p9", name: "Late Drive", comment: nil)
+        try await server(bench).update(id: "p9", name: "Late Drive", comment: nil, isPublic: nil)
         #expect(sent(bench) == ["playlist_id": "p9", "name": "Late Drive"])
         // An empty description takes the old one away.
-        try await server(bench).update(id: "p9", name: nil, comment: "")
+        try await server(bench).update(id: "p9", name: nil, comment: "", isPublic: nil)
         #expect(sent(bench) == ["playlist_id": "p9", "comment": ""])
+        try await server(bench).update(id: "p9", name: nil, comment: nil, isPublic: true)
+        #expect(sent(bench) == ["playlist_id": "p9", "public": true])
+    }
+
+    /// Only the music server knows it.
+    @Test func looksUpWhichPlaylistsArePublic() async throws {
+        let bench = try await ServerBench()
+        bench.replies["/api/client/bootstrap"] = #"{"user_id":"u1","navidrome":{"base_url":"/api/navidrome-proxy","username":"alice","subsonic_salt":"salt","subsonic_token":"made+up","api_version":"1.16.1","client_name":"Soulbeet"}}"#
+        bench.replies["/api/navidrome-proxy/rest/getPlaylists"] = #"{"subsonic-response":{"status":"ok","playlists":{"playlist":[{"id":"p1","name":"A","public":true},{"id":"p2","name":"B","public":false},{"id":"p3","name":"C"}]}}}"#
+        #expect(try await server(bench).visibility() == ["p1": true, "p2": false, "p3": false])
+        let query = try #require(bench.server.requests.last?.url.query(percentEncoded: false))
+        #expect(query == "c=Soulbeet&f=json&s=salt&t=made+up&u=alice&v=1.16.1")
+        bench.replies["/api/client/bootstrap"] = #"{"user_id":"u1","navidrome":null}"#
+        await #expect(throws: SignInError.noMusicServer) { try await server(bench).visibility() }
     }
 
     @Test func deleteReadsNull() async throws {

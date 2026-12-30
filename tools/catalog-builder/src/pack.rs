@@ -7,53 +7,110 @@ use std::path::{Path, PathBuf};
 
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chrono::NaiveDate;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use soulbeet::local_catalog::manifest::{
     self, Generation, Manifest, PackMeta, SigningKey, MANIFEST_FILE, PART_BYTES, SIGNATURE_SUFFIX,
 };
-use soulbeet::local_catalog::schema::SCHEMA_VERSION;
+use soulbeet::local_catalog::schema::{BASE, LAST_ALBUM, SCHEMA_VERSION};
 
 use crate::error::{BuildError, Result};
 
 /// The signing key, 32 bytes in base64. Never an argument, which others on the machine can see.
 pub const SIGNING_KEY: &str = "CATALOG_SIGNING_KEY";
 
-/// Writes the parts of the catalog and their manifest to `out`, without a signature.
+const META: &str = "SELECT value FROM meta WHERE key = ?";
+
+fn unix_time() -> u64 {
+    chrono::Utc::now().timestamp().max(0) as u64
+}
+
+/// Writes the parts of the catalog and their manifest to `out`, without a signature. Additions
+/// need the manifest of the full catalog they belong to, and come with a copy that lists them.
 pub fn pack(
     file: &Path,
     out: &Path,
     generation: Generation,
     source_date: NaiveDate,
+    additions_to: Option<&Path>,
 ) -> Result<Manifest> {
-    let meta = PackMeta {
-        generation,
-        source_date,
-        counts: rows(file)?,
-        popularity: None,
-        part_bytes: PART_BYTES,
-    };
-    // The signature of an earlier manifest does not fit the new one.
-    let stale = signature_of(&out.join(MANIFEST_FILE));
-    match fs::remove_file(&stale) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(BuildError::file(&stale)(e)),
-        _ => {}
-    }
-    manifest::pack_unsigned(file, out, meta).map_err(BuildError::file(out))
-}
-
-/// The rows of each table of a catalog this version of the builder wrote.
-fn rows(file: &Path) -> Result<BTreeMap<String, u64>> {
-    let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    let schema: i64 = db.query_row("SELECT value FROM meta WHERE key = 'schema'", [], |row| {
-        row.get(0)
-    })?;
-    if schema != SCHEMA_VERSION {
-        let problem = format!("it has schema {schema}, and this packs {SCHEMA_VERSION}");
+    let about = About::read(file)?;
+    let full = additions_to.map(|path| {
+        let bytes = fs::read(path).map_err(BuildError::file(path))?;
+        Ok::<_, BuildError>(Manifest::parse(&bytes)?)
+    });
+    let full = full.transpose()?;
+    let base = full.as_ref().map(|full| full.generation.to_string());
+    if about.base != base {
+        let named = |base: &Option<String>| match base {
+            Some(base) => format!("additions to {base}"),
+            None => "a full catalog".to_string(),
+        };
+        let problem = format!("it is {}, not {}", named(&about.base), named(&base));
         return Err(BuildError::Snapshot(problem));
     }
-    let mut rows = db.prepare("SELECT substr(key, 6), value FROM meta WHERE key GLOB 'rows.*'")?;
-    let rows = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+    let meta = PackMeta {
+        generation,
+        issue: unix_time(),
+        source_date,
+        counts: about.rows,
+        popularity: None,
+        last_album: about.last_album,
+        part_bytes: PART_BYTES,
+    };
+    remove_signature(&out.join(MANIFEST_FILE))?;
+    match full {
+        Some(full) => manifest::pack_additions(file, out, meta, full),
+        None => manifest::pack_unsigned(file, out, meta),
+    }
+    .map_err(BuildError::file(out))
+}
+
+/// The signature of an earlier manifest does not fit a new one.
+fn remove_signature(manifest: &Path) -> Result<()> {
+    let stale = signature_of(manifest);
+    match fs::remove_file(&stale) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(BuildError::file(&stale)(e)),
+        _ => Ok(()),
+    }
+}
+
+/// Lists `generation` as withdrawn in `manifest`, which has to be signed again.
+pub fn withdraw(manifest: &Path, generation: Generation) -> Result<()> {
+    let bytes = fs::read(manifest).map_err(BuildError::file(manifest))?;
+    let mut changed = Manifest::parse_whole(&bytes)?;
+    changed.withdraw(generation, unix_time());
+    remove_signature(manifest)?;
+    let bytes = serde_json::to_vec_pretty(&changed).expect("a manifest is plain data");
+    fs::write(manifest, bytes).map_err(BuildError::file(manifest))
+}
+
+/// What a file this version of the builder wrote says about itself.
+struct About {
+    rows: BTreeMap<String, u64>,
+    last_album: Option<u64>,
+    /// The full catalog of additions.
+    base: Option<String>,
+}
+
+impl About {
+    fn read(file: &Path) -> Result<Self> {
+        let db = Connection::open_with_flags(file, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let schema: u32 = db.query_row(META, ["schema"], |row| row.get(0))?;
+        if schema != SCHEMA_VERSION {
+            let problem = format!("it has schema {schema}, and this packs {SCHEMA_VERSION}");
+            return Err(BuildError::Snapshot(problem));
+        }
+        let mut rows =
+            db.prepare("SELECT substr(key, 6), value FROM meta WHERE key GLOB 'rows.*'")?;
+        let rows = rows.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(Self {
+            rows: rows.collect::<rusqlite::Result<_>>()?,
+            last_album: db
+                .query_row(META, [LAST_ALBUM], |row| row.get(0))
+                .optional()?,
+            base: db.query_row(META, [BASE], |row| row.get(0)).optional()?,
+        })
+    }
 }
 
 fn signature_of(manifest: &Path) -> PathBuf {
@@ -68,7 +125,7 @@ pub fn sign(manifest: &Path, key: &str) -> Result<PathBuf> {
         .and_then(|raw| <[u8; 32]>::try_from(raw).ok())
         .ok_or(BuildError::Key)?;
     let bytes = fs::read(manifest).map_err(BuildError::file(manifest))?;
-    Manifest::parse(&bytes)?;
+    Manifest::parse_whole(&bytes)?;
     let signature = signature_of(manifest);
     let signed = manifest::sign(&bytes, &SigningKey::from_bytes(&seed));
     fs::write(&signature, signed).map_err(BuildError::file(&signature))?;
@@ -108,6 +165,7 @@ mod tests {
             &out,
             "20261230-002619-2".parse().unwrap(),
             "2026-12-30".parse().unwrap(),
+            None,
         )
         .unwrap();
         (out, manifest)
@@ -151,11 +209,48 @@ mod tests {
                 &dir.path().join("out"),
                 "20261230-002619-1".parse().unwrap(),
                 "2026-12-30".parse().unwrap(),
+                None,
             );
             assert!(packed.is_err(), "{}", file.display());
         }
         assert!(!dir.path().join("missing.db").exists());
         assert!(!dir.path().join("out").join(MANIFEST_FILE).exists());
+    }
+
+    #[test]
+    fn additions_are_packed_only_with_the_catalog_they_belong_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let (out, _) = packed(dir.path());
+        let of_another = out.join(MANIFEST_FILE);
+        let day = "2026-12-30".parse().unwrap();
+        let (full, additions) = (dir.path().join("catalog.db"), dir.path().join("new.db"));
+        let own = fixture::GENERATION.parse().unwrap();
+        let listed = pack(&full, &dir.path().join("own"), own, day, None).unwrap();
+        assert_eq!(listed.last_album, Some(fixture::LAST_ALBUM.into()));
+        let own = dir.path().join("own").join(MANIFEST_FILE);
+        fixture::build_additions(&additions).unwrap();
+
+        let new = dir.path().join("new");
+        let generation = fixture::ADDITIONS_GENERATION.parse().unwrap();
+        let day = "2027-01-27".parse().unwrap();
+        let pack_it = |file: &Path, of: Option<&Path>| pack(file, &new, generation, day, of);
+        assert!(pack_it(&additions, Some(&of_another)).is_err());
+        assert!(pack_it(&additions, None).is_err());
+        assert!(pack_it(&full, Some(&own)).is_err());
+        assert!(!new.exists());
+
+        let both = pack_it(&additions, Some(&own)).unwrap();
+        let added = both.additions.unwrap();
+        assert_eq!(
+            (added.base, added.generation),
+            (listed.generation, generation)
+        );
+        assert!(added.counts["album"] > 0 && added.counts["album"] < listed.counts["album"]);
+        assert_eq!(
+            (both.generation, both.parts),
+            (listed.generation, listed.parts)
+        );
+        assert!(new.join(&added.parts[0].name).exists());
     }
 
     #[test]

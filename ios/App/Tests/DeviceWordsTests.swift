@@ -52,6 +52,15 @@ struct DeviceWordsTests {
         #expect(connecting(to: "The Very Large Living Room Upstairs").line.count <= 38)
     }
 
+    @Test func overAirPlayAndBluetooth() {
+        for (kind, detail) in [(Speaker.Kind.airPlay, "Over AirPlay"), (.bluetooth, "Over Bluetooth"), (.car, "Over CarPlay")] {
+            let there = MusicPlace.There(Speaker(name: "Kitchen", kind: kind))
+            #expect(there != nil && words(there: there, isPlaying: true) == ["Playing on Kitchen", detail])
+        }
+        // Headphones with a cable belong to the iPhone.
+        #expect(MusicPlace.There(Speaker(name: "Headphones", kind: .cable)) == nil)
+    }
+
     @Test func onTheWay() {
         #expect(words(move(to: kitchen)) == ["Moving to Kitchen…", "Paused here for a moment"])
         #expect(words(move(to: kitchen, isPlaying: false)) == ["Moving to Kitchen…", "It stays paused"])

@@ -2,7 +2,10 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use catalog_builder::build;
-use catalog_builder::fixture::{build_snapshot, listeners, options, GENERATION};
+use catalog_builder::fixture::{
+    build_additions, build_snapshot, later_export, listeners, options, ADDITIONS_GENERATION,
+    GENERATION,
+};
 use shared::catalog_key::CatalogKey;
 use shared::metadata::{CatalogProvider, CatalogTrack};
 use shared::search_norm::TrackVariantKind;
@@ -68,6 +71,32 @@ async fn snapshot_of(build_to: impl FnOnce(&Path)) -> Snapshot {
 
 async fn snapshot() -> Snapshot {
     snapshot_of(|file| build_snapshot(file).unwrap()).await
+}
+
+/// The fixture with its additions.
+async fn with_additions() -> Snapshot {
+    let folder = tempfile::tempdir().unwrap();
+    let [full, additions] = ["full", "additions"].map(|name| folder.path().join(name));
+    build_snapshot(&full).unwrap();
+    build_additions(&additions).unwrap();
+    Snapshot {
+        catalog: LocalCatalog::open_with(&full, &additions).await.unwrap(),
+        _folder: folder,
+    }
+}
+
+/// The same music in one file.
+async fn later_snapshot() -> Snapshot {
+    snapshot_of(|file| {
+        let export = file.with_extension("export");
+        later_export(&export).unwrap();
+        build(&catalog_builder::Options {
+            export,
+            ..options(file)
+        })
+        .unwrap();
+    })
+    .await
 }
 
 /// "Title / Artist / version".
@@ -554,6 +583,19 @@ async fn an_artist_page_tells_namesakes_apart() {
 }
 
 #[tokio::test]
+async fn the_known_albums_of_an_artist_are_told_unless_there_are_too_many() {
+    let catalog = snapshot().await;
+    let id = mbid('a', 5);
+    let known = catalog.known_albums(&id, 2).await.unwrap();
+    assert_eq!(known.map(|known| known.len()), Some(2));
+    assert_eq!(catalog.known_albums(&id, 1).await.unwrap(), None);
+    assert_eq!(
+        catalog.known_albums(&mbid('a', 999), 2).await.unwrap(),
+        None
+    );
+}
+
+#[tokio::test]
 async fn a_track_key_leads_to_that_very_track() {
     let catalog = snapshot().await;
     let track = catalog.one(&track_key(3, 8)).await;
@@ -756,10 +798,15 @@ fn recording(nth: u32, title: &str, credit: u32) -> String {
 
 /// The fixture with more recordings, and with listeners for some of all.
 async fn snapshot_with(recordings: &str, heard: &[(u32, u32)]) -> Snapshot {
+    snapshot_with_rows(&[("recording", recordings)], heard).await
+}
+
+/// The fixture with `more` rows of some tables, and with listeners for some recordings.
+async fn snapshot_with_rows(more: &[(&str, &str)], heard: &[(u32, u32)]) -> Snapshot {
     snapshot_of(|file| {
-        let export = changed_export(file, |table, rows| match table {
-            "recording" => rows + recordings,
-            _ => rows,
+        let export = changed_export(file, |table, rows| {
+            let more = more.iter().filter(|(name, _)| *name == table);
+            more.fold(rows, |rows, (_, more)| rows + more)
         });
         let counts = file.with_file_name("listeners.tsv");
         let lines = heard.iter();
@@ -775,12 +822,13 @@ async fn snapshot_with(recordings: &str, heard: &[(u32, u32)]) -> Snapshot {
 
 #[tokio::test]
 async fn a_little_known_title_of_common_words_is_found_below_hundreds_that_hold_them() {
-    let known = 1000..1600;
-    let longer = |nth: u32| recording(nth, &format!("The Day of the Night {nth}"), 2);
-    let rows = recording(900, "The Night", 4) + &known.clone().map(longer).collect::<String>();
-    let heard: Vec<_> = known.map(|nth| (nth, 500)).collect();
-    let catalog = snapshot_with(&rows, &heard).await;
-    assert_eq!(catalog.songs("the night").await[0], "The Night / Tavares");
+    for known in [1000..1300, 1000..1600] {
+        let longer = |nth: u32| recording(nth, &format!("The Day of the Night {nth}"), 2);
+        let rows = recording(900, "The Night", 4) + &known.clone().map(longer).collect::<String>();
+        let heard: Vec<_> = known.map(|nth| (nth, 500)).collect();
+        let catalog = snapshot_with(&rows, &heard).await;
+        assert_eq!(catalog.songs("the night").await[0], "The Night / Tavares");
+    }
 }
 
 /// Thousands of songs better known than any that nobody has heard.
@@ -796,8 +844,8 @@ fn filler() -> (String, Vec<(u32, u32)>) {
 async fn a_misspelling_that_a_little_known_song_carries_does_not_hide_the_famous_one() {
     let (mut rows, mut heard) = filler();
     rows += &recording(900, "Smels Like Teen Spirit", 4);
-    // The right word is the more common one.
-    rows += &recording(901, "Smells", 4);
+    // The right word is far more common.
+    rows.extend((1000..1100).map(|nth| recording(nth, &format!("Smells {nth}"), 2)));
     heard.push((8, 1_000_000));
     let catalog = snapshot_with(&rows, &heard).await;
     let found = catalog
@@ -832,6 +880,58 @@ async fn a_little_known_song_that_was_typed_right_stays_first() {
         let found = catalog.search_tracks(query, 20).await.unwrap();
         assert_eq!(shown(&found.rows[0]), first, "{query}");
         assert_eq!(found.respelled, None, "{query}");
+    }
+}
+
+#[tokio::test]
+async fn a_name_or_a_title_that_exists_stays_before_a_far_better_known_neighbour() {
+    let (mut rows, mut heard) = filler();
+    rows += &recording(900, "Something Else", 20);
+    rows += &recording(902, "Nirvanna Jam", 4);
+    rows += &recording(901, "Aerodynamik", 5);
+    rows.extend((1000..1003).map(|nth| recording(nth, &format!("Aerodynamic {nth}"), 4)));
+    heard.extend([(8, 1_000_000), (2, 900_000)]);
+    let artist = format!(
+        "20\t{}\tNirvanna\tNirvanna{}\t2\t\\N\t\\N\t\t0\t2026-01-01 00:00:00+00\tf\t\\N\t\\N\n",
+        mbid('a', 20),
+        "\t\\N".repeat(6)
+    );
+    let credit = format!(
+        "20\tNirvanna\t1\t1\t2026-01-01 00:00:00+00\t0\t{}\n",
+        mbid('8', 20)
+    );
+    let more = [
+        ("recording", rows.as_str()),
+        ("artist", &artist),
+        ("artist_credit", &credit),
+        ("artist_credit_name", "20\t0\t20\tNirvanna\t\n"),
+    ];
+    let catalog = snapshot_with_rows(&more, &heard).await;
+    for (query, respelled, first) in [
+        (
+            "nirvanna",
+            Some("nirvana"),
+            [
+                "Something Else / Nirvanna",
+                "Smells Like Teen Spirit / Nirvana",
+            ]
+            .as_slice(),
+        ),
+        (
+            "aerodynamik",
+            Some("aerodynamic"),
+            &["Aerodynamik / Nirvana", "Aerodynamic / Daft Punk"],
+        ),
+        (
+            "nirvanna something else",
+            None,
+            &["Something Else / Nirvanna"],
+        ),
+    ] {
+        let found = catalog.search_tracks(query, 20).await.unwrap();
+        let songs: Vec<_> = found.rows.iter().map(shown).collect();
+        assert_eq!(songs[..first.len()], *first, "{query}: {songs:?}");
+        assert_eq!(found.respelled.as_deref(), respelled, "{query}");
     }
 }
 
@@ -942,6 +1042,338 @@ async fn a_file_that_is_no_catalog_of_this_schema_is_refused() {
 }
 
 #[tokio::test]
+async fn additions_open_only_together_with_the_catalog_that_they_belong_to() {
+    let folder = tempfile::tempdir().unwrap();
+    let [full, additions] = ["full", "additions"].map(|name| folder.path().join(name));
+    build_snapshot(&full).unwrap();
+    build_additions(&additions).unwrap();
+    let both = LocalCatalog::open_with(&full, &additions).await.unwrap();
+    assert_eq!(both.generation(), Some(GENERATION));
+    assert_eq!(both.additions(), Some(ADDITIONS_GENERATION));
+    let alone = LocalCatalog::open(&full).await.unwrap();
+    assert_eq!(alone.additions(), None);
+
+    let refused = LocalCatalog::open(&additions).await;
+    assert!(matches!(refused, Err(OpenError::OnlyAdditions)));
+    let refused = LocalCatalog::open_with(&full, &full).await;
+    assert!(matches!(refused, Err(OpenError::NoAdditions)));
+    let missing = LocalCatalog::open_with(&full, &folder.path().join("missing")).await;
+    assert!(matches!(missing, Err(OpenError::NotACatalog(_))));
+
+    let other = "20270401-000000-1";
+    let sql = format!("UPDATE meta SET value = '{other}' WHERE key = 'generation'");
+    change(&full, &sql).await;
+    match LocalCatalog::open_with(&full, &additions).await {
+        Err(OpenError::OtherBase { base, found }) => {
+            assert_eq!((base.as_str(), found.as_str()), (GENERATION, other));
+        }
+        _ => panic!("the additions belong to another catalog"),
+    }
+}
+
+/// Searches for what is in either file or in both, with corrections, versions and half words.
+const ASKED_OF_BOTH: [&str; 22] = [
+    "night ferry",
+    "marlow quint",
+    "marlow quint night ferry",
+    "night ferry demo",
+    "night fery",
+    "harbor lights",
+    "harbour li",
+    "マーロウ・クイント",
+    "nirvana",
+    "come as you are",
+    "come as you are remix",
+    "come as you are lost reels",
+    "nirvana come as you ar",
+    "smells like teen spirit",
+    "smells like teen spirit lost reels",
+    "nirvana drain you",
+    "tavares more than a woman",
+    // The new album makes the older one of two better known.
+    "more than a woman",
+    "bee gees more than a woman",
+    "stayin alive",
+    "stayin alive disco forever",
+    "daft punk",
+];
+
+#[tokio::test]
+async fn a_catalog_with_additions_answers_a_search_like_one_file() {
+    let (both, one) = (with_additions().await, later_snapshot().await);
+    for query in ASKED_OF_BOTH {
+        let without_key = |mut track: CatalogTrack| {
+            track.key = None;
+            track
+        };
+        let mut found = both.search_tracks(query, 20).await.unwrap();
+        let mut wanted = one.search_tracks(query, 20).await.unwrap();
+        // One on no release has no key.
+        for track in found.rows.iter().filter(|track| track.album_id.is_some()) {
+            let key = track.key.as_deref().unwrap().parse().unwrap();
+            let places = match both.find_by_key(&key).await.unwrap() {
+                TrackFound::One(place) => vec![*place],
+                TrackFound::Several(places) => places,
+                other => panic!("{key} led to {other:?}"),
+            };
+            assert!(places.iter().all(|place| place.recording_mbid == track.id));
+            assert_eq!(Some(&places[0].release_mbid), track.release_mbid.as_ref());
+        }
+        found.rows = found.rows.into_iter().map(without_key).collect();
+        wanted.rows = wanted.rows.into_iter().map(without_key).collect();
+        assert_eq!(found, wanted, "songs for {query:?}");
+
+        let found = both.search_albums(query, 10).await.unwrap();
+        assert_eq!(
+            found,
+            one.search_albums(query, 10).await.unwrap(),
+            "albums for {query:?}"
+        );
+        let found = both.search_artists(query, 5).await.unwrap();
+        assert_eq!(
+            found,
+            one.search_artists(query, 5).await.unwrap(),
+            "artists for {query:?}"
+        );
+    }
+    for limit in 1..4 {
+        let found = both.find_tracks("nirvana", limit).await.unwrap();
+        assert_eq!(found.len(), limit);
+    }
+}
+
+#[tokio::test]
+async fn an_older_song_on_a_new_album_is_shown_once_and_where_it_was() {
+    let both = with_additions().await;
+    let found = both
+        .find_tracks("nirvana come as you are", 20)
+        .await
+        .unwrap();
+    let shown: Vec<_> = found.iter().map(shown).collect();
+    let remix = "Come as You Are (Marlow Quint remix) / Nirvana feat. Marlow Quint / Remix";
+    assert_eq!(shown[..2], ["Come as You Are / Nirvana", remix]);
+    assert_eq!(
+        found
+            .iter()
+            .filter(|track| track.id == mbid('d', 9))
+            .count(),
+        1
+    );
+    assert_eq!(found[0].album_title.as_deref(), Some("Nevermind"));
+    // The new album was typed.
+    let found = both
+        .find_tracks("come as you are lost reels", 1)
+        .await
+        .unwrap();
+    assert_eq!(found[0].album_title.as_deref(), Some("Lost Reels"));
+    // The title of the album finds all of it, the best known first. In one file the songs that are
+    // at home there come first.
+    let one = later_snapshot().await;
+    for (query, songs) in [("nirvana lost reels", 4), ("disco forever", 3)] {
+        let (mut found, mut wanted) = (both.songs(query).await, one.songs(query).await);
+        found.sort();
+        wanted.sort();
+        assert_eq!((found.len(), &found), (songs, &wanted));
+        assert_eq!(
+            both.album_titles(query).await,
+            one.album_titles(query).await
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_artist_of_both_files_has_one_page() {
+    let (both, one) = (with_additions().await, later_snapshot().await);
+    assert_eq!(
+        both.artist_ids("nirvana").await,
+        one.artist_ids("nirvana").await
+    );
+    // Nirvana, one that only the additions know by an old id, and one of the full catalog.
+    let old_id = mbid('a', 111);
+    let [nirvana, new, daft_punk] = [mbid('a', 5), old_id, mbid('a', 2)];
+    for artist in [
+        ArtistRef::Mbid(&nirvana),
+        ArtistRef::Mbid(&new),
+        ArtistRef::Mbid(&daft_punk),
+        ArtistRef::Name("Nirvana"),
+        ArtistRef::Name("Marlow Quint"),
+        ArtistRef::Name("Bee Gees"),
+    ] {
+        for limit in [1, 3, 100] {
+            let mut found = both.artist_catalog(artist, limit).await.unwrap();
+            let mut wanted = one.artist_catalog(artist, limit).await.unwrap();
+            for track in found.top_tracks.iter_mut().chain(&mut wanted.top_tracks) {
+                track.key = None;
+            }
+            assert_eq!(found, wanted, "{artist:?} with {limit}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_known_albums_of_an_artist_are_those_of_both_files() {
+    let (both, one) = (with_additions().await, later_snapshot().await);
+    let full = snapshot().await;
+    let (nirvana, mut has_newer) = (mbid('a', 5), false);
+    let sorted = |known: Option<Vec<String>>| {
+        let mut known = known.unwrap();
+        known.sort();
+        known
+    };
+    let known = sorted(both.known_albums(&nirvana, 100).await.unwrap());
+    assert_eq!(
+        known,
+        sorted(one.known_albums(&nirvana, 100).await.unwrap())
+    );
+    let too_few = both.known_albums(&nirvana, known.len() - 1).await;
+    assert_eq!(too_few.unwrap(), None);
+
+    let page = both.artist_catalog(ArtistRef::Mbid(&nirvana), 100).await;
+    for album in page.unwrap().albums {
+        let releases = [album.id];
+        assert!(both.has_any_release(&releases).await.unwrap());
+        has_newer |= !full.has_any_release(&releases).await.unwrap();
+    }
+    assert!(has_newer);
+}
+
+#[tokio::test]
+async fn an_album_is_found_below_hundreds_of_which_one_was_merged_since() {
+    let folder = tempfile::tempdir().unwrap();
+    let [full, additions] = ["full", "additions"].map(|name| folder.path().join(name));
+    build_snapshot(&full).unwrap();
+    build_additions(&additions).unwrap();
+    let copies = "WITH RECURSIVE nth(n) AS (SELECT 1000 UNION ALL SELECT n + 1 FROM nth WHERE n < 1600)
+        INSERT INTO album
+          SELECT n, randomblob(16), iif(n = 1600, 'The Night', 'The Day of the Night ' || n),
+                 credit, kind, kinds, date, 90000 + n, 90000 + n
+            FROM nth JOIN album ON title = 'Nevermind';
+        INSERT INTO edition
+          SELECT main_edition, randomblob(16), id, NULL, NULL, date, NULL, NULL, 1, NULL, 1, 1
+            FROM album WHERE id >= 1000;
+        INSERT INTO album_fts(rowid, text) SELECT id, lower(title) FROM album WHERE id >= 1000;
+        UPDATE album SET mbid = x'000102030405060708090a0b0c0d0e0f' WHERE id = 1007;";
+    change(&full, copies).await;
+    let merged = "INSERT INTO redirect (kind, mbid, id)
+        SELECT 2, x'000102030405060708090a0b0c0d0e0f', min(id) FROM album";
+    change(&additions, merged).await;
+    let both = Snapshot {
+        catalog: LocalCatalog::open_with(&full, &additions).await.unwrap(),
+        _folder: folder,
+    };
+    assert_eq!(both.album_titles("the night").await[0], "The Night");
+    let found = both.album_titles("the day of the night 1007").await;
+    assert!(!found.contains(&"The Day of the Night 1007".to_string()));
+}
+
+#[tokio::test]
+async fn an_artist_who_got_another_name_since_has_it_on_the_page_too() {
+    let folder = tempfile::tempdir().unwrap();
+    let [full, additions] = ["full", "additions"].map(|name| folder.path().join(name));
+    build_snapshot(&full).unwrap();
+    build_additions(&additions).unwrap();
+    let sql = "UPDATE artist SET name = 'Seattle Trio' WHERE name = 'Nirvana'";
+    change(&additions, sql).await;
+    let both = LocalCatalog::open_with(&full, &additions).await.unwrap();
+    let nirvana = mbid('a', 5);
+    let page = both.artist_catalog(ArtistRef::Mbid(&nirvana), 100).await;
+    let page = page.unwrap();
+    assert_eq!(page.artist.name, "Seattle Trio");
+    let is_there = |title: &str| page.albums.iter().any(|album| album.title == title);
+    assert!(is_there("Nevermind") && is_there("Lost Reels"));
+    // One that was merged into another since keeps his own page.
+    let old_id = nirvana.replace('-', "");
+    let sql = format!(
+        "UPDATE artist SET mbid = x'{}' WHERE name = 'Seattle Trio';
+         INSERT INTO redirect (kind, mbid, id)
+           SELECT 1, x'{old_id}', id FROM artist WHERE name = 'Seattle Trio'",
+        mbid('a', 99).replace('-', "")
+    );
+    change(&additions, &sql).await;
+    let both = LocalCatalog::open_with(&full, &additions).await.unwrap();
+    let page = both.artist_catalog(ArtistRef::Mbid(&nirvana), 100).await;
+    let artist = page.unwrap().artist;
+    assert_eq!((artist.id, &*artist.name), (nirvana, "Nirvana"));
+}
+
+#[tokio::test]
+async fn an_album_a_key_or_a_deezer_number_is_found_in_either_file() {
+    let (both, one) = (with_additions().await, later_snapshot().await);
+    // By an old id too.
+    for release in [2, 5, 14, 15, 16, 18, 114] {
+        let release = mbid('c', release);
+        let found = both.album_detail(&release).await.unwrap();
+        assert_eq!(found, one.album_detail(&release).await.unwrap());
+        for track in &found.tracks {
+            let key: CatalogKey = track.key.as_deref().unwrap().parse().unwrap();
+            assert_eq!(both.one(&key).await, one.one(&key).await);
+        }
+        let of = EditionsOf::Mbid(&release);
+        let found = both.editions(of).await.unwrap();
+        assert_eq!(found, one.editions(of).await.unwrap());
+    }
+    for (artist, title) in [("Marlow Quint", "Night Ferry"), ("Nirvana", "Nevermind")] {
+        let of = EditionsOf::Named { artist, title };
+        let found = both.editions(of).await.unwrap();
+        assert!(!found.is_empty());
+        assert_eq!(found, one.editions(of).await.unwrap());
+    }
+    let missing = mbid('c', 999);
+    assert!(both.album_detail(&missing).await.is_err());
+    for id in [
+        DeezerId::Artist(4200),
+        DeezerId::Album(5200),
+        DeezerId::Track(6200),
+    ] {
+        let found = both.linked_to_deezer(id).await.unwrap();
+        assert_eq!(found, one.linked_to_deezer(id).await.unwrap());
+    }
+    assert!(both.linked_to_deezer(DeezerId::Album(1)).await.is_err());
+}
+
+#[tokio::test]
+async fn an_album_that_was_merged_into_a_new_one_is_not_shown_beside_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let [full, additions] = ["full", "additions"].map(|name| folder.path().join(name));
+    build_snapshot(&full).unwrap();
+    build_additions(&additions).unwrap();
+    let nevermind = mbid('b', 2).replace('-', "");
+    let sql = format!(
+        "INSERT INTO redirect (kind, mbid, id)
+           SELECT 2, x'{nevermind}', id FROM album WHERE title = 'Lost Reels'"
+    );
+    change(&additions, &sql).await;
+    let alone = LocalCatalog::open(&full).await.unwrap();
+    let both = LocalCatalog::open_with(&full, &additions).await.unwrap();
+    let artist = mbid('a', 5);
+    for (catalog, is_there) in [(alone, true), (both, false)] {
+        let found = catalog.find_albums("nirvana", 20).await.unwrap();
+        assert_eq!(
+            found.iter().any(|album| album.title == "Nevermind"),
+            is_there
+        );
+        let page = catalog.artist_catalog(ArtistRef::Mbid(&artist), 100).await;
+        let albums = page.unwrap().albums;
+        assert_eq!(
+            albums.iter().any(|album| album.title == "Nevermind"),
+            is_there
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_missing_album_does_not_keep_a_search_from_ending() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("catalog.sqlite");
+    build_snapshot(&file).unwrap();
+    change(&file, "DELETE FROM album").await;
+    let catalog = LocalCatalog::open(&file).await.unwrap();
+    let found = catalog.search_tracks("nirvana come as you are live", 5);
+    let found = tokio::time::timeout(Duration::from_secs(5), found).await;
+    assert!(found.is_ok(), "the search does not end");
+}
+
+#[tokio::test]
 async fn a_catalog_in_a_folder_with_an_odd_name_leaves_nothing_beside_it() {
     let folder = tempfile::tempdir().unwrap();
     let inner = folder.path().join("my music? 100% #1 & é");
@@ -956,22 +1388,36 @@ async fn a_catalog_in_a_folder_with_an_odd_name_leaves_nothing_beside_it() {
     assert_eq!(std::fs::read(&file).unwrap(), before);
 }
 
+#[tokio::test]
+async fn the_file_is_read_and_never_mapped() {
+    let catalog = snapshot().await;
+    let mut lookup = catalog.lookup().await.unwrap();
+    let mapped = sqlx::query_scalar::<_, i64>("PRAGMA mmap_size");
+    // No row where SQLite was built without mapping.
+    let mapped = mapped
+        .fetch_optional(&mut *lookup.files.dbs[0])
+        .await
+        .unwrap();
+    assert_eq!(mapped.unwrap_or(0), 0);
+}
+
 /// Runs for hours when nothing stops it.
 const ENDLESS: &str = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
                        SELECT count(*) FROM n";
 
 #[tokio::test]
 async fn a_lookup_that_is_dropped_stops_and_gives_its_connection_back() {
-    let catalog = snapshot().await;
-    for _ in 0..8 {
+    let catalog = with_additions().await;
+    for at in 0..16 {
         let mut lookup = catalog.lookup().await.unwrap();
-        let endless = sqlx::query_scalar::<_, i64>(ENDLESS).fetch_one(&mut *lookup.db);
+        let db = &mut *lookup.files.dbs[at % 2];
+        let endless = sqlx::query_scalar::<_, i64>(ENDLESS).fetch_one(db);
         let stopped = tokio::time::timeout(Duration::from_millis(50), endless).await;
         assert!(stopped.is_err());
     }
     // There are fewer connections than lookups were dropped, so some are used again.
     let started = Instant::now();
-    let searches = (0..8).map(|_| catalog.find_tracks("nirvana come as you are", 5));
+    let searches = (0..40).map(|_| catalog.find_tracks("nirvana come as you are", 5));
     for found in futures::future::join_all(searches).await {
         assert_eq!(found.unwrap()[0].id, mbid('d', 9));
     }

@@ -65,7 +65,9 @@ use soulbeet_i18n::Translator;
 mod clips;
 pub use clips::*;
 mod library_imports;
+mod member_remote;
 pub use library_imports::*;
+pub use member_remote::*;
 
 // ============================================================================
 // Errors
@@ -1441,6 +1443,16 @@ pub struct FfiRemoteArtistDetail {
     /// Whether nothing of what the artist released is left out of `albums`.
     #[uniffi(default = true)]
     pub complete: bool,
+    /// More albums are still being looked up.
+    #[uniffi(default = false)]
+    pub albums_pending: bool,
+}
+
+/// Hears the page of an artist while more albums are still looked up. A page that the app has
+/// dropped can still call once.
+#[uniffi::export(callback_interface)]
+pub trait CatalogArtistListener: Send + Sync {
+    fn on_part(&self, found: FfiRemoteArtistDetail);
 }
 
 impl From<RemoteArtistDetail> for FfiRemoteArtistDetail {
@@ -1452,6 +1464,7 @@ impl From<RemoteArtistDetail> for FfiRemoteArtistDetail {
             top_tracks: v.top_tracks.into_iter().map(Into::into).collect(),
             albums: v.albums.into_iter().map(Into::into).collect(),
             complete: v.albums_complete && v.singles_complete,
+            albums_pending: !v.pending.is_empty(),
         }
     }
 }
@@ -2314,6 +2327,9 @@ pub enum FfiConnectEvent {
         device_id: String,
         snapshot: FfiPlaybackSnapshot,
     },
+    MemberCommand {
+        command: FfiMemberCommand,
+    },
 }
 
 impl From<ConnectServerEventDto> for FfiConnectEvent {
@@ -2339,6 +2355,9 @@ impl From<ConnectServerEventDto> for FfiConnectEvent {
             } => Self::PlaybackUpdated {
                 device_id,
                 snapshot: snapshot.into(),
+            },
+            ConnectServerEventDto::MemberCommand { command, .. } => Self::MemberCommand {
+                command: command.into(),
             },
         }
     }
@@ -4086,8 +4105,13 @@ pub trait CoreEventListener: Send + Sync {
     fn on_cache_changed(&self, stats: FfiCacheStats);
 }
 
+struct RegisteredListener {
+    since: tokio::time::Instant,
+    callback: Arc<dyn CoreEventListener>,
+}
+
 enum CoreEvent {
-    ConnectEvent(Box<FfiConnectEvent>),
+    ConnectEvent(Box<ConnectServerEventDto>),
     SyncCompleted(FfiSyncReport),
     OutboxDrained(FfiDrainReport),
 }
@@ -4197,7 +4221,7 @@ pub fn connect_row_to_remove(
 pub struct SoulbeetCoreHandle {
     core: Arc<SoulbeetCore>,
     runtime: OwnedRuntime,
-    listener: Arc<StdRwLock<Option<Arc<dyn CoreEventListener>>>>,
+    listener: Arc<StdRwLock<Option<RegisteredListener>>>,
     transfer_listener: Arc<StdRwLock<Option<Arc<dyn TransferEventListener>>>>,
     event_tx: mpsc::Sender<CoreEvent>,
     cache_stats_tx: watch::Sender<Option<FfiCacheStats>>,
@@ -4243,8 +4267,7 @@ impl SoulbeetCoreHandle {
         // The app shows no imported playlists, whose songs would wait unseen.
         core.transfers_client().list_playlist_songs();
         let core = Arc::new(core);
-        let listener: Arc<StdRwLock<Option<Arc<dyn CoreEventListener>>>> =
-            Arc::new(StdRwLock::new(None));
+        let listener = Arc::new(StdRwLock::new(None::<RegisteredListener>));
         let transfer_listener: Arc<StdRwLock<Option<Arc<dyn TransferEventListener>>>> =
             Arc::new(StdRwLock::new(None));
         let (event_tx, mut event_rx) = mpsc::channel::<CoreEvent>(EVENT_CHANNEL_CAPACITY);
@@ -4320,16 +4343,31 @@ impl SoulbeetCoreHandle {
                     let guard = dispatch_listener
                         .read()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    guard.clone()
+                    guard.as_ref().map(|registered| registered.callback.clone())
                 };
                 let Some(cb) = cb else {
                     continue;
                 };
+                let active_listener = dispatch_listener.clone();
                 let res = tokio::task::spawn_blocking(move || match item {
                     DispatchItem::ConnectState(state) => cb.on_connect_state_changed(state),
                     DispatchItem::CacheStats(stats) => cb.on_cache_changed(stats),
                     DispatchItem::Event(CoreEvent::ConnectEvent(event)) => {
-                        cb.on_connect_event(*event)
+                        if let ConnectServerEventDto::MemberCommand { delivery, .. } = &*event {
+                            let Some(delivery) = delivery.as_ref().filter(|d| d.is_fresh()) else {
+                                return;
+                            };
+                            let current = active_listener
+                                .read()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner());
+                            if !current.as_ref().is_some_and(|listener| {
+                                listener.since <= delivery.received
+                                    && Arc::ptr_eq(&listener.callback, &cb)
+                            }) {
+                                return;
+                            }
+                        }
+                        cb.on_connect_event((*event).into())
                     }
                     DispatchItem::Event(CoreEvent::SyncCompleted(report)) => {
                         cb.on_sync_completed(report)
@@ -4357,9 +4395,13 @@ impl SoulbeetCoreHandle {
         let connect_forwarder_task = runtime.handle().spawn(async move {
             loop {
                 match connect_ev_rx.recv().await {
+                    Ok(event @ ConnectServerEventDto::MemberCommand { .. }) => {
+                        // Never wait or replay a live control behind a slow listener.
+                        let _ = connect_tx.try_send(CoreEvent::ConnectEvent(Box::new(event)));
+                    }
                     Ok(event) => {
                         let is_command = matches!(event, ConnectServerEventDto::Command { .. });
-                        let event = CoreEvent::ConnectEvent(Box::new(event.into()));
+                        let event = CoreEvent::ConnectEvent(Box::new(event));
                         if is_command {
                             if connect_tx.send(event).await.is_err() {
                                 break;
@@ -4750,7 +4792,10 @@ impl SoulbeetCoreHandle {
                 .listener
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            guard.replace(arc_listener)
+            guard.replace(RegisteredListener {
+                since: tokio::time::Instant::now(),
+                callback: arc_listener,
+            })
         };
         // Drop previous listener outside the RwLock write guard to prevent re-entrancy deadlocks.
         drop(prev);
@@ -5933,15 +5978,26 @@ impl SoulbeetCoreHandle {
         .await
     }
 
+    /// `more` hears the page when more albums are still looked up. What is returned has them where
+    /// they belong.
     pub async fn get_remote_artist(
         &self,
         artist_id: String,
         name: Option<String>,
+        more: Box<dyn CatalogArtistListener>,
     ) -> Result<FfiRemoteArtistDetail, FfiCatalogMiss> {
         let core = self.core.clone();
         self.ask_for_page(name.clone().unwrap_or_default(), async move {
-            let found = core.get_remote_artist(&artist_id, name.as_deref()).await?;
-            Ok(found.map(Into::into))
+            let ask = |seen| {
+                let found = core.get_remote_artist(&artist_id, name.as_deref(), seen);
+                async move { found.await.map_err(Some)?.ok_or(None) }
+            };
+            let show = |part: &RemoteArtistDetail| more.on_part(part.clone().into());
+            match in_stages(ask, show).await {
+                Ok(found) => Ok(Some(found.into())),
+                Err(None) => Ok(None),
+                Err(Some(error)) => Err(error),
+            }
         })
         .await
     }

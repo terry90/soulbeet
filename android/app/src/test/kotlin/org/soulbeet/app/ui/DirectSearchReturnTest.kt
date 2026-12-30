@@ -102,7 +102,7 @@ class DirectSearchReturnTest {
         Settings.Global.putFloat(settings, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
         val of = SourcePickFor("direct 1", FfiPickTarget.Words("static harbor", FfiDirectScope.FOLDERS, emptyList()))
         val steps = mapOf(
-            "before a search" to (null to "Search your sources directly"),
+            "before a search" to (null to "Look in your sources"),
             "found" to (pickView(listOf(pickCard(songs = pickSongs(FfiPickSongState.TICKED), best = true))) to "Download (3)"),
             "nobody answered" to (pickView(emptyList()).copy(noAnswer = FfiPickNoAnswer.FAILED) to "Couldn’t reach the sources"),
         )

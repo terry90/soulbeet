@@ -2,78 +2,102 @@
 //! behind it.
 
 use std::any::Any;
-use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
 use futures::future::BoxFuture;
 use soulbeet::catalog_track::{ArtistRef, EditionsOf, TrackFound};
 use soulbeet::local_catalog::manifest::Manifest;
-use soulbeet::local_catalog::LocalCatalog;
+use soulbeet::local_catalog::{LocalCatalog, OpenError};
 use soulbeet::musicbrainz::MusicBrainzProvider;
-use soulbeet::traits::CatalogReader;
+use soulbeet::traits::{CatalogReader, KnowledgeCache};
 use soulbeet::MetadataError;
 use tracing::{error, warn};
 
-use super::music_catalog::{Reader, Snapshot};
+use super::music_catalog::{Files, Reader, Snapshot};
 use crate::models::knowledge_cache::SqliteKnowledgeCache;
 use crate::services;
 
 /// Some of these words are in every catalog worth having.
 const SAMPLES: [&str; 3] = ["love", "live", "the"];
 
-static LIVE: LazyLock<Arc<dyn CatalogReader>> = LazyLock::new(|| {
-    let cache = Arc::new(SqliteKnowledgeCache::new((*crate::db::DB).clone()));
-    Arc::new(MusicBrainzProvider::new().kept_in(cache))
-});
+/// Keeps answers of MusicBrainz for everybody on this server.
+pub(super) static KEPT: LazyLock<Arc<dyn KnowledgeCache>> =
+    LazyLock::new(|| Arc::new(SqliteKnowledgeCache::new((*crate::db::DB).clone())));
+
+static LIVE: LazyLock<Arc<dyn CatalogReader>> =
+    LazyLock::new(|| Arc::new(MusicBrainzProvider::new().kept_in(KEPT.clone())));
 
 /// The active catalog, opened.
 pub struct OpenCatalog {
     pub catalog: LocalCatalog,
-    /// Leaves the file on the disk until this is dropped. Stands last, so that the file is closed
-    /// by then.
+    /// Leaves the files on the disk until this is dropped. Stands last, so that they are closed by
+    /// then.
     _file: Arc<dyn Any + Send + Sync>,
 }
 
 /// Opens what `music_catalog` activates.
 pub fn opener() -> Reader {
     Reader {
-        probe: Box::new(|file| Box::pin(async move { probe(&file).await })),
+        probe: Box::new(|files| Box::pin(async move { probe(&files).await })),
         activated: Box::new(|snapshot| Box::pin(activate(snapshot))),
     }
 }
 
 async fn activate(snapshot: Option<Arc<Snapshot>>) {
     let opened = match snapshot {
-        Some(snapshot) => match LocalCatalog::open(&snapshot.path()).await {
-            Ok(catalog) => Some(Arc::new(OpenCatalog {
+        Some(snapshot) => open_best(snapshot.files()).await.map(|catalog| {
+            Arc::new(OpenCatalog {
                 catalog,
                 _file: snapshot,
-            })),
-            Err(e) => {
-                error!("The music catalog does not open, MusicBrainz is asked instead: {e}");
-                None
-            }
-        },
+            })
+        }),
         None => None,
     };
     services::set_local_catalog(opened);
     super::clips::forget();
 }
 
-/// Tells whether `file` can be used: it is what the manifest beside it says, and the pages of what
-/// a search finds in it open.
-async fn probe(file: &Path) -> Result<(), String> {
-    let manifest = tokio::fs::read(file.with_file_name("manifest.json")).await;
+/// Without its additions when only those do not open.
+async fn open_best(mut files: Files) -> Option<LocalCatalog> {
+    let mut opened = open(&files).await;
+    if let (Err(e), Some(_)) = (&opened, files.additions.take()) {
+        error!("The music catalog does not open with its additions: {e}");
+        opened = open(&files).await;
+    }
+    opened
+        .inspect_err(|e| {
+            error!("The music catalog does not open, MusicBrainz is asked instead: {e}")
+        })
+        .ok()
+}
+
+async fn open(files: &Files) -> Result<LocalCatalog, OpenError> {
+    match &files.additions {
+        Some(additions) => LocalCatalog::open_with(&files.full, additions).await,
+        None => LocalCatalog::open(&files.full).await,
+    }
+}
+
+/// Tells whether `files` can be used: the newest is what the manifest beside it says, and the pages
+/// of what a search finds in them open.
+async fn probe(files: &Files) -> Result<(), String> {
+    let newest = files.additions.as_ref().unwrap_or(&files.full);
+    let manifest = tokio::fs::read(newest.with_file_name("manifest.json")).await;
     let manifest = manifest.map_err(|e| format!("its manifest cannot be read: {e}"))?;
     let manifest = Manifest::parse(&manifest).map_err(|e| e.to_string())?;
-    let catalog = LocalCatalog::open(file).await.map_err(|e| e.to_string())?;
-    let result = match catalog.generation() {
-        Some(own) if own == manifest.generation.to_string() => sample(&catalog).await,
-        own => Err(format!(
-            "it is version {} and not {}",
-            own.unwrap_or("unknown"),
-            manifest.generation
-        )),
+    let listed = match &files.additions {
+        Some(_) => manifest.additions.map(|additions| additions.generation),
+        None => Some(manifest.generation),
+    };
+    let listed = listed.map(|generation| generation.to_string());
+    let catalog = open(files).await.map_err(|e| e.to_string())?;
+    let own = catalog.additions().or_else(|| catalog.generation());
+    let result = if own == listed.as_deref() {
+        sample(&catalog).await
+    } else {
+        let named = |generation: Option<&str>| generation.unwrap_or("unknown").to_string();
+        let (own, listed) = (named(own), named(listed.as_deref()));
+        Err(format!("it is version {own} and not {listed}"))
     };
     catalog.close().await;
     result
@@ -120,9 +144,14 @@ impl Readers {
         }
     }
 
+    /// Names both files of the catalog.
     pub fn generation(&self) -> Option<String> {
-        let local = self.local.as_ref()?;
-        local.catalog.generation().map(str::to_string)
+        let catalog = &self.local.as_ref()?.catalog;
+        let full = catalog.generation()?;
+        Some(match catalog.additions() {
+            Some(additions) => format!("{full}+{additions}"),
+            None => full.to_string(),
+        })
     }
 
     /// The catalog on this server, else MusicBrainz where that does not know it or cannot be read.
@@ -155,7 +184,7 @@ pub(crate) mod test_readers {
     use shared::metadata::{
         AlbumEdition, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail, CatalogArtist, CatalogTrack,
     };
-    use soulbeet::catalog_track::{DeezerId, LinkedToDeezer};
+    use soulbeet::catalog_track::{DeezerId, LateAlbum, LinkedToDeezer};
 
     use super::*;
 
@@ -206,15 +235,18 @@ pub(crate) mod test_readers {
         pub detail: Option<CatalogAlbumDetail>,
         pub editions: Vec<AlbumEdition>,
         pub linked: Option<LinkedToDeezer>,
+        pub late: Vec<LateAlbum>,
         /// How long each answer takes.
         pub takes: Duration,
         /// The questions that get no answer.
         pub down: Mutex<HashSet<&'static str>>,
         pub asked: Mutex<Vec<&'static str>>,
+        /// The albums that the last question for late ones left out.
+        pub known: Mutex<Vec<String>>,
     }
 
-    pub const EVERYTHING: [&str; 8] = [
-        "tracks", "albums", "artists", "album", "artist", "editions", "key", "linked",
+    pub const EVERYTHING: [&str; 9] = [
+        "tracks", "albums", "artists", "album", "artist", "editions", "key", "linked", "late",
     ];
 
     impl FakeLive {
@@ -257,18 +289,10 @@ pub(crate) mod test_readers {
         fn generation(&self) -> Option<&str> {
             None
         }
-        async fn find_tracks(
-            &self,
-            _: &str,
-            _: usize,
-        ) -> Result<Vec<CatalogTrack>, MetadataError> {
+        async fn find_tracks(&self, _: &str, _: usize) -> Result<Vec<CatalogTrack>, MetadataError> {
             self.hear("tracks", Some(self.tracks.clone())).await
         }
-        async fn find_albums(
-            &self,
-            _: &str,
-            _: usize,
-        ) -> Result<Vec<CatalogAlbum>, MetadataError> {
+        async fn find_albums(&self, _: &str, _: usize) -> Result<Vec<CatalogAlbum>, MetadataError> {
             self.hear("albums", Some(self.albums.clone())).await
         }
         async fn find_artists(
@@ -287,6 +311,14 @@ pub(crate) mod test_readers {
             _: usize,
         ) -> Result<ArtistCatalog, MetadataError> {
             self.hear("artist", None).await
+        }
+        async fn late_albums(
+            &self,
+            _: &str,
+            known: &[String],
+        ) -> Result<Vec<LateAlbum>, MetadataError> {
+            *self.known.lock().unwrap() = known.to_vec();
+            self.hear("late", Some(self.late.clone())).await
         }
         async fn editions(&self, _: EditionsOf<'_>) -> Result<Vec<AlbumEdition>, MetadataError> {
             self.hear("editions", Some(self.editions.clone())).await
@@ -318,37 +350,119 @@ pub(crate) mod test_readers {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use catalog_builder::fixture::{build_snapshot, GENERATION};
+    use std::path::{Path, PathBuf};
 
-    /// A catalog file as an installation leaves it, with a manifest that names `generation`.
-    fn installed(generation: &str) -> (tempfile::TempDir, std::path::PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("catalog.db");
-        build_snapshot(&file).unwrap();
-        let bytes = std::fs::metadata(&file).unwrap().len();
-        let manifest = serde_json::json!({
-            "format": 1, "schema": 1, "min_reader": 1, "generation": generation,
+    use catalog_builder::fixture::{
+        build_additions, build_snapshot, ADDITIONS_GENERATION, GENERATION,
+    };
+
+    use super::*;
+
+    /// Puts the manifest that an installation leaves beside `file`, with these generations.
+    fn list(file: &Path, full: &str, additions: Option<&str>) {
+        let bytes = std::fs::metadata(file).unwrap().len();
+        let sha256 = "0".repeat(64);
+        let part = |name: &str| {
+            serde_json::json!([{"name": name, "bytes": 1, "sha256": sha256, "offset": 0,
+                                "raw_bytes": bytes}])
+        };
+        let mut manifest = serde_json::json!({
+            "format": 1, "schema": 1, "issue": 1, "generation": full,
             "source_date": "2026-12-30", "counts": {}, "file_bytes": bytes,
-            "file_sha256": "0".repeat(64),
-            "parts": [{"name": "catalog-0000.zst", "bytes": 1, "sha256": "0".repeat(64),
-                       "offset": 0, "raw_bytes": bytes}],
+            "file_sha256": sha256, "parts": part("catalog-0000.zst"),
         });
-        std::fs::write(dir.path().join("manifest.json"), manifest.to_string()).unwrap();
-        (dir, file)
+        if let Some(additions) = additions {
+            manifest["additions"] = serde_json::json!({
+                "base": full, "generation": additions, "source_date": "2027-01-27", "counts": {},
+                "file_bytes": bytes, "sha256": sha256, "parts": part("additions-0000.zst"),
+            });
+        }
+        std::fs::write(file.with_file_name("manifest.json"), manifest.to_string()).unwrap();
+    }
+
+    /// The small catalog and its additions, each as an installation leaves it.
+    fn installed(dir: &Path) -> (PathBuf, PathBuf) {
+        let (full, additions) = (dir.join("full/catalog.db"), dir.join("new/additions.db"));
+        for file in [&full, &additions] {
+            std::fs::create_dir(file.parent().unwrap()).unwrap();
+        }
+        build_snapshot(&full).unwrap();
+        list(&full, GENERATION, None);
+        build_additions(&additions).unwrap();
+        list(&additions, GENERATION, Some(ADDITIONS_GENERATION));
+        (full, additions)
     }
 
     #[tokio::test]
     async fn a_catalog_is_used_only_when_it_is_what_its_manifest_says() {
-        let (_dir, file) = installed(GENERATION);
-        assert_eq!(probe(&file).await, Ok(()));
+        let dir = tempfile::tempdir().unwrap();
+        let (full, _) = installed(dir.path());
+        let files = Files {
+            full: full.clone(),
+            additions: None,
+        };
+        assert_eq!(probe(&files).await, Ok(()));
 
-        let (_dir, other) = installed("20270101-000000-1");
-        let refused = probe(&other).await.unwrap_err();
+        list(&full, "20270101-000000-1", None);
+        let refused = probe(&files).await.unwrap_err();
         assert!(refused.contains(GENERATION), "{refused}");
         assert!(refused.contains("20270101-000000-1"), "{refused}");
 
-        std::fs::write(&file, "no catalog").unwrap();
-        assert!(probe(&file).await.is_err());
+        std::fs::write(&full, "no catalog").unwrap();
+        assert!(probe(&files).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn additions_are_used_only_with_the_catalog_they_belong_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let (full, additions) = installed(dir.path());
+        let files = Files {
+            full: full.clone(),
+            additions: Some(additions.clone()),
+        };
+        assert_eq!(probe(&files).await, Ok(()));
+        let with_itself = Files {
+            full: full.clone(),
+            additions: Some(full.clone()),
+        };
+        assert!(probe(&with_itself).await.is_err());
+
+        list(&additions, GENERATION, Some("20270201-000000-1"));
+        let refused = probe(&files).await.unwrap_err();
+        assert!(refused.contains(ADDITIONS_GENERATION), "{refused}");
+        std::fs::write(&additions, "no catalog").unwrap();
+        assert!(probe(&files).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn additions_that_went_bad_on_the_disk_leave_the_full_catalog_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let (full, additions) = installed(dir.path());
+        let bytes = std::fs::metadata(&additions).unwrap().len();
+        std::fs::write(&additions, vec![b'x'; bytes as usize]).unwrap();
+        let additions = Some(additions);
+        let catalog = open_best(Files { full, additions }).await.unwrap();
+        assert_eq!(catalog.generation(), Some(GENERATION));
+        assert_eq!(catalog.additions(), None);
+    }
+
+    #[tokio::test]
+    async fn a_running_search_is_not_shared_with_one_that_knows_newer_albums() {
+        let dir = tempfile::tempdir().unwrap();
+        let (full, additions) = installed(dir.path());
+        let mut generations = Vec::new();
+        for additions in [None, Some(additions)] {
+            let files = Files {
+                full: full.clone(),
+                additions,
+            };
+            let local = Some(Arc::new(OpenCatalog {
+                catalog: open(&files).await.unwrap(),
+                _file: Arc::new(()),
+            }));
+            let live = LIVE.clone();
+            generations.push(Readers { local, live }.generation().unwrap());
+        }
+        assert_ne!(generations[0], generations[1]);
     }
 }

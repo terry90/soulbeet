@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -31,6 +32,8 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Check
 import androidx.compose.material.icons.outlined.Close
@@ -38,6 +41,7 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
 import androidx.compose.material.icons.outlined.KeyboardArrowUp
+import androidx.compose.material.icons.outlined.PersonAdd
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material.icons.outlined.WarningAmber
@@ -98,15 +102,18 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.DeviceMove
 import org.soulbeet.app.KnownDevice
 import org.soulbeet.app.Elsewhere
+import org.soulbeet.app.MemberRemoteState
 import org.soulbeet.app.MoveQuestion
 import org.soulbeet.app.MusicPlace
 import org.soulbeet.app.PlaceMark
@@ -176,6 +183,7 @@ internal class DeviceActions(
     val rename: (String) -> Unit,
     val reconnect: () -> Unit,
     val goOnline: () -> Unit,
+    val members: MemberActions? = null,
 )
 
 /** A device in the list. A row keeps its place until Devices closes. */
@@ -250,6 +258,7 @@ internal fun DevicesSheet(
     actions: DeviceActions,
     onDismiss: () -> Unit,
     onDismissNotice: () -> Unit,
+    members: MemberRemoteState = MemberRemoteState(),
 ) {
     val colors = LocalSoulbeetColors.current
     ModalBottomSheet(
@@ -261,7 +270,11 @@ internal fun DevicesSheet(
     ) {
         FloatingNotice(state.notice, onDismissNotice)
         PlayerSheetSystemBars()
-        SheetContent { DevicesContent(state, move, question, artAuthority, actions, onDismiss) }
+        SheetContent {
+            key(state.config.account) {
+                DevicesContent(state, move, question, artAuthority, actions, onDismiss, members)
+            }
+        }
     }
 }
 
@@ -273,6 +286,7 @@ internal fun DevicesContent(
     artAuthority: String,
     actions: DeviceActions,
     onDismiss: () -> Unit,
+    members: MemberRemoteState,
 ) {
     val colors = LocalSoulbeetColors.current
     val res = LocalContext.current.resources
@@ -322,12 +336,15 @@ internal fun DevicesContent(
     }
     val words = QuestionWords(shown.title.takeIf { it.isNotBlank() }, shown.coverArtId, elsewhere, artAuthority)
     val press = remember { PressPlace() }
-    val standing = rows.map { it.id } to question?.device?.deviceId
+    val sharing = actions.members?.takeUnless { config.offlineOnly || state.needsSignIn || members.unsupported }
+    val roomForSharing = remember { sharing != null }
+    val shared = if (sharing == null || members.unavailable) emptyList() else members.players
+    val standing = (rows.map { it.id } + shared.map { it.grantId }) to question?.device?.deviceId
     var stood by remember { mutableStateOf(standing) }
     SideEffect {
         // A new row at the end moves none of the others.
         val (before, asked) = stood
-        if (rows.take(before.size).map { it.id } != before || asked != standing.second) press.changed()
+        if (standing.first.take(before.size) != before || asked != standing.second) press.changed()
         stood = standing
     }
     // The room of the list is decided once, so that title and card stay where they are.
@@ -363,6 +380,42 @@ internal fun DevicesContent(
         leave = { draft = null },
     )
 
+    var manage by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<String?>(null) }
+    val player = shared.firstOrNull { it.grantId == selected }
+    val back = {
+        manage = false
+        selected = null
+        press.changed()
+    }
+    // A song change can briefly leave a successful poll empty. Keep just the grant for two polls.
+    val waiting = selected != null && player == null && sharing != null && members.access != null && !members.unavailable
+    LaunchedEffect(selected, player == null, waiting, sharing == null) {
+        if (waiting) delay(4_000)
+        if ((selected != null && player == null) || (manage && sharing == null)) back()
+    }
+    if (sharing != null && (manage || player != null || waiting)) {
+        BackHandler(onBack = back)
+        Column(Modifier.fillMaxWidth().padding(horizontal = Outer)) {
+            Header(onDismiss, if (manage) R.string.member_share else R.string.member_remote, back)
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).padding(top = 8.dp, bottom = Outer),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                if (manage) {
+                    MemberAccessPanel(members, sharing, connect?.devices.orEmpty(), names)
+                } else if (player != null) {
+                    key(player.grantId, player.session) {
+                        MemberPlayerPanel(player, members.busy, sharing.control)
+                    }
+                } else {
+                    MemberLoading()
+                }
+            }
+        }
+        return
+    }
+
     val window = LocalConfiguration.current
     // On a screen this low everything scrolls together, or the list would have no room.
     val low = window.screenHeightDp < 480 * window.fontScale
@@ -394,10 +447,13 @@ internal fun DevicesContent(
     val beside = low && window.screenWidthDp >= 600
     val list: @Composable (room: Modifier) -> Unit = { room ->
         // Beside the card the message about missing devices needs the whole height.
-        if (!beside || none == null || cutOff != null || waits != null) Box(Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-            val label = stringResource(
-                if (hasMusic) R.string.player_devices_move_to else R.string.player_devices_control_another,
-            )
+        val sharedOnly = shared.isNotEmpty() && rows.isEmpty() && none == NoDevices.NONE && waits == null
+        if (!beside || none == null || cutOff != null || waits != null || sharedOnly) Box(Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+            val label = stringResource(when {
+                sharedOnly -> R.string.member_shared
+                hasMusic -> R.string.player_devices_move_to
+                else -> R.string.player_devices_control_another
+            })
             Text(
                 text = label,
                 style = text(14, 20, FontWeight.SemiBold),
@@ -424,7 +480,7 @@ internal fun DevicesContent(
             }
         }
         Box(room.fillMaxWidth()) {
-            ListRoom(atFirst)
+            if (!beside) ListRoom(atFirst, roomForSharing)
             Column(if (low) Modifier.fillMaxWidth() else Modifier.matchParentSize().verticalScroll(rememberScrollState())) {
                 rows.forEachIndexed { index, row ->
                     val after = rows.getOrNull(index - 1)
@@ -446,8 +502,54 @@ internal fun DevicesContent(
                         )
                     }
                 }
-                if (none != null && cutOff == null) {
+                if (none != null && cutOff == null && !sharedOnly) {
                     NoDevicesRow(none, elsewhere == null && shown.isPlaying, state.offlineShown, actions.reconnect, actions.goOnline)
+                }
+                if (shared.isNotEmpty()) {
+                    if (!sharedOnly) Text(
+                        stringResource(R.string.member_shared),
+                        style = text(14, 20, FontWeight.SemiBold), color = colors.textSecondary,
+                        modifier = Modifier.padding(start = Inner, end = Inner, top = 16.dp, bottom = 8.dp).semantics { heading() },
+                    )
+                    shared.forEach { device ->
+                        key(device.grantId) {
+                            Row(
+                                Modifier.fillMaxWidth().clip(SoulbeetShapes.md)
+                                    .pressable(press, enabled = move == null && question == null) {
+                                        renaming.leave()
+                                        selected = device.grantId
+                                    }
+                                    .heightIn(min = rowHeight).padding(horizontal = Inner, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Box(Modifier.size(Tile).background(colors.leafSurface, SoulbeetShapes.md), Alignment.Center) {
+                                    PlayingBars(colors.leafText, still = !device.playing)
+                                }
+                                Column(Modifier.weight(1f)) {
+                                    DeviceName(device.deviceName)
+                                    Text(device.owner, style = text(13, 18), color = colors.textSecondary)
+                                }
+                                Icon(Icons.AutoMirrored.Outlined.KeyboardArrowRight, null, tint = colors.textSecondary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    val shareButton = @Composable {
+        if (sharing != null || roomForSharing) {
+            Spacer(Modifier.height(8.dp))
+            if (sharing != null && members.unavailable) MemberUnavailable(sharing.refresh)
+            WideButton(
+                stringResource(R.string.member_share), colors.surface, colors.textPrimary,
+                Modifier.fillMaxWidth().leavesItsPlaceEmpty(sharing == null),
+                Icons.Outlined.PersonAdd, BorderStroke(1.dp, colors.borderDefault),
+            ) {
+                if (press.press()) {
+                    renaming.leave()
+                    manage = true
                 }
             }
         }
@@ -458,7 +560,10 @@ internal fun DevicesContent(
         if (beside) {
             Row(Modifier.weight(1f, fill = false), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { card() }
-                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) { list(Modifier) }
+                Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+                    list(Modifier)
+                    shareButton()
+                }
             }
         } else {
             val both = Modifier.weight(1f, fill = false)
@@ -466,6 +571,7 @@ internal fun DevicesContent(
                 card()
                 list(if (low) Modifier else Modifier.weight(1f, fill = false))
             }
+            shareButton()
         }
         Spacer(Modifier.height(16.dp))
     }
@@ -525,17 +631,34 @@ private fun text(size: Number, line: Number, weight: FontWeight = FontWeight.Nor
     )
 
 @Composable
-private fun Header(onDismiss: () -> Unit) {
+private fun Header(onDismiss: () -> Unit, title: Int = R.string.player_devices_title, back: (() -> Unit)? = null) {
     val colors = LocalSoulbeetColors.current
     Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            text = stringResource(R.string.player_devices_title),
-            style = LocalSoulbeetTypography.current.titleMd.copy(
+        if (back != null) {
+            IconButton(onClick = back, modifier = Modifier.offset(x = (-12).dp).size(48.dp)) {
+                Icon(Icons.AutoMirrored.Outlined.ArrowBack, stringResource(R.string.modal_back), tint = colors.textSecondary)
+            }
+        }
+        BoxWithConstraints(Modifier.weight(1f)) {
+            val words = stringResource(title)
+            val style = LocalSoulbeetTypography.current.titleMd.copy(
                 fontSize = 20.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold,
-            ),
-            color = colors.textPrimary,
-            modifier = Modifier.weight(1f).semantics { heading() },
-        )
+            )
+            // Allow two lines, but keep even long translated words together between the two icons.
+            val longest = rememberTextMeasurer().measure(words, style).multiParagraph.intrinsics.minIntrinsicWidth
+            val scale = if (longest > constraints.maxWidth) constraints.maxWidth * 0.98f / longest else 1f
+            Text(
+                text = words,
+                style = with(LocalDensity.current) {
+                    style.copy(
+                        fontSize = (style.fontSize.toDp() * scale).toSp(),
+                        lineHeight = (style.lineHeight.toDp() * scale).toSp(),
+                    )
+                },
+                color = colors.textPrimary,
+                modifier = Modifier.semantics { heading() },
+            )
+        }
         // The cross ends on the outer line, its button reaches over it.
         IconButton(onClick = onDismiss, modifier = Modifier.offset(x = 17.dp).size(48.dp)) {
             Icon(
@@ -1257,13 +1380,14 @@ private fun NoDevicesRow(
     }
 }
 
-/** Only gives the list its height: two rows, or what was there when it opened with room for a question. */
+/** Reserve room for a question or the first shared player, without moving the listener's rows. */
 @Composable
-private fun ListRoom(atFirst: AtFirst) {
+private fun ListRoom(atFirst: AtFirst, roomForSharing: Boolean) {
     Column(Modifier.fillMaxWidth().heightIn(min = rowHeight * 2).leavesItsPlaceEmpty(true)) {
         Spacer(Modifier.height(rowHeight * atFirst.rows.size))
         atFirst.none?.let { NoDevicesRow(it, musicStays = true) }
         Box {
+            if (roomForSharing && atFirst.rows.isNotEmpty()) Spacer(Modifier.height(rowHeight + 44.dp))
             atFirst.rows.forEach { row ->
                 val music = row.music as? MusicThere.Own ?: return@forEach
                 WhichMusic(row, music.title, null, atFirst.words)

@@ -2,7 +2,8 @@
 //!
 //! ```text
 //! <dir>/snapshots/<generation>/{catalog.db, manifest.json, manifest.json.sig}
-//! <dir>/staging/{catalog.db, manifest.json, manifest.json.sig, parts_done}
+//! <dir>/additions/<generation>/{additions.db, manifest.json, manifest.json.sig}
+//! <dir>/staging/{catalog.db or additions.db, manifest.json, manifest.json.sig, parts_done}
 //! ```
 
 use std::fs::{self, File};
@@ -10,13 +11,61 @@ use std::io::{self, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use soulbeet::local_catalog::manifest::{Generation, Manifest, MANIFEST_FILE, SIGNATURE_SUFFIX};
+use chrono::NaiveDate;
+use soulbeet::local_catalog::manifest::{
+    Generation, Listed, Manifest, MANIFEST_FILE, SIGNATURE_SUFFIX,
+};
 use soulbeet::partial::sync_dir;
 
-use super::download::Signed;
+use super::download::Wanted;
 
-pub(super) const CATALOG_FILE: &str = "catalog.db";
 const PARTS_DONE_FILE: &str = "parts_done";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Full,
+    Additions,
+}
+
+impl Kind {
+    pub(super) const ALL: [Self; 2] = [Self::Full, Self::Additions];
+
+    pub(super) fn file(self) -> &'static str {
+        match self {
+            Self::Full => "catalog.db",
+            Self::Additions => "additions.db",
+        }
+    }
+
+    fn folder(self) -> &'static str {
+        match self {
+            Self::Full => "snapshots",
+            Self::Additions => "additions",
+        }
+    }
+
+    pub(super) fn listed_in(self, manifest: &Manifest) -> Option<Listed> {
+        match self {
+            Self::Full => Some(manifest.full()),
+            Self::Additions => (manifest.additions.as_ref()).map(|additions| additions.listed()),
+        }
+    }
+}
+
+/// One file that is or was installed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Id {
+    pub kind: Kind,
+    pub generation: Generation,
+}
+
+/// What the manifest beside an installed file says about it.
+pub(super) struct Entry {
+    pub source_date: NaiveDate,
+    pub file_bytes: u64,
+    /// The full catalog of additions.
+    pub base: Option<Generation>,
+}
 
 #[derive(Clone)]
 pub(super) struct Store {
@@ -35,20 +84,25 @@ impl Store {
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
     }
 
-    fn snapshots(&self) -> PathBuf {
-        self.dir.join("snapshots")
+    fn folder_of(&self, kind: Kind) -> PathBuf {
+        self.dir.join(kind.folder())
     }
 
-    pub(super) fn snapshot(&self, generation: Generation) -> PathBuf {
-        self.snapshots().join(generation.to_string())
+    pub(super) fn folder(&self, id: Id) -> PathBuf {
+        self.folder_of(id.kind).join(id.generation.to_string())
+    }
+
+    /// Whether the disk is the one that a catalog was put on.
+    pub(super) fn is_there(&self) -> bool {
+        self.folder_of(Kind::Full).is_dir()
     }
 
     fn staging(&self) -> PathBuf {
         self.dir.join("staging")
     }
 
-    pub(super) fn staged_file(&self) -> PathBuf {
-        self.staging().join(CATALOG_FILE)
+    pub(super) fn staged_file(&self, kind: Kind) -> PathBuf {
+        self.staging().join(kind.file())
     }
 
     /// The manifest of an interrupted installation and its signature.
@@ -60,31 +114,36 @@ impl Store {
         ))
     }
 
-    /// How many parts of exactly this catalog are staged and checked.
-    pub(super) fn parts_done(&self, signed: &Signed) -> usize {
-        if !matches!(self.staged(), Some((bytes, _)) if bytes == signed.bytes) {
+    /// How many parts of exactly this file are staged and checked.
+    pub(super) fn parts_done(&self, wanted: &Wanted) -> usize {
+        let staged = (self.staged()).and_then(|(bytes, _)| Manifest::parse(&bytes).ok());
+        // The rest of a manifest can change while the file stays the same.
+        let staged = staged.and_then(|staged| wanted.kind.listed_in(&staged));
+        if staged.as_ref() != Some(&wanted.listed) {
             return 0;
         }
         let done = (fs::read_to_string(self.staging().join(PARTS_DONE_FILE)).ok())
             .and_then(|done| done.parse().ok())
-            .filter(|done| *done <= signed.manifest.parts.len())
+            .filter(|done| *done <= wanted.listed.parts.len())
             .unwrap_or(0);
-        let there = fs::metadata(self.staged_file()).map_or(0, |file| file.len());
-        if there < raw_bytes(&signed.manifest, done) {
+        let there = fs::metadata(self.staged_file(wanted.kind)).map_or(0, |file| file.len());
+        if there < raw_bytes(&wanted.listed, done) {
             0
         } else {
             done
         }
     }
 
-    /// Makes room for `signed` in the staging folder, and keeps the parts of it that are there.
-    pub(super) fn stage(&self, signed: &Signed) -> io::Result<usize> {
-        let done = self.parts_done(signed);
+    /// Makes room for `wanted` in the staging folder, and keeps the parts of it that are there.
+    pub(super) fn stage(&self, wanted: &Wanted) -> io::Result<usize> {
+        let done = self.parts_done(wanted);
         if done == 0 {
             self.discard_staged()?;
             let staging = self.staging();
             fs::create_dir_all(&staging)?;
+            fs::create_dir_all(self.folder_of(wanted.kind))?;
             sync_dir(&self.dir)?;
+            let signed = &wanted.signed;
             put(&staging, &signature_file(), signed.signature.as_bytes())?;
             put(&staging, MANIFEST_FILE, &signed.bytes)?;
         }
@@ -101,7 +160,8 @@ impl Store {
 
     pub(super) fn discard_staged(&self) -> io::Result<()> {
         let staging = self.staging();
-        let ours = [CATALOG_FILE, MANIFEST_FILE, &signature_file()];
+        let [full, additions] = Kind::ALL.map(Kind::file);
+        let ours = [full, additions, MANIFEST_FILE, &signature_file()];
         // One with none of these is somebody else's.
         if !ours.iter().any(|name| staging.join(name).exists()) {
             return Ok(());
@@ -109,51 +169,66 @@ impl Store {
         remove_folder(&staging)
     }
 
-    /// Moves the staged catalog to its place in one step.
-    pub(super) fn promote(&self, generation: Generation) -> io::Result<()> {
-        let (staging, snapshots) = (self.staging(), self.snapshots());
-        fs::create_dir_all(&snapshots)?;
+    /// Moves the staged file to its place in one step.
+    pub(super) fn promote(&self, id: Id) -> io::Result<()> {
+        let (staging, folder) = (self.staging(), self.folder(id));
         sync_dir(&staging)?;
-        fs::rename(&staging, self.snapshot(generation))?;
-        sync_dir(&snapshots)?;
+        fs::rename(&staging, &folder)?;
+        sync_dir(&self.folder_of(id.kind))?;
         sync_dir(&self.dir)?;
-        fs::remove_file(self.snapshot(generation).join(PARTS_DONE_FILE))
+        fs::remove_file(folder.join(PARTS_DONE_FILE))
     }
 
-    /// The manifest of an installed catalog whose file is whole.
-    pub(super) fn installed(&self, generation: Generation) -> Result<Manifest, String> {
-        let folder = self.snapshot(generation);
+    /// What is known of an installed file that is whole.
+    pub(super) fn installed(&self, id: Id) -> Result<Entry, String> {
+        let folder = self.folder(id);
         let bytes = fs::read(folder.join(MANIFEST_FILE)).map_err(|e| e.to_string())?;
         let manifest = Manifest::parse(&bytes).map_err(|e| e.to_string())?;
-        let file = fs::metadata(folder.join(CATALOG_FILE)).map_err(|e| e.to_string())?;
-        if manifest.generation != generation || manifest.file_bytes != file.len() {
+        let file = fs::metadata(folder.join(id.kind.file())).map_err(|e| e.to_string())?;
+        let listed = id.kind.listed_in(&manifest);
+        let is_listed =
+            |listed: &Listed| (listed.generation, listed.file_bytes) == (id.generation, file.len());
+        if !listed.as_ref().is_some_and(is_listed) {
             return Err("the file is not the one its manifest lists".into());
         }
-        Ok(manifest)
+        let additions = manifest.additions.filter(|_| id.kind == Kind::Additions);
+        Ok(Entry {
+            source_date: (additions.as_ref()).map_or(manifest.source_date, |a| a.source_date),
+            file_bytes: file.len(),
+            base: additions.map(|additions| additions.base),
+        })
     }
 
-    /// Every catalog on the disk but `kept`.
-    pub(super) fn others(&self, kept: &[Generation]) -> Vec<Generation> {
-        (fs::read_dir(self.snapshots()).into_iter().flatten())
-            .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
-            .filter(|generation| !kept.contains(generation))
+    /// Everything that is installed but `kept`.
+    pub(super) fn others(&self, kept: &[Id]) -> Vec<Id> {
+        let installed = |kind| {
+            (fs::read_dir(self.folder_of(kind)).into_iter().flatten())
+                .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse().ok())
+                .map(move |generation| Id { kind, generation })
+        };
+        (Kind::ALL.into_iter().flat_map(installed))
+            .filter(|id| !kept.contains(id))
             .collect()
     }
 
-    pub(super) fn remove_others(&self, kept: &[Generation]) -> io::Result<()> {
-        (self.others(kept).into_iter()).try_for_each(|old| remove_folder(&self.snapshot(old)))
+    pub(super) fn remove_others(&self, kept: &[Id]) -> io::Result<()> {
+        (self.others(kept).into_iter()).try_for_each(|old| remove_folder(&self.folder(old)))
     }
 
-    /// What must still be written for `signed`, less what goes before it is written. The active
-    /// catalog never goes.
-    pub(super) fn bytes_to_add(&self, signed: &Signed, active: Option<Generation>) -> i64 {
-        let done = self.parts_done(signed);
-        let left = signed.manifest.file_bytes - raw_bytes(&signed.manifest, done);
-        let kept: Vec<_> = active.into_iter().collect();
-        let mut goes: u64 = (self.others(&kept).into_iter())
-            .map(|old| folder_bytes(&self.snapshot(old)))
+    /// What must still be written for all of `wanted`, less what goes before it is written, which
+    /// is everything but `stays`.
+    pub(super) fn bytes_to_add(&self, wanted: &[Wanted], stays: &[Id]) -> i64 {
+        let mut left = 0;
+        let mut has_parts = false;
+        for wanted in wanted {
+            let done = self.parts_done(wanted);
+            has_parts |= done > 0;
+            left += wanted.listed.file_bytes - raw_bytes(&wanted.listed, done);
+        }
+        let mut goes: u64 = (self.others(stays).into_iter())
+            .map(|old| folder_bytes(&self.folder(old)))
             .sum();
-        if done == 0 {
+        if !has_parts {
             goes += folder_bytes(&self.staging());
         }
         left as i64 - goes as i64
@@ -164,9 +239,8 @@ fn signature_file() -> String {
     format!("{MANIFEST_FILE}{SIGNATURE_SUFFIX}")
 }
 
-fn raw_bytes(manifest: &Manifest, parts: usize) -> u64 {
-    manifest.parts[..parts]
-        .iter()
+fn raw_bytes(listed: &Listed, parts: usize) -> u64 {
+    (listed.parts[..parts].iter())
         .map(|part| part.raw_bytes)
         .sum()
 }

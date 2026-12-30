@@ -17,6 +17,8 @@ use shared::client::{
 #[cfg(feature = "web")]
 use shared::client::{ConnectServerEvent, NavidromeSessionInfo};
 use shared::endless::QueueItemOrigin;
+#[cfg(any(feature = "web", test))]
+use shared::member_remote::{MemberAction, MemberCommand};
 use shared::replaygain::sanitize_preamp_db;
 #[cfg(any(feature = "web", test))]
 use ui::ConnectHubStatus;
@@ -1027,16 +1029,77 @@ fn local_update(
     studio: &WebStudioContext,
     status: &PlaybackStatus,
     live: PlaybackSnapshot,
+    member_volume: Option<bool>,
 ) -> ConnectClientMessage {
     let mut snapshot = local_snapshot(studio, live);
     snapshot.receipt = studio.device_moves.answer(snapshot.song_id.as_deref(), status);
-    ConnectClientMessage::UpdateState { snapshot }
+    let member_volume = member_volume.filter(|_| !snapshot.is_unanswered());
+    ConnectClientMessage::UpdateState { snapshot, member_volume }
+}
+
+fn member_controls(studio: &WebStudioContext) -> Option<bool> {
+    if studio.controlled_device_id.peek().is_some()
+        || studio.device_moves.peek().is_some()
+        || *studio.connect_hydration_gen.peek() == Some(*studio.transfer_gen.peek())
+    {
+        return None;
+    }
+    *studio.member_volume.peek()
+}
+
+/// A member command can never switch the tab out of remote mode or pass to another device.
+#[cfg(any(feature = "web", test))]
+pub(super) fn take_member_command(
+    studio: &WebStudioContext,
+    player: PlayerContext,
+    command: MemberCommand,
+) {
+    let Some(volume) = member_controls(studio) else {
+        return;
+    };
+    if !volume && matches!(command.action, MemberAction::Volume { .. }) {
+        return;
+    }
+    let active = {
+        let here = studio.local_device_id.peek();
+        studio.connect_devices.peek().iter().any(|d| {
+            d.is_active
+                && d.device_id == *here
+                && d.snapshot.as_ref().is_none_or(|s| !s.moved_away && !s.is_unanswered())
+        })
+    };
+    if !active || studio.connect_outbound.peek().is_none() {
+        return;
+    }
+    let action = {
+        let state = player.state_signal();
+        let state = state.peek();
+        let receipt = studio.device_moves.answer(state.song_to_move(), &state.status);
+        if receipt.is_some_and(|r| !r.settled) {
+            return;
+        }
+        ui::local_member_action(
+            &state,
+            *player.position_signal().peek(),
+            *player.duration_signal().peek(),
+            command,
+        )
+    };
+    if let Some(action) = action {
+        player.dispatch(action);
+    }
 }
 
 /// What this tab plays right now, for the other devices.
 pub(super) fn own_update(studio: &WebStudioContext, player: PlayerContext) -> ConnectClientMessage {
-    let status = player.state_signal().peek().status.clone();
-    local_update(studio, &status, build_connect_snapshot(player))
+    let state = player.state_signal();
+    let state = state.peek();
+    let position = *player.position_signal().peek();
+    let duration = *player.duration_signal().peek();
+    let snapshot = build_connect_snapshot_from_parts(&state, position, duration, now_epoch_ms());
+    let volume =
+        member_controls(studio).filter(|_| ui::can_share_playback(&state, position, duration));
+    local_update(studio, &state.status, snapshot, volume)
 }
 
 /// A press while another device is controlled. What this browser has to play itself, because it has
@@ -1553,7 +1616,7 @@ pub(super) fn use_connect_state_push_effects(
     // Push state snapshots to Soulbeet Connect on track, status, seek, mute, shuffle, repeat,
     // endless, or queue changes (strictly skipped while mirroring a controlled remote device!).
     let mut last_pushed_connect_key = use_signal(
-        || None::<(Option<String>, PlaybackStatus, u64, bool, bool, RepeatMode, bool, u64, u64)>,
+        || None::<(Option<String>, PlaybackStatus, u64, bool, bool, RepeatMode, bool, u64, u64, bool)>,
     );
     use_effect(move || {
         let st = player_ctx.snapshot();
@@ -1561,15 +1624,18 @@ pub(super) fn use_connect_state_push_effects(
         let queue_rev = connect_queue_rev();
         let cmd_gen = transfer_gen();
         let arrivals = studio.device_moves.arrival_count();
-        if controlled_device_id.peek().is_some()
-            || st.remote_device_id.is_some()
-            || ((studio.connect_hydration_gen)() == Some(cmd_gen)
-                && (st.status.is_busy()
-                    || studio
-                        .pending_connect_transfer
-                        .peek()
-                        .as_ref()
-                        .is_none_or(|transfer| !transfer.is_hydrating(cmd_gen))))
+        if controlled_device_id.peek().is_some() || st.remote_device_id.is_some() {
+            last_pushed_connect_key.set(None);
+            return;
+        }
+        let hydrating = (studio.connect_hydration_gen)() == Some(cmd_gen);
+        if hydrating
+            && (st.status.is_busy()
+                || studio
+                    .pending_connect_transfer
+                    .peek()
+                    .as_ref()
+                    .is_none_or(|transfer| !transfer.is_hydrating(cmd_gen)))
         {
             return;
         }
@@ -1583,6 +1649,10 @@ pub(super) fn use_connect_state_push_effects(
             st.endless,
             queue_rev,
             arrivals,
+            hydrating
+                || studio.device_moves.open().is_some()
+                || st.autoplay_blocked
+                || st.offline_only,
         );
         if last_pushed_connect_key.peek().as_ref() == Some(&next_key) {
             return;
@@ -1747,7 +1817,7 @@ pub(super) fn use_connect_ws(
                         // (never publish a mirrored remote snapshot as our own!).
                         let own_state = if controlled_device_id.peek().is_some() {
                             let (status, snap) = kept_music(&local_backup.peek());
-                            local_update(&studio, &status, snap)
+                            local_update(&studio, &status, snap, None)
                         } else {
                             own_update(&studio, player_ctx)
                         };
@@ -1994,6 +2064,9 @@ pub(super) fn use_connect_ws(
                                                             }
                                                         }
                                                     }
+                                                    ConnectServerEvent::MemberCommand { command } => {
+                                                        take_member_command(&studio, player_ctx, command);
+                                                    }
                                                     ConnectServerEvent::Command { from_device_id, command } => {
                                                         if matches!(command, ConnectCommand::Pause)
                                                             && ui::TakenMusic::holds_pause_of(
@@ -2162,8 +2235,7 @@ pub(super) fn enter_remote_control_state(
             eng.pause_and_cancel_restore_autoplay();
         }
         let mut local_st = player_state.peek().clone();
-        let was_active = local_st.status.is_active();
-        if was_active {
+        if local_st.status.is_active() {
             local_st.status = PlaybackStatus::Paused;
         }
         local_st.remote_device_id = None;
@@ -2187,10 +2259,11 @@ pub(super) fn enter_remote_control_state(
             save_web_session(built, studio.active_play.peek().clone());
         }
 
-        if was_active {
+        // Also withdraw a paused player's member controls while mirroring another device.
+        if local_st.status == PlaybackStatus::Paused {
             let paused_snap =
                 build_connect_snapshot_from_parts(&local_st, local_pos, local_dur, now_epoch_ms());
-            studio.send_connect(local_update(studio, &local_st.status, paused_snap));
+            studio.send_connect(local_update(studio, &local_st.status, paused_snap, None));
         }
 
         // Outstanding local enqueues cannot be replayed against the device
@@ -2407,6 +2480,7 @@ pub(super) fn snapshots_visibly_equal(a: Option<&PlaybackSnapshot>, b: Option<&P
                 && x.suffix == y.suffix
                 && x.content_type == y.content_type
                 && x.receipt == y.receipt
+                && x.moved_away == y.moved_away
         }
         _ => false,
     }

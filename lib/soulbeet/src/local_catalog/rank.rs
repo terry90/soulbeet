@@ -14,6 +14,8 @@ use shared::search_norm::{
 };
 
 use super::asked::{names_version, Asked, Left, Typed};
+use super::files::Id;
+use super::schema::Mbid;
 use crate::release_rules::PrimaryType;
 
 const TITLE_AND_ARTIST: f64 = 10.0;
@@ -46,16 +48,21 @@ pub struct Name(pub Vec<String>);
 
 #[derive(Debug, Clone)]
 pub struct Song {
-    pub id: i64,
-    /// Equal for the same artist, so that namesakes stay apart.
-    pub artist: Option<i64>,
+    pub id: Id,
+    pub mbid: Mbid,
+    /// Its place among all songs, the best known first.
+    pub place: i64,
+    /// Of the artist who is named first, so that namesakes stay apart.
+    pub artist: Option<Mbid>,
     pub names: Vec<Name>,
     pub credit: String,
     pub title: String,
     pub note: Option<String>,
     pub variant: TrackVariantKind,
     pub is_official: bool,
-    /// The album it is shown with.
+    /// The track of its file that it is shown with, None for one on no release.
+    pub home: Option<i64>,
+    /// The album of its home, None until that is looked up.
     pub album: Option<String>,
     pub edition: Option<String>,
 }
@@ -66,7 +73,7 @@ impl Song {
     pub fn is_plain(&self) -> bool {
         self.variant == TrackVariantKind::Studio
             && self.is_official
-            && self.album.is_some()
+            && self.home.is_some()
             && !Title::of_song(&self.title).has_other_mix()
     }
 
@@ -86,36 +93,54 @@ impl Song {
         std::iter::once(&title).chain(artist).join(" ")
     }
 
-    /// Every word that a search can see of it.
+    /// The album was not looked up, and may be what the words are from that title and artist lack.
+    fn is_unread(&self) -> bool {
+        self.home.is_some() && self.album.is_none()
+    }
+
+    /// The words of its title and its artists.
     pub fn text(&self) -> String {
-        let albums = [&self.album, &self.edition].into_iter().flatten();
-        text_of(&self.names, std::iter::once(&self.title).chain(albums))
+        text_of(&self.names, &self.title)
     }
 }
 
-fn text_of<'a>(names: &[Name], titles: impl Iterator<Item = &'a String>) -> String {
+fn text_of(names: &[Name], title: &str) -> String {
     let names = names.iter().flat_map(|name| name.0.iter().cloned());
-    let titles = titles.map(|title| search_text(title));
-    titles.chain(names).collect::<Vec<_>>().join(" ")
+    std::iter::once(search_text(title)).chain(names).join(" ")
 }
 
 #[derive(Debug, Clone)]
 pub struct Album {
-    pub id: i64,
+    pub id: Id,
+    pub mbid: Mbid,
     pub names: Vec<Name>,
     pub credit: String,
     pub title: String,
     pub primary: PrimaryType,
     /// Its secondary types.
     pub kinds: Vec<String>,
-    pub is_official: bool,
+    pub main_edition: Id,
+    /// Whether the main edition is no bootleg, None until that is looked up.
+    pub is_official: Option<bool>,
 }
 
 impl Album {
-    /// Every word that a search can see of it.
+    /// The words of its title and its artists.
     pub fn text(&self) -> String {
-        text_of(&self.names, std::iter::once(&self.title))
+        text_of(&self.names, &self.title)
     }
+}
+
+/// What the typed words are to a row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reading {
+    /// Only a part of its title or its artist, or more than both.
+    Part,
+    /// All of its title, perhaps with a part of the artist.
+    Title,
+    /// All of its artist.
+    Artist,
+    TitleAndArtist,
 }
 
 /// How a row stands to a version in the typed words, like "live".
@@ -130,8 +155,7 @@ pub enum Version {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Fit {
     pub score: f64,
-    /// Everything that was typed is the title, the artist or what tells the version.
-    pub is_exact: bool,
+    pub reading: Reading,
     /// Typed words that are in neither of them.
     pub left: Vec<String>,
     pub version: Version,
@@ -140,24 +164,32 @@ pub struct Fit {
 /// A row that is worth showing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Pick {
-    pub id: i64,
+    pub id: Id,
+    pub mbid: Mbid,
     pub fit: Fit,
 }
 
-impl Pick {
-    pub fn of_artist(id: i64, points: f64, is_exact: bool) -> Self {
-        let fit = Fit {
-            score: points + prominence(id),
-            is_exact,
-            left: Vec::new(),
-            version: Version::NotAsked,
-        };
-        Self { id, fit }
+impl Fit {
+    /// Everything that was typed is the title, the artist or what tells the version.
+    pub fn is_exact(&self) -> bool {
+        self.reading != Reading::Part
     }
 }
 
-fn prominence(id: i64) -> f64 {
-    -(id.max(1) as f64).ln()
+impl Pick {
+    pub fn of_artist((id, mbid): (Id, Mbid), points: f64, reading: Reading) -> Self {
+        let fit = Fit {
+            score: points + prominence(id.row),
+            reading,
+            left: Vec::new(),
+            version: Version::NotAsked,
+        };
+        Self { id, mbid, fit }
+    }
+}
+
+fn prominence(place: i64) -> f64 {
+    -(place.max(1) as f64).ln()
 }
 
 /// A title in the words of `search_text`.
@@ -232,11 +264,11 @@ fn beyond(text: &str, base: &str) -> String {
     more.collect::<Vec<_>>().join(" ")
 }
 
-fn word_points(title: Typed, artist: Typed, is_exact: bool) -> f64 {
+fn word_points(title: Typed, artist: Typed, reading: Reading) -> f64 {
     match (title, artist) {
         (Typed::Whole, Typed::Whole) => TITLE_AND_ARTIST,
         (Typed::Whole, Typed::Partly) => TITLE_AND_PART_OF_ARTIST,
-        _ if is_exact => JUST_ONE,
+        _ if reading != Reading::Part => JUST_ONE,
         (Typed::Whole, Typed::None) => TITLE,
         (Typed::None, Typed::Whole) => ARTIST,
         (Typed::Partly, Typed::Whole) => ARTIST_AND_PART_OF_TITLE,
@@ -279,9 +311,14 @@ fn typing_points(asked: &Asked, title: &Title, of_title: Typed, left: &Left) -> 
     of_order + of_last_word
 }
 
-fn is_exact(left: &Left, title: Typed, artist: Typed) -> bool {
-    let is_whole = title == Typed::Whole || artist == Typed::Whole && title == Typed::None;
-    left.count() == 0 && is_whole
+fn reading(left: &Left, title: Typed, artist: Typed) -> Reading {
+    match (title, artist) {
+        _ if left.count() > 0 => Reading::Part,
+        (Typed::Whole, Typed::Whole) => Reading::TitleAndArtist,
+        (Typed::Whole, _) => Reading::Title,
+        (Typed::None, Typed::Whole) => Reading::Artist,
+        _ => Reading::Part,
+    }
 }
 
 /// `asks` before the row accounted for the words it has for its version, `left` after.
@@ -334,13 +371,16 @@ pub fn fit_song(asked: &Asked, song: &Song) -> Option<Fit> {
             }
             left.take(&title.qualifier);
             left.take(&note);
-            let is_exact = is_exact(&left, of_title, of_artist);
+            let reading = reading(&left, of_title, of_artist);
             let mut after_album = left.clone();
             albums.iter().flatten().for_each(|album| {
                 after_album.take(album);
             });
+            if song.is_unread() {
+                after_album.take_all();
+            }
             let others = after_album.count();
-            let score = word_points(of_title, of_artist, is_exact)
+            let score = word_points(of_title, of_artist, reading)
                 + ALBUM_WORD * (left.count() - others) as f64
                 + OTHER_WORD * others as f64
                 + if is_other_mix && !asks {
@@ -350,10 +390,10 @@ pub fn fit_song(asked: &Asked, song: &Song) -> Option<Fit> {
                 }
                 + typing_points(asked, &title, of_title, &after_album)
                 + if song.is_official { 0.0 } else { UNOFFICIAL }
-                + prominence(song.id);
+                + prominence(song.place);
             Some(Fit {
                 score,
-                is_exact,
+                reading,
                 version: version(asks, &left),
                 left: owned(left),
             })
@@ -387,15 +427,19 @@ pub fn fit_album(asked: &Asked, album: &Album) -> Option<Fit> {
                 left.take_version();
             }
             left.take(&title.qualifier);
-            let is_exact = is_exact(&left, of_title, of_artist);
-            let score = word_points(of_title, of_artist, is_exact)
+            let reading = reading(&left, of_title, of_artist);
+            let score = word_points(of_title, of_artist, reading)
                 + OTHER_WORD * left.count() as f64
                 + typing_points(asked, &title, of_title, &left)
-                + if album.is_official { 0.0 } else { UNOFFICIAL }
-                + prominence(album.id);
+                + if album.is_official == Some(false) {
+                    UNOFFICIAL
+                } else {
+                    0.0
+                }
+                + prominence(album.id.row);
             Some(Fit {
                 score,
-                is_exact,
+                reading,
                 version: version(asks, &left),
                 left: owned(left),
             })
@@ -419,12 +463,12 @@ fn unasked_kind(album: &Album) -> f64 {
 ///
 /// "Live Forever" asks for no live version while a song of that name is at least as good a
 /// reading as "Forever" played live.
-fn weigh_versions(picks: &mut [Pick], unasked: impl Fn(i64) -> f64) {
+fn weigh_versions(picks: &mut [Pick], unasked: impl Fn(Id) -> f64) {
     let best = |is_wanted: &dyn Fn(&Fit) -> bool| {
         let scores = picks.iter().filter(|pick| is_wanted(&pick.fit));
         scores.map(|pick| pick.fit.score).max_by(f64::total_cmp)
     };
-    let as_name = best(&|fit| fit.version == Version::NotAsked && fit.is_exact);
+    let as_name = best(&|fit| fit.version == Version::NotAsked && fit.is_exact());
     let as_version = best(&|fit| fit.version != Version::NotAsked);
     let is_asked = match (as_name, as_version) {
         (Some(as_name), Some(as_version)) => as_version > as_name,
@@ -448,10 +492,11 @@ pub fn best_first(picks: &mut [Pick]) {
 }
 
 pub fn select_albums(asked: &Asked, albums: &[Album], limit: usize) -> Vec<Pick> {
-    let by_id: HashMap<i64, &Album> = albums.iter().map(|album| (album.id, album)).collect();
+    let by_id: HashMap<Id, &Album> = albums.iter().map(|album| (album.id, album)).collect();
     let fits = by_id.values().filter_map(|album| {
         Some(Pick {
             id: album.id,
+            mbid: album.mbid,
             fit: fit_album(asked, album)?,
         })
     });
@@ -462,7 +507,7 @@ pub fn select_albums(asked: &Asked, albums: &[Album], limit: usize) -> Vec<Pick>
 }
 
 /// The song and its artist, whatever the version.
-fn song_key(song: &Song) -> (Option<i64>, String, String) {
+fn song_key(song: &Song) -> (Option<Mbid>, String, String) {
     let artist = canonical_artist_key(&song.credit);
     (song.artist, artist, base_song_title_key(&song.title))
 }
@@ -480,9 +525,10 @@ fn version_key(song: &Song) -> String {
         TrackVariantKind::Studio => format!("{title}|{}", note.unwrap_or_default()),
         // Two concerts can have the same note, or none.
         kind => format!(
-            "{kind:?}|{title}|{}|{:?}",
+            "{kind:?}|{title}|{}|{:?}|{:?}",
             note.unwrap_or_default(),
-            song.album
+            song.album,
+            song.is_unread().then_some(song.id)
         ),
     }
     .trim_matches('|')
@@ -492,10 +538,11 @@ fn version_key(song: &Song) -> String {
 /// The best row of each version of each song. Further versions of a song that nobody asked for
 /// follow after all the songs.
 pub fn select_songs(asked: &Asked, songs: &[Song], limit: usize) -> Vec<Pick> {
-    let by_id: HashMap<i64, &Song> = songs.iter().map(|song| (song.id, song)).collect();
+    let by_id: HashMap<Id, &Song> = songs.iter().map(|song| (song.id, song)).collect();
     let fits = by_id.values().filter_map(|song| {
         Some(Pick {
             id: song.id,
+            mbid: song.mbid,
             fit: fit_song(asked, song)?,
         })
     });
@@ -514,10 +561,24 @@ pub fn select_songs(asked: &Asked, songs: &[Song], limit: usize) -> Vec<Pick> {
     fold(rows, limit)
 }
 
+/// The songs of `picks` whose album has to be looked up to tell how good they are, or which of
+/// two concerts it is.
+pub fn unread_songs(picks: &[Pick], songs: &[Song]) -> Vec<Id> {
+    let left: HashMap<Id, bool> = (picks.iter())
+        .map(|pick| (pick.id, !pick.fit.left.is_empty()))
+        .collect();
+    let matters = |song: &&Song| {
+        let has_left = left.get(&song.id);
+        has_left.is_some_and(|has_left| *has_left || song.variant != TrackVariantKind::Studio)
+    };
+    let unread = songs.iter().filter(|song| song.is_unread());
+    unread.filter(matters).map(|song| song.id).collect()
+}
+
 /// Puts the plain recording of a song right before the version that would lead, however much
 /// better known that is, unless it was asked for or has more of the typed words. Returns the
 /// versions that were overtaken.
-fn plain_first(picks: &mut [Pick], by_id: &HashMap<i64, &Song>) -> HashSet<i64> {
+fn plain_first(picks: &mut [Pick], by_id: &HashMap<Id, &Song>) -> HashSet<Id> {
     // `picks` are best first, so that is the first of each song. None once its place is settled.
     let mut leaders: HashMap<_, Option<Pick>> = HashMap::new();
     let mut overtaken = HashSet::new();
@@ -545,7 +606,7 @@ fn plain_first(picks: &mut [Pick], by_id: &HashMap<i64, &Song>) -> HashSet<i64> 
 }
 
 /// The best known songs, for a list that nobody typed words for.
-pub fn top_songs(songs: &[Song], limit: usize) -> Vec<i64> {
+pub fn top_songs(songs: &[Song], limit: usize) -> Vec<Id> {
     let rows = songs.iter().map(|song| (song, Due::OnePerSong, song.id));
     fold(rows, limit)
 }
@@ -566,6 +627,9 @@ fn fold<'a, T>(rows: impl Iterator<Item = (&'a Song, Due, T)>, limit: usize) -> 
     let mut seen_versions = HashSet::new();
     let (mut first, mut further) = (Vec::new(), Vec::new());
     for (song, due, row) in rows {
+        if first.len() == limit {
+            break;
+        }
         let key = song_key(song);
         let is_other = seen_versions.insert((key.clone(), version_key(song)));
         if !is_other && due != Due::Always {
@@ -593,17 +657,24 @@ mod tests {
         credit.split(" & ").map(name).collect()
     }
 
+    fn full(row: i64) -> Id {
+        Id { row, file: 0 }
+    }
+
     /// Known by `id`, on the album `album`.
     fn song(id: i64, credit: &str, title: &str, album: &str) -> Song {
         Song {
-            id,
-            artist: Some(credit.bytes().map(i64::from).sum()),
+            id: full(id),
+            mbid: (id as u128).to_be_bytes(),
+            place: id,
+            artist: Some(credit.bytes().map(u128::from).sum::<u128>().to_be_bytes()),
             names: names(credit),
             credit: credit.to_string(),
             title: title.to_string(),
             note: None,
             variant: classify_track_variant(credit, title, Some(album), None, false),
             is_official: true,
+            home: Some(id),
             album: Some(album.to_string()),
             edition: None,
         }
@@ -611,24 +682,26 @@ mod tests {
 
     fn album(id: i64, credit: &str, title: &str, primary: PrimaryType) -> Album {
         Album {
-            id,
+            id: full(id),
+            mbid: (id as u128).to_be_bytes(),
             names: names(credit),
             credit: credit.to_string(),
             title: title.to_string(),
             primary,
             kinds: Vec::new(),
-            is_official: true,
+            main_edition: full(id),
+            is_official: Some(true),
         }
     }
 
     fn order(query: &str, songs: &[Song]) -> Vec<i64> {
         let picks = select_songs(&Asked::new(query).unwrap(), songs, 20);
-        picks.into_iter().map(|pick| pick.id).collect()
+        picks.into_iter().map(|pick| pick.id.row).collect()
     }
 
     fn album_order(query: &str, albums: &[Album]) -> Vec<i64> {
         let picks = select_albums(&Asked::new(query).unwrap(), albums, 20);
-        picks.into_iter().map(|pick| pick.id).collect()
+        picks.into_iter().map(|pick| pick.id.row).collect()
     }
 
     #[test]
@@ -675,7 +748,7 @@ mod tests {
             song(3_000, "KRS-One", "Forever (live)", "Live Album"),
         ];
         let found = select_songs(&Asked::new("live forever").unwrap(), &songs, 5);
-        assert_eq!(found[0].id, 900);
+        assert_eq!(found[0].id, full(900));
         assert_eq!(found[0].fit.version, Version::NotAsked);
         let songs = [
             song(90, "Sam Smith", "Stay With Me", "In the Lonely Hour"),
@@ -735,7 +808,7 @@ mod tests {
     #[test]
     fn one_song_is_listed_once_per_version_and_others_never_disappear() {
         let mut namesake = song(700, "Nirvana", "Lithium", "Other");
-        namesake.artist = Some(-1);
+        namesake.artist = Some([1; 16]);
         let songs = [
             song(10, "Nirvana", "Lithium", "Nevermind"),
             song(500, "Nirvana", "Lithium (remastered 2011)", "Nevermind"),

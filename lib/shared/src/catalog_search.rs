@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::failure::{Failure, FailureCode, Service};
-use crate::metadata::{CatalogProvider, UnifiedCatalogSearch};
+use crate::metadata::{ArtistCatalog, CatalogAlbum, CatalogProvider, UnifiedCatalogSearch};
 
 /// How long a client waits for the catalog before it says that it took too long.
 pub const CATALOG_WAIT_SECS: u64 = 12;
@@ -271,6 +271,70 @@ impl Staged for UnifiedCatalogSearch {
 
     fn give_up(&mut self) {
         give_up(&mut self.pending, &mut self.unanswered);
+    }
+}
+
+/// Its albums are all that can come later. Without them the page is whole all the same.
+impl Staged for ArtistCatalog {
+    fn stage(&self) -> u32 {
+        self.stage
+    }
+
+    fn is_complete(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    fn give_up(&mut self) {
+        self.pending.clear();
+    }
+}
+
+/// The page of an artist while its stages come in. No album that the listener can see moves: those
+/// that come after are offered, and shown over the others when the listener asks for them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ArtistPage {
+    catalog: Option<ArtistCatalog>,
+    has_seen_albums: bool,
+    late: Vec<CatalogAlbum>,
+}
+
+impl ArtistPage {
+    pub fn catalog(&self) -> Option<&ArtistCatalog> {
+        self.catalog.as_ref()
+    }
+
+    /// The albums on offer.
+    pub fn late(&self) -> &[CatalogAlbum] {
+        &self.late
+    }
+
+    pub fn take(&mut self, stage: ArtistCatalog) {
+        let shown = match &mut self.catalog {
+            Some(shown) if self.has_seen_albums => shown,
+            shown => {
+                *shown = Some(stage);
+                return;
+            }
+        };
+        shown.pending = stage.pending;
+        let is_new = |album: &CatalogAlbum| {
+            let group = album.release_group_mbid.as_ref();
+            let is_it = |row: &CatalogAlbum| {
+                row.id == album.id || group.is_some() && row.release_group_mbid.as_ref() == group
+            };
+            !shown.albums.iter().any(is_it)
+        };
+        self.late = stage.albums.into_iter().filter(is_new).collect();
+    }
+
+    pub fn see_albums(&mut self) {
+        self.has_seen_albums = true;
+    }
+
+    pub fn show_late(&mut self) {
+        if let Some(shown) = &mut self.catalog {
+            shown.albums.splice(0..0, self.late.drain(..));
+        }
     }
 }
 
@@ -1055,5 +1119,69 @@ mod tests {
         search.show(old, "first");
         let (new, _) = search.again().expect("what could not be asked can be tried at once");
         assert!(!search.show(old, "late") && search.waits_for(new));
+    }
+
+    fn artist_page(stage: u32, pending: &[&str], albums: &[&str]) -> ArtistCatalog {
+        let row = |id: &&str| {
+            serde_json::json!({ "id": id, "title": id, "artist": "Marrow Choir", "provider": "musicbrainz" })
+        };
+        let albums: Vec<_> = albums.iter().map(row).collect();
+        let artist = serde_json::json!({ "id": "a", "name": "Marrow Choir", "provider": "musicbrainz" });
+        serde_json::from_value(serde_json::json!({
+            "artist": artist, "provider": "musicbrainz", "albums": albums,
+            "stage": stage, "pending": pending,
+        }))
+        .unwrap()
+    }
+
+    fn titles(albums: &[CatalogAlbum]) -> Vec<&str> {
+        albums.iter().map(|album| album.title.as_str()).collect()
+    }
+
+    #[test]
+    fn late_albums_take_their_place_until_the_listener_got_to_the_others() {
+        let first = artist_page(1, &["albums"], &["1994", "2001"]);
+        assert!(!first.is_complete());
+        let later = artist_page(2, &[], &["1994", "1997", "2001", "2026"]);
+
+        let mut page = ArtistPage::default();
+        page.take(first.clone());
+        page.take(later.clone());
+        let shown = |page: &ArtistPage| titles(&page.catalog().unwrap().albums).join(" ");
+        assert_eq!(shown(&page), "1994 1997 2001 2026");
+        assert!(page.late().is_empty());
+
+        let mut page = ArtistPage::default();
+        page.take(first);
+        page.see_albums();
+        page.take(later);
+        assert_eq!(shown(&page), "1994 2001", "nothing moves");
+        assert_eq!(titles(page.late()), ["1997", "2026"]);
+        assert!(page.catalog().unwrap().is_complete());
+        page.show_late();
+        assert_eq!(shown(&page), "1997 2026 1994 2001");
+        assert!(page.late().is_empty());
+    }
+
+    #[test]
+    fn an_album_that_another_catalog_shows_by_another_edition_is_not_offered_again() {
+        let of_group = |stage, id: &str| {
+            let mut page = artist_page(stage, &[], &[id]);
+            page.albums[0].release_group_mbid = Some("group".into());
+            page
+        };
+        let mut page = ArtistPage::default();
+        page.take(of_group(1, "cd"));
+        page.see_albums();
+        page.take(of_group(2, "vinyl"));
+        assert_eq!(page.late(), []);
+    }
+
+    #[test]
+    fn a_page_stays_as_it_is_when_the_rest_does_not_come() {
+        let mut page = artist_page(1, &["albums"], &["1994"]);
+        page.give_up();
+        assert!(page.is_complete());
+        assert_eq!(titles(&page.albums), ["1994"]);
     }
 }

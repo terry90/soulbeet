@@ -27,7 +27,7 @@ struct DecisionButtons: View {
     var body: some View {
         if services.edits.pick(for: song) != nil {
             Button("Keep", systemImage: "checkmark.circle") { Task { await services.edits.keep(song) } }
-            Button("Drop", systemImage: "trash", role: .destructive) { services.edits.drop(song) }
+            Button("Drop", systemImage: "hand.thumbsdown", role: .destructive) { services.edits.drop(song) }
         }
     }
 }
@@ -45,7 +45,7 @@ struct DropButton: View {
         Button {
             if !isTooSoonToDrop(shownAt: shownAt, now: .now) { services.edits.drop(song) }
         } label: {
-            Image(systemName: "trash").font(.system(size: 18)).foregroundStyle(Palette.red)
+            Image(systemName: "hand.thumbsdown").font(.system(size: 18)).foregroundStyle(Palette.red)
                 .frame(width: 44, height: 44).contentShape(.rect)
         }
         .accessibilityLabel("Drop")

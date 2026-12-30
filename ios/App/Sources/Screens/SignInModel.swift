@@ -38,16 +38,29 @@ final class SignInModel {
         self.client = client
     }
 
+    /// Goes on only when a Soulbeet server answers there.
     func choose(typed: String) async {
         await work {
-            try await use(ServerAddress(typed: typed))
+            let address = try ServerAddress(typed: typed)
+            browserName = try await client(address.url).options()
+            server = address
         }
     }
 
     /// For an account whose session has ended.
     func prepare(for account: Account) async {
         username = account.username
-        await choose(typed: account.server.absoluteString)
+        await work {
+            let address = try ServerAddress(typed: account.server.absoluteString)
+            browserName = nil
+            do {
+                browserName = try await client(address.url).options()
+            } catch let error as SignInError {
+                // A password cannot work there either. After any other problem, it still may.
+                if case .otherServer = error { throw error }
+            } catch {}
+            server = address
+        }
     }
 
     func leaveServer() {
@@ -87,17 +100,6 @@ final class SignInModel {
         }
     }
 
-    private func use(_ address: ServerAddress) async throws {
-        browserName = nil
-        do {
-            browserName = try await client(address.url).options()
-        } catch let error as SignInError {
-            // A password cannot work there either. After any other problem, it still may.
-            if case .otherServer = error { throw error }
-        } catch {}
-        server = address
-    }
-
     private func signIn(_ way: Way, at server: ServerAddress) async {
         await work {
             let client = client(server.url)
@@ -133,7 +135,25 @@ final class SignInModel {
         isWorking = true
         defer { isWorking = false }
         error = nil
-        do { try await steps() } catch { self.error = plainText(error) }
+        do { try await steps() } catch { self.error = connectText(error) }
+    }
+}
+
+/// Why an address does not work, for somebody who just typed it.
+func connectText(_ error: any Error) -> String {
+    switch (error as? URLError)?.code {
+    case .cannotFindHost, .dnsLookupFailed:
+        "No server was found at this address. Check the spelling."
+    case .timedOut, .cannotConnectToHost, .networkConnectionLost:
+        "The server does not answer. Check the address and its port, and that the server is running."
+    case .secureConnectionFailed:
+        "No secure connection was possible. If your server has no https, start the address with http://."
+    case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot:
+        "Your iPhone does not trust the certificate of this server."
+    case .notConnectedToInternet:
+        // iOS says the same when the local network is not allowed.
+        "Your iPhone could not connect. Check the connection, and in iOS Settings that Soulbeet may use the Local Network."
+    default: plainText(error)
     }
 }
 

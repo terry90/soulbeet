@@ -51,6 +51,7 @@ import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiDiscoveryTrack
 import org.soulbeet.core.FfiDomainRevisions
 import org.soulbeet.core.FfiManualReason
+import org.soulbeet.core.FfiMemberAction
 import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
 import org.soulbeet.core.FfiPickTarget
@@ -66,6 +67,7 @@ import org.soulbeet.core.FfiTransferSection
 import org.soulbeet.core.FfiTransferSnapshot
 import org.soulbeet.core.FfiTransferState
 import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SoulbeetMediaRepository
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -238,6 +240,7 @@ class AcquireAndSyncLifecycleTest {
         override val repeatMode: StateFlow<Int> = MutableStateFlow(0)
         override val queueItems: StateFlow<List<FfiConnectQueueItem>> = MutableStateFlow(emptyList())
         override val snapshotTriggerFlow: SharedFlow<Unit> = MutableSharedFlow()
+        override fun controlByMember(pb: MediaPlaybackUiState, action: FfiMemberAction, volume: (Float) -> Unit) = false
         override fun play() = Unit
         override fun pause() = Unit
         override fun togglePlayPause() = Unit

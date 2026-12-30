@@ -27,6 +27,7 @@ pub mod health;
 pub mod index;
 pub mod insights;
 pub mod jobs;
+mod late_albums;
 pub mod library;
 pub mod library_care;
 pub mod library_import;

@@ -20,6 +20,7 @@ mod history;
 mod insights;
 mod library_imports;
 pub mod locale;
+mod member_remote;
 mod mixes;
 mod ratings;
 mod refusals;
@@ -1109,13 +1110,14 @@ impl SoulbeetCore {
         &self,
         artist_id: &str,
         name: Option<&str>,
+        seen: u32,
     ) -> CoreResult<Option<RemoteArtistDetail>> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(
                 "remote artist detail disabled in offline_only mode".into(),
             ));
         }
-        self.search.get_remote_artist(artist_id, name).await
+        self.search.get_remote_artist(artist_id, name, seen).await
     }
 
     pub async fn download_remote_album(&self, album: &RemoteCatalogAlbum) -> CoreResult<String> {
@@ -1227,6 +1229,15 @@ impl SoulbeetCore {
 
     pub async fn connect_update_state(&self, snapshot: PlaybackSnapshotDto) -> CoreResult<()> {
         self.connect.update_state(snapshot).await
+    }
+
+    /// Only confirmed local playback offers member controls. Some(false) omits volume.
+    pub async fn connect_update_state_for_member(
+        &self,
+        snapshot: PlaybackSnapshotDto,
+        volume: Option<bool>,
+    ) -> CoreResult<()> {
+        self.connect.update_state_for_member(snapshot, volume).await
     }
 
     pub async fn connect_send_command(

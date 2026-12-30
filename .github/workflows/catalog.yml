@@ -1,15 +1,29 @@
 name: Music catalog
+run-name: ${{ inputs.withdraw && 'Withdraw a music catalog' || 'Music catalog' }}
 
-# Builds the catalog that servers download from a MusicBrainz export, and publishes it when asked.
+# Builds the catalog that servers download from a MusicBrainz export: a full one in January, April,
+# July and October, and in the other months a small file with the albums that are newer. Publishing
+# one, or the list of withdrawn ones, always waits for the approval of the environment.
 on:
+  schedule:
+    - cron: '17 4 6 * *'
   workflow_dispatch:
     inputs:
+      kind:
+        description: Full catalog, or additions with only the albums newer than the published one
+        type: choice
+        options: [by month, full, additions]
+        default: by month
       export:
         description: MusicBrainz export, like 20261230-002619 (empty for the newest)
         type: string
         default: ''
       publish:
         description: Publish to the catalog release after approval
+        type: boolean
+        default: false
+      withdraw:
+        description: Build nothing, publish the list in scripts/catalog/withdrawn after approval
         type: boolean
         default: false
 
@@ -21,50 +35,55 @@ env:
 
 jobs:
   build:
-    if: github.ref == 'refs/heads/master'
+    # The timer does nothing in forks.
+    if: >-
+      github.ref == 'refs/heads/master' && !inputs.withdraw &&
+      (github.event_name != 'schedule' || github.repository == 'terry90/soulbeet')
     runs-on: ubuntu-latest
     # The export server sends about 1 MB/s, so the download alone takes over two hours.
     timeout-minutes: 360
     outputs:
+      kind: ${{ steps.choose.outputs.kind }}
       generation: ${{ steps.choose.outputs.generation }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
-      - name: Choose the export and the name of this build
+      - name: Choose what to build from which export
         id: choose
         env:
+          KIND: ${{ inputs.kind != 'by month' && inputs.kind || '' }}
           ASKED: ${{ inputs.export }}
-          PUBLISH: ${{ inputs.publish }}
+          PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
         run: |
           set -euo pipefail
-          if $PUBLISH && ! grep -qvE '^(#|$)' scripts/catalog/public-keys; then
-            echo '::error::Add the public key to scripts/catalog/public-keys before publishing.'
+          # A server accepts only the keys it was released with, so the spare has to be in it too.
+          if $PUBLISH && (($(grep -cvE '^(#|$)' scripts/catalog/public-keys) < 2)); then
+            echo '::error::Add the public key and the spare one to scripts/catalog/public-keys before publishing.'
             exit 1
           fi
+          release=$(bash scripts/catalog/release.sh)
           name=${ASKED:-$(curl -fsS --retry 5 "$EXPORTS/LATEST")}
-          [[ $name =~ ^[0-9]{8}-[0-9]{6}$ ]] || { echo "::error::$name is not an export."; exit 1; }
-
-          # A later build of the published export needs a higher number.
-          number=1
-          status=$(curl -sSL --retry 5 -o "$RUNNER_TEMP/published.json" -w '%{http_code}' \
-            "https://github.com/$GITHUB_REPOSITORY/releases/download/catalog/manifest.json")
-          case $status in
-            404) ;;
-            200)
-              published=$(jq -r .generation "$RUNNER_TEMP/published.json")
-              if [[ $published == "$name"-* ]]; then
-                number=$((${published##*-} + 1))
-              elif $PUBLISH && [[ ${published%-*} > $name ]]; then
-                echo "::error::The published catalog $published is newer than $name."
-                exit 1
-              fi
-              ;;
-            *) echo "::error::The published catalog could not be read ($status)."; exit 1 ;;
-          esac
+          mkdir "$RUNNER_TEMP/published"
+          for file in manifest.json manifest.json.sig; do
+            status=$(curl -sSL --retry 5 -o "$RUNNER_TEMP/published/$file" -w '%{http_code}' \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/$release/$file")
+            case $status in
+              200) ;;
+              404) rm "$RUNNER_TEMP/published/$file" ;;
+              *) echo "::error::The published catalog could not be read ($status)."; exit 1 ;;
+            esac
+          done
+          bash scripts/catalog/choose.sh "$KIND" "$name" "$RUNNER_TEMP/published/manifest.json" \
+            >"$RUNNER_TEMP/chosen"
+          # Additions are built on what this manifest says about the full catalog.
+          if grep -qx kind=additions "$RUNNER_TEMP/chosen"; then
+            bash scripts/catalog/verify.sh "$RUNNER_TEMP/published/manifest.json" \
+              scripts/catalog/public-keys
+          fi
           echo "name=$name" >>"$GITHUB_OUTPUT"
-          echo "generation=$name-$number" >>"$GITHUB_OUTPUT"
+          tee -a "$GITHUB_OUTPUT" <"$RUNNER_TEMP/chosen"
 
       # The export, the catalog and its parts need more than a runner has free.
       - name: Free disk space
@@ -75,19 +94,23 @@ jobs:
 
       # Before the download, so that a build error does not cost two hours.
       - name: Build the catalog tools
+        env:
+          KIND: ${{ steps.choose.outputs.kind }}
         run: |
           set -euo pipefail
           rustup toolchain install 1.91 --profile minimal
           mkdir -p "$RUNNER_TEMP/tools"
           cargo +1.91 build --release --locked -p catalog-builder
           cp target/release/catalog-builder "$RUNNER_TEMP/tools/"
-          searches=$(cargo +1.91 test --release --locked -p soulbeet --test live_search_benchmark \
-            --no-run --message-format=json |
-            jq -r 'select(.target.name == "live_search_benchmark") | .executable // empty')
-          cp "$searches" "$RUNNER_TEMP/tools/searches"
+          if [ "$KIND" = full ]; then
+            searches=$(cargo +1.91 test --release --locked -p soulbeet --test live_search_benchmark \
+              --no-run --message-format=json |
+              jq -r 'select(.target.name == "live_search_benchmark") | .executable // empty')
+            cp "$searches" "$RUNNER_TEMP/tools/searches"
+          fi
           rm -rf target "$HOME/.cargo/registry" "$HOME/.cargo/git"
 
-      # The most that is on the disk at once is the unpacked export, 22.2 GB. Building deletes it once
+      # The most that is on the disk at once, for a full catalog, is the unpacked export, 22.2 GB. Building deletes it once
       # read (17.6 GB while writing), and the catalog with its parts takes 13.6 GB.
       - name: Check the free space
         env:
@@ -115,34 +138,57 @@ jobs:
 
       - name: Build and check the catalog
         env:
+          KIND: ${{ steps.choose.outputs.kind }}
           GENERATION: ${{ steps.choose.outputs.generation }}
         run: |
           set -euo pipefail
+          of=()
+          [ "$KIND" = full ] || of=(--additions-to "$RUNNER_TEMP/published/manifest.json")
           "$RUNNER_TEMP/tools/catalog-builder" --export "$RUNNER_TEMP/export" \
             --out "$RUNNER_TEMP/catalog.db" --generation "$GENERATION" --report \
-            --remove-export >"$RUNNER_TEMP/report.json"
+            --remove-export "${of[@]}" >"$RUNNER_TEMP/report.json"
 
       # Fails when a result does not open. The scores are for whoever approves the publication.
       - name: Run the sample searches
+        if: steps.choose.outputs.kind == 'full'
         run: |
           set -euo pipefail
           CATALOG="$RUNNER_TEMP/catalog.db" "$RUNNER_TEMP/tools/searches" \
             --ignored --nocapture catalog_on_disk | tee "$RUNNER_TEMP/searches.log"
+          sed -n '/^=== /,/^test result/p' "$RUNNER_TEMP/searches.log" >"$RUNNER_TEMP/sample"
+
+      # The searches expect older albums. These are for whoever approves the publication.
+      - name: List the best known albums that just came out
+        if: steps.choose.outputs.kind == 'additions'
+        run: |
+          set -euo pipefail
+          bash scripts/catalog/new_albums.sh "$RUNNER_TEMP/catalog.db" | tee "$RUNNER_TEMP/sample"
 
       - name: Cut the catalog into parts
         env:
+          KIND: ${{ steps.choose.outputs.kind }}
           GENERATION: ${{ steps.choose.outputs.generation }}
         run: |
           set -euo pipefail
+          of=()
+          [ "$KIND" = full ] || of=(--additions-to "$RUNNER_TEMP/published/manifest.json")
           "$RUNNER_TEMP/tools/catalog-builder" pack --file "$RUNNER_TEMP/catalog.db" \
             --out "$RUNNER_TEMP/pack" --generation "$GENERATION" \
-            --source-date "$(jq -r .meta.source_date "$RUNNER_TEMP/report.json")"
+            --source-date "$(jq -r .meta.source_date "$RUNNER_TEMP/report.json")" "${of[@]}"
           {
-            echo "### Catalog $GENERATION"
-            jq -r '"\(.file_bytes) bytes installed, \([.parts[].bytes] | add) to download, in \(.parts | length) parts"' \
+            if [ "$KIND" = full ]; then
+              echo "### Full catalog $GENERATION"
+            else
+              echo "### New albums $GENERATION"
+              jq -r '"For the full catalog \(.generation), which stays as it is.\n"' \
+                "$RUNNER_TEMP/pack/manifest.json"
+            fi
+            jq -r '(.additions // .) | "Music up to \(.source_date): \(.counts.album) albums, " +
+              "\(.file_bytes / 1e6 | round) MB installed, " +
+              "\([.parts[].bytes] | add / 1e6 | round) MB to download"' \
               "$RUNNER_TEMP/pack/manifest.json"
             echo '```'
-            sed -n '/^=== /,/^test result/p' "$RUNNER_TEMP/searches.log"
+            cat "$RUNNER_TEMP/sample"
             echo '```'
           } >>"$GITHUB_STEP_SUMMARY"
           rm "$RUNNER_TEMP/catalog.db"
@@ -151,7 +197,8 @@ jobs:
         with:
           name: music-catalog
           path: ${{ runner.temp }}/pack
-          retention-days: 3
+          # As long as an approval can wait.
+          retention-days: 30
           # The parts are compressed already.
           compression-level: 0
           if-no-files-found: error
@@ -159,7 +206,7 @@ jobs:
   # Only this fresh runner can access the key. It builds and runs no product code: openssl signs.
   publish:
     needs: build
-    if: inputs.publish && github.ref == 'refs/heads/master'
+    if: (github.event_name == 'schedule' || inputs.publish) && github.ref == 'refs/heads/master'
     environment: music-catalog
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -171,6 +218,8 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # As it is now: a catalog can be withdrawn while this waits for its approval.
+          ref: master
           sparse-checkout: scripts/catalog
           persist-credentials: false
 
@@ -181,22 +230,63 @@ jobs:
 
       - name: Check the parts against the manifest
         env:
+          KIND: ${{ needs.build.outputs.kind }}
           GENERATION: ${{ needs.build.outputs.generation }}
         working-directory: ${{ runner.temp }}/catalog
         run: |
           set -euo pipefail
-          jq -e --arg generation "$GENERATION" '.generation == $generation and
-            all(.parts[].name; test("^catalog-[0-9]{8}-[0-9]{6}-[0-9]+-[0-9]{4,}\\.zst$"))' \
+          # The parts of the full catalog are published already when only additions were built.
+          if [ "$KIND" = full ]; then
+            prefix=catalog built='select(.additions == null)'
+          else
+            prefix=additions built=.additions
+          fi
+          jq -e --arg generation "$GENERATION" --arg name "^$prefix-$GENERATION-[0-9]{4,}\\.zst\$" \
+            "$built | .generation == \$generation and all(.parts[].name; test(\$name))" \
             manifest.json >/dev/null
-          jq -r '.parts[] | "\(.sha256)  \(.name)"' manifest.json | sha256sum --strict --quiet -c -
+          jq -r "$built | .parts[] | \"\\(.sha256)  \\(.name)\"" manifest.json |
+            sha256sum --strict --quiet -c -
 
-      - name: Sign the manifest
+      - &stamp
+        name: Number the manifest and list the withdrawn catalogs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/catalog"
+          bash scripts/catalog/stamp.sh "$RUNNER_TEMP/catalog" scripts/catalog/withdrawn \
+            scripts/catalog/public-keys
+
+      - &sign
+        name: Sign the manifest
         env:
           CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
         run: bash scripts/catalog/sign.sh "$RUNNER_TEMP/catalog/manifest.json" scripts/catalog/public-keys
 
-      - name: Publish to the catalog release
+      - &upload
+        name: Publish to the catalog release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: bash scripts/catalog/upload.sh "$RUNNER_TEMP/catalog"
+
+  # Shares no concurrency group with `publish`, which would hold it up while that waits.
+  withdraw:
+    if: inputs.withdraw && github.ref == 'refs/heads/master'
+    environment: music-catalog
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: master
+          sparse-checkout: |
+            scripts/catalog
+            lib/soulbeet/src/local_catalog
+          persist-credentials: false
+      - *stamp
+      - *sign
+      - *upload

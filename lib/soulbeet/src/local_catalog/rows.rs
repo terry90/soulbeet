@@ -11,9 +11,11 @@ use shared::metadata::{
 use shared::search_norm::search_text;
 use sqlx::{FromRow, SqliteConnection};
 
+use super::files::Id;
 use super::rank::{Album, Name, Song};
-use super::schema::STATUS_OFFICIAL;
-use super::schema::{decode_date, decode_mbid, encode_mbid, CodeOf, Kind, RecordingFlags};
+use super::schema::{
+    decode_date, decode_mbid, encode_mbid, CodeOf, Kind, Mbid, RecordingFlags, STATUS_OFFICIAL,
+};
 use crate::catalog_track::CreditedArtist;
 use crate::release_rules::{format_summary, PrimaryType};
 
@@ -24,6 +26,11 @@ pub fn json_list(values: &(impl Serialize + ?Sized)) -> String {
 
 pub fn mbid_text(mbid: &[u8]) -> String {
     decode_mbid(mbid).unwrap_or_default()
+}
+
+/// All zeroes for one that is none, which the builder lets in no file.
+fn mbid_of(bytes: &[u8]) -> Mbid {
+    bytes.try_into().unwrap_or_default()
 }
 
 /// Artists of one name that are told apart. Some names have hundreds.
@@ -37,6 +44,11 @@ impl Codes {
         let rows = sqlx::query_as::<_, (i64, i64, String)>("SELECT of, id, name FROM code");
         let rows = rows.fetch_all(db).await?.into_iter();
         Ok(Self(rows.map(|(of, id, name)| ((of, id), name)).collect()))
+    }
+
+    /// With the kinds and formats that only a later file knows.
+    pub fn extend(&mut self, later: Self) {
+        self.0.extend(later.0);
     }
 
     fn name(&self, of: CodeOf, id: i64) -> Option<&str> {
@@ -159,41 +171,71 @@ impl Credits {
         .collect()
     }
 
-    fn first_id(&self, id: i64) -> Option<i64> {
-        self.of(id).first()?.artist
+    fn first_mbid(&self, id: i64) -> Option<Mbid> {
+        self.of(id).first()?.mbid.as_deref().map(mbid_of)
     }
 }
 
-/// The recordings `ids` as they are ranked.
+/// The `most` best known rows of `table` after the id `after` for an FTS5 expression.
+pub async fn matches(
+    db: &mut SqliteConnection,
+    table: &str,
+    expression: &str,
+    after: i64,
+    most: usize,
+) -> sqlx::Result<Vec<i64>> {
+    let sql = format!(
+        "SELECT rowid FROM {table}_fts WHERE {table}_fts MATCH ? AND rowid > ?
+          ORDER BY rowid LIMIT ?"
+    );
+    let ids = sqlx::query_scalar(&sql).bind(expression).bind(after);
+    ids.bind(most as i64).fetch_all(db).await
+}
+
+/// The ids and titles of those rows whose title has at most `longest` letters.
+pub async fn titles(
+    db: &mut SqliteConnection,
+    table: &str,
+    ids: &[i64],
+    longest: usize,
+) -> sqlx::Result<Vec<(i64, String)>> {
+    let sql = format!(
+        "SELECT r.id, r.title FROM json_each(?) j CROSS JOIN {table} r ON r.id = j.value
+          WHERE length(r.title) <= ?"
+    );
+    let rows = sqlx::query_as(&sql).bind(json_list(ids));
+    rows.bind(longest as i64).fetch_all(db).await
+}
+
+/// The recordings `ids` as they are ranked, their albums still unread.
 pub async fn songs(
     db: &mut SqliteConnection,
+    file: usize,
     typed: &TypedNames,
     ids: &[i64],
 ) -> sqlx::Result<Vec<Song>> {
     #[derive(FromRow)]
     struct Row {
         id: i64,
+        mbid: Vec<u8>,
         title: String,
         note: Option<String>,
         flags: i64,
         credit: i64,
         home: Option<i64>,
-        album: Option<String>,
-        edition: Option<String>,
     }
-    let sql = "SELECT r.id, r.title, r.note, r.flags, r.credit, r.home, a.title AS album,
-                      e.title AS edition
-                 FROM json_each(?) j CROSS JOIN recording r ON r.id = j.value
-                 LEFT JOIN edition e ON e.id = (SELECT max(id) FROM edition WHERE id <= r.home)
-                 LEFT JOIN album a ON a.id = e.album";
+    let sql = "SELECT r.id, r.mbid, r.title, r.note, r.flags, r.credit, r.home
+                 FROM json_each(?) j CROSS JOIN recording r ON r.id = j.value";
     let rows = sqlx::query_as::<_, Row>(sql).bind(json_list(ids));
     let rows = rows.fetch_all(&mut *db).await?;
     let credits = Credits::load(db, rows.iter().map(|row| row.credit)).await?;
     let song = |row: Row| {
         let flags = RecordingFlags::decode(row.flags);
         Song {
-            id: row.id,
-            artist: credits.first_id(row.credit),
+            id: Id { row: row.id, file },
+            mbid: mbid_of(&row.mbid),
+            place: row.id,
+            artist: credits.first_mbid(row.credit),
             names: credits.names(row.credit, typed),
             credit: credits.text(row.credit),
             title: row.title,
@@ -201,16 +243,30 @@ pub async fn songs(
             variant: flags.variant,
             // One on no release at all is nobody's bootleg.
             is_official: flags.is_on_official_edition || row.home.is_none(),
-            album: row.album,
-            edition: row.edition,
+            home: row.home,
+            album: None,
+            edition: None,
         }
     };
     Ok(rows.into_iter().map(song).collect())
 }
 
-/// The albums `ids` as they are ranked.
+/// Each of `tracks` that is on an album, with the title of that and the one of the edition.
+pub async fn titles_of_tracks(
+    db: &mut SqliteConnection,
+    tracks: &[i64],
+) -> sqlx::Result<Vec<(i64, String, Option<String>)>> {
+    let sql = "SELECT j.value, a.title, e.title FROM json_each(?) j CROSS JOIN edition e
+                   ON e.id = (SELECT max(id) FROM edition WHERE id <= j.value)
+                 JOIN album a ON a.id = e.album";
+    let rows = sqlx::query_as(sql).bind(json_list(tracks));
+    rows.fetch_all(db).await
+}
+
+/// The albums `ids` as they are ranked, without whether they are official.
 pub async fn albums(
     db: &mut SqliteConnection,
+    file: usize,
     codes: &Codes,
     typed: &TypedNames,
     ids: &[i64],
@@ -218,28 +274,39 @@ pub async fn albums(
     #[derive(FromRow)]
     struct Row {
         id: i64,
+        mbid: Vec<u8>,
         title: String,
         credit: i64,
         kind: Option<i64>,
         kinds: i64,
-        status: Option<i64>,
+        main_edition: i64,
     }
-    let sql = "SELECT a.id, a.title, a.credit, a.kind, a.kinds, e.status
-                 FROM json_each(?) j CROSS JOIN album a ON a.id = j.value
-                 JOIN edition e ON e.id = a.main_edition";
+    let sql = "SELECT a.id, a.mbid, a.title, a.credit, a.kind, a.kinds, a.main_edition
+                 FROM json_each(?) j CROSS JOIN album a ON a.id = j.value";
     let rows = sqlx::query_as::<_, Row>(sql).bind(json_list(ids));
     let rows = rows.fetch_all(&mut *db).await?;
     let credits = Credits::load(db, rows.iter().map(|row| row.credit)).await?;
+    let id = |row| Id { row, file };
     let album = |row: Row| Album {
-        id: row.id,
+        id: id(row.id),
+        mbid: mbid_of(&row.mbid),
         names: credits.names(row.credit, typed),
         credit: credits.text(row.credit),
         title: row.title,
         primary: primary_type(codes.primary(row.kind)),
         kinds: codes.secondary(row.kinds),
-        is_official: row.status.is_none_or(|status| status == STATUS_OFFICIAL),
+        main_edition: id(row.main_edition),
+        is_official: None,
     };
     Ok(rows.into_iter().map(album).collect())
+}
+
+/// Those of the editions `ids` that are no bootleg.
+pub async fn official(db: &mut SqliteConnection, ids: &[i64]) -> sqlx::Result<Vec<i64>> {
+    let sql = "SELECT e.id FROM json_each(?) j CROSS JOIN edition e ON e.id = j.value
+                WHERE ifnull(e.status, ?2) = ?2";
+    let official = sqlx::query_scalar(sql).bind(json_list(ids));
+    official.bind(STATUS_OFFICIAL).fetch_all(db).await
 }
 
 /// The credits of the recordings `ids` in their order, each once.
@@ -303,9 +370,11 @@ pub async fn tracks(
     let credits = Credits::load(db, rows.iter().map(|row| row.credit)).await?;
     let track = |row: Row| {
         let mbid = mbid_text(&row.mbid);
+        let flags = RecordingFlags::decode(row.flags);
         let release = row.release.as_deref().and_then(decode_mbid);
         let key = release.as_deref().and_then(|release| {
-            if row.is_elsewhere {
+            // Additions only have the new albums of an older song.
+            if row.is_elsewhere || flags.is_on_several_editions {
                 return CatalogKey::recording(release, &mbid);
             }
             CatalogKey::track(release, &decode_mbid(row.track_mbid.as_deref()?)?)
@@ -324,7 +393,7 @@ pub async fn tracks(
             disc: row.disc.map(|disc| disc as u32),
             position: row.position.map(|position| position as u32),
         };
-        let label = RecordingFlags::decode(row.flags).variant.label();
+        let label = flags.variant.label();
         CatalogTrack {
             artist_id: credits.first_artist(row.credit),
             release_group_mbid: row.release_group.as_deref().and_then(decode_mbid),
@@ -394,14 +463,86 @@ pub async fn editions(
     Ok(rows.into_iter().map(album).collect())
 }
 
-/// The own names of the artists `ids`.
+/// The MBIDs and own names of the artists `ids`.
 pub async fn artist_names(
     db: &mut SqliteConnection,
     ids: &[i64],
-) -> sqlx::Result<Vec<(i64, String)>> {
-    let sql = "SELECT a.id, a.name FROM json_each(?) j CROSS JOIN artist a ON a.id = j.value";
-    let rows = sqlx::query_as::<_, (i64, String)>(sql).bind(json_list(ids));
-    rows.fetch_all(db).await
+) -> sqlx::Result<Vec<(i64, Mbid, String)>> {
+    let sql = "SELECT a.id, a.mbid, a.name FROM json_each(?) j
+                 CROSS JOIN artist a ON a.id = j.value";
+    let rows = sqlx::query_as::<_, (i64, Vec<u8>, String)>(sql).bind(json_list(ids));
+    let rows = rows.fetch_all(db).await?.into_iter();
+    Ok(rows
+        .map(|(id, mbid, name)| (id, mbid_of(&mbid), name))
+        .collect())
+}
+
+/// The `most` best known recordings of `artist`.
+pub async fn recordings_of(
+    db: &mut SqliteConnection,
+    artist: i64,
+    most: usize,
+) -> sqlx::Result<Vec<i64>> {
+    let sql = "SELECT recording FROM artist_recording WHERE artist = ? ORDER BY recording LIMIT ?";
+    let ids = sqlx::query_scalar(sql).bind(artist).bind(most as i64);
+    ids.fetch_all(db).await
+}
+
+/// An album as the page of its artist sorts it.
+#[derive(Debug)]
+pub struct AlbumOfArtist {
+    pub id: Id,
+    pub title: String,
+    pub kind: Option<i64>,
+    pub kinds: i64,
+    pub date: Option<i64>,
+    pub main_edition: Id,
+    pub is_official: bool,
+}
+
+/// The `most` best known albums of `artist`.
+pub async fn albums_of(
+    db: &mut SqliteConnection,
+    file: usize,
+    artist: i64,
+    most: usize,
+) -> sqlx::Result<Vec<AlbumOfArtist>> {
+    #[derive(FromRow)]
+    struct Row {
+        id: i64,
+        title: String,
+        kind: Option<i64>,
+        kinds: i64,
+        date: Option<i64>,
+        main_edition: i64,
+        status: Option<i64>,
+    }
+    let sql = "SELECT a.id, a.title, a.kind, a.kinds, a.date, a.main_edition, e.status
+                 FROM (SELECT album FROM artist_album WHERE artist = ? ORDER BY album LIMIT ?) o
+                 CROSS JOIN album a ON a.id = o.album JOIN edition e ON e.id = a.main_edition
+                ORDER BY a.id";
+    let rows = sqlx::query_as::<_, Row>(sql).bind(artist).bind(most as i64);
+    let id = |row| Id { row, file };
+    let album = |row: Row| AlbumOfArtist {
+        id: id(row.id),
+        title: row.title,
+        kind: row.kind,
+        kinds: row.kinds,
+        date: row.date,
+        main_edition: id(row.main_edition),
+        is_official: row.status.is_none_or(|status| status == STATUS_OFFICIAL),
+    };
+    Ok(rows.fetch_all(db).await?.into_iter().map(album).collect())
+}
+
+/// The recordings `ids` in that order, each with its home.
+pub async fn homes(
+    db: &mut SqliteConnection,
+    ids: &[i64],
+) -> sqlx::Result<Vec<(i64, Option<i64>)>> {
+    let sql = "SELECT r.id, r.home FROM json_each(?) j CROSS JOIN recording r ON r.id = j.value
+                ORDER BY j.key";
+    sqlx::query_as(sql).bind(json_list(ids)).fetch_all(db).await
 }
 
 /// The artists `ids` in that order.
@@ -419,6 +560,14 @@ pub async fn artists(db: &mut SqliteConnection, ids: &[i64]) -> sqlx::Result<Vec
         provider: CatalogProvider::Musicbrainz,
     };
     Ok(rows.fetch_all(db).await?.into_iter().map(artist).collect())
+}
+
+/// The MBIDs that albums of this file had before they were merged.
+pub async fn merged_albums(db: &mut SqliteConnection) -> sqlx::Result<Vec<String>> {
+    let sql = "SELECT mbid FROM redirect WHERE kind = ?";
+    let merged = sqlx::query_scalar::<_, Vec<u8>>(sql).bind(Kind::Album as i64);
+    let merged = merged.fetch_all(db).await?;
+    Ok(merged.iter().map(|mbid| mbid_text(mbid)).collect())
 }
 
 /// The row with this MBID, or the one it was merged into. Recordings and tracks are not indexed

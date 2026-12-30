@@ -84,6 +84,15 @@ The player sends qualifying previews to Soulbeet even with direct streaming. The
 - With a preview queued offline, turn history off and on from another device. Reconnect twice. The old play must stay unsent and a simultaneous favorite or rating must sync. Check `pending_discovery_plays` separately from `mutation_outbox`. Repeat with a different login and an older server.
 - On Android, try metered Wi-Fi and a full audio cache. Attempt to lower the limit below the size of manual downloads. Verify the app rejects the reduction and leaves the previous limit in place. Upgrade a device already over budget and check that downloads pause while saved songs remain playable. Include a shared folder containing an unrelated file.
 
+### Verifying shared playback controls
+
+Use three test accounts on the same server. Give the owner and member different libraries and a player with the same name on each account. Leave the third account without access.
+
+1. Check that [sharing controls](clients.md#share-controls-with-another-member) starts off after an upgrade and on a fresh install. Share one player with the member. Check access again after restarting the server. The third account should see no shared player.
+2. With both accounts playing, use **Shared with you** to pause, resume, seek, skip and adjust volume where supported. Verify the owner’s player responds once and the member’s music keeps playing. Check that the member makes no requests for the owner’s audio or artwork and that the shared song stays out of the member’s listening history, widget and lock screen.
+3. Start a seek, then move playback on the owner’s account. Release the slider and verify that neither player seeks. Repeat while removing access. Reconnect both players and check that no command repeats. Remove access with the player offline and verify it stays private when it returns.
+4. Close **Devices**. Check that requests for shared players stop and that ordinary transfers and remote controls still work between devices on the same account.
+
 ## Music catalog
 
 The [music catalog](music-catalog.md) is a SQLite file that `tools/catalog-builder` makes from the MusicBrainz export `mbdump.tar.bz2`. Its tables are described in `lib/soulbeet/src/local_catalog/schema.rs`, and the parts and manifest that servers download in `manifest.rs` next to it.
@@ -112,17 +121,29 @@ CATALOG_SIGNING_KEY=$(cat catalog.key) \
 
 A generation is the name of the export and a number that rises with each build of it. `--listeners <file>` adds listener counts, one MusicBrainz ID, a tab and a number per line. [Hosting your own](music-catalog.md#hosting-your-own) explains the key and how to serve the folder `pack`.
 
+With `--additions-to <manifest.json>`, for the build and for `pack`, only the albums are written that are newer than the full catalog of that manifest. `pack` then lists both in one manifest. This needs the manifest alone, not the full catalog, and the export must be later than the one of the full catalog. The sample searches expect older albums and do not fit such a file. `scripts/catalog/new_albums.sh <file>` prints its best known recent albums instead.
+
 ### Publishing
 
-The **Music catalog** workflow (`.github/workflows/catalog.yml`) is started by hand from `master`. It builds, checks and packs the catalog and saves it as an artifact. With **publish** on, a second job waits for approval in the `music-catalog` environment, signs the manifest with openssl and uploads to the release named `catalog`. Read the sizes and search scores in the run's summary before approving. The release holds the published catalog and the one before it.
+[Publishing the music catalog](publishing-music-catalog.md) tells the person who approves what to check and where to click. This is how it works.
+
+The **Music catalog** workflow (`.github/workflows/catalog.yml`) starts by itself every month, and by hand from `master`. It builds a full catalog in January, April, July and October, or when none is published, and additions to the published one in the other months. By hand you can choose either. For additions it reads the published manifest and checks its signature against `scripts/catalog/public-keys`. It builds, checks and packs the catalog and keeps it as an artifact for 30 days. A run of the timer, or one with **publish** on, then waits for approval in the `music-catalog` environment. After that it signs the manifest with openssl and uploads to the release of the layout, `catalog-1`. GitHub ends a run that nobody approved after 30 days. A publication replaces the manifest as a whole. One with additions leaves the full catalog in it unchanged, and is refused when another full catalog or newer additions were published while it waited. The release holds the published catalog and additions, and those before them. In a fork the timer does nothing.
 
 Before the first publication:
 
-1. Make a key pair with `catalog-builder keygen --out catalog.key`.
-2. Add the public key to `scripts/catalog/public-keys`, in base64, and to `TRUSTED_KEYS` in `lib/soulbeet/src/local_catalog/manifest.rs`, as bytes. A test keeps the two the same. Servers accept the catalog from the release that contains the key.
-3. Create the environment `music-catalog` with a required reviewer, limited to `master`, and add the private key to it as the secret `CATALOG_SIGNING_KEY`.
+1. Make two key pairs with `catalog-builder keygen --out <file>`: the one to use and a spare.
+2. Add both public keys to `scripts/catalog/public-keys`, in base64, and to `TRUSTED_KEYS` in `lib/soulbeet/src/local_catalog/manifest.rs`, as bytes, the one in use first. A test keeps the two the same, and the workflow does not publish with fewer than two. Servers accept the catalog from the release that contains the keys.
+3. Create the environment `music-catalog` with a required reviewer, limited to `master`, and add the private key in use to it as the secret `CATALOG_SIGNING_KEY`. Keep the private half of the spare offline, not on GitHub.
 
-To replace a key, add the new one next to the old one, release, then publish with the new key once servers have updated.
+If the key in use is lost, put the private half of the spare in the secret. Servers accept it without an update. If somebody else has the key, also remove it from both lists and release. If they published a catalog with it, list that one as withdrawn too, since servers that installed it take only newer ones. Add a new spare in either case.
+
+To withdraw a published catalog:
+
+1. Add its generation, or that of the additions alone, to `scripts/catalog/withdrawn` on `master`, and leave it there.
+2. Run the workflow with **withdraw** on and approve it. It builds nothing. It signs the published manifest again with the list and a higher number. A run that still waits for approval does not hold it up.
+3. Build a corrected catalog. Every publication includes the list as it is on `master` at that moment.
+
+Raise `SCHEMA_VERSION` in `lib/soulbeet/src/local_catalog/schema.rs` with every change that an older reader cannot read, also one of `FORMAT` in `manifest.rs`. The server's address and the release both follow it. Keep the reader able to read the layout before, since servers have that one installed when they update Soulbeet. Entries that are new in the manifest are ignored by older servers and need no new layout.
 
 After changing the builder, the packing or these scripts, run `cargo test --locked -p catalog-builder` and `python3 -m unittest scripts/catalog/test_publishing.py`.
 

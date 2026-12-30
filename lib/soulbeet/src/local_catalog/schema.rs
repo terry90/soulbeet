@@ -11,12 +11,49 @@
 //! - editions of an album: `id BETWEEN album.main_edition AND album.last_edition`
 //! - disc or edition of a track: the last with `id <= track.id`
 //!
+//! Additions are a second, small file of the same layout with the albums that are newer than all
+//! in a full catalog, and whatever is on them. An id there is the place among everything of a
+//! later export, so it compares with the ids of the full catalog, and the ids of `artist`, `album`
+//! and `recording` have gaps. An artist or a recording can be in both files, under two ids.
+//!
 //! A row is found by its MBID with `substr(mbid, 1, 5) = substr(:mbid, 1, 5) AND mbid = :mbid`.
 
 use shared::search_norm::TrackVariantKind;
 
-/// Raise it with every change that a reader of the old layout cannot read.
-pub const SCHEMA_VERSION: i64 = 1;
+/// The layout this version writes. Raise it with every change that a reader of the old one cannot
+/// read, also one of `manifest::FORMAT`: each layout is published at its own address. The reader
+/// has to go on reading the one before.
+pub const SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OtherLayout {
+    TooNew,
+    TooOld,
+}
+
+/// Whether this version reads catalogs of this layout.
+pub fn reads(layout: u32) -> Result<(), OtherLayout> {
+    readable_by(SCHEMA_VERSION, layout)
+}
+
+/// A Soulbeet reads its own layout and the one before.
+fn readable_by(own: u32, layout: u32) -> Result<(), OtherLayout> {
+    if layout > own {
+        Err(OtherLayout::TooNew)
+    } else if layout == 0 || layout + 1 < own {
+        Err(OtherLayout::TooOld)
+    } else {
+        Ok(())
+    }
+}
+
+/// Keys of `meta`. A full catalog has no kind.
+pub const KIND: &str = "kind";
+pub const KIND_ADDITIONS: &str = "additions";
+/// The generation of the full catalog that additions belong to.
+pub const BASE: &str = "base";
+/// The highest number that the export of a full catalog gives a release group.
+pub const LAST_ALBUM: &str = "last_album";
 
 /// Recordings kept in `artist_recording` for one artist, the best known.
 pub const RECORDINGS_PER_ARTIST: usize = 200;
@@ -25,7 +62,8 @@ pub const RECORDINGS_PER_ARTIST: usize = 200;
 pub const STATUS_OFFICIAL: i64 = 1;
 
 pub const TABLES: &str = "
--- 'schema', 'generation', 'source_date', 'listeners' and the row counts.
+-- 'schema', 'generation', 'source_date', 'listeners' and the row counts. 'last_album' in a full
+-- catalog, 'kind' and 'base' in additions.
 CREATE TABLE meta(key TEXT PRIMARY KEY, value NOT NULL) WITHOUT ROWID;
 
 -- Names of the numbers that MusicBrainz gives formats, types and the like. See CodeOf.
@@ -203,7 +241,9 @@ pub fn decode_date(date: i64) -> String {
 }
 
 /// The 16 bytes of an MBID in its hyphenated spelling.
-pub fn encode_mbid(mbid: &str) -> Option<[u8; 16]> {
+pub type Mbid = [u8; 16];
+
+pub fn encode_mbid(mbid: &str) -> Option<Mbid> {
     let hyphenated = mbid.len() == 36;
     let id = uuid::Uuid::try_parse(mbid).ok().filter(|_| hyphenated)?;
     Some(id.into_bytes())
@@ -216,6 +256,19 @@ pub fn decode_mbid(mbid: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_soulbeet_reads_its_own_layout_and_the_one_before() {
+        use OtherLayout::{TooNew, TooOld};
+        let read = |own, layouts: std::ops::Range<u32>| -> Vec<_> {
+            layouts.map(|layout| readable_by(own, layout)).collect()
+        };
+        assert_eq!(read(1, 0..3), [Err(TooOld), Ok(()), Err(TooNew)]);
+        assert_eq!(
+            read(3, 0..5),
+            [Err(TooOld), Err(TooOld), Ok(()), Ok(()), Err(TooNew)]
+        );
+    }
 
     #[test]
     fn a_date_keeps_what_is_known_of_it() {
@@ -276,7 +329,7 @@ mod tests {
             .immutable(true);
         let pool = sqlx::SqlitePool::connect_with(options).await.unwrap();
 
-        let schema = sqlx::query_scalar::<_, i64>("SELECT value FROM meta WHERE key = 'schema'");
+        let schema = sqlx::query_scalar::<_, u32>("SELECT value FROM meta WHERE key = 'schema'");
         assert_eq!(schema.fetch_one(&pool).await.unwrap(), SCHEMA_VERSION);
         let found = sqlx::query_as::<_, (String, i64)>(
             "SELECT title, flags FROM recording_fts f JOIN recording r ON r.id = f.rowid

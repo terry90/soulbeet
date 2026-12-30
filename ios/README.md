@@ -13,7 +13,7 @@ A native iPhone app for [Soulbeet](https://github.com/terry90/soulbeet), the sel
   <sub>Home in Liquid Glass and in Classic</sub>
 </p>
 
-On iOS 26 and later you choose between two looks: **Liquid Glass**, made for the newest iPhones, and **Classic**, which looks like Soulbeet on Android. iOS 18 always shows Classic.
+On iOS 26 and later you choose between two looks: **Liquid Glass**, made for the newest iPhones, and **Classic**, which looks like Soulbeet on Android. iOS 18 always shows Classic. Each look comes in two themes: **Midnight**, a dark purple, and **Pure Black**.
 
 ## Install
 
@@ -65,16 +65,16 @@ The tabs in both looks, and the player, which is nearly the same in both. The mu
 - **Playlists**: create, rename and delete your own, add and remove songs, or import a playlist from a link.
 - **Library care**: find missing covers and lyrics, duplicate songs, low-quality files and songs without a match, and fix them. Nothing is replaced or removed before you have confirmed it. Delete songs and albums from your server, with a check first and a moment to undo. **Stats** show what is in your library and what you play most.
 - **Offline listening**: keep albums, playlists, songs or all your favorites on your iPhone, with up to 4 downloads at once. Changes you make offline are sent later. **Offline Only** uses nothing but what is on the phone.
-- **Discover**: Daily Mixes, moments and seasonal mixes. Go through new picks and keep or drop them, choose which mixes you get, or play a mood by style, era and more.
+- **Discover**: Daily Mixes, moments and seasonal mixes. Go through new picks and keep or drop them, there or in **Library > Discovery**, choose which mixes you get, or play a mood by style, era and more.
 - **Endless and radio**: similar songs go on when your queue runs low, as familiar or adventurous as you like. Start a radio from any song or artist.
 - **Search**: your library, the online catalog and MusicBrainz in one place. Request songs and albums for your server, choose the source yourself, or switch to **Sources** and search your download services by text. Pick the edition of an album you want. Hear 30 seconds of a song you do not have yet, when your server offers previews.
-- **Activity**: follow downloads to your iPhone, transfers on the server, imports, upgrades and history. Pick the right release when a download needs a match.
+- **Activity**: follow downloads to your iPhone, transfers on the server, imports, upgrades and history. Import music files that are on your server or a playlist from a link, and retry or remove what failed. Pick the right release when a download needs a match.
 - **Speakers and devices**: play over AirPlay, Bluetooth and Google Cast. While the app is open, the iPhone's volume buttons control the Cast speaker. Move the music to another phone, computer or TV that runs Soulbeet, or control what plays there.
-- **Player**: the audio quality you are hearing, lyrics that follow the song, with a search in LRCLIB for songs that have none, a queue you can rearrange, clear and save as a playlist, and controls on the Lock Screen, in the Dynamic Island and in Control Center, also for music on a Cast speaker or another device. Choose the quality for Wi-Fi and for mobile data, and balance the volume between songs.
+- **Player**: the audio quality you are hearing, lyrics that follow the song, also as a single line below the cover, with a search in LRCLIB for songs whose lyrics are missing or not synced, a queue you can rearrange, clear and save as a playlist, and controls on the Lock Screen, in the Dynamic Island and in Control Center, also for music on a Cast speaker or another device. Choose the quality for Wi-Fi and for mobile data, and balance the volume between songs.
 - **Sharing**: see music that others on your server share with you.
 - **Accessibility**: made for large text and VoiceOver.
 
-Server settings and importing folders of music stay on the Soulbeet website.
+Server settings stay on the Soulbeet website. So does choosing a match for music you import from a folder.
 
 ## Build from source
 
@@ -126,6 +126,6 @@ The [iPhone workflow](../.github/workflows/ios.yml) builds on a GitHub-hosted Ma
 
 ## Credits and license
 
-Rizwan Ahsan wrote [Soulbeet for iPhone 0.6.11](https://github.com/RizwanAhsan99/Soulbeet-iOS/tree/69a3d669f5f2d8b1986fed64a550bbd7cb799fe5). This directory includes the SwiftUI app, tests and screenshots from that revision. The core, logo, colors and sample covers come from Soulbeet by Terry Raimondo.
+Rizwan Ahsan wrote [Soulbeet for iPhone 0.6.12](https://github.com/RizwanAhsan99/Soulbeet-iOS/tree/1f083426e009d2013df8d179b21c643804dc4333). This directory includes the SwiftUI app, tests and screenshots of that version. The core, logo, colors and sample covers come from Soulbeet by Terry Raimondo.
 
 See the [MIT license](LICENSE) and [notices](NOTICE) for Soulbeet and the icons. The app also bundles the licenses for [Space Grotesk](../web/assets/fonts/SpaceGrotesk-OFL.txt) and [Commit Mono](../web/assets/fonts/CommitMono-OFL.txt).

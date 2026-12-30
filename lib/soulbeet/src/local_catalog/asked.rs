@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use itertools::Itertools;
 use shared::search_norm::{is_han_or_kana, search_text, QueryVariantIntent};
 
+use super::spelling::Near;
 use crate::edition_words::{edition_tokens_match, is_edition_word};
 
 const MAX_CHARS: usize = 256;
@@ -65,9 +66,15 @@ pub fn is_short(word: &str) -> bool {
     word.chars().count() < 3 && !word.chars().all(is_han_or_kana)
 }
 
-/// The FTS5 expression for the rows with every one of `words`.
-pub fn all_of<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
-    words.into_iter().map(quoted).join(" ")
+/// The FTS5 expression for the rows with each of `parts`, which come with how common they are.
+///
+/// Of the parts of one AND, FTS5 looks up each for every row that any other has. The NOT takes no
+/// row away but stands between them, so that a common word is only looked up for the rows that
+/// have all the rarer ones.
+pub fn each_of(parts: impl IntoIterator<Item = (i64, String)>) -> String {
+    let parts = parts.into_iter().sorted().map(|(_, part)| part);
+    let expression = parts.reduce(|rarer, part| format!("(({rarer}) NOT \"\") AND {part}"));
+    expression.unwrap_or_default()
 }
 
 /// The FTS5 expression for the rows with one of `words`.
@@ -80,8 +87,14 @@ pub fn start_of(start: &str) -> String {
     format!("{}*", quoted(start))
 }
 
-/// Other words that each typed one may stand for, the likeliest first, and with how many mistakes.
-pub type Near<'a> = HashMap<&'a str, Vec<(String, usize)>>;
+/// The typed words with mistakes put right.
+#[derive(Debug, PartialEq)]
+pub struct Respelled {
+    pub asked: Asked,
+    pub mistakes: usize,
+    /// None of the words that were changed is one of its own.
+    pub is_slip: bool,
+}
 
 impl Asked {
     /// None when there is no word to look for.
@@ -158,26 +171,34 @@ impl Asked {
         (start.is_some() || !sought.is_empty()).then_some((sought, start))
     }
 
-    /// The words with those that `text` does not have put right, and the number of mistakes. One
-    /// whose correction is not in `text` either is taken for the likeliest.
-    pub fn respelled(&self, text: &str, near: &Near) -> (Self, usize) {
+    /// The words with those that `text` does not have put right, by the ones that are near each.
+    /// One whose correction is not in `text` either is taken for the likeliest.
+    pub fn respelled(&self, text: &str, near: &HashMap<&str, Vec<Near>>) -> Respelled {
         let has = |word: &str| text.split(' ').any(|own| edition_tokens_match(word, own));
         let last = self.words.len() - 1;
-        let mut mistakes = 0;
+        let (mut mistakes, mut is_slip) = (0, true);
         let words = self.words.iter().enumerate().map(|(at, word)| {
             let is_open = self.is_open && at == last;
             let is_start = is_open && text.split(' ').any(|own| own.starts_with(word));
             let others = near.get(word.as_str()).filter(|_| !is_start && !has(word));
             let meant = others.and_then(|others| {
-                let seen = others.iter().find(|(other, _)| has(other));
+                let seen = others.iter().find(|other| has(&other.word));
                 seen.or(others.first())
             });
-            mistakes += meant.map_or(0, |(_, mistakes)| *mistakes);
-            meant.map_or(word, |(meant, _)| meant).clone()
+            let Some(meant) = meant else {
+                return word.clone();
+            };
+            mistakes += meant.mistakes;
+            is_slip &= meant.is_far_commoner;
+            meant.word.clone()
         });
         let words = words.collect();
         let is_open = self.is_open;
-        (Self { words, is_open }, mistakes)
+        Respelled {
+            asked: Self { words, is_open },
+            mistakes,
+            is_slip,
+        }
     }
 
     pub fn left(&self) -> Left<'_> {
@@ -257,6 +278,12 @@ impl Left<'_> {
             .is_some_and(|open| is_short(open) && !is_glue(open))
     }
 
+    /// Accounts for all words.
+    pub fn take_all(&mut self) {
+        self.words.clear();
+        self.open = None;
+    }
+
     pub fn intent(&self) -> QueryVariantIntent {
         QueryVariantIntent::from_query(&self.words.join(" "))
     }
@@ -301,7 +328,8 @@ mod tests {
             ("丸の内", r#""丸の" "の内""#),
             ("a\0b\u{1}c", r#""a" "b" "c""#),
         ] {
-            assert_eq!(all_of(asked(query).sought()), expression, "{query:?}");
+            let sought = asked(query).sought().into_iter().map(quoted).join(" ");
+            assert_eq!(sought, expression, "{query:?}");
         }
         for nothing in ["", "  \t", "\0\u{200b}"] {
             assert_eq!(Asked::new(nothing), None, "{nothing:?}");
@@ -326,25 +354,35 @@ mod tests {
 
     #[test]
     fn a_row_says_which_words_were_misspelled() {
-        let near = |word, others: &[(&str, usize)]| {
-            let others = others.iter();
-            let others = others.map(|(other, mistakes)| (other.to_string(), *mistakes));
-            (word, others.collect())
+        let near = |word: &str, is_far_commoner| Near {
+            word: word.to_string(),
+            mistakes: 1,
+            is_far_commoner,
         };
         let near = HashMap::from([
-            near("jeen", &[("been", 1), ("jean", 1)]),
-            near("mickael", &[("michael", 1)]),
-            near("spirt", &[("spirit", 1)]),
+            ("jeen", vec![near("been", true), near("jean", true)]),
+            ("mickael", vec![near("michael", false)]),
+            ("spirt", vec![near("spirit", true)]),
         ]);
-        for (query, text, meant, mistakes) in [
-            ("mickael jeen", "billie jean michael", "michael jean", 2),
-            ("jeen", "jeen", "jeen", 0),
-            ("jeen", "ジーン", "been", 1),
-            ("spirt", "the spirit", "spirit", 1),
-            ("spirt", "spirto", "spirt", 0),
-            ("spirt ", "spirto", "spirit ", 1),
+        for (query, text, meant, mistakes, is_slip) in [
+            (
+                "mickael jeen",
+                "billie jean michael",
+                "michael jean",
+                2,
+                false,
+            ),
+            ("jeen", "ジーン", "been", 1, true),
+            ("jeen", "jeen", "jeen", 0, true),
+            ("spirt", "the spirit", "spirit", 1, true),
+            ("spirt", "spirto", "spirt", 0, true),
+            ("spirt ", "spirto", "spirit ", 1, true),
         ] {
-            let expected = (asked(meant), mistakes);
+            let expected = Respelled {
+                asked: asked(meant),
+                mistakes,
+                is_slip,
+            };
             assert_eq!(asked(query).respelled(text, &near), expected, "{query:?}");
         }
     }

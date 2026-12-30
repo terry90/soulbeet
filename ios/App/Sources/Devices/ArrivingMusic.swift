@@ -14,7 +14,9 @@ final class ArrivingMusic {
 
     private let arrivals = FfiMoveArrivals()
     /// Songs that are looked up for an earlier turn must not start.
-    private(set) var turn = 0
+    private(set) var turn = 0 {
+        didSet { devices.loadingMusic = false }
+    }
     /// Songs that were added to an earlier queue do not belong into the new one.
     private var queueTurn = 0
     private var adding: Task<Void, Never>?
@@ -88,7 +90,7 @@ final class ArrivingMusic {
                 return queue
             }
         case .enqueueNext(let ids, _): add(ids) { $0.playNext($1) }
-        case .enqueueLast(let ids): add(ids) { $0.addToQueue($1) }
+        case .enqueueLast(let ids): add(ids) { $0.addAtTheEnd($1) }
         case .replaceUpcoming(let ids): add(ids) { $0.replaceUpcoming($1) }
         default: break
         }
@@ -102,7 +104,9 @@ final class ArrivingMusic {
         queueTurn += 1
         let turn = turn
         guard ids.indices.contains(index) else { return }
+        devices.loadingMusic = true
         Task {
+            defer { if turn == self.turn { devices.loadingMusic = false } }
             let found = await lookUp(ids) { turn == self.turn }
             guard turn == self.turn else { return }
             // Without an answer, the other device keeps the music and says so.

@@ -53,6 +53,9 @@ pub struct ArtistCatalogQuery {
     pub id: String,
     #[serde(default)]
     pub name: Option<String>,
+    /// As in `UnifiedSearchQuery`, but without it the first stage comes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -117,7 +120,7 @@ pub async fn find_catalog_album(input: AlbumQuery) -> Result<CatalogAlbumDetail,
 pub async fn find_catalog_artist(
     input: ArtistCatalogQuery,
 ) -> Result<Option<ArtistCatalog>, ServerFnError> {
-    metadata::artist_catalog(&input.id, input.name.as_deref())
+    metadata::artist_catalog(&input.id, input.name.as_deref(), input.seen)
         .await
         .map_err(failure_error)
 }
@@ -278,6 +281,7 @@ mod tests {
             ArtistCatalogQuery {
                 id: "deezer:artist:27".into(),
                 name: None,
+                seen: None,
             }
         );
 
@@ -291,6 +295,7 @@ mod tests {
             ArtistCatalogQuery {
                 id: "5b11f4ce-a62d-471e-81fc-a69a8278c7da".into(),
                 name: Some("Nirvana".into()),
+                seen: None,
             }
         );
     }

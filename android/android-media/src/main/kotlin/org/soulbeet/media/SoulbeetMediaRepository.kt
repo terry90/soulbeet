@@ -1,5 +1,6 @@
 package org.soulbeet.media
 
+import androidx.media3.common.Player
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -117,6 +118,7 @@ data class MediaPlaybackUiState(
     val hasOnlyPicks: Boolean = false,
     val notice: PlaybackNotice? = null,
     val activePlay: FfiActiveDiscoveryPlay? = null,
+    val pausedBySystem: Boolean = false,
 ) {
     /** A press on the pick that plays brings the queue back. A song put in since would be lost, so then it pauses. */
     val pressEndsPreview: Boolean
@@ -158,6 +160,11 @@ class SoulbeetMediaRepository {
 
     /** Another queue was chosen and its songs are still being looked up. */
     val isQueueComing: Flow<Boolean> = comingQueues.map { it > 0 }.distinctUntilChanged()
+    val queueComing: Boolean get() = comingQueues.value > 0
+
+    /** A shared phone stops offering its controls while a car is using its player. */
+    internal val carConnected = MutableStateFlow(false)
+    val inCar = carConnected.asStateFlow()
 
     private val _queueCuts = MutableStateFlow<Set<String>>(emptySet())
 
@@ -336,6 +343,17 @@ class SoulbeetMediaRepository {
                 notice = null,
             )
         }
+    }
+
+    /**
+     * A system pause (e.g. headphones unplugged) holds member controls until music starts again.
+     * Only the service and audio route receiver know why playback stopped.
+     */
+    fun observePlayWhenReady(playWhenReady: Boolean, reason: Int) {
+        val intentional = reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST ||
+            reason == Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE
+        if (!playWhenReady && intentional) return
+        _playbackState.update { it.copy(pausedBySystem = !playWhenReady) }
     }
 
     fun updatePlaybackStatus(

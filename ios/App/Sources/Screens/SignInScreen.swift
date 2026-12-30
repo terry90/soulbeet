@@ -18,6 +18,7 @@ struct SignInScreen: View {
                         .autocorrectionDisabled()
                         .submitLabel(.continue)
                         .onSubmit(choose)
+                        .disabled(model.isWorking)
                         .accessibilityLabel("Server address")
                 } header: {
                     ListHeading("Server address")

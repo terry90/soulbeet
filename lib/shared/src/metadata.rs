@@ -454,6 +454,17 @@ pub struct ArtistCatalog {
     pub albums_complete: bool,
     #[serde(default)]
     pub singles_complete: bool,
+    /// Counts the answers, as in `UnifiedCatalogSearch`. A later one can have more albums, among
+    /// the others where they belong.
+    #[serde(default)]
+    pub stage: u32,
+    /// Ask again with `stage` as `seen` for what is still being looked up.
+    #[serde(
+        default,
+        deserialize_with = "known_sections",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub pending: Vec<CatalogSection>,
 }
 
 #[cfg(test)]
@@ -559,5 +570,27 @@ mod tests {
         assert_eq!(found.tracks[0].key.as_deref(), Some("mb:track:r:t"));
         assert_eq!((found.stage, found.pending), (2, vec![CatalogSection::Albums]));
         assert!(found.unanswered.is_empty());
+    }
+
+    #[test]
+    fn an_artist_of_an_older_server_is_complete_and_an_older_app_reads_a_newer_one() {
+        let artist = serde_json::json!({
+            "id": "a", "name": "Marrow Choir", "provider": "musicbrainz"
+        });
+        let mut page = serde_json::json!({ "artist": artist, "provider": "musicbrainz" });
+        let old: ArtistCatalog = serde_json::from_value(page.clone()).unwrap();
+        assert_eq!((old.stage, &old.pending), (0, &vec![]));
+
+        page["stage"] = 1.into();
+        page["pending"] = serde_json::json!(["albums", "concerts"]);
+        let new: ArtistCatalog = serde_json::from_value(page).unwrap();
+        assert_eq!((new.stage, &new.pending), (1, &vec![CatalogSection::Albums]));
+
+        #[derive(Deserialize)]
+        struct Older {
+            artist: CatalogArtist,
+        }
+        let read: Older = serde_json::from_value(serde_json::to_value(new).unwrap()).unwrap();
+        assert_eq!(read.artist.name, "Marrow Choir");
     }
 }
