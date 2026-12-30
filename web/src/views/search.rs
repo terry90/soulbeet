@@ -1216,7 +1216,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
 
     let picks_source = sources.is_open();
     let shows_music = !in_sources() && !picks_source;
-    ui::use_clips_end_without(shows_music);
+    ui::use_search_clips(shows_music, pages.read().iter().map(|page| page.request).collect());
     use_search_places();
     use_search_commands(shows_music.then(|| SearchCommandSet {
         musicbrainz: (!trimmed_query.is_empty()).then_some(search_musicbrainz),

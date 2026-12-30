@@ -114,6 +114,14 @@ impl ClipRows {
         }
     }
 
+    /// Another page lies over this one, and nobody waits for the answer to what runs. What is known
+    /// stays for the way back.
+    pub fn cover(&mut self) {
+        self.seen.clear();
+        self.running = None;
+        self.is_settled = false;
+    }
+
     pub fn set_offline(&mut self, is_offline: bool) {
         if self.is_offline && !is_offline {
             self.closed_until_ms = 0;

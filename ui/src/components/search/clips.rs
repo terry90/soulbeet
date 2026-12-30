@@ -19,6 +19,10 @@ struct ClipView {
     /// Changes when a row can have another state.
     answers: Signal<u64>,
     seen: CopyValue<Vec<(ScopeId, String)>>,
+    /// Every button and its song, in sight or not.
+    shown: CopyValue<Vec<(ScopeId, String)>>,
+    /// Changes when a button has another song or is gone.
+    changes: Signal<u64>,
     drive: Callback<()>,
 }
 
@@ -49,14 +53,74 @@ impl ClipView {
         self.rows.write().see(keys, monotonic_ms());
         self.drive.call(());
     }
+
+    /// The button of `row` is for `key` now. None when it is gone.
+    fn show(mut self, row: ScopeId, key: Option<String>) {
+        let mut shown = self.shown.write();
+        shown.retain(|(id, _)| *id != row);
+        shown.extend(key.map(|key| (row, key)));
+    }
+}
+
+/// What the pages of Search know of their clips while another page covers them.
+#[derive(Clone, Copy)]
+struct CoveredPages {
+    /// The numbers of the open pages, that of the results first and that of the one on top last.
+    open: CopyValue<Vec<u64>>,
+    known: CopyValue<Vec<(u64, ClipRows)>>,
+}
+
+impl CoveredPages {
+    fn set_open(mut self, over_results: Vec<u64>) {
+        let open: Vec<u64> = [0].into_iter().chain(over_results).collect();
+        self.known.write().retain(|(page, _)| open.contains(page));
+        self.open.set(open);
+    }
+
+    fn top(&self) -> u64 {
+        self.open.peek().last().copied().unwrap_or_default()
+    }
+
+    fn uncover(mut self, page: u64) -> Option<ClipRows> {
+        let mut known = self.known.write();
+        let at = known.iter().position(|(of, _)| *of == page)?;
+        Some(known.swap_remove(at).1)
+    }
+
+    fn cover(mut self, page: u64, mut rows: ClipRows) {
+        if self.open.peek().contains(&page) {
+            rows.cover();
+            self.known.write().push((page, rows));
+        }
+    }
 }
 
 /// Asks for the clips of the rows below that can be seen. `words` are those of a search, once
 /// `is_settled` says that the rows are theirs.
 pub(super) fn use_clips(is_settled: bool, words: Option<String>) {
     let host = try_use_context::<ClipHost>();
+    let place = use_hook(|| try_consume_context::<CoveredPages>().map(|pages| (pages, pages.top())));
     let mut rows = use_hook(|| {
-        CopyValue::new(host.map_or_else(|| ClipRows::new(None), |host| host.new_rows()))
+        let known = place.and_then(|(pages, page)| pages.uncover(page));
+        let new = || host.map_or_else(|| ClipRows::new(None), |host| host.new_rows());
+        CopyValue::new(known.unwrap_or_else(new))
+    });
+    use_drop(move || {
+        if let Some(host) = host {
+            host.leave();
+        }
+        if let Some((pages, page)) = place {
+            pages.cover(page, rows.take());
+        }
+    });
+    let shown = use_hook(|| CopyValue::new(Vec::<(ScopeId, String)>::new()));
+    let changes = use_signal(|| 0u64);
+    // Once the page is drawn, because a row can move to another list.
+    use_effect(move || {
+        changes.read();
+        if let Some(host) = host {
+            host.leave_without(|key| shown.peek().iter().any(|(_, of)| of == key));
+        }
     });
     let mut answers = use_signal(|| 0u64);
     let mut waiting = use_hook(|| CopyValue::new(None::<Task>));
@@ -117,13 +181,21 @@ pub(super) fn use_clips(is_settled: bool, words: Option<String>) {
         rows,
         answers,
         seen: CopyValue::new(Vec::new()),
+        shown,
+        changes,
         drive,
     });
 }
 
-/// For a page that keeps its songs and only hides them while something else is shown.
-pub fn use_clips_end_without(is_shown: bool) {
+/// For Search, which keeps its pages and only hides them while something else is shown. `open` are
+/// the numbers of the pages over the results.
+pub fn use_search_clips(is_shown: bool, open: Vec<u64>) {
     let host = try_use_context::<ClipHost>();
+    let pages = use_context_provider(|| CoveredPages {
+        open: CopyValue::new(Vec::new()),
+        known: CopyValue::new(Vec::new()),
+    });
+    pages.set_open(open);
     use_effect(use_reactive!(|(is_shown,)| {
         if let Some(host) = host.filter(|_| !is_shown) {
             host.leave();
@@ -176,20 +248,17 @@ fn ClipButton(
     let t = use_i18n();
     let row = current_scope_id();
     let mut in_sight = use_signal(|| false);
-    let mut shown = use_hook(|| CopyValue::new(None::<String>));
-    let mut show = move |key: Option<String>| {
-        if let Some(gone) = shown.replace(key.clone()).filter(|gone| key.as_ref() != Some(gone)) {
-            host.stop(&gone);
-        }
-    };
+    let mut changes = view.changes;
+    use_hook(|| view.show(row, clip_key.peek().clone()));
     use_effect(move || {
-        let key = clip_key();
-        view.see(row, key.clone().filter(|_| in_sight()));
-        show(key);
+        view.show(row, clip_key());
+        changes += 1;
     });
+    use_effect(move || view.see(row, clip_key().filter(|_| in_sight())));
     use_drop(move || {
         view.see(row, None);
-        show(None);
+        view.show(row, None);
+        changes += 1;
     });
 
     let state = use_memo(move || view.state(clip_key.read().as_deref()));

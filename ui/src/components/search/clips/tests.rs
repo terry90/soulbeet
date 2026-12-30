@@ -34,6 +34,10 @@ struct Page {
     freshness: Signal<Freshness>,
     is_offered: Signal<bool>,
     locale: Signal<Locale>,
+    /// The numbers of the pages over the results.
+    open: Signal<Vec<u64>>,
+    /// How many rows the first list has. The others stand in a list below.
+    first: Signal<usize>,
 }
 
 fn app() -> Element {
@@ -60,8 +64,15 @@ fn app() -> Element {
     let words = use_signal(|| Some("tidal"));
     let is_shown = use_signal(|| true);
     let locale = use_provide_i18n(Locale::En);
-    use_hook(|| PAGE.set(Some(Page { host, player, rows, words, is_shown, freshness, is_offered, locale })));
-    rsx! { Rows {} }
+    let open = use_signal(Vec::new);
+    let first = use_signal(|| usize::MAX);
+    use_hook(|| PAGE.set(Some(Page { host, player, rows, words, is_shown, freshness, is_offered, locale, open, first })));
+    use_search_clips(is_shown(), open());
+    rsx! {
+        for page in [open().last().copied().unwrap_or(0)] {
+            Rows { key: "{page}" }
+        }
+    }
 }
 
 #[component]
@@ -69,10 +80,15 @@ fn Rows() -> Element {
     let page = PAGE.with_borrow(|page| page.unwrap());
     let words = page.words;
     use_clips(words().is_some(), words().map(str::to_string));
-    use_clips_end_without((page.is_shown)());
+    let mut first: Vec<_> = (page.rows)().into_iter().enumerate().collect();
+    let below = first.split_off((page.first)().min(first.len()));
     rsx! {
-        for (at, (key, title, owned)) in (page.rows)().into_iter().enumerate() {
-            RowOf { key: "{at}", clip_key: key.map(str::to_string), title, owned }
+        for (list, rows) in [first, below].into_iter().enumerate().filter(|(_, rows)| !rows.is_empty()) {
+            div { key: "{list}",
+                for (at, (key, title, owned)) in rows {
+                    RowOf { key: "{at}", clip_key: key.map(str::to_string), title, owned }
+                }
+            }
         }
     }
 }
@@ -135,6 +151,15 @@ impl App {
         settle(&mut self.dom);
         tokio::time::advance(std::time::Duration::from_millis(ms)).await;
         settle(&mut self.dom);
+    }
+
+    /// Opens a page over the others that lists `rows`, or goes back to those of `rows`.
+    fn turn_to(&mut self, open: &[u64], words: Option<&'static str>, rows: &[Row]) {
+        self.act(|mut page| {
+            page.open.set(open.to_vec());
+            page.words.set(words);
+            page.rows.set(rows.to_vec());
+        });
     }
 
     /// The keys of the one question that waits.
@@ -304,6 +329,31 @@ async fn a_clip_ends_with_its_row() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_clip_goes_on_while_a_row_of_its_song_is_left() {
+    let twice: [Row; 2] = [(Some("k1"), "One", false), (Some("k1"), "One", false)];
+    let mut app = App::answered().await;
+    app.act(|mut page| page.rows.set(twice.to_vec()));
+    app.tap(1);
+    app.act(|mut page| page.rows.set(twice[..1].to_vec()));
+    assert_eq!(app.shown(), ["*Stop preview of One"]);
+    app.act(|mut page| page.rows.set(vec![]));
+    assert_eq!(TOLD.take(), ["stop 1"]);
+
+    // Late rows of a kind join the first ones once nothing stands in between.
+    let mut app = App::answered().await;
+    app.act(|mut page| {
+        page.rows.set(vec![(Some("k2"), "Two", false), (Some("k1"), "One", false)]);
+        page.first.set(1);
+    });
+    app.tap(1);
+    for first in [usize::MAX, 1, 0] {
+        app.act(|mut page| page.first.set(first));
+        assert_eq!(app.shown(), ["No preview for Two", "*Stop preview of One"]);
+    }
+    assert!(TOLD.take().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_clip_ends_with_its_button_when_another_device_is_controlled() {
     let mut app = App::answered().await;
     app.tap(0);
@@ -323,6 +373,44 @@ async fn a_clip_ends_when_sources_are_shown_instead() {
     assert_eq!(TOLD.take(), ["stop 1"]);
     app.act(|mut page| page.is_shown.set(true));
     assert_eq!(app.shown()[0], "*Preview One");
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_way_back_leads_to_buttons_that_are_ready_and_asks_only_for_the_others() {
+    let results: [Row; 3] = [(Some("k1"), "One", false), (Some("k2"), "Two", false), (Some("k3"), "Three", false)];
+    let mut app = App::new();
+    app.turn_to(&[], Some("tidal"), &results);
+    app.sees(&[0, 1]);
+    app.wait(401).await;
+    app.answer(&[("k1", ready()), ("k2", ClipState::None)]);
+    app.sees(&[2]);
+    app.wait(401).await;
+    assert_eq!(app.asks(), ["k3"]);
+    app.tap(0);
+
+    app.turn_to(&[1], Some(""), &[(Some("k1"), "One", false)]);
+    assert_eq!(TOLD.take(), ["stop 1"]);
+    assert_eq!(app.shown(), ["Preview One"], "another page can have another answer");
+    ASKED.take();
+    app.sees(&[0]);
+    app.wait(401).await;
+    app.answer(&[("k1", ready())]);
+    app.turn_to(&[1, 2], Some(""), &[(Some("k9"), "Nine", false)]);
+    app.turn_to(&[1], Some(""), &[(Some("k1"), "One", false)]);
+    assert_eq!(app.shown(), ["*Preview One"]);
+
+    app.turn_to(&[], Some("tidal"), &results);
+    assert_eq!(app.shown(), ["*Preview One", "No preview for Two", "Preview Three"]);
+    app.sees(&[0, 1, 2]);
+    app.wait(401).await;
+    assert_eq!(app.asks(), ["k3"], "its answer found nobody");
+    app.answer(&[("k3", ready())]);
+
+    // A page that was closed is gone, and other words start anew.
+    app.turn_to(&[3], Some(""), &[(Some("k1"), "One", false)]);
+    assert_eq!(app.shown(), ["Preview One"]);
+    app.turn_to(&[], Some("salt"), &results);
+    assert_eq!(app.shown(), ["Preview One", "Preview Two", "Preview Three"]);
 }
 
 #[tokio::test(start_paused = true)]

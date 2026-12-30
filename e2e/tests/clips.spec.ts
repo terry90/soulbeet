@@ -5,7 +5,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type BrowserContext, expect, type Locator, type Page, type Route, test, type WebSocketRoute } from '@playwright/test';
-import { catalogRow, countDownloads, freshSession, performSearch } from '../helpers/app.js';
+import { catalogRow, countDownloads, freshSession, openSoulseekSearch, performSearch } from '../helpers/app.js';
 import { e2eRoot } from '../helpers/env.js';
 import { tone } from '../helpers/tone.js';
 
@@ -129,10 +129,10 @@ const stop = (page: Page, title: string) => clip(page, title, 'Stop preview of')
 const player = (page: Page) => page.getByRole('contentinfo', { name: 'Audio player' });
 const boxOf = async (of: Locator) => (await of.boundingBox())!;
 
-async function results(context: BrowserContext, page: Page): Promise<void> {
+async function results(context: BrowserContext, page: Page, first = 'Tidal Memory'): Promise<void> {
   await freshSession(context, page, 'clips');
   await performSearch(page, 'tidal');
-  await expect(clip(page, 'Tidal Memory')).toBeVisible();
+  await expect(clip(page, first)).toBeVisible();
 }
 
 /** Tidal Memory has only a clip of another edition. */
@@ -548,6 +548,135 @@ test('a clip ends with the view it was started in', async ({ context, page }) =>
   });
   await expect.poll(() => audible(page)).toEqual([]);
   await expect(row.getByRole('button', { name: 'Preview Rust and Salt', exact: true })).toBeVisible();
+});
+
+const waves = (count: number) => Array.from({ length: count }, (_, at) => song(at % 4 === 3 ? `Silent ${at}` : `Wave ${at}`));
+const FOUND = { query: 'tidal', provider: 'musicbrainz', albums: [ALBUM], artists: [] };
+
+/** Answers each search with the next of `parts`, once that is allowed to come. */
+async function answerInParts(page: Page, server: Server, parts: [part: object, held?: Promise<void>][]): Promise<() => number> {
+  let searches = 0;
+  await page.route('**/api/metadata/search/unified', async (route) => {
+    const [part, held] = parts[Math.min(searches++, parts.length - 1)]!;
+    await held;
+    await route.fulfill({ json: { ...FOUND, ...part } });
+  });
+  server.clips = (route, { keys }) => route.fulfill({
+    json: {
+      clips: keys.map((key) => ({
+        key, state: key.includes('Silent') ? 'none' : { ready: { address: address(key.slice(3).replace(' ', '-')), seconds: 30 } },
+      })),
+    },
+  });
+  return () => searches;
+}
+
+function gate(): { opened: Promise<void>; open: () => void } {
+  let open = () => {};
+  const opened = new Promise<void>((resolve) => { open = resolve; });
+  return { opened, open: () => open() };
+}
+
+/** Every preview button that can be seen, with its place. */
+const seenButtons = (page: Page) => page.getByRole('main').evaluate((main) => {
+  const view = main.getBoundingClientRect();
+  return Array.from(main.querySelectorAll<HTMLElement>('[role=listitem] button[aria-label]'))
+    .filter((button) => /preview/i.test(button.ariaLabel!) && button.offsetParent)
+    .map((button) => ({ name: button.ariaLabel!, dimmed: button.ariaDisabled === 'true', at: button.getBoundingClientRect() }))
+    .filter(({ at }) => at.bottom > view.top + 2 && at.top < view.bottom - 2)
+    .map(({ name, dimmed, at }) => ({ name, dimmed, x: at.x, y: at.y }));
+});
+async function allAnswered(page: Page): Promise<void> {
+  const open = async () => (await seenButtons(page)).filter(({ name, dimmed }) => name.startsWith('No preview for Silent') !== dimmed || name.startsWith('Preview Silent'));
+  await expect.poll(open).toEqual([]);
+}
+const askedTwice = ({ asked }: Server) => asked.flatMap(({ keys }) => keys).filter((key, at, all) => all.indexOf(key) !== at);
+
+for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 }]) {
+  test.describe(`on a search page that keeps its place, at ${viewport.width} px`, () => {
+    test.use({ viewport });
+
+    test('a clip goes on under the finger while rows come in and the same words are asked again', async ({ context, page }) => {
+      const server = await serve(page);
+      const late = gate();
+      const searches = await answerInParts(page, server, [
+        [{ tracks: waves(3), pending: ['tracks', 'albums'], stage: 1 }],
+        [{ tracks: waves(7), stage: 2 }, late.opened],
+        [{ tracks: waves(3), pending: ['tracks', 'albums'], stage: 1 }],
+        [{ tracks: waves(7), stage: 2 }],
+      ]);
+      await freshSession(context, page, 'clips');
+      await openSoulseekSearch(page);
+      await page.locator('#search-query').fill('tidal');
+      await expect(clip(page, 'Wave 1')).toBeVisible();
+      await allAnswered(page);
+      await clip(page, 'Wave 1').click();
+      await expect.poll(() => audible(page)).toEqual(['clip']);
+      const at = await boxOf(stop(page, 'Wave 1'));
+
+      late.open();
+      await expect(clip(page, 'Wave 6')).toHaveCount(1);
+      await expect(stop(page, 'Wave 1')).toBeFocused();
+      expect(await boxOf(stop(page, 'Wave 1'))).toEqual(at);
+      await page.locator('#search-query').press('Enter');
+      await expect.poll(searches).toBe(4);
+      await page.waitForTimeout(300);
+      expect(await boxOf(stop(page, 'Wave 1'))).toEqual(at);
+      expect(await audible(page)).toEqual(['clip']);
+
+      // The late rows stand in a list of their own, until only songs are shown.
+      await clip(page, 'Wave 6').scrollIntoViewIfNeeded();
+      await allAnswered(page);
+      await clip(page, 'Wave 6').click();
+      await expect.poll(() => audible(page)).toEqual(['clip']);
+      for (const kind of ['Tracks', 'All']) {
+        await page.getByRole('tab', { name: kind, exact: true }).click();
+        await expect(page.getByRole('tab', { name: kind, exact: true })).toHaveAttribute('aria-selected', 'true');
+        await page.waitForTimeout(300);
+        await expect(stop(page, 'Wave 6')).toHaveCount(1);
+        expect(await audible(page), kind).toEqual(['clip']);
+      }
+      expect(server.fetched).toEqual(['/Wave-1.m4a', '/Wave-6.m4a']);
+      expect(askedTwice(server)).toEqual([]);
+    });
+
+    test('the way back from an album leads to the same buttons, and nothing is asked twice', async ({ context, page }) => {
+      const server = await serve(page);
+      await answerInParts(page, server, [[{ tracks: waves(30) }]]);
+      await results(context, page, 'Wave 1');
+      await clip(page, 'Wave 13').scrollIntoViewIfNeeded();
+      await allAnswered(page);
+      const before = await seenButtons(page);
+      const asked = server.asked.length;
+      await clip(page, 'Wave 13').click();
+      await expect.poll(() => audible(page)).toEqual(['clip']);
+
+      await catalogRow(page, 'Wave 13').getByRole('button', { name: 'Wave 13', exact: true }).click();
+      await expect(page.getByRole('heading', { name: 'Driftwood Codes', exact: true })).toBeVisible();
+      await expect.poll(() => audible(page)).toEqual([]);
+      await expect.poll(() => server.asked).toHaveLength(asked + 1);
+      await page.getByRole('button', { name: 'Back to results', exact: true }).click();
+      await expect(catalogRow(page, 'Wave 13').getByRole('button', { name: 'Wave 13', exact: true })).toBeFocused();
+      expect(await seenButtons(page)).toEqual(before);
+      await page.waitForTimeout(700);
+      expect(server.asked).toHaveLength(asked + 1);
+    });
+  });
+}
+
+test('with previews turned off no button is there and nothing is asked', async ({ context, page }) => {
+  const server = await serve(page);
+  await page.route('**/api/client/bootstrap', async (route) => {
+    const response = await route.fetch();
+    await route.fulfill({ json: { ...((await response.json()) as object), clips: false } });
+  });
+  await freshSession(context, page, 'clips');
+  await performSearch(page, 'tidal');
+  await catalogRow(page, 'Tidal Memory').getByRole('button', { name: 'Tidal Memory', exact: true }).click();
+  await expect(page.getByRole('heading', { name: 'Driftwood Codes', exact: true })).toBeVisible();
+  await page.waitForTimeout(700);
+  await expect(page.getByRole('button', { name: /[Pp]review/ })).toHaveCount(0);
+  expect(server.asked).toEqual([]);
 });
 
 test('the line around the button stands still for who wants no motion', async ({ context, page }) => {

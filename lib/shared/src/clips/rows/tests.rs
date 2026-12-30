@@ -236,6 +236,29 @@ fn an_answer_to_other_words_is_dropped_and_makes_room_for_the_next_question() {
 }
 
 #[test]
+fn a_page_that_was_covered_asks_only_for_what_it_does_not_know() {
+    let mut rows = settled(Some("phuket"), &["a", "b"]);
+    let (number, _) = asked(&mut rows, QUIET);
+    rows.answered(number, answer(&[("a", ready("a"))]), QUIET);
+    rows.see(keys(&["a", "b", "c"]), QUIET + 10);
+    let (running, _) = asked(&mut rows, QUIET + 5_000);
+
+    rows.cover();
+    rows.see(keys(&["a", "b", "c"]), QUIET + 6_000);
+    assert_eq!(rows.next(QUIET + 9_000), ClipNext::Rest);
+    rows.settle(Some("phuket"), QUIET + 9_000);
+    assert_eq!(
+        states(&rows, &["a", "b", "c"]),
+        [RowClip::Ready, RowClip::None, RowClip::Waiting]
+    );
+    rows.answered(running, answer(&[("c", ClipState::None)]), QUIET + 9_100);
+    assert_eq!(rows.state(Some("c")), RowClip::Waiting);
+    let (number, ask) = asked(&mut rows, QUIET + 9_000 + CLIP_QUIET_MS);
+    assert_ne!(number, running);
+    assert_eq!(ask.keys, ["c"]);
+}
+
+#[test]
 fn a_server_that_does_not_answer_is_left_alone_for_a_while() {
     let mut rows = settled(None, &["a"]);
     let (number, _) = asked(&mut rows, QUIET);

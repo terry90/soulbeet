@@ -36,7 +36,7 @@ enum Turn {
     Tap(String, Clip),
     Report(u64, ClipReport),
     Time,
-    /// None for whatever sounds, or the row that is gone.
+    /// None for whatever sounds.
     Leave(Option<String>),
     Cut,
 }
@@ -100,9 +100,17 @@ impl ClipHost {
         self.turn.call(Turn::Leave(None));
     }
 
-    /// The listener stops the clip of `key`, or its row is gone.
+    /// The listener stops the clip of `key`.
     pub(crate) fn stop(&self, key: &str) {
         self.turn.call(Turn::Leave(Some(key.to_string())));
+    }
+
+    /// Ends a clip that no row is shown for any more.
+    pub(crate) fn leave_without(&self, is_shown: impl Fn(&str) -> bool) {
+        let is_gone = self.pressed.peek().as_ref().is_some_and(|(key, _)| !is_shown(key));
+        if is_gone {
+            self.leave();
+        }
     }
 
     /// Something else decides about the sound now. The music stays as that left it.
