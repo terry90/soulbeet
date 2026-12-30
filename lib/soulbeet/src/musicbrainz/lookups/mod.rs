@@ -19,7 +19,7 @@ use tokio::time::{timeout, Instant};
 use tracing::{error, info};
 use url::form_urlencoded;
 
-use crate::http::mb_turns;
+use crate::http::{mb_turns, MbTurns};
 use crate::local_catalog::LocalCatalog;
 use patient::{Patience, Patient, Refused};
 
@@ -54,8 +54,17 @@ pub type CatalogNow =
 
 /// Starts to listen on this machine alone, on a port that is free.
 pub fn start(catalog: CatalogNow) -> io::Result<SocketAddr> {
-    let host = super::web_base(std::env::var("MUSICBRAINZ_HOST").ok());
-    let patient = Patient::new(host, mb_turns(), Patience::default()).map_err(io::Error::other)?;
+    let host = super::own_host();
+    start_over(reqwest::Client::builder(), host.as_deref(), mb_turns(), catalog)
+}
+
+pub(super) fn start_over(
+    http: reqwest::ClientBuilder,
+    host: Option<&str>,
+    turns: Arc<MbTurns>,
+    catalog: CatalogNow,
+) -> io::Result<SocketAddr> {
+    let patient = Patient::new(http, host, turns, Patience::default());
     serve(Lookups::new(patient, catalog, HOLD))
 }
 

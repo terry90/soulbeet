@@ -55,6 +55,11 @@ pub const BASE: &str = "base";
 /// The highest number that the export of a full catalog gives a release group.
 pub const LAST_ALBUM: &str = "last_album";
 
+/// Various Artists, and the ones in brackets like "[unknown]" and "[traditional]".
+pub fn stands_for_nobody(artist: &str) -> bool {
+    artist == "Various Artists" || artist.starts_with('[') && artist.ends_with(']')
+}
+
 /// Recordings kept in `artist_recording` for one artist, the best known.
 pub const RECORDINGS_PER_ARTIST: usize = 200;
 

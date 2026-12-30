@@ -111,11 +111,13 @@ impl Catalog {
             return;
         }
         let is_due = self.starts_at().await.is_some_and(|at| at <= now());
-        // One that does not fit is not tried. The offer says what is missing.
-        if is_due && self.has_room(&news).await.is_ok() {
-            self.show_run(&news[0]);
-            claim.install(news).await;
-            return;
+        if is_due {
+            // One that does not fit is not tried. The offer says what is missing.
+            if let Some((news, _)) = (self.next(news).await.ok()).filter(|(_, cost)| cost.fits()) {
+                self.show_run(&news[0]);
+                claim.install(news).await;
+                return;
+            }
         }
         // One that was cut off can still be dismissed or gone on with.
         let store = self.store.clone();

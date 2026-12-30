@@ -20,6 +20,8 @@ final class DirectSearch {
     /// It should search with every service unticked.
     private(set) var hasNoneTicked = false
     let picks: SourcePicks
+    /// The words and the scope of the music when the listener last turned here.
+    @ObservationIgnored private var cameFrom: (words: String, scope: FfiDirectScope?)?
     @ObservationIgnored private let core: () -> (any SessionCore)?
     /// Counts the accounts.
     @ObservationIgnored private var turn = 0
@@ -29,14 +31,18 @@ final class DirectSearch {
         picks = SourcePicks(staysOpen: true, core: core)
     }
 
-    /// With what the music was searched for, and the filter that was on. What was found for other words is gone.
+    /// With what the music was searched for, and the filter that was on. They come along once, so what
+    /// was changed here is still there the next time. What was found for other words is gone.
     func open(with words: String, tab: SearchTab) {
         isOpen = true
-        switch tab {
-        case .tracks: scope = .files
-        case .albums: scope = .folders
-        case .all, .artists: break
+        let from: (words: String, scope: FfiDirectScope?) = switch tab {
+        case .tracks: (words, .files)
+        case .albums: (words, .folders)
+        case .all, .artists: (words, nil)
         }
+        if let cameFrom, cameFrom == from { return }
+        cameFrom = from
+        scope = from.scope ?? scope
         guard words.unlessBlank != nil, words != self.words else { return }
         self.words = words
         picks.hide()
@@ -73,6 +79,7 @@ final class DirectSearch {
         turn += 1
         isOpen = false
         words = ""
+        cameFrom = nil
         picks.close()
         services = nil
         isSettled = false

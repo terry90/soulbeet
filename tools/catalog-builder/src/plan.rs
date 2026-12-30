@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use shared::search_norm::{
     classify_track_variant, fold_search_text, is_compilation_album_title, is_live_album_title,
 };
-use soulbeet::local_catalog::schema::{RecordingFlags, STATUS_OFFICIAL};
+use soulbeet::local_catalog::schema::{stands_for_nobody, RecordingFlags, STATUS_OFFICIAL};
 use soulbeet::release_rules::{
     country_preference_rank, format_preference_rank, is_audio_recording, PrimaryType,
     ReleaseStanding,
@@ -132,11 +132,6 @@ fn edition_title(export: &Export, edition: usize) -> &str {
 
 fn is_official(export: &Export, edition: usize) -> bool {
     i64::from(export.editions.statuses[edition]) == STATUS_OFFICIAL
-}
-
-/// Various Artists, and the ones in brackets like "[unknown]" and "[traditional]".
-fn stands_for_nobody(name: &str) -> bool {
-    name == "Various Artists" || name.starts_with('[') && name.ends_with(']')
 }
 
 fn count(rows: usize, is_so: impl Fn(usize) -> bool) -> usize {

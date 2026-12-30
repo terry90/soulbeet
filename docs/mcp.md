@@ -323,7 +323,7 @@ What each tool does, in the order an MCP client sees them. Every tool answers on
 
 ### Music metadata
 
-- `search_music`: searches for recordings, releases or artists, to check that a recording exists and get its MusicBrainz ids. The music catalog of the server answers what it knows well, MusicBrainz the rest. With kind `release`, an `artist` and no `query` (or `*`), it lists that artist's albums, EPs and singles, studio albums first, singles last and each part oldest first, and names in `other_artists` the other artists of that name; pass one's `mbid` as `artist_mbid` to list theirs. The listing comes in pages that `cursor` follows, and `complete` is true on its last page when it held every album, EP and single MusicBrainz has for the artist.
+- `search_music`: searches for recordings, releases or artists, to check that a recording exists and get its MusicBrainz ids. The music catalog of the server answers what it knows well, MusicBrainz the rest. Artists are looked up on MusicBrainz, and in the catalog when it does not answer. With an `artist`, only what is credited to that artist is listed. With kind `release`, an `artist` and no `query` (or `*`), it lists that artist's albums, EPs and singles, studio albums first, singles last and each part oldest first, and names in `other_artists` the other artists of that name; pass one's `mbid` as `artist_mbid` to list theirs. The listing comes in pages that `cursor` follows, and `complete` is true on its last page when it held every album, EP and single MusicBrainz has for the artist.
 - `get_release`: a release with its tracks, by MusicBrainz release id.
 - `get_recording_releases`: a recording and the releases it appears on, to tell a studio album from a compilation or a live record.
 

@@ -7,8 +7,8 @@ use dioxus::core::Task;
 use dioxus::prelude::*;
 use futures::future::{select, Either};
 use shared::catalog_search::{
-    in_stages, CatalogAsk, CatalogMiss, CatalogSearch, CatalogTrouble, Staged,
-    CATALOG_PAGE_WAIT_SECS, CATALOG_WAIT_SECS,
+    in_stages, CatalogAsk, CatalogMiss, CatalogRows, CatalogSearch, CatalogTrouble, ResultsPage,
+    Staged, CATALOG_PAGE_WAIT_SECS, CATALOG_WAIT_SECS,
 };
 use shared::metadata::CatalogProvider;
 
@@ -50,6 +50,8 @@ pub struct CatalogSearcher<A: 'static> {
     ask: AskCatalog<A>,
     run: Callback<Pending<()>, Task>,
     task: Signal<Option<Task>>,
+    /// Kept while the page of an album or artist stands in the place of the results.
+    page: CopyValue<ResultsPage>,
 }
 
 impl<A> Clone for CatalogSearcher<A> {
@@ -67,6 +69,7 @@ pub fn use_catalog_search<A: Staged + Clone + 'static>(ask: AskCatalog<A>) -> Ca
         ask,
         run: use_callback(|work: Pending<()>| spawn(work)),
         task: use_signal(|| None),
+        page: use_hook(|| CopyValue::new(ResultsPage::default())),
     }
 }
 
@@ -74,6 +77,13 @@ impl<A: Staged + Clone + 'static> CatalogSearcher<A> {
     /// What was asked and what came of it. Redraws whoever reads it.
     pub fn state(self) -> ReadSignal<CatalogSearch<A>> {
         self.state.into()
+    }
+
+    /// The page that shows what is `found` by now of the answer to `question`.
+    pub(super) fn page(mut self, question: u64, found: &CatalogRows) -> ResultsPage {
+        let mut page = self.page.write();
+        page.take(question, found);
+        page.clone()
     }
 
     /// Asks once `wait_ms` are over without another question. Blank words clear instead.
@@ -113,22 +123,21 @@ impl<A: Staged + Clone + 'static> CatalogSearcher<A> {
             if wait_ms > 0 {
                 sleep_ms(wait_ms).await;
             }
+            let shown = state.peek().answer_to(&ask).cloned();
+            let with_shown = |mut answer: A| {
+                if let Some(shown) = &shown {
+                    answer.keep_rows(shown);
+                }
+                answer
+            };
             let result = in_stages(
-                |seen| {
-                    let answer = within(CATALOG_WAIT_SECS, self.ask.call((ask.clone(), seen)));
-                    async move {
-                        let answer = answer.await;
-                        if seen > 0 {
-                            hold_rows().await;
-                        }
-                        answer
-                    }
-                },
+                |seen| within(CATALOG_WAIT_SECS, self.ask.call((ask.clone(), seen))),
                 |part: &A| {
-                    state.write().show(round, part.clone());
+                    state.write().show(round, with_shown(part.clone()));
                 },
             )
-            .await;
+            .await
+            .map(with_shown);
             if state.peek().waits_for(round) {
                 state.write().settle(round, result);
             }
@@ -168,6 +177,12 @@ mod tests {
         }
 
         fn give_up(&mut self) {}
+
+        fn keep_rows(&mut self, shown: &Self) {
+            if !self.is_complete() {
+                *self = *shown;
+            }
+        }
     }
 
     type Answer = Result<Rows, CatalogMiss>;
@@ -294,6 +309,22 @@ mod tests {
         page.answer(2, Ok(Rows("some…")));
         page.after(CATALOG_WAIT_SECS * 1000 + 1).await;
         assert_eq!(page.shows(), (Some("some…"), None, false), "it keeps what it has");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_same_words_take_no_row_away_while_the_rest_is_asked_for() {
+        let mut page = Driven::new();
+        page.act(|search| search.search("drift", None, 0));
+        page.answer(0, Ok(Rows("all")));
+        page.act(|search| search.search("drift", None, 0));
+        page.answer(1, Ok(Rows("some…")));
+        assert_eq!(page.shows(), (Some("all"), None, true));
+        page.answer(2, Ok(Rows("all of it")));
+        assert_eq!(page.shows(), (Some("all of it"), None, false));
+
+        page.act(|search| search.search("wood", None, 0));
+        page.answer(3, Ok(Rows("some…")));
+        assert_eq!(page.shows(), (Some("some…"), None, true), "other words start anew");
     }
 
     #[tokio::test(start_paused = true)]

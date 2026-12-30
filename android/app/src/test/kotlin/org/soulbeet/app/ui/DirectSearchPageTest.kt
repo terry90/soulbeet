@@ -461,7 +461,7 @@ class DirectSearchPageTest {
         show()
         compose.saveScreen("direct-de-320")
         val resources = RuntimeEnvironment.getApplication().resources
-        for (words in listOf(R.string.search_direct_empty_title, R.string.search_direct_empty_body)) {
+        for (words in listOf(R.string.search_direct_empty_title, R.string.search_sources_ready_body)) {
             val layouts = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(resources.getString(words), useUnmergedTree = true)
                 .performSemanticsAction(GetTextLayoutResult) { it(layouts) }

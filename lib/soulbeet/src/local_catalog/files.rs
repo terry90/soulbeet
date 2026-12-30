@@ -257,14 +257,11 @@ impl Files {
         Ok(artists.unique_by(|artist| artist.id.clone()).collect())
     }
 
-    /// The artists in the credits of the recordings `ids`, in their order.
-    pub async fn artists_of_songs(&mut self, ids: &[Id]) -> sqlx::Result<Vec<Id>> {
-        let mut found = Vec::new();
-        for (file, own) in neighbours(ids) {
-            let artists = rows::artists_of_songs(self.of(file), &own).await?;
-            found.extend(artists.into_iter().map(|row| Id { row, file }));
-        }
-        Ok(found)
+    /// See `rows::artists_of`.
+    pub async fn artists_of(&mut self, table: &str, id: Id) -> sqlx::Result<Vec<Id>> {
+        let file = id.file;
+        let artists = rows::artists_of(self.of(file), table, id.row).await?;
+        Ok(artists.into_iter().map(|row| Id { row, file }).collect())
     }
 
     /// The main editions of the albums that `tracks` are on, each once.
@@ -327,6 +324,14 @@ impl Files {
             rows::recordings_of(db, own[0], most).await
         });
         Ok(merged(parts.await?, most))
+    }
+
+    /// The place of the best known song of each of `artists` who has one, in whatever file it is.
+    pub async fn best_known_songs(&mut self, artists: &[Mbid]) -> sqlx::Result<HashMap<Mbid, i64>> {
+        let files = vec![(); self.dbs.len()];
+        let parts = self.each(files, |db, _, ()| rows::best_known_songs(db, artists));
+        let songs = parts.await?.into_iter().flatten();
+        Ok(songs.into_grouping_map().min())
     }
 
     /// The best known albums of such an artist.

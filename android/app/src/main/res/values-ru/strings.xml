@@ -1570,6 +1570,7 @@
     <string name="player_favorite_track">Добавить в избранное</string>
     <string name="player_favorited">В избранном</string>
     <string name="player_favorited_and_added">Добавлено в избранное и медиатеку</string>
+    <string name="player_google_cast">Google Cast</string>
     <string name="player_heart_add_failed">Не удалось добавить «%1$s» в избранное. %2$s</string>
     <string name="player_heart_reason_gone">Его больше нет в вашей медиатеке.</string>
     <string name="player_heart_reason_refused">Сервер не принял изменение.</string>
@@ -2047,6 +2048,7 @@
     <string name="search_source_page">Страница источника</string>
     <string name="search_sources_btn">Искать в источниках</string>
     <string name="search_sources_prefix">Источники: %1$s</string>
+    <string name="search_sources_ready_body">Выберите, что и где искать, затем запустите поиск. До этого ничего не отправляется.</string>
     <string name="search_state_already_downloading">Уже загружается</string>
     <string name="search_state_busy">Источник занят</string>
     <string name="search_state_not_confirmed">Не подтвержден</string>

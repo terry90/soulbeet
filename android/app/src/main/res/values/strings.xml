@@ -1466,6 +1466,7 @@
     <string name="player_favorite_track">Add to favorites</string>
     <string name="player_favorited">Favorited</string>
     <string name="player_favorited_and_added">Added to favorites and your library</string>
+    <string name="player_google_cast">Google Cast</string>
     <string name="player_heart_add_failed">Couldn’t add “%1$s” to favorites. %2$s</string>
     <string name="player_heart_reason_gone">It is no longer in your library.</string>
     <string name="player_heart_reason_refused">Your server didn’t accept the change.</string>
@@ -1859,6 +1860,7 @@
     <string name="search_source_page">Source page</string>
     <string name="search_sources_btn">Search sources</string>
     <string name="search_sources_prefix">Sources: %1$s</string>
+    <string name="search_sources_ready_body">Choose what to look for and where, then press Search sources. Nothing is sent before that.</string>
     <string name="search_state_already_downloading">Already downloading</string>
     <string name="search_state_busy">Busy</string>
     <string name="search_state_not_confirmed">Couldn’t confirm</string>

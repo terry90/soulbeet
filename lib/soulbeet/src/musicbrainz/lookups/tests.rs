@@ -53,7 +53,8 @@ fn always(catalog: Option<Arc<Held>>) -> CatalogNow {
 
 fn lookups(musicbrainz: &str, patience: Patience, catalog: CatalogNow) -> Lookups {
     let turns = Arc::new(MbTurns::every(Duration::from_millis(1)));
-    let patient = Patient::new(musicbrainz.to_string(), turns, patience).unwrap();
+    let host = musicbrainz.strip_prefix("http://");
+    let patient = Patient::new(reqwest::Client::builder(), host, turns, patience);
     Lookups::new(patient, catalog, Duration::from_secs(30))
 }
 

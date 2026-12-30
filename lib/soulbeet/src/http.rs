@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use governor::clock::{Clock, DefaultClock};
-use reqwest::Client;
 use tokio::sync::{watch, Mutex};
 use tokio::time::{sleep, timeout};
 use tracing::info;
@@ -85,17 +84,6 @@ pub fn resolve_docker_url(url: &str) -> String {
     resolved
 }
 
-/// Build a reqwest Client with standard timeouts.
-pub fn build_client(user_agent: &str) -> Client {
-    Client::builder()
-        .user_agent(user_agent)
-        .timeout(Duration::from_secs(15))
-        .connect_timeout(Duration::from_secs(5))
-        .pool_idle_timeout(Duration::from_secs(90))
-        .build()
-        .expect("failed to build HTTP client")
-}
-
 // --- MusicBrainz rate limit ---
 
 /// The limiter every MusicBrainz request waits on right before it goes out.
@@ -171,10 +159,6 @@ pub fn mb_turns() -> Arc<MbTurns> {
 
 pub fn mb_limiter() -> Arc<MbLimiter> {
     MB_TURNS.limiter.clone()
-}
-
-pub async fn mb_rate_limit() {
-    MB_TURNS.limiter.until_ready().await;
 }
 
 #[cfg(test)]

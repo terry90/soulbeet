@@ -24,6 +24,11 @@ extension FfiRemoteCatalogResults {
     }
 }
 
+extension CatalogStore {
+    /// All of its rows, in the order of the page.
+    var inCatalog: Part.Rows { parts.reduce(into: Part.Rows()) { $0 += $1.rows } }
+}
+
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
 struct CatalogStoreTests {
@@ -286,6 +291,199 @@ struct CatalogStoreTests {
         // Of the songs, everything is known.
         #expect(store.isAsking && store.notice?.isAsking == false && store.pending.isEmpty)
         try await eventually { !store.isAsking }
+    }
+
+    // MARK: The order of the page
+
+    private typealias Found = FfiRemoteCatalogResults
+
+    /// The catalog from top to bottom, as it is read out under All.
+    private func page(_ store: CatalogStore) -> [String] {
+        store.parts.flatMap { part in
+            [headingText(part.kind)] + part.rows.artists.map(\.name) + part.rows.songs.map(\.title) + part.rows.albums.map(\.title)
+                + (part.isPending ? [pendingText(part.kind)] : [])
+        }
+    }
+
+    /// Hands over the parts of an answer one by one, and gives the page after each of them.
+    private func pages(_ store: CatalogStore, _ parts: Found...) async throws -> [[String]] {
+        core.answers.catalogDelays["tide"] = 5_000
+        search(store, "tide")
+        try await eventually { core.answers.catalogListeners["tide"] != nil }
+        let listener = try #require(core.answers.catalogListeners["tide"])
+        var pages: [[String]] = []
+        for part in parts {
+            listener.onPart(found: part)
+            try await eventually { store.found == part }
+            pages.append(page(store))
+        }
+        return pages
+    }
+
+    @Test(arguments: [
+        [FfiCatalogSection.tracks, .albums, .artists], [.tracks, .artists, .albums], [.albums, .tracks, .artists],
+        [.albums, .artists, .tracks], [.artists, .tracks, .albums], [.artists, .albums, .tracks],
+    ])
+    func whatComesLaterStandsBelowWhatIsShown(kinds: [FfiCatalogSection]) async throws {
+        func found(_ there: ArraySlice<FfiCatalogSection>) -> Found {
+            .fake(
+                "tide", songs: there.contains(.tracks) ? ["Tide"] : [], albums: there.contains(.albums) ? ["Morning"] : [],
+                artists: there.contains(.artists) ? ["Harbor"] : [], endWhenOwned: nil,
+                pending: [.tracks, .albums, .artists].filter { !there.contains($0) })
+        }
+        let row = [FfiCatalogSection.tracks: "Tide", .albums: "Morning", .artists: "Harbor"]
+        let shown = try await pages(makeStore(), found([]), found(kinds.prefix(1)), found(kinds.prefix(2)), found(kinds[...]))
+        for (count, page) in shown.enumerated() {
+            let rows = kinds.prefix(count).flatMap { [headingText($0), row[$0]!] }
+            let places = found(kinds.prefix(count)).pending.flatMap { [headingText($0), pendingText($0)] }
+            #expect(page == rows + places)
+        }
+    }
+
+    @Test func anAnswerThatIsThereAtOnceHasArtistsThenTracksThenAlbums() async throws {
+        let whole = Found.fake("tide", songs: ["Tide"], albums: ["Morning"], artists: ["Harbor"])
+        #expect(try await pages(makeStore(), whole) == [["Artists", "Harbor", "Tracks", "Tide", "Albums", "Morning"]])
+    }
+
+    @Test func moreOfAKindFurtherUpStandsBelowWithItsHeading() async throws {
+        let shown = try await pages(
+            makeStore(),
+            .fake("tide", songs: ["Tide"], albums: ["Morning"], endWhenOwned: nil, pending: [.tracks, .artists]),
+            .fake("tide", songs: ["Tide", "Tide II"], albums: ["Morning"], endWhenOwned: nil, pending: [.artists]),
+            .fake("tide", songs: ["Tide", "Tide II"], albums: ["Morning"], artists: ["Harbor"]))
+        let first = ["Tracks", "Tide", "Albums", "Morning"]
+        #expect(shown[0] == first + ["Tracks", "Looking for tracks", "Artists", "Looking for artists"])
+        #expect(shown[1] == first + ["Tracks", "Tide II", "Artists", "Looking for artists"])
+        #expect(shown[2] == first + ["Tracks", "Tide II", "Artists", "Harbor"])
+    }
+
+    @Test func moreOfTheLastKindGoesOnUnderItsHeading() async throws {
+        let shown = try await pages(
+            makeStore(), .fake("tide", songs: ["Tide"], endWhenOwned: nil, pending: [.tracks, .artists]),
+            .fake("tide", songs: ["Tide", "Tide II"], artists: ["Harbor"]))
+        #expect(shown[0] == ["Tracks", "Tide", "Looking for tracks", "Artists", "Looking for artists"])
+        #expect(shown[1] == ["Tracks", "Tide", "Tide II", "Artists", "Harbor"])
+    }
+
+    /// The song stands above, as part of the library.
+    @Test func whatTheLibraryHasLeavesNoSecondHeading() async throws {
+        var mine = FfiTrack.fake("1")
+        mine.title = "Tide"
+        core.answers.songs = [mine]
+        core.answers.listsSongs = true
+        let store = makeStore()
+        await store.refreshOwned()
+        let shown = try await pages(
+            store, .fake("tide", albums: ["Morning"], endWhenOwned: nil, pending: [.tracks, .albums]),
+            .fake("tide", songs: ["Tide"], albums: ["Morning"], endWhenOwned: nil, pending: [.albums]),
+            .fake("tide", songs: ["Tide"], albums: ["Morning", "Night"]))
+        #expect(store.inLibrary.songs.map(\.id) == ["1"])
+        #expect(shown[0] == ["Albums", "Morning", "Tracks", "Looking for tracks", "Albums", "Looking for albums"])
+        #expect(shown[1] == ["Albums", "Morning", "Looking for albums"] && shown[2] == ["Albums", "Morning", "Night"])
+    }
+
+    @Test func allPartsTogetherShowOnlySomeArtists() async throws {
+        let artists = (1...9).map { "Artist \($0)" }
+        let store = makeStore()
+        let shown = try await pages(
+            store, .fake("tide", albums: ["Morning"], artists: Array(artists.prefix(4)), endWhenOwned: nil, pending: [.artists]),
+            .fake("tide", albums: ["Morning"], artists: artists))
+        #expect(shown[1] == ["Artists"] + artists[..<4] + ["Albums", "Morning", "Artists"] + artists[4..<6])
+        store.tab = .artists
+        #expect(store.parts.count == 1 && store.inCatalog.artists.map(\.name) == artists)
+    }
+
+    @Test func aKindThatCameTwiceIsOnePartOfItsTab() async throws {
+        let store = makeStore()
+        _ = try await pages(
+            store, .fake("tide", songs: ["Tide"], albums: ["Morning"], endWhenOwned: nil, pending: [.tracks]),
+            .fake("tide", songs: ["Tide", "Tide II"], albums: ["Morning"], endWhenOwned: nil, pending: [.tracks]))
+        store.tab = .tracks
+        #expect(page(store) == ["Tracks", "Tide", "Tide II", "Looking for tracks"])
+        store.tab = .albums
+        #expect(page(store) == ["Albums", "Morning"])
+    }
+
+    /// Search asks for the same words again whenever its page comes back.
+    @Test func thePageIsTheSameOnTheWayBack() async throws {
+        let store = makeStore()
+        let (first, whole) = (
+            Found.fake("tide", albums: ["Morning"], endWhenOwned: nil, pending: [.tracks, .artists]),
+            Found.fake("tide", songs: ["Tide"], albums: ["Morning"], artists: ["Harbor"])
+        )
+        _ = try await pages(store, first)
+        // What comes while another tab is shown stands below, too.
+        store.tab = .tracks
+        core.answers.catalogListeners["tide"]?.onPart(found: whole)
+        try await eventually { store.found == whole }
+        store.tab = .all
+        let (shown, names) = (page(store), store.parts.map(\.id))
+        #expect(shown == ["Albums", "Morning", "Artists", "Harbor", "Tracks", "Tide"])
+        store.search()
+        try await eventually { core.journal.all.filter { $0 == "search tide" }.count == 2 }
+        #expect(page(store) == shown && store.parts.map(\.id) == names && asked.count == 1)
+    }
+
+    @Test func aFilledPlaceStaysTheSamePart() async throws {
+        let store = makeStore()
+        _ = try await pages(store, .fake("tide", songs: ["Tide"], albums: ["Morning"], endWhenOwned: nil, pending: [.tracks, .artists]))
+        let before = store.parts.map(\.id)
+        let whole = Found.fake("tide", songs: ["Tide", "Tide II"], albums: ["Morning"], artists: ["Harbor"])
+        core.answers.catalogListeners["tide"]?.onPart(found: whole)
+        try await eventually { store.found == whole }
+        #expect(Set(before).count == 4 && Set(store.parts.map(\.id)) == Set(before))
+    }
+
+    /// Asked again, the catalog can find less.
+    @Test func rowsThatAreGoneLeaveNoPlace() {
+        let shown = [
+            CatalogBlock(kind: .tracks, places: 0..<2), CatalogBlock(kind: .albums, places: 0..<3),
+            CatalogBlock(kind: .tracks, places: 2..<5),
+        ]
+        let now: [FfiCatalogSection: Int] = [.tracks: 1, .artists: 2]
+        #expect(
+            arranged(below: shown) { now[$0] ?? 0 }
+                == [CatalogBlock(kind: .tracks, places: 0..<1), CatalogBlock(kind: .artists, places: 0..<2)])
+    }
+
+    @Test func aNewQuestionStartsAnew() async throws {
+        let whole = Found.fake("tide", songs: ["Tide"], albums: ["Morning"], artists: ["Harbor"])
+        core.answers.catalogParts["tide"] = [.fake("tide", albums: ["Morning"], endWhenOwned: nil, pending: [.tracks, .artists])]
+        core.answers.catalogParts["tides"] = [.fake("tides", songs: ["Tide"], endWhenOwned: nil, pending: [.albums, .artists])]
+        core.answers.catalogDelays = ["tide": 200, "tides": 200, "tide musicbrainz": 200]
+        core.answers.catalog = ["tide": whole, "tides": whole, "tide musicbrainz": whole]
+        let store = makeStore()
+        search(store, "tide")
+        try await eventually { !store.isAsking }
+        let late = ["Albums", "Morning", "Artists", "Harbor", "Tracks", "Tide"]
+        #expect(page(store) == late)
+        store.searchMusicBrainz()
+        #expect(page(store) == late)
+        try await eventually { !store.isAsking }
+        #expect(page(store) == ["Artists", "Harbor", "Tracks", "Tide", "Albums", "Morning"])
+        search(store, "tides")
+        try await eventually { !store.isAsking }
+        #expect(page(store) == ["Tracks", "Tide", "Artists", "Harbor", "Albums", "Morning"])
+    }
+
+    @Test func whatIsMissingIsToldAtTheEndAndComesBelow() async throws {
+        core.answers.catalogParts["tide"] = [
+            .fake("tide", albums: ["Morning"], endWhenOwned: nil, gap: .tracks, pending: [.artists])
+        ]
+        core.answers.catalog["tide"] = .fake("tide", albums: ["Morning"], artists: ["Harbor"], gap: .tracks)
+        core.answers.catalogDelays["tide"] = 200
+        let store = makeStore()
+        search(store, "tide")
+        try await eventually { store.found != nil }
+        #expect(store.isAsking && store.gap == nil)
+        try await eventually { !store.isAsking }
+        #expect(store.gap == .tracks)
+        core.answers.catalogParts = [:]
+        core.answers.catalog["tide"] = .fake("tide", songs: ["Tide"], albums: ["Morning"], artists: ["Harbor"])
+        store.tryAgain()
+        #expect(store.gap == .tracks)
+        try await eventually { !store.isAsking }
+        #expect(page(store) == ["Albums", "Morning", "Artists", "Harbor", "Tracks", "Tide"] && store.gap == nil)
     }
 
     // MARK: Pages

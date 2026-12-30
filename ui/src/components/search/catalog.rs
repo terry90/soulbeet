@@ -39,10 +39,21 @@ pub fn SearchHeading(
 
 /// `Tracks` or `Albums` over rows of the catalog.
 #[component]
-pub fn CatalogSubheading(#[props(into)] title: String, children: Element) -> Element {
+pub fn CatalogSubheading(
+    #[props(into)] title: String,
+    /// For what is described by it. With it the heading can take the focus.
+    #[props(default, into)]
+    id: Option<String>,
+    children: Element,
+) -> Element {
     rsx! {
         div { class: "flex items-center justify-between gap-[12px] h-[44px]",
-            h3 { class: "shrink-0 text-[14px] leading-[20px] font-semibold text-beet-text-primary", "{title}" }
+            h3 {
+                id: id.clone(),
+                tabindex: id.is_some().then_some("-1"),
+                class: "shrink-0 outline-none text-[14px] leading-[20px] font-semibold text-beet-text-primary",
+                "{title}"
+            }
             {children}
         }
     }

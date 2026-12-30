@@ -194,13 +194,18 @@ GH = textwrap.dedent(
     import json, os, shutil, subprocess, sys
     from pathlib import Path
 
-    release = Path(os.environ["RELEASE"])
     log = Path(os.environ["GH_LOG"])
     args = sys.argv[1:]
+    if args[0] == "api":
+        assert args[1].startswith("repos/somebody/soulbeet/environments/"), args
+        sys.exit(print(os.environ["ENVIRONMENT"]))
     with log.open("a") as out:
         out.write(" ".join(Path(a).name if "/" in a else a for a in args) + "\\n")
     command, tag, rest = args[1], args[2], args[3:]
-    assert args[0] == "release" and tag == "catalog-1", args
+    assert args[0] == "release" and tag in ["catalog-1", "catalog-2"], args
+    release = Path(os.environ["RELEASE"], tag)
+    if "GH_IS_DOWN" in os.environ:
+        sys.exit("error connecting to api.github.com")
 
     def check():
         manifest, signature = release / "manifest.json", release / "manifest.json.sig"
@@ -217,7 +222,7 @@ GH = textwrap.dedent(
         if "--json" in rest:
             print("\\n".join(sorted(p.name for p in release.iterdir())))
     elif command == "create":
-        release.mkdir()
+        release.mkdir(parents=True)
     elif command == "download":
         sys.stdout.write((release / rest[rest.index("--pattern") + 1]).read_text())
     elif command == "upload":
@@ -244,7 +249,7 @@ class Upload(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
-        self.release = self.folder / "release"
+        self.release = self.folder / "releases" / "catalog-1"
         bin = self.folder / "bin"
         bin.mkdir()
         (bin / "gh").write_text(GH)
@@ -252,7 +257,7 @@ class Upload(unittest.TestCase):
         self.env = dict(
             os.environ,
             PATH=f"{bin}{os.pathsep}{os.environ['PATH']}",
-            RELEASE=str(self.release),
+            RELEASE=str(self.release.parent),
             GH_LOG=str(self.folder / "log"),
             VERIFY=str(HERE / "verify.sh"),
             KEYS=str(self.folder / "public-keys"),
@@ -297,7 +302,7 @@ class Upload(unittest.TestCase):
     def manifest(self):
         return json.loads((self.release / "manifest.json").read_text())
 
-    def upload(self, generation, built_from=NAME, **env):
+    def upload(self, generation, built_from=NAME, schema=1, **env):
         built = self.folder / generation
         shutil.rmtree(built, ignore_errors=True)
         built.mkdir()
@@ -305,7 +310,7 @@ class Upload(unittest.TestCase):
         for part in parts:
             (built / part).write_text(part)
         manifest = {
-            "schema": 1,
+            "schema": schema,
             "issue": 1,
             "file_bytes": 8721670144,
             "withdrawn": [],
@@ -587,6 +592,66 @@ class Upload(unittest.TestCase):
         ran = self.add("20270227-002619-1")
         self.assertNotEqual(ran.returncode, 0)
         self.assertIn("withdrawn", ran.stderr)
+
+    def test_a_catalog_of_another_layout_can_be_withdrawn(self):
+        self.upload("20261230-002619-1")
+        self.upload("20270330-002619-1", schema=2)
+        before = self.manifest()
+        ran = self.withdraw("20270330-002619-1", LAYOUT="2")
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        self.assertEqual(self.manifest(), before)
+        other = json.loads((self.release.parent / "catalog-2" / "manifest.json").read_text())
+        self.assertEqual(other["withdrawn"], ["20270330-002619-1"])
+        self.assertNotEqual(self.withdraw(LAYOUT="2/../x").returncode, 0)
+
+    def published_in(self, folder, **env):
+        return subprocess.run(
+            ["bash", str(HERE / "published.sh"), "catalog-1", str(folder)],
+            env=dict(self.env, **env),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+    def test_a_build_goes_on_from_what_servers_have_after_a_publication_was_cut_off(self):
+        folder = Path(tempfile.mkdtemp(dir=self.folder))
+        ran = self.published_in(folder)
+        self.assertEqual((ran.returncode, list(folder.iterdir())), (0, []), ran.stderr)
+        self.upload("20261230-002619-1")
+        self.upload("20270330-002619-1", GH_FAILS_AT="manifest.json.sig")
+        ran = self.published_in(folder)
+        self.assertEqual(ran.returncode, 0, ran.stderr)
+        manifest = folder / "manifest.json"
+        self.assertEqual(json.loads(manifest.read_text())["generation"], "20261230-002619-1")
+        verify = ["bash", str(HERE / "verify.sh"), str(manifest), self.env["KEYS"]]
+        subprocess.run(verify, check=True, capture_output=True)
+
+    def test_a_build_does_not_take_a_failure_of_github_for_nothing_published(self):
+        self.upload("20261230-002619-1")
+        ran = self.published_in(Path(tempfile.mkdtemp(dir=self.folder)), GH_IS_DOWN="yes")
+        self.assertNotEqual(ran.returncode, 0)
+        self.assertIn("error connecting", ran.stderr)
+
+    def test_nothing_is_published_where_nobody_has_to_approve_it(self):
+        def ends(rules):
+            ran = subprocess.run(
+                ["bash", str(HERE / "approval.sh"), "music-catalog"],
+                env=dict(
+                    self.env,
+                    GITHUB_REPOSITORY="somebody/soulbeet",
+                    ENVIRONMENT=json.dumps({"name": "music-catalog", "protection_rules": rules}),
+                ),
+                capture_output=True,
+                text=True,
+                timeout=60,
+            )
+            return ran.returncode
+
+        reviewer = {"type": "User", "reviewer": {"login": "somebody"}}
+        self.assertEqual(ends([{"type": "required_reviewers", "reviewers": [reviewer]}]), 0)
+        self.assertNotEqual(ends([]), 0)
+        self.assertNotEqual(ends([{"type": "required_reviewers", "reviewers": []}]), 0)
+        self.assertNotEqual(ends([{"type": "branch_policy"}]), 0)
 
     def test_the_release_is_the_one_of_the_layout_in_this_tree(self):
         ran = subprocess.run(

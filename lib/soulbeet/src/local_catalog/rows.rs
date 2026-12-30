@@ -14,7 +14,8 @@ use sqlx::{FromRow, SqliteConnection};
 use super::files::Id;
 use super::rank::{Album, Name, Song};
 use super::schema::{
-    decode_date, decode_mbid, encode_mbid, CodeOf, Kind, Mbid, RecordingFlags, STATUS_OFFICIAL,
+    decode_date, decode_mbid, encode_mbid, stands_for_nobody, CodeOf, Kind, Mbid, RecordingFlags,
+    STATUS_OFFICIAL,
 };
 use crate::catalog_track::CreditedArtist;
 use crate::release_rules::{format_summary, PrimaryType};
@@ -309,12 +310,20 @@ pub async fn official(db: &mut SqliteConnection, ids: &[i64]) -> sqlx::Result<Ve
     official.bind(STATUS_OFFICIAL).fetch_all(db).await
 }
 
-/// The credits of the recordings `ids` in their order, each once.
-pub async fn artists_of_songs(db: &mut SqliteConnection, ids: &[i64]) -> sqlx::Result<Vec<i64>> {
-    let sql = "SELECT c.artist FROM json_each(?) j CROSS JOIN recording r ON r.id = j.value
-                 JOIN credit c ON c.id = r.credit WHERE c.artist IS NOT NULL ORDER BY j.key, c.at";
-    let artists = sqlx::query_scalar::<_, i64>(sql).bind(json_list(ids));
-    Ok(artists.fetch_all(db).await?.into_iter().unique().collect())
+/// The artists in the credit of a row of `table`, without those who stand for nobody.
+pub async fn artists_of(
+    db: &mut SqliteConnection,
+    table: &str,
+    row: i64,
+) -> sqlx::Result<Vec<i64>> {
+    let sql = format!(
+        "SELECT a.id, a.name FROM {table} r JOIN credit c ON c.id = r.credit
+           JOIN artist a ON a.id = c.artist WHERE r.id = ? ORDER BY c.at"
+    );
+    let artists = sqlx::query_as::<_, (i64, String)>(&sql).bind(row);
+    let artists = artists.fetch_all(db).await?.into_iter();
+    let artists = artists.filter(|(_, name)| !stands_for_nobody(name));
+    Ok(artists.map(|(id, _)| id).collect())
 }
 
 /// Each edition in `ids` with its formats, like "2xCD".
@@ -486,6 +495,23 @@ pub async fn recordings_of(
     let sql = "SELECT recording FROM artist_recording WHERE artist = ? ORDER BY recording LIMIT ?";
     let ids = sqlx::query_scalar(sql).bind(artist).bind(most as i64);
     ids.fetch_all(db).await
+}
+
+/// Each of `artists` who is here and has a song, with the best known one.
+pub async fn best_known_songs(
+    db: &mut SqliteConnection,
+    artists: &[Mbid],
+) -> sqlx::Result<Vec<(Mbid, i64)>> {
+    let sql = "SELECT a.mbid, (SELECT min(recording) FROM artist_recording WHERE artist = a.id)
+                 FROM json_each(?) j
+                 CROSS JOIN artist a ON substr(a.mbid, 1, 5) = substr(unhex(j.value, '-'), 1, 5)
+                                    AND a.mbid = unhex(j.value, '-')";
+    let artists: Vec<String> = artists.iter().map(|mbid| mbid_text(mbid)).collect();
+    let rows = sqlx::query_as::<_, (Vec<u8>, Option<i64>)>(sql).bind(json_list(&artists));
+    let rows = rows.fetch_all(db).await?.into_iter();
+    Ok(rows
+        .filter_map(|(mbid, song)| Some((mbid_of(&mbid), song?)))
+        .collect())
 }
 
 /// An album as the page of its artist sorts it.

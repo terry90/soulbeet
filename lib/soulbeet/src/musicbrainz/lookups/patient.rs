@@ -5,12 +5,14 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::body::Bytes;
+use musicbrainz_rs::{ApiRequest, MusicBrainzClient};
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::redirect::Policy;
 use reqwest::StatusCode;
 use tokio::time::{sleep_until, Instant};
 use tracing::{debug, warn};
 
+use super::super::{client_over, request};
 use super::Answer;
 use crate::http::MbTurns;
 
@@ -55,16 +57,21 @@ struct Weather {
 }
 
 pub struct Patient {
-    http: reqwest::Client,
-    /// Without a path.
-    host: String,
+    /// Without a limiter of its own, as `turn` waits for each request.
+    client: MusicBrainzClient,
     turns: Arc<MbTurns>,
     patience: Patience,
     weather: Mutex<Weather>,
 }
 
 impl Patient {
-    pub fn new(host: String, turns: Arc<MbTurns>, patience: Patience) -> reqwest::Result<Self> {
+    /// Asks `host` as `client_over` does.
+    pub fn new(
+        http: reqwest::ClientBuilder,
+        host: Option<&str>,
+        turns: Arc<MbTurns>,
+        patience: Patience,
+    ) -> Self {
         let same_host = Policy::custom(|attempt| {
             let is_same = (attempt.previous().first())
                 .is_some_and(|first| first.host_str() == attempt.url().host_str());
@@ -74,9 +81,10 @@ impl Patient {
                 attempt.stop()
             }
         });
-        Ok(Self {
-            http: super::super::http_client().redirect(same_host).build()?,
-            host,
+        let mut client = client_over(http.redirect(same_host), host);
+        client.drop_ratelimit();
+        Self {
+            client,
             turns,
             patience,
             weather: Mutex::new(Weather {
@@ -84,7 +92,7 @@ impl Patient {
                 next: Instant::now(),
                 has_given_up: false,
             }),
-        })
+        }
     }
 
     fn weather(&self) -> std::sync::MutexGuard<'_, Weather> {
@@ -141,8 +149,9 @@ impl Patient {
             why: e.without_url().to_string(),
             pause: Duration::ZERO,
         };
-        let request = self.http.get(format!("{}{target}", self.host));
-        let mut response = request.send().await.map_err(unanswered)?;
+        let address = format!("http://{}{target}", self.client.musicbrainz_domain);
+        let sent = request::send(&self.client, ApiRequest::new(address)).await;
+        let mut response = sent.map_err(unanswered)?;
         let status = response.status();
         if status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error() {
             return Err(Refusal {

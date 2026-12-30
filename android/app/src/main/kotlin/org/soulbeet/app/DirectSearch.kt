@@ -62,11 +62,22 @@ class DirectSearch internal constructor(
     private var asking: Job? = null
     private var searches = 0
 
-    /** Opens the page without searching. What it found for something else is gone. */
+    /** The words and the scope of Music when the listener last turned here. */
+    private var cameFrom: Pair<String, FfiDirectScope?>? = null
+
+    /**
+     * Opens the page without searching. What Music was asked for comes along once, so what was changed
+     * here is still there the next time. What was found for other words is gone.
+     */
     fun open(words: String, scope: FfiDirectScope?) {
-        state.update { it.copy(isOpen = true, words = words, scope = scope ?: it.scope, hasNoneTicked = false) }
-        val found = picks.shown.value?.of?.target as? FfiPickTarget.Words
-        if (found?.text != words.trim() || found.scope != state.value.scope) picks.hide()
+        val from = words.trim() to scope
+        val isNew = from != cameFrom
+        cameFrom = from
+        state.update { it.copy(isOpen = true, scope = scope?.takeIf { isNew } ?: it.scope) }
+        if (isNew && from.first.isNotEmpty() && from.first != state.value.words.trim()) {
+            state.update { it.copy(words = words, hasNoneTicked = false) }
+            picks.hide()
+        }
         lookForServices()
     }
 
@@ -140,6 +151,7 @@ class DirectSearch internal constructor(
     /** Another account starts in Music. */
     internal fun clear() {
         goOffline()
+        cameFrom = null
         state.update { DirectSearchUi(scope = it.scope, unticked = it.unticked) }
     }
 }

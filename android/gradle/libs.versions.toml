@@ -6,6 +6,8 @@ coreKtx = "1.15.0"
 appcompat = "1.7.0"
 annotation = "1.9.1"
 media3 = "1.5.1"
+cast = "22.2.0"
+mediaRouter = "1.8.1"
 work = "2.10.0"
 jna = "5.19.1"
 guava = "33.3.1-android"
@@ -25,6 +27,8 @@ robolectric = "4.14.1"
 androidxTestCore = "1.6.1"
 
 [libraries]
+google-cast = { group = "com.google.android.gms", name = "play-services-cast-framework", version.ref = "cast" }
+androidx-mediarouter = { group = "androidx.mediarouter", name = "mediarouter", version.ref = "mediaRouter" }
 androidx-annotation = { group = "androidx.annotation", name = "annotation", version.ref = "annotation" }
 androidx-appcompat = { group = "androidx.appcompat", name = "appcompat", version.ref = "appcompat" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }

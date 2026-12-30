@@ -37,5 +37,7 @@ sqlx = { version = "0.8.6", features = ["runtime-tokio-rustls", "sqlite"] }
 
 [dev-dependencies]
 catalog-builder = { path = "../../tools/catalog-builder" }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }

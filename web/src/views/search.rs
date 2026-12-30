@@ -1207,6 +1207,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     let any_loading = local_loading || catalog.state().read().is_running();
 
     let page = pages.read().last().cloned();
+    let shown_page = page.as_ref().map_or(0, |page| page.request);
     let from = pages.read().iter().rev().nth(1).map(|page| page.shows.name().to_string());
     let back = match from {
         Some(name) => t.search_back_to_name(&name),
@@ -1281,7 +1282,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                     }
                 }
             }
-            div { "data-part": "music", hidden: !shows_music,
+            div {
+                "data-part": "music",
+                "data-page": "{shown_page}",
+                "data-back": returned.peek().is_some().then_some(""),
+                hidden: !shows_music,
                 SearchTabs { selected: active_filter, on_select: select_tab }
                 div {
                     id: "search-{active_filter.as_slug()}-panel",
@@ -1364,7 +1369,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                                     albums: deduped_remote_albums,
                                     on_try_sources: try_sources,
                                     on_settings: open_settings,
-                                    on_show_all: move |()| select_tab.call(SearchFilter::All),
+                                    on_tab: select_tab,
                                 }
                             }
                         },

@@ -16,6 +16,8 @@
 //! - Media responses stream zero-buffer via `Body::from_stream` with `Range` support and no
 //!   overall request timeout so lossless FLAC streams never truncate.
 
+pub(crate) mod cast;
+
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::Duration;
@@ -404,6 +406,7 @@ fn router_with_failing_discovery_lookup(upstream_url: Option<String>) -> Router 
 fn router_with_state(state: ProxyState) -> Router {
     Router::new()
         .route(ROUTE_PATH, get(proxy_subsonic).head(proxy_subsonic))
+        .route("/api/cast/stream", get(cast::stream).options(cast::stream))
         .with_state(state)
 }
 
@@ -887,6 +890,17 @@ async fn proxy_subsonic(
     uri: Uri,
     req_headers: HeaderMap,
 ) -> Response {
+    forward(state, cookies, method, uri, req_headers, None).await
+}
+
+async fn forward(
+    state: ProxyState,
+    cookies: OptionalCookies,
+    method: Method,
+    uri: Uri,
+    req_headers: HeaderMap,
+    cast_listener: Option<crate::auth::UserCtx>,
+) -> Response {
     // Inspect the raw URI path rather than percent-decoded `Path<String>` so crafted
     // percent-encoded paths like `stream%2Eview` are rejected and always stay consistent
     // with `web/src/compression.rs`'s raw path check.
@@ -937,9 +951,13 @@ async fn proxy_subsonic(
             (None, Some(b)) => (Some(b), false),
             (None, None) => (None, false),
         };
-        let auth_user = match state.upstream.verify_session(token.as_deref()).await {
-            Ok(user) => user,
-            Err((status, _)) => return error_response(status),
+        let auth_user = if let Some(listener) = cast_listener {
+            listener
+        } else {
+            match state.upstream.verify_session(token.as_deref()).await {
+                Ok(user) => user,
+                Err((status, _)) => return error_response(status),
+            }
         };
         authed_user_id = Some(auth_user.id());
 
@@ -1407,6 +1425,120 @@ mod tests {
         cookie: Option<String>,
         authorization: Option<String>,
         remote_user: Option<String>,
+    }
+
+    #[tokio::test]
+    async fn receiver_is_limited_to_one_song_and_a_live_session() {
+        for (sso, raw) in [(true, true), (false, true), (false, false)] {
+            let (base, recorded) = start_mock_navidrome().await;
+            let db = crate::db::test_db::migrated().await;
+            let key = Arc::new(crate::secret_key::SecretKey::new("k".repeat(32)));
+            let user = crate::models::user::User::create_in(&db, "listener", "pw")
+                .await
+                .unwrap();
+            if !sso {
+                let password = crate::crypto::encrypt(&key, "password").unwrap();
+                sqlx::query("UPDATE users SET navidrome_token = ? WHERE id = ?")
+                    .bind(password)
+                    .bind(&user.id)
+                    .execute(&db)
+                    .await
+                    .unwrap();
+            }
+            let auth = crate::auth::create_token(&key, &user.id, user.credentials_version).unwrap();
+            let claims = crate::auth::verify_token(&key, &auth).unwrap();
+            let jti = claims.jti.clone();
+            let exp = claims.exp;
+            let app = router_with_proxy_auth(
+                Some(base),
+                sso.then(|| "Remote-User".into()),
+                db.clone(),
+                key.clone(),
+            );
+            let ticket = cast::issue(claims, "song&u=other".into(), raw);
+            assert!(cast::lookup(
+                &ticket,
+                std::time::Instant::now() + Duration::from_secs(1800)
+            )
+            .is_none());
+            assert!(crate::auth::verify_token(&key, &ticket).is_err());
+            let path = format!("/api/cast/stream?ticket={ticket}");
+            let send = |method: Method, path: &str| {
+                app.clone().oneshot(
+                    Request::builder()
+                        .method(method)
+                        .uri(path)
+                        .header("Remote-User", "other")
+                        .header("Cookie", "auth_token=fake")
+                        .header(RANGE, "bytes=4-7")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+            };
+            assert_eq!(
+                send(Method::OPTIONS, "/api/cast/stream")
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::NO_CONTENT
+            );
+            for wrong in [
+                format!("{path}&id=other"),
+                format!("{path}a"),
+                "/api/cast/stream".to_owned(),
+            ] {
+                assert_eq!(
+                    send(Method::GET, &wrong).await.unwrap().status(),
+                    StatusCode::UNAUTHORIZED
+                );
+            }
+            assert!(recorded.lock().await.is_empty());
+            for method in [Method::HEAD, Method::GET] {
+                let response = send(method.clone(), &path).await.unwrap();
+                if method == Method::HEAD {
+                    assert_eq!(response.status(), StatusCode::OK);
+                    assert_eq!(response.headers()[CONTENT_LENGTH], "40");
+                } else {
+                    assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+                    assert_eq!(response.headers()[CONTENT_RANGE], "bytes 4-7/40");
+                }
+                assert_eq!(response.headers()["access-control-allow-origin"], "*");
+                assert_eq!(response.headers()[CACHE_CONTROL], "private, no-store");
+                let bytes = to_bytes(response.into_body(), 1024).await.unwrap();
+                assert_eq!(
+                    bytes.as_ref(),
+                    if method == Method::HEAD {
+                        &b""[..]
+                    } else {
+                        &b"0123"[..]
+                    }
+                );
+            }
+            crate::models::revoked_session::RevokedSession::revoke_in(&db, &jti, exp as i64, 0)
+                .await
+                .unwrap();
+            assert_eq!(
+                send(Method::GET, &path).await.unwrap().status(),
+                StatusCode::UNAUTHORIZED
+            );
+            let log = recorded.lock().await;
+            assert_eq!(log.len(), 2);
+            for req in log.iter() {
+                assert_eq!(req.path, "/rest/stream");
+                assert_eq!(req.range.as_deref(), Some("bytes=4-7"));
+                let q = req.query.as_ref().unwrap();
+                assert!(q.contains("id=song%26u%3Dother"));
+                if raw {
+                    assert!(q.contains("format=raw"));
+                } else {
+                    assert!(q.contains("format=mp3") && q.contains("maxBitRate=320"));
+                }
+                assert!(!q.contains(&ticket) && !q.contains(&auth));
+                assert_eq!(req.remote_user.as_deref(), sso.then_some("listener"));
+                assert_eq!(q.contains("&t="), !sso);
+                assert!(req.cookie.is_none() && req.authorization.is_none());
+            }
+        }
     }
 
     async fn start_mock_navidrome() -> (String, Arc<Mutex<Vec<RecordedRequest>>>) {

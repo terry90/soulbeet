@@ -1,12 +1,15 @@
 //! Why a question to the catalog has no answer or no rows, as the apps tell it.
 
+use std::sync::{Mutex, PoisonError};
+
 use shared::catalog_search::{
     short_words, CatalogAsk, CatalogEnd, CatalogGap, CatalogMiss, CatalogOutcome, CatalogRows,
-    CatalogSection, CatalogTrouble, CatalogWhy,
+    CatalogSection, CatalogTrouble, CatalogWhy, Staged,
 };
 use shared::failure::Failure;
 
 use crate::error::CoreError;
+use crate::models::RemoteCatalogResults;
 use crate::transfers::error_details;
 
 pub fn catalog_miss(error: &CoreError) -> CatalogMiss {
@@ -20,6 +23,26 @@ pub fn catalog_miss(error: &CoreError) -> CatalogMiss {
             CatalogMiss::of_status(*status, failure.as_ref())
         }
         _ => CatalogMiss::new(CatalogTrouble::Failed),
+    }
+}
+
+/// The answer that the app shows, for when the same is asked again.
+#[derive(Debug, Default)]
+pub(crate) struct LastSearch(Mutex<Option<(CatalogAsk, RemoteCatalogResults)>>);
+
+impl LastSearch {
+    /// `answer` as the app is to show it.
+    pub(crate) fn go_on(
+        &self,
+        ask: &CatalogAsk,
+        mut answer: RemoteCatalogResults,
+    ) -> RemoteCatalogResults {
+        let mut last = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, shown)) = last.as_ref().filter(|(asked, _)| asked == ask) {
+            answer.keep_rows(shown);
+        }
+        *last = Some((ask.clone(), answer.clone()));
+        answer
     }
 }
 
@@ -201,7 +224,7 @@ mod tests {
 
     use super::*;
     use crate::error::CoreResult;
-    use crate::models::{RemoteCatalogResults, SoulbeetAuth};
+    use crate::models::{RemoteCatalogArtist, SoulbeetAuth};
     use crate::search::SearchEngine;
 
     async fn database() -> SqlitePool {
@@ -261,6 +284,44 @@ mod tests {
             "data": { "ServerError": { "message": "raw", "code": 409, "details": failure } },
         });
         (StatusCode::CONFLICT, body.to_string()).into_response()
+    }
+
+    #[test]
+    fn the_same_words_take_no_row_away_while_the_rest_is_looked_up() {
+        let words = |query: &str| CatalogAsk {
+            query: query.into(),
+            provider: None,
+        };
+        let answer = |artists: usize, pending: &[CatalogSection]| RemoteCatalogResults {
+            query: "salt".into(),
+            provider: "musicbrainz".into(),
+            fallback_used: false,
+            tracks: vec![],
+            albums: vec![],
+            artists: vec![
+                RemoteCatalogArtist {
+                    id: "a".into(),
+                    name: "Nora Vance".into(),
+                    disambiguation: None,
+                    picture_url: None,
+                    fan_count: None,
+                    mbid: None,
+                    provider: "musicbrainz".into(),
+                };
+                artists
+            ],
+            owned_tracks: 0,
+            owned_albums: 0,
+            unanswered: vec![],
+            stage: 1,
+            pending: pending.to_vec(),
+        };
+        let last = LastSearch::default();
+        let shown = |query, found| last.go_on(&words(query), found).artists.len();
+        assert_eq!(shown("salt", answer(2, &[])), 2);
+        assert_eq!(shown("salt", answer(0, &[CatalogSection::Artists])), 2);
+        assert_eq!(shown("salt", answer(1, &[])), 1, "it knows");
+        assert_eq!(shown("wood", answer(0, &[CatalogSection::Artists])), 0);
     }
 
     #[tokio::test]

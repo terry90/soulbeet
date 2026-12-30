@@ -271,16 +271,15 @@ def _mb_api_root_and_interval() -> tuple[str, float]:
     host = (host or "").strip().rstrip("/") or "musicbrainz.org"
     if host.startswith(("http://", "https://")):
         base = host
-    elif host.lower() == "musicbrainz.org":
-        base = "https://musicbrainz.org"
     else:
         scheme = "https" if https else "http"
         base = f"{scheme}://{host}"
 
     parsed = urlparse(base)
-    hostname = (parsed.hostname or "").lower()
+    hostname = parsed.hostname or ""
     per_req = float(interval) / max(int(ratelimit), 1)
-    if hostname == "musicbrainz.org":
+    if hostname == "musicbrainz.org" or hostname.endswith(".musicbrainz.org"):
+        base = parsed._replace(scheme="https").geturl()
         per_req = max(per_req, 1.0)
     return f"{base}/ws/2", max(per_req, 0.0)
 

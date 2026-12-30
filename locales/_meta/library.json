@@ -1892,7 +1892,7 @@
     "android": "app"
   },
   "search.catalog_show_all": {
-    "context": "Link that opens the tab All",
+    "context": "Opens the tab All, or the tab Artists when it stands beside the first artists",
     "android": "app"
   },
   "search.sources_btn": {
@@ -1954,6 +1954,10 @@
   },
   "search.direct_empty_body": {
     "context": "Under it",
+    "android": "app"
+  },
+  "search.sources_ready_body": {
+    "context": "Under that title once there are words in the field",
     "android": "app"
   },
   "search.sources_offline": {

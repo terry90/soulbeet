@@ -292,6 +292,19 @@ class CatalogSearchViewModelTest {
     }
 
     @Test
+    fun pressingSearchForTheSameWordsMovesNoRow() = test { model ->
+        val songs = listOf(catalogSong("Tidal Memory"))
+        search(model, "driftwood").findsFirst(catalogRows(songs), FfiCatalogSection.ALBUMS, FfiCatalogSection.ARTISTS)
+        advanceUntilIdle()
+        val again = search(model, "driftwood")
+        advanceUntilIdle()
+        assertEquals("they stay on the screen", songs, model.uiState.value.searchResults?.onlineTracks)
+        again.finds(catalogRows(songs, listOf(album), listOf(catalogArtist("Static Harbor"))))
+        advanceUntilIdle()
+        assertEquals(FfiCatalogSection.TRACKS, model.uiState.value.catalog.blocks.first().kind)
+    }
+
+    @Test
     fun aPartOfASearchThatWasReplacedNeverLands() = test { model ->
         val old = search(model, "driftwood")
         val next = search(model, "codes")
@@ -437,6 +450,40 @@ class CatalogSearchViewModelTest {
         model.openSources()
         assertNull("what was found for other words is gone", model.direct.picks.shown.value)
         assertEquals("nobody was asked again", 1, stub.picks.opened.size)
+    }
+
+    @Test
+    fun whatWasChangedInSourcesIsStillThereAfterALookAtMusic() = test { model ->
+        model.setSearchFilter(SearchFilter.ALBUMS)
+        search(model, "driftwood").finds(album)
+        model.openSources()
+        model.typeInSources("driftwood flac")
+        model.direct.setScope(FfiDirectScope.FILES)
+        advanceUntilIdle()
+        model.searchSources()
+        advanceUntilIdle()
+        fun lookAtMusicAndBack() {
+            model.closeSources()
+            model.openSources()
+        }
+        fun isAsItWas() {
+            assertEquals("driftwood flac", model.direct.ui.value.words)
+            assertEquals(FfiDirectScope.FILES, model.direct.ui.value.scope)
+            assertEquals("driftwood flac", (model.direct.picks.shown.value?.of?.target as FfiPickTarget.Words).text)
+        }
+        lookAtMusicAndBack()
+        isAsItWas()
+        model.setSearchFilter(SearchFilter.ALL)
+        model.onSearchQueryChanged("")
+        lookAtMusicAndBack()
+        isAsItWas()
+
+        model.setSearchFilter(SearchFilter.ALBUMS)
+        search(model, "codes").finds(album)
+        lookAtMusicAndBack()
+        assertEquals("codes", model.direct.ui.value.words)
+        assertEquals(FfiDirectScope.FOLDERS, model.direct.ui.value.scope)
+        assertNull(model.direct.picks.shown.value)
     }
 
     @Test

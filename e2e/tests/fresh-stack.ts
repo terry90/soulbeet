@@ -245,7 +245,17 @@ async function afterRestart(browser: Browser) {
   await manageSources(page);
   await expect(page.locator('#setup-soulseek-status')).toHaveAttribute('data-connected', 'true');
   await expect(page.locator('#setup-soulseek-password')).toHaveCount(0);
-  await expect(page.locator('#setup-soulseek-sharing')).toContainText('1');
+  // The editor takes its own snapshot and only refreshes on request. A new scan can
+  // already be pending again after checkSharing saw the first completed scan.
+  const count = page.locator('#setup-soulseek-sharing');
+  const refresh = page.locator('#source-setup').getByRole('button', { name: 'Refresh', exact: true });
+  const checking = 'Checking shared music…';
+  await expect.poll(async () => {
+    const text = await count.innerText();
+    if (text === checking && await refresh.isEnabled()) await refresh.click();
+    return text;
+  }, { timeout: 60000, intervals: [500, 1000, 2000, 5000] }).not.toBe(checking);
+  await expect(count).toHaveText('Sharing 1 song');
   const stale = await context.newPage();
   await stale.goto('/');
   await manageSources(stale);

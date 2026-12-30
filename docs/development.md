@@ -131,9 +131,10 @@ The **Music catalog** workflow (`.github/workflows/catalog.yml`) starts by itsel
 
 Before the first publication:
 
-1. Make two key pairs with `catalog-builder keygen --out <file>`: the one to use and a spare.
-2. Add both public keys to `scripts/catalog/public-keys`, in base64, and to `TRUSTED_KEYS` in `lib/soulbeet/src/local_catalog/manifest.rs`, as bytes, the one in use first. A test keeps the two the same, and the workflow does not publish with fewer than two. Servers accept the catalog from the release that contains the keys.
-3. Create the environment `music-catalog` with a required reviewer, limited to `master`, and add the private key in use to it as the secret `CATALOG_SIGNING_KEY`. Keep the private half of the spare offline, not on GitHub.
+1. Create the environment `music-catalog` with a required reviewer, limited to `master`. If it is there already, check that it has the reviewer: GitHub creates a missing one without any protection as soon as a run needs it. Leave **Prevent self-review** off, since the owner approves runs that the owner started. The workflow publishes nothing while no reviewer is set.
+2. Make two key pairs with `catalog-builder keygen --out <file>`: the one to use and a spare.
+3. Add both public keys to `scripts/catalog/public-keys`, in base64, and to `TRUSTED_KEYS` in `lib/soulbeet/src/local_catalog/manifest.rs`, as bytes, the one in use first. A test keeps the two the same, and the workflow does not publish with fewer than two. Servers accept the catalog from the release that contains the keys.
+4. Add the private key in use to the environment as the secret `CATALOG_SIGNING_KEY`, not to the repository. Keep the private half of the spare offline, not on GitHub.
 
 If the key in use is lost, put the private half of the spare in the secret. Servers accept it without an update. If somebody else has the key, also remove it from both lists and release. If they published a catalog with it, list that one as withdrawn too, since servers that installed it take only newer ones. Add a new spare in either case.
 
@@ -143,7 +144,7 @@ To withdraw a published catalog:
 2. Run the workflow with **withdraw** on and approve it. It builds nothing. It signs the published manifest again with the list and a higher number. A run that still waits for approval does not hold it up.
 3. Build a corrected catalog. Every publication includes the list as it is on `master` at that moment.
 
-Raise `SCHEMA_VERSION` in `lib/soulbeet/src/local_catalog/schema.rs` with every change that an older reader cannot read, also one of `FORMAT` in `manifest.rs`. The server's address and the release both follow it. Keep the reader able to read the layout before, since servers have that one installed when they update Soulbeet. Entries that are new in the manifest are ignored by older servers and need no new layout.
+Raise `SCHEMA_VERSION` in `lib/soulbeet/src/local_catalog/schema.rs` with every change that an older reader cannot read, also one of `FORMAT` in `manifest.rs`. The server's address and the release both follow it. Keep the reader able to read the layout before, since servers have that one installed when they update Soulbeet. A withdrawal reaches the release of one layout: for a catalog of an older one, give its number as **layout**. Entries that are new in the manifest are ignored by older servers and need no new layout.
 
 After changing the builder, the packing or these scripts, run `cargo test --locked -p catalog-builder` and `python3 -m unittest scripts/catalog/test_publishing.py`.
 
@@ -304,6 +305,17 @@ Build the usual APK with the ABI of the test device. For the Android TV x86_64 e
 2. With no second player, play a playlist and a mix. Try Previous, Play or Pause, Next and the remote's media keys. Press Back, confirm the same card has focus, then reopen the player without restarting the song. Check a long row, large text and a long translation.
 3. Start playback elsewhere on the same account. Verify that the TV waits for **Play on this TV** and picks up the queue and position. From **Devices**, control the TV, load an individual track and change the queue. Disconnect and reconnect the controller.
 4. Leave the app during playback, then while paused. Check that playback continues in the first case and the idle TV drops out of Devices in the second. Reopen, select the device name, cancel sign-out, then confirm sign-out on a disposable account.
+
+### Checking Google Cast on Android
+
+Run the Android media and app tests, the server library tests and the session renewal HTTP test above. The release bundle check verifies that the Cast SDK can find its options provider after shrinking. Use a phone with Google Play services, a Cast receiver and a speaker group for the following checks.
+
+1. With the phone and speakers on the same network, open **Devices > Google Cast** during playback. Pick the group. Confirm that the phone goes silent and the song continues at its current position. Try a paused transfer too. Verify that Soulbeet Connect still lists the other signed-in players.
+2. Count requests without logging query strings or cookies. The receiver should fetch audio from Soulbeet, including for a downloaded song. Check seeking and a format that needs conversion. Try a server under a path prefix and a server unreachable from the receiver.
+3. Check Now Playing, speaker volume, the lock screen, duplicate queue entries, shuffle, repeat and automatic advance with the screen off. Check Navidrome for one live announcement and one qualifying play. Repeat with a Discovery preview and check that it stays out of normal history.
+4. Interrupt Wi-Fi, pause or seek, then reconnect. Stop casting and resume on the phone. Try taking over the receiver from another sender, going offline and signing out. Confirm that no unexpected playback starts. On a device without Play services, check local playback and Soulbeet Connect.
+
+The stream endpoint uses a short-lived ticket scoped to one track and the requesting session. Keep query strings out of proxy logs. The ticket store lives in the server process, so route the phone and receiver to the same instance.
 
 ### Verifying Android seeks
 

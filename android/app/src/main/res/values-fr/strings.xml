@@ -1466,6 +1466,7 @@
     <string name="player_favorite_track">Ajouter aux favoris</string>
     <string name="player_favorited">En favori</string>
     <string name="player_favorited_and_added">Ajouté aux favoris et à votre bibliothèque</string>
+    <string name="player_google_cast">Google Cast</string>
     <string name="player_heart_add_failed">Impossible d’ajouter « %1$s » aux favoris. %2$s</string>
     <string name="player_heart_reason_gone">Il n’est plus dans votre bibliothèque.</string>
     <string name="player_heart_reason_refused">Votre serveur n’a pas accepté la modification.</string>
@@ -1859,6 +1860,7 @@
     <string name="search_source_page">Page source</string>
     <string name="search_sources_btn">Chercher dans les sources</string>
     <string name="search_sources_prefix">Sources : %1$s</string>
+    <string name="search_sources_ready_body">Choisissez quoi chercher et où, puis lancez la recherche. Rien n’est envoyé avant.</string>
     <string name="search_state_already_downloading">Déjà en cours</string>
     <string name="search_state_busy">Source occupée</string>
     <string name="search_state_not_confirmed">Non confirmé</string>

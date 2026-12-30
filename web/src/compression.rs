@@ -36,6 +36,9 @@ impl Predicate for NotSkipped {
 }
 
 fn is_navidrome_proxy_media_path(path: &str) -> bool {
+    if path == "/api/cast/stream" {
+        return true;
+    }
     let Some(endpoint) = path.strip_prefix("/api/navidrome-proxy/rest/") else {
         return false;
     };
@@ -181,6 +184,10 @@ mod tests {
                     }),
                 )
                 .route("/events", get(|| async { Sse::new(one_event_then_open()) }))
+                .route(
+                    "/api/cast/stream",
+                    get(|| async { ([("content-type", "application/octet-stream")], Bytes::from(STORED)) }),
+                )
                 .route(
                     "/api/navidrome-proxy/rest/stream",
                     get(|| async { ([("content-type", "audio/flac")], Bytes::from(STORED)) }),
@@ -359,6 +366,7 @@ mod tests {
     #[tokio::test]
     async fn navidrome_proxy_media_endpoints_are_never_compressed() {
         for path in [
+            "/api/cast/stream",
             "/api/navidrome-proxy/rest/stream",
             "/api/navidrome-proxy/rest/stream.view",
             "/api/navidrome-proxy/rest/download",

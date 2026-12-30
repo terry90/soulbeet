@@ -26,6 +26,10 @@ on:
         description: Build nothing, publish the list in scripts/catalog/withdrawn after approval
         type: boolean
         default: false
+      layout:
+        description: Layout to withdraw from, the number of its release (empty for the newest)
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -53,6 +57,8 @@ jobs:
       - name: Choose what to build from which export
         id: choose
         env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           KIND: ${{ inputs.kind != 'by month' && inputs.kind || '' }}
           ASKED: ${{ inputs.export }}
           PUBLISH: ${{ github.event_name == 'schedule' || inputs.publish }}
@@ -66,15 +72,7 @@ jobs:
           release=$(bash scripts/catalog/release.sh)
           name=${ASKED:-$(curl -fsS --retry 5 "$EXPORTS/LATEST")}
           mkdir "$RUNNER_TEMP/published"
-          for file in manifest.json manifest.json.sig; do
-            status=$(curl -sSL --retry 5 -o "$RUNNER_TEMP/published/$file" -w '%{http_code}' \
-              "https://github.com/$GITHUB_REPOSITORY/releases/download/$release/$file")
-            case $status in
-              200) ;;
-              404) rm "$RUNNER_TEMP/published/$file" ;;
-              *) echo "::error::The published catalog could not be read ($status)."; exit 1 ;;
-            esac
-          done
+          bash scripts/catalog/published.sh "$release" "$RUNNER_TEMP/published"
           bash scripts/catalog/choose.sh "$KIND" "$name" "$RUNNER_TEMP/published/manifest.json" \
             >"$RUNNER_TEMP/chosen"
           # Additions are built on what this manifest says about the full catalog.
@@ -211,6 +209,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
+      # To read the rules of the environment.
+      actions: read
       contents: write
     concurrency:
       group: music-catalog
@@ -222,6 +222,12 @@ jobs:
           ref: master
           sparse-checkout: scripts/catalog
           persist-credentials: false
+
+      - &approval
+        name: Check that the environment asks for approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/catalog/approval.sh music-catalog
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -252,6 +258,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          LAYOUT: ${{ inputs.layout }}
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/catalog"
@@ -278,6 +285,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      # To read the rules of the environment.
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -287,6 +296,7 @@ jobs:
             scripts/catalog
             lib/soulbeet/src/local_catalog
           persist-credentials: false
+      - *approval
       - *stamp
       - *sign
       - *upload

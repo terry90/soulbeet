@@ -410,7 +410,10 @@ fun NowPlayingSheet(
     val onThisDevice = pb.isOfflineCached || activeTrackId != null && activeTrackId in state.offlineTrackIds
 
     // A remote snapshot does not report the other player's output format.
-    val codecBadge = if (isRemote) {
+    val casting = !isRemote && pb.castName != null
+    val codecBadge = if (casting) {
+        stringResource(R.string.player_google_cast)
+    } else if (isRemote) {
         trackDetails?.suffix?.uppercase() ?: stringResource(R.string.android_player_audio_fallback)
     } else remember(trackDetails, pb.audioQualityProfile) {
         FormattingUtils.formatCodecBadge(
@@ -428,7 +431,7 @@ fun NowPlayingSheet(
     if (pb.isPendingDiscovery && !hasDiscoveryLine) hasDiscoveryLine = true
     val discoveryLine = discoveryLine(FormattingUtils.discoveryDaysLeft(discoveryInfo?.expiresAt))
     val signalSourceDesc = stringResource(
-        if (pb.isOfflineCached) {
+        if (!casting && pb.isOfflineCached) {
             R.string.android_player_source_offline_cache
         } else {
             R.string.android_player_source_direct_stream
@@ -989,9 +992,9 @@ fun NowPlayingSheet(
 
                 val volumeControls: @Composable () -> Unit = {
                     RemoteVolumeControlRow(
-                        modifier = Modifier.leavesItsPlaceEmpty(!isRemote),
-                        volume = state.effectiveRemoteVolume,
-                        muted = state.effectiveRemoteMuted,
+                        modifier = Modifier.leavesItsPlaceEmpty(!isRemote && !casting),
+                        volume = if (casting) pb.castVolume else state.effectiveRemoteVolume,
+                        muted = if (casting) pb.castMuted else state.effectiveRemoteMuted,
                         onSetVolume = onSetRemoteVolume,
                         onToggleMute = onToggleRemoteMute,
                     )
@@ -1089,8 +1092,8 @@ fun NowPlayingSheet(
                     val showQueueCount = !(!isRemote && state.isLoadingQueue && queueCount == 0)
                     NowPlayingUtilityStrip(
                         // Keep the name pinned only when the device row scrolls away.
-                        deviceLabel = if (scrollRemoteControls && !landscape) state.elsewhere?.name else null,
-                        isRemote = isRemote,
+                        deviceLabel = if (scrollRemoteControls && !landscape) state.elsewhere?.name ?: pb.castName else null,
+                        isRemote = isRemote || casting,
                         isConnectConnected = state.connectState?.connected == true,
                         showLyricsPanel = state.showLyricsPanel,
                         queueCount = queueCount,
