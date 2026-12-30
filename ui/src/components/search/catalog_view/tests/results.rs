@@ -135,6 +135,8 @@ fn found(songs: &[&str], unanswered: &[CatalogSection]) -> Answer {
         albums: vec![],
         artists: vec![],
         unanswered: unanswered.to_vec(),
+        stage: 0,
+        pending: vec![],
     };
     Ok(found.into())
 }
