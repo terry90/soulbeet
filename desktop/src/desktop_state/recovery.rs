@@ -128,6 +128,7 @@ impl DesktopStudio {
             MpvEvent::Failed { load_gen, failure } => {
                 self.playback_failed(player, load_gen, failure);
             }
+            MpvEvent::Ready(_) | MpvEvent::OutputsChanged => {}
             // Another device decides what plays, and the song on this one waits.
             _ if self.controlled_device_id.peek().is_some() => {}
             MpvEvent::StateChanged(state, load_gen) => {

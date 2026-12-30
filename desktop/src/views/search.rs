@@ -581,6 +581,7 @@ pub fn SearchView() -> Element {
     let text = query.read().trim().to_string();
     let picks_source = pick.is_open();
     let shows_music = !in_sources() && !picks_source;
+    ui::use_clips_end_without(shows_music);
     let looks_in = if in_sources() { SearchIn::Sources } else { SearchIn::Music };
     use_search_places();
     ui::use_search_commands(shows_music.then(|| SearchCommandSet {
