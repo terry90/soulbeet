@@ -43,19 +43,29 @@ pub fn opener() -> Reader {
 
 async fn activate(snapshot: Option<Arc<Snapshot>>) {
     let opened = match snapshot {
-        Some(snapshot) => match open(&snapshot.files()).await {
-            Ok(catalog) => Some(Arc::new(OpenCatalog {
+        Some(snapshot) => open_best(snapshot.files()).await.map(|catalog| {
+            Arc::new(OpenCatalog {
                 catalog,
                 _file: snapshot,
-            })),
-            Err(e) => {
-                error!("The music catalog does not open, MusicBrainz is asked instead: {e}");
-                None
-            }
-        },
+            })
+        }),
         None => None,
     };
     services::set_local_catalog(opened);
+}
+
+/// Without its additions when only those do not open.
+async fn open_best(mut files: Files) -> Option<LocalCatalog> {
+    let mut opened = open(&files).await;
+    if let (Err(e), Some(_)) = (&opened, files.additions.take()) {
+        error!("The music catalog does not open with its additions: {e}");
+        opened = open(&files).await;
+    }
+    opened
+        .inspect_err(|e| {
+            error!("The music catalog does not open, MusicBrainz is asked instead: {e}")
+        })
+        .ok()
 }
 
 async fn open(files: &Files) -> Result<LocalCatalog, OpenError> {
@@ -408,6 +418,18 @@ mod tests {
         assert!(refused.contains(ADDITIONS_GENERATION), "{refused}");
         std::fs::write(&additions, "no catalog").unwrap();
         assert!(probe(&files).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn additions_that_went_bad_on_the_disk_leave_the_full_catalog_in_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let (full, additions) = installed(dir.path());
+        let bytes = std::fs::metadata(&additions).unwrap().len();
+        std::fs::write(&additions, vec![b'x'; bytes as usize]).unwrap();
+        let additions = Some(additions);
+        let catalog = open_best(Files { full, additions }).await.unwrap();
+        assert_eq!(catalog.generation(), Some(GENERATION));
+        assert_eq!(catalog.additions(), None);
     }
 
     #[tokio::test]
