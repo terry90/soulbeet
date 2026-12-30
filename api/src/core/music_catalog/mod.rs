@@ -35,6 +35,8 @@ use crate::mcp::status::{free_space, FreeSpaceReads};
 use crate::models::app_config::{keys, AppConfig};
 
 const DAY: Duration = Duration::from_secs(24 * 3600);
+/// Long enough to find out that a new version is worse.
+const KEEP_PREVIOUS: Duration = Duration::from_secs(7 * 24 * 3600);
 /// Spreads the servers over time, so that they do not all ask at once.
 const JITTER: Duration = Duration::from_secs(2 * 3600);
 /// How long the start of the server waits for a slow disk before it goes on without the catalog.
@@ -448,6 +450,7 @@ impl Catalog {
                 _ = halts.wait_for(|halt| *halt == Some(Halt::Closing)) => return,
                 _ = tokio::time::sleep(wait + jitter()) => {}
             }
+            self.retire_after_a_week().await;
             self.update().await;
             wait = DAY;
         }

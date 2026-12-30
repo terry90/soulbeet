@@ -1074,6 +1074,40 @@ async fn parts_of_a_catalog_that_was_withdrawn_do_not_stay_on_the_disk() {
 }
 
 #[tokio::test]
+async fn the_version_before_the_active_one_gives_its_space_back_after_a_week() {
+    let days_ago = |days: i64| (chrono::Utc::now().timestamp() - days * 24 * 3600).to_string();
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1, V2]).await;
+    catalog.retire_after_a_week().await;
+    world.set(keys::CATALOG_SWITCHED_AT, &days_ago(6)).await;
+    catalog.retire_after_a_week().await;
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V1));
+    world.set(keys::CATALOG_SWITCHED_AT, &days_ago(8)).await;
+    catalog.retire_after_a_week().await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+    assert_eq!(previous_of(&catalog), None);
+    assert_eq!(copies(&world.catalog_dir()), 1);
+    drop(catalog);
+    let catalog = world.started().await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+    assert_eq!(catalog.status().await.unwrap().last_failure, None);
+
+    // One that was gone back from does not come back by itself.
+    world.publish(V3).await;
+    install(&catalog).await.unwrap();
+    catalog.control(CatalogControl::GoBack).await.unwrap();
+    world.set(keys::CATALOG_SWITCHED_AT, &days_ago(8)).await;
+    catalog.retire_after_a_week().await;
+    world.site.asked();
+    catalog.update().await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+    assert_eq!(copies(&world.catalog_dir()), 1);
+    install(&catalog).await.unwrap();
+    assert_eq!(active_of(&catalog).as_deref(), Some(V3));
+}
+
+#[tokio::test]
 async fn a_start_leaves_a_folder_alone_that_is_not_its_own() {
     let world = World::new().await;
     let staging = world.catalog_dir().join("staging");

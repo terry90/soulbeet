@@ -19,7 +19,7 @@ use tracing::{info, warn};
 
 use super::download::{Halts, Signed};
 use super::trouble::{Halt, Trouble};
-use super::{about, blocking, lock, Catalog, Claim, Snapshot};
+use super::{about, age, blocking, lock, Catalog, Claim, Snapshot, KEEP_PREVIOUS};
 use crate::models::app_config::{keys, AppConfig};
 
 /// How long an installation waits for requests that still read an old catalog.
@@ -111,6 +111,37 @@ impl Catalog {
 
         self.set_installed(active.clone(), None);
         Ok(self.retire_all_but(active.as_ref()))
+    }
+
+    /// Gives the space of the catalog before the active one back once it is no longer needed.
+    pub(super) async fn retire_after_a_week(self: &Arc<Self>) {
+        let Ok(_claim) = self.claim() else {
+            return;
+        };
+        let (Some(active), Some(previous)) = (self.active(), self.previous()) else {
+            return;
+        };
+        let since = self.setting(keys::CATALOG_SWITCHED_AT).await.ok().flatten();
+        let since = since.and_then(|at| at.parse().ok());
+        if since.is_none_or(|at| age(at) < KEEP_PREVIOUS) {
+            return;
+        }
+        let (was_left, generation) = (previous.generation > active.generation, previous.generation);
+        drop(previous);
+        let retired = async {
+            if was_left {
+                // Or the next update would bring back what the administrator went back from.
+                let refused = generation.to_string();
+                AppConfig::set_in(&self.db, keys::CATALOG_REFUSED, &refused)
+                    .await
+                    .map_err(Trouble::Database)?;
+            }
+            self.keep_only_active().await
+        };
+        match retired.await {
+            Ok(_) => self.sweep().await,
+            Err(e) => warn!("Could not remove the music catalog {generation}: {e:?}"),
+        }
     }
 
     async fn has_room(&self, signed: &Signed) -> Result<(), Trouble> {
@@ -241,6 +272,10 @@ impl Catalog {
         AppConfig::set_in(&mut *tx, keys::CATALOG_ACTIVE, &new.generation.to_string())
             .await
             .map_err(Trouble::Database)?;
+        let now = chrono::Utc::now().timestamp().to_string();
+        AppConfig::set_in(&mut *tx, keys::CATALOG_SWITCHED_AT, &now)
+            .await
+            .map_err(Trouble::Database)?;
         if let Some(old) = &old {
             AppConfig::set_in(
                 &mut *tx,
@@ -285,6 +320,7 @@ impl Catalog {
             keys::CATALOG_FAILURE,
             keys::CATALOG_REFUSED,
             keys::CATALOG_CHECKED_AT,
+            keys::CATALOG_SWITCHED_AT,
         ] {
             AppConfig::delete_in(&mut *tx, key)
                 .await
