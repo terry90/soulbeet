@@ -2,7 +2,7 @@
 // straight from Apple, and music that only waits for it. Catalog, clips, music server and Apple are
 // made up here.
 
-import { type BrowserContext, expect, type Locator, type Page, type Route, test } from '@playwright/test';
+import { type BrowserContext, expect, type Locator, type Page, type Route, test, type WebSocketRoute } from '@playwright/test';
 import { catalogRow, countDownloads, freshSession, performSearch } from '../helpers/app.js';
 import { tone } from '../helpers/tone.js';
 
@@ -213,6 +213,60 @@ test('a clip that comes too late is never heard, and the music never stops for i
   expect(await audible(page)).toEqual(['music']);
   await expect(page.getByRole('alert')).toHaveCount(0);
   expect(server.fetched).toHaveLength(1);
+});
+
+test('quick presses and broken streams leave nothing behind but the music', async ({ context, page }) => {
+  const server = await serve(page);
+  await results(context, page);
+  await playOwnSong(page);
+  await clip(page, 'Tidal Memory').click();
+  await clip(page, 'Rust and Salt').click();
+  await stop(page, 'Rust and Salt').click();
+  await page.waitForTimeout(2_000);
+  expect(await audible(page)).toEqual(['music']);
+  expect(server.fetched.length).toBeLessThanOrEqual(2);
+
+  for (const broken of [{ status: 403, body: '' }, { contentType: 'audio/mp4', body: 'no sound at all' }]) {
+    server.apple = (route) => route.fulfill(broken);
+    await clip(page, 'Tidal Memory').click();
+    await expect(clip(page, 'Tidal Memory')).toBeVisible({ timeout: 2_000 });
+    expect(await audible(page)).toEqual(['music']);
+  }
+  await expect(page.getByRole('alert')).toHaveCount(0);
+  expect(server.asked, 'one question for one view').toHaveLength(1);
+});
+
+test('another device that wants silence or takes over has the last word', async ({ context, page }) => {
+  await serve(page);
+  let room: WebSocketRoute | undefined;
+  await page.routeWebSocket(/\/api\/ws\/connect/, (socket) => {
+    room = socket;
+    socket.connectToServer();
+  });
+  const tell = (event: object) => room!.send(Buffer.from(JSON.stringify(event)));
+  await results(context, page);
+  await playOwnSong(page);
+  await clip(page, 'Tidal Memory').click();
+  await expect.poll(() => audible(page)).toEqual(['clip']);
+  tell({ type: 'command', from_device_id: 'kitchen', command: { type: 'pause' } });
+  await expect.poll(() => audible(page)).toEqual([]);
+  await page.waitForTimeout(1_000);
+  expect(await audible(page), 'the music does not come back').toEqual([]);
+
+  await player(page).getByRole('button', { name: 'Play', exact: true }).first().click();
+  await expect.poll(() => audible(page)).toEqual(['music']);
+  await clip(page, 'Tidal Memory').click();
+  await expect.poll(() => audible(page)).toEqual(['clip']);
+  const snapshot = {
+    song_id: 'z', title: 'Slow Lantern', artist: 'Nobody', is_playing: true, position_ms: 1_000, duration_ms: 200_000,
+    queue_song_ids: ['z'], queue_index: 0, volume: 1, updated_at_unix: 0,
+  };
+  const kitchen = { device_id: 'kitchen', name: 'Kitchen', platform: 'android', is_active: true, last_seen_unix: 0, snapshot };
+  tell({ type: 'device_list', devices: [kitchen], active_device_id: 'kitchen' });
+  await expect(page.getByRole('button', { name: /[Pp]review/ })).toHaveCount(0);
+  await expect.poll(() => audible(page)).toEqual([]);
+  await page.waitForTimeout(1_000);
+  expect(await audible(page)).toEqual([]);
 });
 
 test('a clip ends with the view it was started in', async ({ context, page }) => {
