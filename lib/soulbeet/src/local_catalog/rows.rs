@@ -393,6 +393,16 @@ pub async fn editions(
     Ok(rows.into_iter().map(album).collect())
 }
 
+/// The own names of the artists `ids`.
+pub async fn artist_names(
+    db: &mut SqliteConnection,
+    ids: &[i64],
+) -> sqlx::Result<Vec<(i64, String)>> {
+    let sql = "SELECT a.id, a.name FROM json_each(?) j CROSS JOIN artist a ON a.id = j.value";
+    let rows = sqlx::query_as::<_, (i64, String)>(sql).bind(json_list(ids));
+    rows.fetch_all(db).await
+}
+
 /// The artists `ids` in that order.
 pub async fn artists(db: &mut SqliteConnection, ids: &[i64]) -> sqlx::Result<Vec<CatalogArtist>> {
     let sql = "SELECT a.mbid, a.name, a.note FROM json_each(?) j

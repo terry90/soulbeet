@@ -1,5 +1,7 @@
 //! What someone typed, in the words of the index.
 
+use std::collections::HashMap;
+
 use itertools::Itertools;
 use shared::search_norm::{is_han_or_kana, search_text, QueryVariantIntent};
 
@@ -54,12 +56,12 @@ fn is_invisible(c: char) -> bool {
             | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A | 0xE0001..=0xE007F)
 }
 
-fn quoted(word: &str) -> String {
+pub fn quoted(word: &str) -> String {
     format!("\"{}\"", word.replace('"', "\"\""))
 }
 
 /// Too few letters to look up what starts with them. Two signs of Han or kana are few enough rows.
-fn is_short(word: &str) -> bool {
+pub fn is_short(word: &str) -> bool {
     word.chars().count() < 3 && !word.chars().all(is_han_or_kana)
 }
 
@@ -67,6 +69,19 @@ fn is_short(word: &str) -> bool {
 pub fn all_of<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
     words.into_iter().map(quoted).join(" ")
 }
+
+/// The FTS5 expression for the rows with one of `words`.
+pub fn any_of<'a>(words: impl IntoIterator<Item = &'a str>) -> String {
+    format!("({})", words.into_iter().map(quoted).join(" OR "))
+}
+
+/// The FTS5 expression for the rows with a word that starts with `start`.
+pub fn start_of(start: &str) -> String {
+    format!("{}*", quoted(start))
+}
+
+/// Other words that each typed one may stand for, the likeliest first, and with how many mistakes.
+pub type Near<'a> = HashMap<&'a str, Vec<(String, usize)>>;
 
 impl Asked {
     /// None when there is no word to look for.
@@ -130,23 +145,39 @@ impl Asked {
         starts.chain(ends).map(|words| words.join(" ")).collect()
     }
 
-    /// The expression for the rows that have the last word or one that starts with it. A start
+    /// The words before the last one when that may go on, and how the last one starts. A start
     /// too short to look up is left out, and None is for one that stands alone.
-    pub fn unfinished(&self) -> Option<String> {
+    pub fn unfinished(&self) -> Option<(Vec<&str>, Option<&str>)> {
         let last = self
             .words
             .last()
             .filter(|last| self.is_open && !is_glue(last))?;
         let mut sought = self.sought();
         sought.retain(|word| word != last);
-        if !is_short(last) {
-            return Some(
-                format!("{} {}*", all_of(sought), quoted(last))
-                    .trim_start()
-                    .to_string(),
-            );
-        }
-        (!sought.is_empty()).then(|| all_of(sought))
+        let start = Some(last.as_str()).filter(|last| !is_short(last));
+        (start.is_some() || !sought.is_empty()).then_some((sought, start))
+    }
+
+    /// The words with those that `text` does not have put right, and the number of mistakes. One
+    /// whose correction is not in `text` either is taken for the likeliest.
+    pub fn respelled(&self, text: &str, near: &Near) -> (Self, usize) {
+        let has = |word: &str| text.split(' ').any(|own| edition_tokens_match(word, own));
+        let last = self.words.len() - 1;
+        let mut mistakes = 0;
+        let words = self.words.iter().enumerate().map(|(at, word)| {
+            let is_open = self.is_open && at == last;
+            let is_start = is_open && text.split(' ').any(|own| own.starts_with(word));
+            let others = near.get(word.as_str()).filter(|_| !is_start && !has(word));
+            let meant = others.and_then(|others| {
+                let seen = others.iter().find(|(other, _)| has(other));
+                seen.or(others.first())
+            });
+            mistakes += meant.map_or(0, |(_, mistakes)| *mistakes);
+            meant.map_or(word, |(meant, _)| meant).clone()
+        });
+        let words = words.collect();
+        let is_open = self.is_open;
+        (Self { words, is_open }, mistakes)
     }
 
     pub fn left(&self) -> Left<'_> {
@@ -281,16 +312,41 @@ mod tests {
 
     #[test]
     fn only_a_last_word_without_a_space_behind_it_may_go_on() {
-        let expression = |query| asked(query).unfinished();
-        assert_eq!(expression("come as yo").as_deref(), Some(r#""come" "as""#));
-        assert_eq!(
-            expression("smells lik").as_deref(),
-            Some(r#""smells" "lik"*"#)
-        );
-        assert_eq!(expression("nirv").as_deref(), Some(r#""nirv"*"#));
-        assert_eq!(expression("丸").as_deref(), Some(r#""丸"*"#));
-        assert_eq!(expression("u2"), None);
-        assert_eq!(expression("nirvana "), None);
+        for (query, unfinished) in [
+            ("come as yo", Some((vec!["come", "as"], None))),
+            ("smells lik", Some((vec!["smells"], Some("lik")))),
+            ("nirv", Some((vec![], Some("nirv")))),
+            ("丸", Some((vec![], Some("丸")))),
+            ("u2", None),
+            ("nirvana ", None),
+        ] {
+            assert_eq!(asked(query).unfinished(), unfinished, "{query:?}");
+        }
+    }
+
+    #[test]
+    fn a_row_says_which_words_were_misspelled() {
+        let near = |word, others: &[(&str, usize)]| {
+            let others = others.iter();
+            let others = others.map(|(other, mistakes)| (other.to_string(), *mistakes));
+            (word, others.collect())
+        };
+        let near = HashMap::from([
+            near("jeen", &[("been", 1), ("jean", 1)]),
+            near("mickael", &[("michael", 1)]),
+            near("spirt", &[("spirit", 1)]),
+        ]);
+        for (query, text, meant, mistakes) in [
+            ("mickael jeen", "billie jean michael", "michael jean", 2),
+            ("jeen", "jeen", "jeen", 0),
+            ("jeen", "ジーン", "been", 1),
+            ("spirt", "the spirit", "spirit", 1),
+            ("spirt", "spirto", "spirt", 0),
+            ("spirt ", "spirto", "spirit ", 1),
+        ] {
+            let expected = (asked(meant), mistakes);
+            assert_eq!(asked(query).respelled(text, &near), expected, "{query:?}");
+        }
     }
 
     #[test]

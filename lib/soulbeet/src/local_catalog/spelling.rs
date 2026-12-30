@@ -7,14 +7,14 @@ use sqlx::SqliteConnection;
 
 use super::rows::json_list;
 
-/// Tried for one word.
-const MEANT: usize = 3;
+/// Taken for one word.
+const NEAR: usize = 8;
 /// From this length on, a word may have two mistakes.
 const TWO_MISTAKES: usize = 8;
 /// Letters that a mistake is taken to leave alone when there are two of them.
 const KEPT_START: usize = 2;
 /// A mistake is as unlikely as a word that is this much rarer, as a natural logarithm.
-const MISTAKE: f64 = 4.0;
+const RARER: f64 = 4.0;
 
 /// Whether the list of words would have it, common enough.
 pub fn can_be_checked(word: &str) -> bool {
@@ -80,47 +80,49 @@ fn mistakes(one: &[char], other: &[char]) -> usize {
 }
 
 /// The number of songs with each of the words that the list has.
-pub async fn weights(
-    db: &mut SqliteConnection,
-    words: &[&str],
-) -> sqlx::Result<HashMap<String, i64>> {
+async fn weights(db: &mut SqliteConnection, words: &[&str]) -> sqlx::Result<HashMap<String, i64>> {
     let sql = "SELECT term, weight FROM json_each(?) j CROSS JOIN word w ON w.term = j.value";
     let rows = sqlx::query_as::<_, (String, i64)>(sql).bind(json_list(words));
     Ok(rows.fetch_all(db).await?.into_iter().collect())
 }
 
-/// What `word` may have been meant to be, the most likely first, each with how likely.
-pub async fn meant(db: &mut SqliteConnection, word: &str) -> sqlx::Result<Vec<(String, f64)>> {
+/// The more common words that `word` may be a misspelling of, the likeliest first, each with the
+/// number of mistakes.
+pub async fn near(db: &mut SqliteConnection, word: &str) -> sqlx::Result<Vec<(String, usize)>> {
     let letters: Vec<char> = word.chars().collect();
-    let near: Vec<String> = one_mistake_away(word).into_iter().collect();
-    let near: Vec<&str> = near.iter().map(String::as_str).collect();
-    let mut found: HashMap<String, (usize, i64)> = weights(db, &near)
-        .await?
+    let one_away: Vec<String> = one_mistake_away(word).into_iter().collect();
+    let sought = one_away.iter().map(String::as_str).chain([word]);
+    let mut found = weights(db, &sought.collect::<Vec<_>>()).await?;
+    let own = found.remove(word).unwrap_or(0);
+    let mut found: Vec<(String, usize, i64)> = found
         .into_iter()
-        .map(|(term, weight)| (term, (1, weight)))
+        .map(|(term, weight)| (term, 1, weight))
         .collect();
     if letters.len() >= TWO_MISTAKES {
+        // Much rarer words than one that is nearer are left out: they are thousands.
+        let common = found.iter().map(|(.., weight)| *weight).max().unwrap_or(0);
+        let least = own.max((common as f64 / RARER.exp()) as i64);
         let start: String = letters[..KEPT_START].iter().collect();
         let sql = "SELECT term, weight FROM word
                     WHERE term >= ?1 AND term < ?1 || char(0x10FFFF)
-                      AND length(term) BETWEEN ?2 - 2 AND ?2 + 2";
-        let rows = sqlx::query_as::<_, (String, i64)>(sql)
-            .bind(start)
-            .bind(letters.len() as i64);
+                      AND length(term) BETWEEN ?2 - 2 AND ?2 + 2 AND weight > ?3";
+        let rows = sqlx::query_as::<_, (String, i64)>(sql);
+        let rows = rows.bind(start).bind(letters.len() as i64).bind(least);
         for (term, weight) in rows.fetch_all(db).await? {
             let other: Vec<char> = term.chars().collect();
             if mistakes(&letters, &other) == 2 {
-                found.insert(term, (2, weight));
+                found.push((term, 2, weight));
             }
         }
     }
-    let mut likely: Vec<(String, f64)> = found
-        .into_iter()
-        .map(|(term, (mistakes, weight))| (term, (weight as f64).ln() - MISTAKE * mistakes as f64))
-        .collect();
-    likely.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    likely.truncate(MEANT);
-    Ok(likely)
+    found.retain(|(.., weight)| *weight > own);
+    let likely = |(_, mistakes, weight): &(String, usize, i64)| {
+        (*weight as f64).ln() - RARER * *mistakes as f64
+    };
+    found.sort_by(|a, b| likely(b).total_cmp(&likely(a)).then_with(|| a.0.cmp(&b.0)));
+    found.truncate(NEAR);
+    let words = found.into_iter();
+    Ok(words.map(|(term, mistakes, _)| (term, mistakes)).collect())
 }
 
 #[cfg(test)]

@@ -77,6 +77,18 @@ impl Song {
         };
         self.names.iter().all(is_on_other)
     }
+
+    /// Every word that a search can see of it.
+    pub fn text(&self) -> String {
+        let albums = [&self.album, &self.edition].into_iter().flatten();
+        text_of(&self.names, std::iter::once(&self.title).chain(albums))
+    }
+}
+
+fn text_of<'a>(names: &[Name], titles: impl Iterator<Item = &'a String>) -> String {
+    let names = names.iter().flat_map(|name| name.0.iter().cloned());
+    let titles = titles.map(|title| search_text(title));
+    titles.chain(names).collect::<Vec<_>>().join(" ")
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +101,13 @@ pub struct Album {
     /// Its secondary types.
     pub kinds: Vec<String>,
     pub is_official: bool,
+}
+
+impl Album {
+    /// Every word that a search can see of it.
+    pub fn text(&self) -> String {
+        text_of(&self.names, std::iter::once(&self.title))
+    }
 }
 
 /// How a row stands to a version in the typed words, like "live".
@@ -115,6 +134,18 @@ pub struct Fit {
 pub struct Pick {
     pub id: i64,
     pub fit: Fit,
+}
+
+impl Pick {
+    pub fn of_artist(id: i64, points: f64, is_exact: bool) -> Self {
+        let fit = Fit {
+            score: points + prominence(id),
+            is_exact,
+            left: Vec::new(),
+            version: Version::NotAsked,
+        };
+        Self { id, fit }
+    }
 }
 
 fn prominence(id: i64) -> f64 {
@@ -404,7 +435,7 @@ fn weigh_versions(picks: &mut [Pick], unasked: impl Fn(i64) -> f64) {
     best_first(picks);
 }
 
-fn best_first(picks: &mut [Pick]) {
+pub fn best_first(picks: &mut [Pick]) {
     picks.sort_by(|a, b| b.fit.score.total_cmp(&a.fit.score).then(a.id.cmp(&b.id)));
 }
 

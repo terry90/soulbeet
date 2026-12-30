@@ -781,6 +781,49 @@ fn filler() -> (String, Vec<(u32, u32)>) {
 }
 
 #[tokio::test]
+async fn a_misspelling_that_a_little_known_song_carries_does_not_hide_the_famous_one() {
+    let (mut rows, mut heard) = filler();
+    rows += &recording(900, "Smels Like Teen Spirit", 4);
+    // The right word is the more common one.
+    rows += &recording(901, "Smells", 4);
+    heard.push((8, 1_000_000));
+    let catalog = snapshot_with(&rows, &heard).await;
+    let found = catalog
+        .search_tracks("smels like teen spirit", 20)
+        .await
+        .unwrap();
+    let songs: Vec<_> = found.rows.iter().map(shown).collect();
+    assert_eq!(
+        songs,
+        [
+            "Smells Like Teen Spirit / Nirvana",
+            "Smels Like Teen Spirit / Tavares"
+        ]
+    );
+    assert_eq!(found.respelled.as_deref(), Some("smells like teen spirit"));
+    let albums = catalog.album_titles("smels like teen spirit").await;
+    assert_eq!(albums[0], "Nevermind");
+}
+
+#[tokio::test]
+async fn a_little_known_song_that_was_typed_right_stays_first() {
+    let (mut rows, mut heard) = filler();
+    rows += &recording(900, "Nirvanna", 4);
+    rows += &recording(901, "Aerodynamik", 5);
+    // Not known enough to be meant by who types another name.
+    heard.push((2, 600));
+    let catalog = snapshot_with(&rows, &heard).await;
+    for (query, first) in [
+        ("tavares nirvanna", "Nirvanna / Tavares"),
+        ("nirvana aerodynamik", "Aerodynamik / Nirvana"),
+    ] {
+        let found = catalog.search_tracks(query, 20).await.unwrap();
+        assert_eq!(shown(&found.rows[0]), first, "{query}");
+        assert_eq!(found.respelled, None, "{query}");
+    }
+}
+
+#[tokio::test]
 async fn the_plain_song_comes_first_and_the_version_everybody_knows_right_after() {
     let (mut rows, mut heard) = filler();
     rows += &recording(900, "Come as You Are (Vig remix / radio edit)", 5);

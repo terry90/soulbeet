@@ -1,6 +1,7 @@
 //! Finds the rows for typed words: the best known that hold them all, then a rerank of those.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use itertools::Itertools;
@@ -8,9 +9,11 @@ use shared::metadata::{CatalogAlbum, CatalogArtist, CatalogTrack};
 use shared::search_norm::{is_karaoke_or_tribute_artist, search_text};
 use sqlx::{FromRow, SqliteConnection};
 
-use super::asked::{all_of, is_version_word, Asked, Left, Typed};
-use super::rank::{select_albums, select_songs, Album, Pick, Title, Version};
-use super::rows::{self, json_list, Codes, TypedNames};
+use super::asked::{
+    all_of, any_of, is_short, is_version_word, quoted, start_of, Asked, Left, Typed,
+};
+use super::rank::{best_first, select_albums, select_songs, Album, Pick, Title, Version};
+use super::rows::{self, Codes, TypedNames};
 use super::schema::decode_date;
 use super::spelling;
 
@@ -21,10 +24,14 @@ const DEEP: usize = 20_000;
 const DEEP_CANDIDATES: usize = 200;
 /// Letters that a title may have beyond the typed ones, for signs and "(Remastered 2009)".
 const TITLE_SLACK: usize = 20;
-/// Spellings that are tried for one search.
+/// Other spellings that are compared for one search.
 const SPELLINGS: usize = 12;
-/// Words that can be misspelled at the same time.
-const MISSPELLED: usize = 3;
+/// What each mistake counts that was made if a row is what was meant.
+const MISTAKE: f64 = -4.0;
+/// What it counts that a row has the words as they were typed.
+const AS_TYPED: f64 = 4.0;
+/// The score of a row from which on nobody meant another.
+const WELL_KNOWN: f64 = 0.0;
 /// Up to so many words, rows with all but one of them are looked for.
 const LEFT_OUT_OF: usize = 8;
 /// No further way to find rows is tried after this long.
@@ -34,12 +41,15 @@ const PLACES: i64 = 40;
 const EDITIONS: i64 = 300;
 /// Songs that speak for their artists and albums when no name holds the words.
 const SPEAKING_SONGS: usize = 5;
+/// Songs among which those are chosen.
+const HEARD_SONGS: usize = 20;
 
 /// One kind of rows for a search.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found<T> {
     pub rows: Vec<T>,
-    /// The words that were looked for instead, when nothing holds the typed ones.
+    /// Other words that were looked for as well, when nothing holds the typed ones or only little
+    /// known rows do. Rows with the typed ones are there too and may come first.
     pub respelled: Option<String>,
     /// No row has the version or the edition that was asked for, like "live" or "deluxe".
     pub lacks_version: bool,
@@ -97,13 +107,15 @@ enum Effort {
 }
 
 struct Candidates {
-    /// The words the rows hold, which are other ones after a correction.
-    asked: Asked,
     ids: Vec<i64>,
     /// More rows hold the words.
     has_more: bool,
-    is_respelled: bool,
-    is_partial: bool,
+}
+
+/// A row with the words that it holds, which are other ones after a correction.
+struct Row {
+    asked: Arc<Asked>,
+    pick: Pick,
 }
 
 /// A song on the track it is shown with.
@@ -136,142 +148,174 @@ impl Search<'_> {
         table: Table,
         asked: &Asked,
         wanted: usize,
-    ) -> sqlx::Result<(Vec<i64>, bool)> {
+    ) -> sqlx::Result<Candidates> {
         let mut ids = self.matches(table, &all_of(asked.sought())).await?;
         let has_more = ids.len() == CANDIDATES;
         // "Live Forever" is no artist named "Forever".
         let core = asked.without_version().filter(|_| table != Table::Artists);
         // "come as you a" is in the words of few songs, and of others than are meant.
         if ids.len() < wanted || asked.words.len() > 1 {
-            if let Some(expression) = asked.unfinished() {
-                ids.extend(self.matches(table, &expression).await?);
+            if let Some((finished, start)) = asked.unfinished() {
+                let mut parts: Vec<String> = finished.into_iter().map(quoted).collect();
+                if let Some(start) = start {
+                    parts.push(start_of(start));
+                }
+                ids.extend(self.matches(table, &parts.join(" AND ")).await?);
             }
         }
         if let Some(core) = core.filter(|_| ids.len() < wanted) {
             ids.extend(self.matches(table, &all_of(core)).await?);
         }
-        Ok((ids.into_iter().unique().collect(), has_more))
+        if table == Table::Artists {
+            let named = rows::artists_named(self.db, &asked.text()).await?;
+            ids.extend(named.iter().map(|(id, _)| id));
+        }
+        let ids = ids.into_iter().unique().collect();
+        Ok(Candidates { ids, has_more })
     }
 
-    async fn candidates(
+    /// The best rows for the typed words. When those are little known, and few or no title or name
+    /// that was typed out, also the ones for what may have been meant, if that is all of a title
+    /// or a name and better known by far.
+    async fn best(
         &mut self,
         table: Table,
         asked: &Asked,
-        wanted: usize,
+        limit: usize,
         effort: Effort,
-    ) -> sqlx::Result<Candidates> {
-        let (ids, has_more) = self.strict(table, asked, wanted).await?;
-        let mut found = Candidates {
-            asked: asked.clone(),
-            ids,
-            has_more,
-            is_respelled: false,
-            is_partial: false,
+    ) -> sqlx::Result<Vec<Row>> {
+        let found = self.strict(table, asked, limit).await?;
+        let typed = self.ranked(table, asked, &found, limit).await?;
+        let best = typed.first().map(|pick| pick.fit.score);
+        // Words that are strewn over many rows may still be mistyped.
+        let is_title = typed.first().is_some_and(|pick| pick.fit.is_exact);
+        let mut rows = rows_of(asked, typed);
+        let is_enough = match best {
+            None => effort == Effort::Strict,
+            Some(best) => best > WELL_KNOWN || (is_title && found.ids.len() > limit / 2),
         };
-        if !found.ids.is_empty() || effort == Effort::Strict {
-            return Ok(found);
+        if is_enough || !self.has_time() {
+            return Ok(rows);
         }
-        if let Some((asked, ids)) = self.respelled(table, asked).await? {
-            return Ok(Candidates {
-                asked,
-                ids,
-                is_respelled: true,
-                ..found
-            });
+        let Some((meant, handicap)) = self.meant(table, asked).await? else {
+            return Ok(rows);
+        };
+        let found = self.strict(table, &meant, limit).await?;
+        let mut others = self.ranked(table, &meant, &found, limit).await?;
+        others.retain(|other| rows.iter().all(|row| row.pick.id != other.id));
+        others.truncate(limit - rows.len());
+        for other in &mut others {
+            other.fit.score += handicap;
         }
-        let core = asked.without_version().unwrap_or_else(|| asked.sought());
-        if (3..=LEFT_OUT_OF).contains(&core.len()) && self.has_time() {
-            let without = |left_out| {
-                let kept = core
-                    .iter()
-                    .enumerate()
-                    .filter(move |(at, _)| *at != left_out);
-                format!("({})", all_of(kept.map(|(_, word)| *word)))
-            };
-            let expression = (0..core.len()).map(without).join(" OR ");
-            found.ids = self.matches(table, &expression).await?;
-            found.is_partial = !found.ids.is_empty();
+        let is_meant = |other: &Pick| match best {
+            None => true,
+            Some(best) => other.fit.is_exact && other.fit.score > best,
+        };
+        if others.first().is_some_and(is_meant) {
+            for row in &mut rows {
+                row.pick.fit.score += AS_TYPED;
+            }
+            rows.extend(rows_of(&meant, others));
+            rows.sort_by(|a, b| b.pick.fit.score.total_cmp(&a.pick.fit.score));
         }
-        Ok(found)
+        Ok(rows)
     }
 
-    /// The likeliest other spelling that finds something.
-    async fn respelled(
-        &mut self,
-        table: Table,
-        asked: &Asked,
-    ) -> sqlx::Result<Option<(Asked, Vec<i64>)>> {
+    /// The words with the likeliest mistakes put right, and what those count. Each word may stand
+    /// for a more common one near it, and the row that is then the best says for which.
+    async fn meant(&mut self, table: Table, asked: &Asked) -> sqlx::Result<Option<(Asked, f64)>> {
         let core = asked.without_version().unwrap_or_else(|| asked.sought());
-        let checked = core
-            .into_iter()
-            .filter(|word| spelling::can_be_checked(word));
-        let checked: Vec<&str> = checked.collect();
-        let weights = spelling::weights(self.db, &checked).await?;
-        let unknown = checked.iter().filter(|word| !weights.contains_key(**word));
-        let unknown: Vec<&str> = unknown.copied().collect();
-        if unknown.len() > MISSPELLED {
+        let mut near = HashMap::new();
+        for word in core.iter().filter(|word| spelling::can_be_checked(word)) {
+            let words = spelling::near(self.db, word).await?;
+            near.extend((!words.is_empty()).then_some((*word, words)));
+        }
+        if near.is_empty() {
             return Ok(None);
         }
-
-        let mut meant = HashMap::new();
-        let suspects = if unknown.is_empty() {
-            &checked
-        } else {
-            &unknown
-        };
-        for word in suspects {
-            meant.insert(*word, spelling::meant(self.db, word).await?);
+        let last = asked.words.last().filter(|_| asked.is_open);
+        let mut parts = Vec::new();
+        for word in core {
+            let others = near.get(word).into_iter().flatten();
+            let others = others.map(|(other, _)| other.as_str());
+            let mut part = any_of(std::iter::once(word).chain(others));
+            if last.is_some_and(|last| last == word) && !is_short(word) {
+                part = format!("({part} OR {})", start_of(word));
+            }
+            parts.push(part);
         }
-        // Words that nothing holds must all be other ones. Of known ones the odd one out is
-        // where a common word is only a mistake away.
-        let mut tries: Vec<(f64, Vec<(&str, String)>)> = Vec::new();
-        if unknown.is_empty() {
-            for (word, others) in &meant {
-                let own = (weights[*word] as f64).ln();
-                let gains = others
-                    .iter()
-                    .map(|(other, likely)| (likely - own, vec![(*word, other.clone())]));
-                tries.extend(gains);
-            }
-        } else {
-            tries.push((0.0, Vec::new()));
-            for word in &unknown {
-                let mut options = meant.remove(word).unwrap_or_default();
-                if asked.is_open && asked.words.last().is_some_and(|last| last == word) {
-                    // It may just be unfinished.
-                    options.push((word.to_string(), 0.0));
-                }
-                let longer = tries.iter().flat_map(|(sum, so_far)| {
-                    options.iter().map(move |(other, likely)| {
-                        let mut words = so_far.clone();
-                        words.push((*word, other.clone()));
-                        (sum + likely, words)
-                    })
-                });
-                tries = longer.collect();
-            }
-        }
-        tries.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let ids = self.matches(table, &parts.join(" AND ")).await?;
 
-        for (_, changes) in tries.into_iter().take(SPELLINGS) {
-            if !self.has_time() {
-                break;
-            }
-            let mut other = asked.clone();
-            for (word, meant) in &changes {
-                let same = other.words.iter_mut().filter(|own| own == word);
-                same.for_each(|own| *own = meant.clone());
-            }
-            if other == *asked {
+        let mut spellings: Vec<(Asked, usize, Candidates)> = Vec::new();
+        for (id, text) in self.texts(table, &ids).await? {
+            let (other, mistakes) = asked.respelled(&text, &near);
+            if mistakes == 0 {
                 continue;
             }
-            // `wanted` of one: a spelling counts as soon as it finds anything.
-            let (ids, _) = self.strict(table, &other, 1).await?;
-            if !ids.is_empty() {
-                return Ok(Some((other, ids)));
+            let known = spellings.iter().position(|(known, ..)| *known == other);
+            if let Some(known) = known {
+                spellings[known].2.ids.push(id);
+            } else if spellings.len() < SPELLINGS {
+                let (ids, has_more) = (vec![id], false);
+                spellings.push((other, mistakes, Candidates { ids, has_more }));
             }
         }
-        Ok(None)
+        let mut best: Option<(f64, Asked, f64)> = None;
+        for (other, mistakes, found) in spellings {
+            let handicap = MISTAKE * mistakes as f64;
+            let picks = self.ranked(table, &other, &found, 1).await?;
+            let Some(score) = picks.first().map(|pick| pick.fit.score + handicap) else {
+                continue;
+            };
+            if best.as_ref().is_none_or(|(best, ..)| score > *best) {
+                best = Some((score, other, handicap));
+            }
+        }
+        Ok(best.map(|(_, other, handicap)| (other, handicap)))
+    }
+
+    /// The words of the names and titles of each row.
+    async fn texts(&mut self, table: Table, ids: &[i64]) -> sqlx::Result<Vec<(i64, String)>> {
+        let names = TypedNames::new();
+        Ok(match table {
+            Table::Artists => {
+                let names = rows::artist_names(self.db, ids).await?;
+                let text = |(id, name): (i64, String)| (id, search_text(&name));
+                names.into_iter().map(text).collect()
+            }
+            Table::Albums => {
+                let albums = rows::albums(self.db, self.codes, &names, ids).await?;
+                albums
+                    .iter()
+                    .map(|album| (album.id, album.text()))
+                    .collect()
+            }
+            Table::Songs => {
+                let songs = rows::songs(self.db, &names, ids).await?;
+                songs.iter().map(|song| (song.id, song.text())).collect()
+            }
+        })
+    }
+
+    /// Songs that have all but one of the words.
+    async fn partly(&mut self, asked: &Asked, limit: usize) -> sqlx::Result<Vec<Row>> {
+        let core = asked.without_version().unwrap_or_else(|| asked.sought());
+        if !(3..=LEFT_OUT_OF).contains(&core.len()) || !self.has_time() {
+            return Ok(Vec::new());
+        }
+        let without = |left_out| {
+            let kept = core
+                .iter()
+                .enumerate()
+                .filter(move |(at, _)| *at != left_out);
+            format!("({})", all_of(kept.map(|(_, word)| *word)))
+        };
+        let expression = (0..core.len()).map(without).join(" OR ");
+        let ids = self.matches(Table::Songs, &expression).await?;
+        let has_more = ids.len() == CANDIDATES;
+        let found = Candidates { ids, has_more };
+        let picks = self.ranked(Table::Songs, asked, &found, limit).await?;
+        Ok(rows_of(asked, picks))
     }
 
     /// Rows further down whose title was typed out, which common words bury.
@@ -297,55 +341,78 @@ impl Search<'_> {
         Ok(best.map(|(_, id)| id).collect())
     }
 
-    async fn ranked_songs(&mut self, found: &Candidates, limit: usize) -> sqlx::Result<Vec<Pick>> {
-        let names = rows::typed_names(self.db, &found.asked.possible_names()).await?;
-        let mut songs = rows::songs(self.db, &names, &found.ids).await?;
-        let picks = select_songs(&found.asked, &songs, limit);
-        if self.is_settled(found, &picks) {
+    async fn ranked(
+        &mut self,
+        table: Table,
+        asked: &Asked,
+        found: &Candidates,
+        limit: usize,
+    ) -> sqlx::Result<Vec<Pick>> {
+        if table == Table::Artists {
+            return self.ranked_artists(asked, &found.ids, limit).await;
+        }
+        let names = rows::typed_names(self.db, &asked.possible_names()).await?;
+        let picks = self
+            .selected(table, asked, &names, &found.ids, limit)
+            .await?;
+        let is_settled = !found.has_more || picks.iter().any(|pick| pick.fit.is_exact);
+        if is_settled || !self.has_time() {
             return Ok(picks);
         }
-        let deep = self.deep(Table::Songs, &found.asked).await?;
-        songs.extend(rows::songs(self.db, &names, &deep).await?);
-        Ok(select_songs(&found.asked, &songs, limit))
+        let deep = self.deep(table, asked).await?;
+        let ids: Vec<i64> = found.ids.iter().copied().chain(deep).collect();
+        self.selected(table, asked, &names, &ids, limit).await
     }
 
-    async fn ranked_albums(&mut self, found: &Candidates, limit: usize) -> sqlx::Result<Vec<Pick>> {
-        let names = rows::typed_names(self.db, &found.asked.possible_names()).await?;
-        let mut albums = rows::albums(self.db, self.codes, &names, &found.ids).await?;
-        let picks = select_albums(&found.asked, &albums, limit);
-        if self.is_settled(found, &picks) {
-            return Ok(picks);
+    async fn selected(
+        &mut self,
+        table: Table,
+        asked: &Asked,
+        names: &TypedNames,
+        ids: &[i64],
+        limit: usize,
+    ) -> sqlx::Result<Vec<Pick>> {
+        if table == Table::Albums {
+            let albums = rows::albums(self.db, self.codes, names, ids).await?;
+            return Ok(select_albums(asked, &albums, limit));
         }
-        let deep = self.deep(Table::Albums, &found.asked).await?;
-        albums.extend(rows::albums(self.db, self.codes, &names, &deep).await?);
-        Ok(select_albums(&found.asked, &albums, limit))
-    }
-
-    fn is_settled(&self, found: &Candidates, picks: &[Pick]) -> bool {
-        !found.has_more || picks.iter().any(|pick| pick.fit.is_exact) || !self.has_time()
+        let songs = rows::songs(self.db, names, ids).await?;
+        Ok(select_songs(asked, &songs, limit))
     }
 
     /// Songs with where to show them, best first.
     async fn songs(
         &mut self,
         asked: &Asked,
+        among: usize,
         limit: usize,
         effort: Effort,
     ) -> sqlx::Result<Found<Place>> {
-        let found = self.candidates(Table::Songs, asked, limit, effort).await?;
-        let picks = self.ranked_songs(&found, limit).await?;
-        let mut places = Vec::with_capacity(picks.len());
-        let mut lacks_version = !picks.is_empty();
-        for pick in picks {
-            let (track, lacks) = self.place(&found.asked, &pick).await?;
+        let mut rows = self.best(Table::Songs, asked, among, effort).await?;
+        let mut is_partial = false;
+        // None has the typed words, and those that were tried instead are no title and no name.
+        let is_guess = |row: &Row| *row.asked != *asked && !row.pick.fit.is_exact;
+        if effort == Effort::Full && rows.first().is_none_or(is_guess) {
+            let partly = self.partly(asked, among).await?;
+            let score = |rows: &[Row]| rows.first().map(|row| row.pick.fit.score);
+            is_partial = score(&partly) > score(&rows);
+            if is_partial {
+                rows = partly;
+            }
+        }
+        rows.truncate(limit);
+        let mut places = Vec::with_capacity(rows.len());
+        let mut lacks_version = !rows.is_empty();
+        for Row { asked, pick } in &rows {
+            let (track, lacks) = self.place(asked, pick).await?;
             lacks_version &= lacks;
             places.push((pick.id, track));
         }
         Ok(Found {
+            is_partial,
+            respelled: respelled(asked, &rows),
             rows: places,
-            respelled: found.is_respelled.then(|| found.asked.text()),
             lacks_version,
-            is_partial: found.is_partial,
         })
     }
 
@@ -434,7 +501,7 @@ impl Search<'_> {
         asked: &Asked,
         limit: usize,
     ) -> sqlx::Result<Found<CatalogTrack>> {
-        let found = self.songs(asked, limit, Effort::Full).await?;
+        let found = self.songs(asked, limit, limit, Effort::Full).await?;
         let rows = rows::tracks(self.db, &found.rows).await?;
         Ok(found.with(rows))
     }
@@ -445,24 +512,25 @@ impl Search<'_> {
         limit: usize,
     ) -> sqlx::Result<Found<CatalogAlbum>> {
         for effort in [Effort::Strict, Effort::Full] {
-            let found = self.candidates(Table::Albums, asked, limit, effort).await?;
-            if !found.is_partial && !found.ids.is_empty() {
-                let picks = self.ranked_albums(&found, limit).await?;
-                let mut editions = Vec::with_capacity(picks.len());
-                let mut lacks_version = !picks.is_empty();
-                for pick in picks {
-                    let (edition, lacks) = self.edition(&found.asked, &pick).await?;
+            let found = self.best(Table::Albums, asked, limit, effort).await?;
+            if !found.is_empty() {
+                let mut editions = Vec::with_capacity(found.len());
+                let mut lacks_version = true;
+                for Row { asked, pick } in &found {
+                    let (edition, lacks) = self.edition(asked, pick).await?;
                     lacks_version &= lacks;
                     editions.push(edition);
                 }
                 return Ok(Found {
                     rows: rows::editions(self.db, self.codes, &editions).await?,
-                    respelled: found.is_respelled.then(|| found.asked.text()),
+                    respelled: respelled(asked, &found),
                     lacks_version,
                     is_partial: false,
                 });
             }
-            let songs = self.songs(asked, SPEAKING_SONGS, effort).await?;
+            let songs = self
+                .songs(asked, HEARD_SONGS, SPEAKING_SONGS, effort)
+                .await?;
             if !songs.rows.is_empty() {
                 let tracks: Vec<i64> = songs.rows.iter().filter_map(|(_, track)| *track).collect();
                 let mut editions = rows::main_editions(self.db, &tracks).await?;
@@ -480,21 +548,19 @@ impl Search<'_> {
         limit: usize,
     ) -> sqlx::Result<Found<CatalogArtist>> {
         for effort in [Effort::Strict, Effort::Full] {
-            let mut found = self
-                .candidates(Table::Artists, asked, limit, effort)
-                .await?;
-            let named = rows::artists_named(self.db, &found.asked.text()).await?;
-            if !found.is_partial && !(found.ids.is_empty() && named.is_empty()) {
-                found.ids.extend(named.iter().map(|(id, _)| id));
-                let ids = self.ranked_artists(&found, &named, limit).await?;
+            let found = self.best(Table::Artists, asked, limit, effort).await?;
+            if !found.is_empty() {
+                let ids: Vec<i64> = found.iter().map(|row| row.pick.id).collect();
                 return Ok(Found {
                     rows: rows::artists(self.db, &ids).await?,
-                    respelled: found.is_respelled.then(|| found.asked.text()),
+                    respelled: respelled(asked, &found),
                     lacks_version: false,
                     is_partial: false,
                 });
             }
-            let songs = self.songs(asked, SPEAKING_SONGS, effort).await?;
+            let songs = self
+                .songs(asked, HEARD_SONGS, SPEAKING_SONGS, effort)
+                .await?;
             if !songs.rows.is_empty() {
                 let ids: Vec<i64> = songs.rows.iter().map(|(song, _)| *song).collect();
                 let mut artists = rows::artists_of_songs(self.db, &ids).await?;
@@ -509,26 +575,25 @@ impl Search<'_> {
         Ok(Found::nothing())
     }
 
-    /// Those with exactly the typed name first. `named` says of each whether it is their own.
+    /// Those with exactly the typed name first.
     async fn ranked_artists(
         &mut self,
-        found: &Candidates,
-        named: &[(i64, bool)],
+        asked: &Asked,
+        ids: &[i64],
         limit: usize,
-    ) -> sqlx::Result<Vec<i64>> {
+    ) -> sqlx::Result<Vec<Pick>> {
         const OWN_NAME: f64 = 8.0;
         const OTHER_NAME: f64 = 6.0;
         const WHOLE_NAME: f64 = 2.0;
-        let sql = "SELECT a.id, a.name FROM json_each(?) j CROSS JOIN artist a ON a.id = j.value";
-        let ids: Vec<i64> = found.ids.iter().copied().unique().collect();
-        let rows = sqlx::query_as::<_, (i64, String)>(sql).bind(json_list(&ids));
-        let rows = rows.fetch_all(&mut *self.db).await?;
-        let named: HashMap<i64, bool> = named.iter().copied().collect();
-        let scored = rows.into_iter().filter_map(|(id, name)| {
-            let mut left = found.asked.left();
+        let named = rows::artists_named(self.db, &asked.text()).await?;
+        // Whether it is their own name.
+        let named: HashMap<i64, bool> = named.into_iter().collect();
+        let rows = rows::artist_names(self.db, ids).await?;
+        let picks = rows.into_iter().filter_map(|(id, name)| {
+            let mut left = asked.left();
             let typed = left.take(&search_text(&name));
-            let is_typed_out = named.contains_key(&id) || left.count() == 0;
-            if is_karaoke_or_tribute_artist(&name) && !is_typed_out {
+            let is_exact = named.contains_key(&id) || left.count() == 0;
+            if is_karaoke_or_tribute_artist(&name) && !is_exact {
                 return None;
             }
             let points = match (named.get(&id), typed) {
@@ -537,10 +602,12 @@ impl Search<'_> {
                 (None, Typed::Whole) => WHOLE_NAME,
                 _ => 0.0,
             };
-            Some((points - (id as f64).ln(), id))
+            Some(Pick::of_artist(id, points, is_exact))
         });
-        let best = scored.sorted_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
-        Ok(best.take(limit).map(|(_, id)| id).collect())
+        let mut picks: Vec<Pick> = picks.collect();
+        best_first(&mut picks);
+        picks.truncate(limit);
+        Ok(picks)
     }
 
     /// The best known album for which `misses` is lowest. None of it is for another album.
@@ -549,15 +616,28 @@ impl Search<'_> {
         asked: &Asked,
         misses: impl Fn(&Album) -> Option<u32>,
     ) -> sqlx::Result<Option<i64>> {
-        let found = self
-            .candidates(Table::Albums, asked, 1, Effort::Strict)
-            .await?;
+        let found = self.strict(Table::Albums, asked, 1).await?;
         let albums = rows::albums(self.db, self.codes, &TypedNames::new(), &found.ids).await?;
         let named = albums
             .iter()
             .filter_map(|album| Some((misses(album)?, album.id)));
         Ok(named.min().map(|(_, id)| id))
     }
+}
+
+fn rows_of(asked: &Asked, picks: Vec<Pick>) -> Vec<Row> {
+    let asked = Arc::new(asked.clone());
+    let row = |pick| Row {
+        asked: asked.clone(),
+        pick,
+    };
+    picks.into_iter().map(row).collect()
+}
+
+/// The other words that some of `rows` hold.
+fn respelled(asked: &Asked, rows: &[Row]) -> Option<String> {
+    let other = rows.iter().find(|row| *row.asked != *asked)?;
+    Some(other.asked.text())
 }
 
 /// Accounts for the words that an edition has: in its titles, its note and its year.
