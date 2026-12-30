@@ -44,6 +44,8 @@ use crate::MetadataError;
 const CONNECTIONS: u32 = 4;
 /// A lookup that is still running after this long is stopped.
 const TIME_LIMIT: Duration = Duration::from_secs(8);
+/// How long it waits before that for others to finish.
+const TURN_LIMIT: Duration = Duration::from_secs(4);
 /// Steps of SQLite between two looks at whether to stop, well under a millisecond of them.
 const STEPS: i32 = 1000;
 const SQLITE_INTERRUPT: &str = "9";
@@ -82,6 +84,7 @@ pub struct LocalCatalog {
     merged: Arc<HashSet<Id>>,
     codes: Codes,
     words: Words,
+    time_limit: Duration,
     unread_additions: OnceLock<String>,
 }
 
@@ -104,10 +107,10 @@ impl Drop for Lookup {
     }
 }
 
-/// Whether a lookup ended because it took too long.
+/// Whether a lookup ended because it or its wait took too long.
 fn is_stopped(error: &sqlx::Error) -> bool {
     let code = error.as_database_error().and_then(|e| e.code());
-    code.as_deref() == Some(SQLITE_INTERRUPT)
+    code.as_deref() == Some(SQLITE_INTERRUPT) || matches!(error, sqlx::Error::PoolTimedOut)
 }
 
 fn unavailable(error: sqlx::Error) -> MetadataError {
@@ -211,6 +214,7 @@ impl LocalCatalog {
             merged: Arc::default(),
             codes,
             words,
+            time_limit: TIME_LIMIT,
             unread_additions: OnceLock::new(),
         };
         if let Some(additions) = additions {
@@ -233,6 +237,12 @@ impl LocalCatalog {
         self.merged = Arc::new(additions.merged_in(full).await.map_err(unreadable)?);
         self.files.push(additions);
         Ok(())
+    }
+
+    /// Lets a lookup run for `limit` in place of the time that a listener waits.
+    pub fn with_time_limit(mut self, limit: Duration) -> Self {
+        self.time_limit = limit;
+        self
     }
 
     /// The generation of the additions, None without them.
@@ -275,16 +285,22 @@ impl LocalCatalog {
 
     async fn lookup_in(&self, of: &[File], merged: Arc<HashSet<Id>>) -> sqlx::Result<Lookup> {
         let is_over = Arc::new(AtomicBool::new(false));
-        let started = Instant::now();
         let mut files = Vec::with_capacity(of.len());
-        // One after the other, so that no two lookups wait for each other.
-        for file in of {
-            let mut db = file.pool.acquire().await?;
+        let turn = async {
+            // One after the other, so that no two lookups wait for each other.
+            for file in of {
+                files.push(file.pool.acquire().await?);
+            }
+            Ok(())
+        };
+        let in_time = tokio::time::timeout(TURN_LIMIT, turn).await;
+        in_time.unwrap_or(Err(sqlx::Error::PoolTimedOut))?;
+        let (started, limit) = (Instant::now(), self.time_limit);
+        for db in &mut files {
             let is_over = is_over.clone();
             let goes_on =
-                move || !is_over.load(Ordering::Relaxed) && started.elapsed() < TIME_LIMIT;
+                move || !is_over.load(Ordering::Relaxed) && started.elapsed() < limit;
             db.lock_handle().await?.set_progress_handler(STEPS, goes_on);
-            files.push(db);
         }
         Ok(Lookup {
             files: Files { dbs: files, merged },

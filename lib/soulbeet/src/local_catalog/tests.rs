@@ -1546,3 +1546,27 @@ async fn a_lookup_that_is_dropped_stops_and_gives_its_connection_back() {
         started.elapsed()
     );
 }
+
+#[tokio::test]
+async fn waiting_for_a_connection_takes_no_time_from_a_lookup() {
+    let limit = Duration::from_millis(300);
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("catalog.sqlite");
+    build_snapshot(&file).unwrap();
+    let catalog = LocalCatalog::open(&file).await.unwrap();
+    let catalog = catalog.with_time_limit(limit);
+    let mut busy = Vec::new();
+    for _ in 0..4 {
+        busy.push(catalog.lookup().await.unwrap());
+    }
+    let freed = async {
+        tokio::time::sleep(2 * limit).await;
+        drop(busy);
+    };
+    let (lookup, ()) = tokio::join!(catalog.lookup(), freed);
+    let count = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n LIMIT 10000)
+                 SELECT count(*) FROM n";
+    let count = sqlx::query_scalar::<_, i64>(count);
+    let count = count.fetch_one(&mut *lookup.unwrap().files.dbs[0]).await;
+    assert_eq!(count.unwrap(), 10_000);
+}
