@@ -131,9 +131,10 @@ The **Music catalog** workflow (`.github/workflows/catalog.yml`) starts by itsel
 
 Before the first publication:
 
-1. Make two key pairs with `catalog-builder keygen --out <file>`: the one to use and a spare.
-2. Add both public keys to `scripts/catalog/public-keys`, in base64, and to `TRUSTED_KEYS` in `lib/soulbeet/src/local_catalog/manifest.rs`, as bytes, the one in use first. A test keeps the two the same, and the workflow does not publish with fewer than two. Servers accept the catalog from the release that contains the keys.
-3. Create the environment `music-catalog` with a required reviewer, limited to `master`, and add the private key in use to it as the secret `CATALOG_SIGNING_KEY`. Keep the private half of the spare offline, not on GitHub.
+1. Create the environment `music-catalog` with a required reviewer, limited to `master`. If it is there already, check that it has the reviewer: GitHub creates a missing one without any protection as soon as a run needs it. Leave **Prevent self-review** off, since the owner approves runs that the owner started. The workflow publishes nothing while no reviewer is set.
+2. Make two key pairs with `catalog-builder keygen --out <file>`: the one to use and a spare.
+3. Add both public keys to `scripts/catalog/public-keys`, in base64, and to `TRUSTED_KEYS` in `lib/soulbeet/src/local_catalog/manifest.rs`, as bytes, the one in use first. A test keeps the two the same, and the workflow does not publish with fewer than two. Servers accept the catalog from the release that contains the keys.
+4. Add the private key in use to the environment as the secret `CATALOG_SIGNING_KEY`, not to the repository. Keep the private half of the spare offline, not on GitHub.
 
 If the key in use is lost, put the private half of the spare in the secret. Servers accept it without an update. If somebody else has the key, also remove it from both lists and release. If they published a catalog with it, list that one as withdrawn too, since servers that installed it take only newer ones. Add a new spare in either case.
 

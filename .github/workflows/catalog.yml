@@ -211,6 +211,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
+      # To read the rules of the environment.
+      actions: read
       contents: write
     concurrency:
       group: music-catalog
@@ -222,6 +224,12 @@ jobs:
           ref: master
           sparse-checkout: scripts/catalog
           persist-credentials: false
+
+      - &approval
+        name: Check that the environment asks for approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/catalog/approval.sh music-catalog
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
@@ -278,6 +286,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
+      # To read the rules of the environment.
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -287,6 +297,7 @@ jobs:
             scripts/catalog
             lib/soulbeet/src/local_catalog
           persist-credentials: false
+      - *approval
       - *stamp
       - *sign
       - *upload
