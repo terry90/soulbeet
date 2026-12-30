@@ -142,9 +142,9 @@ fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
-/// Parses `BEETS_CONFIG_OVERLAY`. Unset, empty, or whitespace-only values disable overlays.
+/// Parses a setting that names a file or a folder. Unset, empty and whitespace-only are unset.
 #[cfg(feature = "server")]
-pub(crate) fn parse_beets_config_overlay(value: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+pub(crate) fn parse_optional_path(value: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     let raw = value?;
     if raw.is_empty() {
         return None;
@@ -579,6 +579,8 @@ pub struct AppConfig {
     beets_config: PathBuf,
     /// Optional overlay YAML file merged on top of `beets_config` (`BEETS_CONFIG_OVERLAY`).
     beets_config_overlay: Option<PathBuf>,
+    /// `CATALOG_DIR`; `None` keeps what belongs to the catalog beside the database
+    catalog_dir: Option<PathBuf>,
     /// How UI downloads choose album vs singleton beets import mode (`BEETS_ALBUM_MODE`)
     beets_album_mode: BeetsAlbumMode,
     /// The `beet` executable, resolved on PATH once
@@ -714,9 +716,10 @@ impl AppConfig {
             beets_config: PathBuf::from(
                 std::env::var("BEETS_CONFIG").unwrap_or_else(|_| "beets_config.yaml".to_string()),
             ),
-            beets_config_overlay: parse_beets_config_overlay(
+            beets_config_overlay: parse_optional_path(
                 std::env::var_os("BEETS_CONFIG_OVERLAY").as_deref(),
             ),
+            catalog_dir: parse_optional_path(std::env::var_os("CATALOG_DIR").as_deref()),
             beets_album_mode: parse_beets_album_mode(
                 std::env::var("BEETS_ALBUM_MODE").ok().as_deref(),
             ),
@@ -791,6 +794,11 @@ impl AppConfig {
     /// Get the beets config path.
     pub fn beets_config(&self) -> &PathBuf {
         &self.beets_config
+    }
+
+    /// `CATALOG_DIR`, the place for what belongs to the catalog when it is set.
+    pub fn catalog_dir(&self) -> Option<&Path> {
+        self.catalog_dir.as_deref()
     }
 
     /// Optional overlay YAML file merged on top of `beets_config` (`BEETS_CONFIG_OVERLAY`).
@@ -1527,19 +1535,19 @@ mod proxy_auth_config_tests {
     }
 
     #[test]
-    fn beets_config_overlay_ignores_empty_and_trims_paths() {
-        use super::parse_beets_config_overlay;
+    fn a_path_setting_ignores_empty_and_trims_paths() {
+        use super::parse_optional_path;
         use std::ffi::OsStr;
         use std::path::PathBuf;
-        assert_eq!(parse_beets_config_overlay(None), None);
-        assert_eq!(parse_beets_config_overlay(Some(OsStr::new(""))), None);
-        assert_eq!(parse_beets_config_overlay(Some(OsStr::new("   \t "))), None);
+        assert_eq!(parse_optional_path(None), None);
+        assert_eq!(parse_optional_path(Some(OsStr::new(""))), None);
+        assert_eq!(parse_optional_path(Some(OsStr::new("   \t "))), None);
         assert_eq!(
-            parse_beets_config_overlay(Some(OsStr::new("/config/override.yaml"))),
+            parse_optional_path(Some(OsStr::new("/config/override.yaml"))),
             Some(PathBuf::from("/config/override.yaml"))
         );
         assert_eq!(
-            parse_beets_config_overlay(Some(OsStr::new(" /config/override.yaml "))),
+            parse_optional_path(Some(OsStr::new(" /config/override.yaml "))),
             Some(PathBuf::from("/config/override.yaml"))
         );
     }

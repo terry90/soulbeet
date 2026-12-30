@@ -10,7 +10,9 @@ pub const CATALOG_COVER_PREFIX: &str = "/api/catalog/cover/";
 pub fn catalog_cover_path(release: &str, release_group: Option<&str>) -> Option<String> {
     let release = canonical_mbid(release)?;
     let group = release_group.and_then(canonical_mbid);
-    let group = group.map(|group| format!("?group={group}")).unwrap_or_default();
+    let group = group
+        .map(|group| format!("?group={group}"))
+        .unwrap_or_default();
     Some(format!("{CATALOG_COVER_PREFIX}{release}{group}"))
 }
 
@@ -46,7 +48,13 @@ mod tests {
 
     #[test]
     fn nothing_but_a_release_has_an_address() {
-        for id in ["", "12", "deezer:album:3", "../../etc/passwd", GROUP.get(1..).unwrap()] {
+        for id in [
+            "",
+            "12",
+            "deezer:album:3",
+            "../../etc/passwd",
+            GROUP.get(1..).unwrap(),
+        ] {
             assert_eq!(catalog_cover_path(id, Some(GROUP)), None, "{id:?}");
         }
     }

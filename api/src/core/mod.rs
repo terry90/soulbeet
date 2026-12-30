@@ -11,6 +11,7 @@ pub mod archival;
 pub mod backends;
 pub mod browse;
 pub(crate) mod catalog;
+pub mod catalog_covers;
 pub mod connect;
 pub mod contextual;
 pub mod curation;
