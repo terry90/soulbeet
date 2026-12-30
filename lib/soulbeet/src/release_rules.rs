@@ -1,5 +1,10 @@
 //! Which releases hold songs to listen to, and which of them a song is best shown with.
-//! Shared by the live MusicBrainz lookups and the catalog builder.
+//! Shared by the live MusicBrainz lookups, the local catalog and its builder.
+
+use std::collections::HashSet;
+
+use shared::metadata::AlbumEdition;
+use shared::search_norm::fold_search_text;
 
 /// Returns true when a MusicBrainz medium format represents non-audio video or
 /// data-only media (DVD-Video, Blu-ray, VCD, LaserDisc, VHS, CD-ROM, Data CD, etc.)
@@ -83,6 +88,64 @@ pub fn country_preference_rank(country: Option<&str>) -> u8 {
         Some(c) if !c.is_empty() => 4,
         _ => 5,
     }
+}
+
+/// Like "CD", "2xCD" or "CD + 12\" Vinyl", from the format of each disc in order.
+pub fn format_summary<'a>(discs: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut counts: Vec<(&str, usize)> = Vec::new();
+    for format in discs.map(str::trim).filter(|format| !format.is_empty()) {
+        match (counts.iter_mut()).find(|(known, _)| known.eq_ignore_ascii_case(format)) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((format, 1)),
+        }
+    }
+    let named = counts.iter().map(|(format, count)| match count {
+        1 => format.to_string(),
+        _ => format!("{count}x{format}"),
+    });
+    Some(named.collect::<Vec<_>>().join(" + ")).filter(|summary| !summary.is_empty())
+}
+
+/// The secondary types of albums in the order a discography lists them.
+pub const SECONDARY_TYPES: [&str; 11] = [
+    "Compilation",
+    "Soundtrack",
+    "Live",
+    "Remix",
+    "DJ-mix",
+    "Mixtape/Street",
+    "Demo",
+    "Spokenword",
+    "Interview",
+    "Audiobook",
+    "Audio drama",
+];
+
+/// The editions of one album as a listener chooses among them, the early and short ones first.
+/// Two that nothing on the screen tells apart become one.
+pub fn list_editions(mut editions: Vec<AlbumEdition>) -> Vec<AlbumEdition> {
+    editions.sort_by_cached_key(|e| {
+        (
+            e.year.is_none(),
+            e.year.clone(),
+            e.track_count,
+            e.disambiguation.is_some(),
+            fold_search_text(&e.title),
+            format_preference_rank(e.format.as_deref()),
+            country_preference_rank(e.country.as_deref()),
+            e.date.is_none(),
+            e.date.clone(),
+            e.id.clone(),
+        )
+    });
+    let mut shown = HashSet::new();
+    editions.retain(|e| {
+        shown.insert(AlbumEdition {
+            id: String::new(),
+            ..e.clone()
+        })
+    });
+    editions
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -178,6 +241,41 @@ mod tests {
                 "expected {kept:?} to be preserved as audio"
             );
         }
+    }
+
+    #[test]
+    fn the_formats_of_several_discs_read_as_one() {
+        let of = |discs: &[&str]| format_summary(discs.iter().copied());
+        assert_eq!(of(&["CD"]).as_deref(), Some("CD"));
+        assert_eq!(of(&["CD", "cd", " "]).as_deref(), Some("2xCD"));
+        let mixed = of(&["CD", "12\" Vinyl", "CD"]);
+        assert_eq!(mixed.as_deref(), Some("2xCD + 12\" Vinyl"));
+        assert_eq!(of(&[""]), None);
+    }
+
+    #[test]
+    fn pressings_stay_apart_when_a_listener_can_see_what_differs() {
+        let edition = |id: &str, year: Option<&str>, barcode: &str| AlbumEdition {
+            id: id.into(),
+            title: "Night Ferry".into(),
+            year: year.map(str::to_string),
+            country: Some("DE".into()),
+            disambiguation: None,
+            track_count: 10,
+            format: Some("CD".into()),
+            release_group_id: None,
+            date: year.map(str::to_string),
+            barcode: Some(barcode.into()),
+        };
+        let listed = list_editions(vec![
+            edition("undated", None, "1"),
+            edition("later", Some("2001"), "1"),
+            edition("same", Some("1994"), "1"),
+            edition("first", Some("1994"), "1"),
+            edition("other barcode", Some("1994"), "01"),
+        ]);
+        let ids: Vec<&str> = listed.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["first", "other barcode", "later", "undated"]);
     }
 
     #[test]

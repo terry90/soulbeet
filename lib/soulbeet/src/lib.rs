@@ -6,6 +6,7 @@ pub mod beets;
 pub mod catalog_rank;
 pub mod catalog_track;
 pub mod deezer;
+mod edition_words;
 pub mod engine;
 pub mod error;
 pub mod gdstudio;

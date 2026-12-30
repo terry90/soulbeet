@@ -242,7 +242,8 @@ pub fn search_text(s: &str) -> String {
     out
 }
 
-fn is_han_or_kana(c: char) -> bool {
+/// Scripts without spaces, which `search_text` parts into pairs.
+pub fn is_han_or_kana(c: char) -> bool {
     matches!(u32::from(c),
         0x3005..=0x3007 | 0x3041..=0x3096 | 0x309D..=0x309F | 0x30A1..=0x30FF | 0x31F0..=0x31FF
         | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF)
@@ -300,9 +301,9 @@ fn trailing_qualifiers(title: &str) -> Vec<String> {
     out
 }
 
-/// Returns true if a qualifier segment is purely a non-semantic edition/remaster/format tag
+/// Returns true if a folded qualifier segment is purely a non-semantic edition/remaster/format tag
 /// that should be stripped when forming a canonical title key.
-fn is_edition_only_qualifier(q: &str) -> bool {
+pub fn is_edition_only_qualifier(q: &str) -> bool {
     let words: Vec<&str> = q.split_whitespace().collect();
     if words.is_empty() {
         return true;

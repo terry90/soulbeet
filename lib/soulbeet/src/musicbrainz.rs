@@ -36,8 +36,8 @@ use tracing::{info, warn};
 use crate::deezer::client::search_cache_fragment;
 use crate::knowledge::{self, TTL_MUSICBRAINZ_SEARCH};
 use crate::release_rules::{
-    country_preference_rank, format_preference_rank, is_audio_recording,
-    is_non_audio_medium_format, PrimaryType, ReleaseStanding,
+    country_preference_rank, format_preference_rank, format_summary, is_audio_recording,
+    is_non_audio_medium_format, PrimaryType, ReleaseStanding, SECONDARY_TYPES,
 };
 use crate::traits::KnowledgeCache;
 use crate::MetadataError;
@@ -825,7 +825,7 @@ fn rank_and_select_albums(
     }
 
     let intent = QueryVariantIntent::from_query(query);
-    let edition_tokens = crate::catalog_rank::query_edition_tokens(query);
+    let edition_tokens = crate::edition_words::query_edition_tokens(query);
     let mut scored: Vec<(usize, Album, Option<String>, f64, String, usize)> = Vec::new();
 
     for (idx, group) in release_groups.into_iter().enumerate() {
@@ -847,7 +847,7 @@ fn rank_and_select_albums(
         let mut score = relevance_score(query, artist_filter, &album.artist, &album.title);
         let group_disambig = (!group.disambiguation.trim().is_empty())
             .then_some(group.disambiguation.as_str());
-        let edition_matches = crate::catalog_rank::album_edition_match_count(
+        let edition_matches = crate::edition_words::album_edition_match_count(
             &album.title,
             group_disambig,
             &edition_tokens,
@@ -1380,21 +1380,6 @@ const SINGLES_MAX: usize = 400;
 /// Rows a discography lists at most: its albums and EPs, then its singles.
 pub const DISCOGRAPHY_MAX: usize = ALBUMS_MAX + SINGLES_MAX;
 
-/// The order albums and EPs with secondary types list in, by those types.
-const SECONDARY_ORDER: [ReleaseGroupSecondaryType; 11] = [
-    ReleaseGroupSecondaryType::Compilation,
-    ReleaseGroupSecondaryType::Soundtrack,
-    ReleaseGroupSecondaryType::Live,
-    ReleaseGroupSecondaryType::Remix,
-    ReleaseGroupSecondaryType::DjMix,
-    ReleaseGroupSecondaryType::MixtapeStreet,
-    ReleaseGroupSecondaryType::Demo,
-    ReleaseGroupSecondaryType::Spokenword,
-    ReleaseGroupSecondaryType::Interview,
-    ReleaseGroupSecondaryType::Audiobook,
-    ReleaseGroupSecondaryType::AudioDrama,
-];
-
 /// The part of a discography one search reads: the albums and EPs with no
 /// secondary type, those with one, or the singles. A search with only an
 /// artist clause scores every group alike and answers them in index order,
@@ -1472,7 +1457,7 @@ async fn tier_groups(
 }
 
 /// Where `group` lists in a discography: albums with no secondary type,
-/// then such EPs, then those with secondary types in SECONDARY_ORDER, then
+/// then such EPs, then those with secondary types in SECONDARY_TYPES, then
 /// singles whatever their secondary types; each oldest first, an undated
 /// one last, then by title and id.
 fn discography_key(group: &ReleaseGroup) -> (u8, u8, Vec<usize>, bool, String, String, String) {
@@ -1486,9 +1471,9 @@ fn discography_key(group: &ReleaseGroup) -> (u8, u8, Vec<usize>, bool, String, S
     } else {
         (group.secondary_types.iter())
             .map(|t| {
-                (SECONDARY_ORDER.iter())
-                    .position(|o| o == t)
-                    .unwrap_or(SECONDARY_ORDER.len())
+                (SECONDARY_TYPES.iter())
+                    .position(|o| *o == serde_name(t))
+                    .unwrap_or(SECONDARY_TYPES.len())
             })
             .collect()
     };
@@ -1797,27 +1782,7 @@ fn extract_year(date: Option<&str>) -> Option<String> {
 /// Summarizes the audio media formats of a release (e.g. `"CD"`, `"2xCD"`,
 /// `"Digital Media"`, `"CD + 12\" Vinyl"`).
 fn format_audio_media_summary(audio_media: &[&Media]) -> Option<String> {
-    let mut counts: Vec<(String, usize)> = Vec::new();
-    for m in audio_media {
-        let Some(fmt) = m.format.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        if let Some((_, count)) = counts.iter_mut().find(|(name, _)| name.eq_ignore_ascii_case(fmt))
-        {
-            *count += 1;
-        } else {
-            counts.push((fmt.to_string(), 1));
-        }
-    }
-    if counts.is_empty() {
-        return None;
-    }
-    let summary = counts
-        .into_iter()
-        .map(|(name, n)| if n > 1 { format!("{n}x{name}") } else { name })
-        .collect::<Vec<_>>()
-        .join(" + ");
-    Some(summary)
+    format_summary(audio_media.iter().filter_map(|m| m.format.as_deref()))
 }
 
 fn audio_track_count_for_medium(medium: &Media) -> u32 {
@@ -2034,7 +1999,7 @@ fn contains_word_sequence(haystack: &[&str], needle: &[&str]) -> bool {
         && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-fn edition_title_matches(rg_title: &str, target_title: &str) -> bool {
+pub(crate) fn edition_title_matches(rg_title: &str, target_title: &str) -> bool {
     if rg_title.is_empty() || target_title.is_empty() {
         return false;
     }
@@ -2060,7 +2025,7 @@ fn edition_title_matches(rg_title: &str, target_title: &str) -> bool {
     shared >= 2 && shared * 2 >= union
 }
 
-fn edition_artist_matches(rg_artist: &str, target_artist: &str) -> bool {
+pub(crate) fn edition_artist_matches(rg_artist: &str, target_artist: &str) -> bool {
     if target_artist.is_empty() {
         return true;
     }
