@@ -176,6 +176,7 @@ async fn the_second_line_names_another_edition_from_the_press_until_the_clip_is_
 
         let html = press(&mut dom, 0);
         assert_eq!(html.matches(NOTICE).count(), 2);
+        assert!(opening_tag(&html, "absolute inset-x-0 top-0").contains("aria-hidden=\"true\""), "the button says it already");
         // What was there keeps the height of the line and cannot be reached.
         assert_eq!(html.matches("class=\"invisible\"").count(), 1);
         let html = press(&mut dom, 0);

@@ -397,8 +397,11 @@ pub fn CatalogRow(
                             }
                         }
                     }
+                    // The button says it to a screen reader.
                     if let Some(notice) = &notice {
-                        p { class: "absolute inset-x-0 top-0 text-[13px] leading-[18px] text-beet-text-secondary truncate",
+                        p {
+                            aria_hidden: "true",
+                            class: "absolute inset-x-0 top-0 text-[13px] leading-[18px] text-beet-text-secondary truncate",
                             "{notice}"
                         }
                     }

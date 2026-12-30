@@ -4,6 +4,7 @@ use dioxus::core::ElementId;
 use dioxus_ssr::render;
 use futures::channel::oneshot;
 use shared::clips::{ClipAddress, ClipAnswer, ClipAsk, ClipOf, ClipReport, ClipState};
+use soulbeet_i18n::{use_provide_i18n, Locale};
 
 use super::*;
 use crate::components::search::Pending;
@@ -32,6 +33,7 @@ struct Page {
     is_shown: Signal<bool>,
     freshness: Signal<Freshness>,
     is_offered: Signal<bool>,
+    locale: Signal<Locale>,
 }
 
 fn app() -> Element {
@@ -57,7 +59,8 @@ fn app() -> Element {
     let rows = use_signal(|| vec![(Some("k1"), "One", false), (Some("k2"), "Two", false)]);
     let words = use_signal(|| Some("tidal"));
     let is_shown = use_signal(|| true);
-    use_hook(|| PAGE.set(Some(Page { host, player, rows, words, is_shown, freshness, is_offered })));
+    let locale = use_provide_i18n(Locale::En);
+    use_hook(|| PAGE.set(Some(Page { host, player, rows, words, is_shown, freshness, is_offered, locale })));
     rsx! { Rows {} }
 }
 
@@ -382,4 +385,26 @@ async fn the_name_of_another_edition_stays_while_its_clip_plays_whatever_the_row
     let mut app = App::answered().await;
     app.tap(0);
     assert!(!app.html().contains("another edition"), "it is of this one");
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_the_rows_of_the_clip_that_is_on_name_its_edition() {
+    const LINE: &str = "<p>Preview from another edition: Driftwood Codes (Live)</p>";
+    let mut app = App::new();
+    app.act(|mut page| page.rows.set(vec![(Some("k1"), "One", false), (Some("k2"), "Two", false), (Some("k1"), "One", false)]));
+    app.sees(&[0, 1, 2]);
+    app.wait(401).await;
+    app.answer(&[("k1", of_another_edition()), ("k2", ready())]);
+    let lines = |app: &App| app.html().matches(LINE).count();
+
+    app.tap(0);
+    assert_eq!(lines(&app), 2, "the song is there twice");
+    app.tap(1);
+    assert_eq!(lines(&app), 0);
+    app.tap(2);
+    assert_eq!(lines(&app), 2);
+    app.act(|mut page| page.locale.set(Locale::De));
+    assert_eq!(app.html().matches("<p>Hörprobe aus anderer Ausgabe: Driftwood Codes (Live)</p>").count(), 2);
+    app.act(|page| page.host.report(3, ClipReport::Failed));
+    assert!(!app.html().contains("<p>"), "it failed before it was heard");
 }
