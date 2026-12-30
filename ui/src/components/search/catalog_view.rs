@@ -1522,8 +1522,9 @@ mod tests {
     use crate::components::search::{use_folder_answer_provider, Pending};
     use shared::catalog_search::CatalogTrouble;
     use shared::download::DownloadProgress;
+    use crate::components::simple::testing::listening_now;
     use crate::components::simple::{
-        click, click_and_find, come_into_view, settle, settle_and_find, Buttons,
+        click, click_and_find, come_into_view, load, settle, settle_and_find, Buttons,
     };
     use shared::metadata::ArtistCatalog;
     use dioxus::core::ElementId;
@@ -2152,9 +2153,20 @@ mod tests {
         }
     }
 
+    /// What is shown once every row was in view and every picture came.
     fn pictures(app: fn() -> Element) -> Vec<String> {
         let mut dom = VirtualDom::new(app);
         dom.rebuild_in_place();
+        for art in listening_now(&dom, "visible") {
+            come_into_view(&mut dom, art);
+        }
+        settle(&mut dom);
+        let mut came = 0;
+        while let Some(img) = listening_now(&dom, "load").get(came).copied() {
+            load(&mut dom, img);
+            settle(&mut dom);
+            came += 1;
+        }
         let html = dioxus_ssr::render(&dom);
         let sources = html.split("<img").skip(1);
         let source = |img: &str| img.split("src=\"").nth(1)?.split('"').next().map(str::to_string);

@@ -218,9 +218,24 @@ pub const fn format_short_month(locale: Locale, month: u8) -> &'static str {
     }
 }
 
+fn month_and_year(locale: Locale, iso: &str) -> Option<String> {
+    let (year, month) = iso.split_once('-')?;
+    let (year, month) = (year.parse::<u16>().ok()?, month.parse::<u8>().ok()?);
+    let name = match (locale, month) {
+        // Without a day it is not in the genitive.
+        (Locale::Ru, 5) => "май",
+        _ => format_short_month(locale, month),
+    };
+    (!name.is_empty()).then(|| format!("{name} {year}"))
+}
+
 /// Format an ISO-8601 date (`YYYY-MM-DD` or `YYYY-MM-DDT...`) as a locale-aware short date.
+/// One known by its month (`YYYY-MM`) gets no day.
 /// Returns the input unchanged if it cannot be parsed as a valid date prefix.
 pub fn format_short_iso_date(locale: Locale, iso: &str) -> String {
+    if let Some(month) = month_and_year(locale, iso) {
+        return month;
+    }
     let date_part = iso.get(..10).unwrap_or(iso);
     let mut parts = date_part.split('-');
     let (Some(y_str), Some(m_str), Some(d_str), None) =

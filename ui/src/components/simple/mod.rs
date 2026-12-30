@@ -38,7 +38,7 @@ pub use show_whole::show_whole;
 #[cfg(test)]
 pub(crate) use testing::{
     change, click, click_and_find, click_later, come_into_view, element_with, elements_with,
-    fail_to_load, focus_in, focus_into, focus_out, give_focus, key_down, listeners, listening_to,
+    fail_to_load, focus_in, focus_into, focus_out, give_focus, key_down, leave_view, listeners, listening_to,
     load, mount, opening_tag, press, press_escape, resize,
     seen, settle, settle_and_find, settle_to_vec, submit_form, type_text, type_words, Buttons,
 };

@@ -327,10 +327,10 @@ test('All says which kind of row could not be asked, and asks again', async ({ c
   const place = async () => (await boxOf(page.getByText('Glasshouse', { exact: true }))).y - (await boxOf(heading(page))).y;
   const before = await place();
 
-  // MusicBrainz was not asked for the songs.
+  // It is MusicBrainz that did not answer, so nobody else can be asked.
   await tab(page, 'Tracks').click();
   await expect(noticeCard(page)).toContainText('Couldn’t reach the catalog');
-  await expect(button(page, 'Search MusicBrainz')).toBeVisible();
+  await expect(button(page, 'Search MusicBrainz')).toHaveCount(0);
   await tab(page, 'All').click();
 
   await pressEnterOn(button(page, 'Try again'));
