@@ -1282,7 +1282,10 @@ async fn the_file_is_read_and_never_mapped() {
     let mut lookup = catalog.lookup().await.unwrap();
     let mapped = sqlx::query_scalar::<_, i64>("PRAGMA mmap_size");
     // No row where SQLite was built without mapping.
-    let mapped = mapped.fetch_optional(&mut *lookup.files.dbs[0]).await.unwrap();
+    let mapped = mapped
+        .fetch_optional(&mut *lookup.files.dbs[0])
+        .await
+        .unwrap();
     assert_eq!(mapped.unwrap_or(0), 0);
 }
 
