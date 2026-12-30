@@ -1046,9 +1046,8 @@ async fn additions_open_only_together_with_the_catalog_that_they_belong_to() {
     }
 }
 
-/// Searches for what is in either file or in both, with corrections, versions and half words. The
-/// new albums change which of two older songs is better known, so none is between two of those.
-const ASKED_OF_BOTH: [&str; 21] = [
+/// Searches for what is in either file or in both, with corrections, versions and half words.
+const ASKED_OF_BOTH: [&str; 22] = [
     "night ferry",
     "marlow quint",
     "marlow quint night ferry",
@@ -1066,6 +1065,8 @@ const ASKED_OF_BOTH: [&str; 21] = [
     "smells like teen spirit lost reels",
     "nirvana drain you",
     "tavares more than a woman",
+    // The new album makes the older one of two better known.
+    "more than a woman",
     "bee gees more than a woman",
     "stayin alive",
     "stayin alive disco forever",
@@ -1295,16 +1296,17 @@ const ENDLESS: &str = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 F
 
 #[tokio::test]
 async fn a_lookup_that_is_dropped_stops_and_gives_its_connection_back() {
-    let catalog = snapshot().await;
-    for _ in 0..8 {
+    let catalog = with_additions().await;
+    for at in 0..16 {
         let mut lookup = catalog.lookup().await.unwrap();
-        let endless = sqlx::query_scalar::<_, i64>(ENDLESS).fetch_one(&mut *lookup.files.dbs[0]);
+        let db = &mut *lookup.files.dbs[at % 2];
+        let endless = sqlx::query_scalar::<_, i64>(ENDLESS).fetch_one(db);
         let stopped = tokio::time::timeout(Duration::from_millis(50), endless).await;
         assert!(stopped.is_err());
     }
     // There are fewer connections than lookups were dropped, so some are used again.
     let started = Instant::now();
-    let searches = (0..8).map(|_| catalog.find_tracks("nirvana come as you are", 5));
+    let searches = (0..40).map(|_| catalog.find_tracks("nirvana come as you are", 5));
     for found in futures::future::join_all(searches).await {
         assert_eq!(found.unwrap()[0].id, mbid('d', 9));
     }
