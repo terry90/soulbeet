@@ -229,6 +229,25 @@ class OutputPlayerTest {
     }
 
     @Test
+    fun aLostConnectionDoesNotReloadASongThatEndedBeforeItsPauseArrived() {
+        pausedTooLate(119_900)
+        player.suspendOutput()
+        player.resumeOutput()
+        main.idle()
+        assertEquals(1, loads.size)
+        assertEquals(Player.STATE_READY, player.playbackState)
+
+        player.suspendOutput()
+        player.play()
+        main.idle()
+        assertEquals("nobody to tell yet", 1, loads.size)
+        player.resumeOutput()
+        main.idle()
+        assertEquals("load b 0 true", commands.last())
+        assertEquals(2, loads.size)
+    }
+
+    @Test
     fun aSupersededRequestCannotFailTheNewSong() {
         resolving = {
             try {
