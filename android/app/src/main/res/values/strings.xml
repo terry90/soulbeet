@@ -1038,6 +1038,7 @@
     <string name="downloads_label_file">File</string>
     <string name="downloads_label_kept_in">Kept in</string>
     <string name="downloads_label_last_check">Last check</string>
+    <string name="downloads_label_next_try">Next try</string>
     <string name="downloads_label_result">Result</string>
     <string name="downloads_label_service">Service</string>
     <string name="downloads_label_size">Size</string>
@@ -1134,6 +1135,7 @@
     <string name="downloads_state_waiting_ahead">Waiting for library (%1$s ahead)</string>
     <string name="downloads_still_downloading">%1$d still downloading</string>
     <string name="downloads_still_not_listed">Checked again. Not there yet.</string>
+    <string name="downloads_tries_again">Tries again by itself at %1$s</string>
     <string name="downloads_try_again">Try again</string>
     <string name="downloads_try_again_in">Try again in %1$s s</string>
     <string name="downloads_waiting_for_list">Waiting for the latest transfer list.</string>

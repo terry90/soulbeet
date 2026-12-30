@@ -55,7 +55,8 @@ internal fun TransferDetailsDialog(
     val bytes = { bytes: Long -> listOf(formatBytes(bytes)).takeIf { bytes > 0 }.orEmpty() }
     val lines = listOf(
         R.string.downloads_label_result to details.results.flatMap { resultLines(it, alone = details.results.size == 1) },
-        R.string.downloads_label_last_check to listOfNotNull(details.lastCheck?.let { clockTime(it) }),
+        R.string.downloads_label_last_check to listOfNotNull(details.lastCheck?.let { dayAndTime(it) }),
+        R.string.downloads_label_next_try to listOfNotNull(details.triesAgainAt?.let { dayAndTime(it) }),
         R.string.downloads_label_service to listOfNotNull(details.service),
         R.string.downloads_label_source to listOf(details.sources.joinToString()).filter { it.isNotEmpty() },
         R.string.downloads_label_size to bytes(details.sizeBytes.toLong()),
@@ -170,11 +171,16 @@ internal fun DetailsDialog(
     )
 }
 
-/** [seconds] since 1970, as the clock and the calendar of this device say it. */
+/** [seconds] since 1970, as the clock of this device says it. */
 @Composable
-private fun clockTime(seconds: Long): String {
+internal fun clockTime(seconds: Long): String =
+    DateFormat.getTimeFormat(LocalContext.current).format(Date(seconds * 1000))
+
+/** The same with the day. */
+@Composable
+private fun dayAndTime(seconds: Long): String {
     val at = Instant.ofEpochSecond(seconds).atZone(ZoneId.systemDefault())
-    val time = DateFormat.getTimeFormat(LocalContext.current).format(Date(seconds * 1000))
+    val time = clockTime(seconds)
     if (at.toLocalDate() == LocalDate.now(at.zone)) return stringResource(R.string.downloads_last_check_today, time)
     val calendar = DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM)
         .withLocale(LocalConfiguration.current.locales[0])
