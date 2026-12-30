@@ -3,6 +3,8 @@ pub use album_asks::{
     search_for_album, use_album_asks, use_album_asks_provider, AlbumAsks, LibraryAlbum,
 };
 
+mod artwork;
+
 mod catalog;
 pub use catalog::{focus_if, CatalogSlot, CatalogSubheading, SearchBack, SearchHeading};
 use catalog::{CatalogDetailHead, CatalogKind, CatalogLegend, CatalogRow, SearchMusicBrainz};
