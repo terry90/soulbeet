@@ -304,7 +304,9 @@ Beside the search field you choose where Search looks. **Music** is your library
 
 With [song previews](configuration.md#song-previews) on, every song under **Music** that is not in your library has a round Play button, in every app. It plays up to 30 seconds straight from Apple. The button is dimmed while Soulbeet looks for a preview, when there is none and while there is no connection. Press it again to stop.
 
-Music that plays on this device pauses when the preview starts and goes on after it, unless you or another device touched the player in between. Queue, saved position, history and scrobbles stay as they are. While the music waits, your other devices show it as paused. A preview that does not start within a second and a half is dropped, and the music never stops for it. Leaving the page, **Sources**, turning **Offline only** on, putting the app or the window away, a call and a change of the sound output end a preview. On a phone, so does opening anything on top of the page. While you control another player there are none.
+Sometimes only another edition of the song has a preview. From the press until it ends, the line below the title then says which one, in place of the artist.
+
+Music that plays on this device pauses when the preview starts and goes on after it, unless you or another device touched the player in between. Queue, saved position, history and scrobbles stay as they are. While the music waits, your other devices show it as paused. A preview that does not start within a second and a half is dropped, and the music never stops for it. One that gets stuck for as long ends, and the music goes on. Leaving the page, **Sources**, turning **Offline only** on, putting the app or the window away, a call and a change of the sound output end a preview. So does opening **Now Playing** or **Devices**, and on a phone anything else on top of the page. If a member who may control your music presses Play or Pause, the preview ends and the music does what they chose. They never see the preview. While you control another player there are none.
 
 ### 1-Tap Acquire & Play and quality upgrades
 
