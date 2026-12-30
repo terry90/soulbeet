@@ -51,16 +51,16 @@ class ClipsTest {
         runCurrent()
     }
 
-    private fun state(key: String, view: Long = MUSIC_RESULTS) = clips.ui.value.rows[view]?.get(key)
+    private fun state(key: String, view: Long = MUSIC_RESULTS) = clips.ui.value.rows[view]?.get(key)?.state
     private val phase get() = clips.ui.value.live?.phase
 
     /** The results of a search with a preview for [ready]. */
-    private fun TestScope.results(vararg ready: String, music: Boolean = true) {
+    private fun TestScope.results(vararg ready: String, music: Boolean = true, editions: Map<String, String> = emptyMap()) {
         clips.show(MUSIC_RESULTS)
         clips.list(MUSIC_RESULTS, "phuket", true, setOf("a", "b", "c"))
         clips.see(MUSIC_RESULTS, listOf("a", "b", "c"))
         pass(400)
-        asks.last().second.complete(clipAnswer(ready.toList()))
+        asks.last().second.complete(clipAnswer(ready.toList(), editions = editions))
         runCurrent()
         phone.isUnderWay = music
         phone.told.clear()
@@ -276,6 +276,21 @@ class ClipsTest {
         assertEquals(emptyList<String>(), phone.told)
         clips.setOffline(false)
         assertEquals(FfiRowClip.READY, state("a"))
+    }
+
+    @Test
+    fun theOtherEditionIsKnownBeforeTheTapAndAsLongAsItsPreviewPlays() = test {
+        results("a", "b", editions = mapOf("a" to "Phuket (Deluxe)"))
+        val rows = clips.ui.value.rows.getValue(MUSIC_RESULTS)
+        assertEquals(listOf("Phuket (Deluxe)", null, null), listOf("a", "b", "c").map { rows[it]?.otherEdition })
+        clips.tap(MUSIC_RESULTS, "a")
+        assertEquals("Phuket (Deluxe)", clips.ui.value.live?.otherEdition)
+        phone.says(1, READY, SOUNDING)
+        clips.list(MUSIC_RESULTS, "phuket sunrise", true, setOf("a", "b"))
+        assertEquals("the row waits for its next answer", RowClip(FfiRowClip.WAITING, null), clips.ui.value.rows[MUSIC_RESULTS]?.get("a"))
+        assertEquals("Phuket (Deluxe)", clips.ui.value.live?.otherEdition)
+        phone.says(1, ENDED)
+        assertNull(clips.ui.value.live)
     }
 
     @Test

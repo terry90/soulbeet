@@ -10,12 +10,17 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertWidthIsAtLeast
+import androidx.compose.ui.test.hasClickAction
+import androidx.compose.ui.test.hasStateDescription
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -44,6 +49,7 @@ import org.soulbeet.app.MUSIC_RESULTS
 import org.soulbeet.app.R
 import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.RemoteArtistDetailUi
+import org.soulbeet.app.TrackAcquireState
 import org.soulbeet.app.acquireTrackKey
 import org.soulbeet.app.catalogAlbum
 import org.soulbeet.app.catalogArtist
@@ -154,8 +160,8 @@ class ClipButtonTest {
         compose.waitForIdle()
     }
 
-    private fun found(vararg keys: String) {
-        answer = clipAnswer(keys.toList())
+    private fun found(vararg keys: String, edition: String? = null) {
+        answer = clipAnswer(keys.toList(), editions = edition?.let { mapOf("a" to it) }.orEmpty())
         pass(400)
     }
 
@@ -170,15 +176,25 @@ class ClipButtonTest {
     private fun places() = listOf("Tidal Memory", "Rust and Salt", "Here Already").map(::row) +
         listOf("Download and play Tidal Memory", "Download and play Rust and Salt", "Play Here Already").map { node(it).box() }
 
+    private fun words(id: Int, vararg with: String) = compose.activity.getString(id, *with)
+    private fun texts() = compose.onAllNodes(hasText("", substring = true), useUnmergedTree = true).fetchSemanticsNodes()
+
+    /** Where every text and every button is. A text may end elsewhere, but not start there. */
+    private fun everything() =
+        texts().map { node -> node.boundsInRoot.run { listOf(left, top, bottom) } } +
+            compose.onAllNodes(hasClickAction()).fetchSemanticsNodes().map { node -> node.boundsInRoot.run { listOf(left, top, right, bottom) } }
+
     private fun everyStateStandsStill(picture: String, view: Long, show: () -> Unit) {
         show()
         val before = places()
+        val everything = everything()
         val button = play.box()
         play.assertIsNotEnabled().assertWidthIsAtLeast(44.dp).assertHeightIsAtLeast(44.dp)
         compose.saveScreen("clips-$picture-waiting")
 
-        found("a")
-        play.assertIsEnabled()
+        found("a", edition = "Tidal Memory (Deluxe)")
+        play.assertIsEnabled().assert(hasStateDescription("Preview from another edition: Tidal Memory (Deluxe)"))
+        assertEquals("only a preview that was pressed says it on the screen", 0, notices())
         node("No preview for Rust and Salt").assertIsNotEnabled()
         node("No preview for Harbor Lights").assertIsNotEnabled()
         compose.saveScreen("clips-$picture-ready")
@@ -189,6 +205,8 @@ class ClipButtonTest {
         play.performClick()
         compose.waitForIdle()
         assertEquals("it is Stop at once", button, stop.box())
+        assertEquals("and the row says where it is from", 1, notices())
+        assertEquals(everything, everything())
         compose.saveScreen("clips-$picture-starting")
         pass(180)
         stop.assertIsEnabled()
@@ -198,9 +216,13 @@ class ClipButtonTest {
         assertEquals(button, stop.box())
         compose.saveScreen("clips-$picture-playing")
         assertEquals(before, places())
+        assertEquals(everything, everything())
+        stop.assert(hasStateDescription("Preview from another edition: Tidal Memory (Deluxe)"))
+        assertEquals(1, notices())
 
         stop.performClick()
         pass(0)
+        assertEquals(0, notices())
         assertEquals(button, play.box())
         clips.setOffline(true)
         pass(0)
@@ -216,6 +238,10 @@ class ClipButtonTest {
         assertEquals("$view", 1, clips.ui.value.rows.size)
     }
 
+    private fun notices() = texts().count { node ->
+        node.config[SemanticsProperties.Text].any { "Preview from another edition: Tidal Memory (Deluxe)" == it.text }
+    }
+
     private fun count(title: String) =
         compose.onAllNodesWithContentDescription("review", substring = true).fetchSemanticsNodes()
             .count { node -> title in node.config.toString() }
@@ -228,6 +254,66 @@ class ClipButtonTest {
 
     @Test
     fun amongTheSongsOfAnAlbum() = everyStateStandsStill("album", 4L, ::showAlbum)
+
+    /** The same page in three languages, on two phones, with text of one and of two times its size. */
+    private fun everywhere(check: (String) -> Unit) {
+        for (language in listOf("en", "de", "ru")) for ((width, height) in listOf(320 to 640, 390 to 844)) for (scale in listOf(1, 2)) {
+            RuntimeEnvironment.setQualifiers("$language-w${width}dp-h${height}dp-xhdpi")
+            RuntimeEnvironment.setFontScale(scale.toFloat())
+            check("$language-$width-${scale}x")
+        }
+    }
+
+    @Test
+    fun theNoticeTakesThePlaceOfTheArtistAndMovesNothing() = everywhere { name ->
+        val editions = mapOf(
+            "exact" to null,
+            "other" to "Tidal Memory (20th Anniversary Super Deluxe Edition)",
+            // Letters that the font of the app does not have, and that are higher.
+            "far" to "潮の記憶（デラックス・エディション） ذاكرة المد ความทรงจำแห่งกระแสน้ำ",
+        )
+        for ((kind, edition) in editions) {
+            clips.forget(MUSIC_RESULTS)
+            compose.activityRule.scenario.recreate()
+            showSearch()
+            found("a", edition = edition)
+            val still = everything()
+            val notice = edition?.let { words(R.string.clip_other_edition, it) }
+            val button = node(words(R.string.clip_play, "Tidal Memory"))
+            button.performClick()
+            pass(180)
+            val attempt = phone.addresses.size
+            for (state in listOf("waiting", "playing")) {
+                if (state == "playing") {
+                    phone.says(attempt, READY, SOUNDING)
+                    pass(9_000)
+                }
+                val at = "$name $kind $state"
+                assertEquals(at, still, everything())
+                val said = texts().filter { node -> node.config[SemanticsProperties.Text].any { it.text == notice } }
+                assertEquals(at, if (notice == null) 0 else 1, said.size)
+                // One word is wider than its place there. A phone sets a hyphen, Robolectric has none.
+                if (name != "de-320-2x") assertEquals(at, emptyList<String>(), compose.brokenWords())
+                if (kind != "far") compose.saveScreen("notice-$name-$kind-$state")
+            }
+            node(words(R.string.clip_stop, "Tidal Memory")).performClick()
+            pass(0)
+            assertEquals("$name $kind", still, everything())
+        }
+    }
+
+    @Test
+    fun theNoticeStandsAlsoWhereTheRowSaysHowItsDownloadGoes() {
+        val asked = TrackAcquireState.InFlight(jobId = "job", title = songs[0].title, artist = songs[0].artist, plays = null)
+        state = state.copy(trackAcquireStates = mapOf(acquireTrackKey(songs[0]) to asked))
+        showSearch()
+        found("a", edition = "Tidal Memory (Deluxe)")
+        val still = everything()
+        play.performClick()
+        pass(0)
+        assertEquals(1, notices())
+        assertEquals(still, everything())
+    }
 
     @Test
     fun aDownloadThatArrivesMovesNothingAndEndsThePreview() {

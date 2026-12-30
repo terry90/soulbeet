@@ -48,11 +48,16 @@ data class LiveClip(
     /** When it began to sound. */
     val sinceMs: Long? = null,
     val lengthMs: Long = 0L,
+    /** The album it is from, when that is another edition than the row shows. */
+    val otherEdition: String? = null,
 )
+
+/** What is known of the preview of a row. */
+data class RowClip(val state: FfiRowClip, val otherEdition: String?)
 
 data class ClipsUi(
     /** By view, then by catalog key. */
-    val rows: Map<Long, Map<String, FfiRowClip>> = emptyMap(),
+    val rows: Map<Long, Map<String, RowClip>> = emptyMap(),
     val live: LiveClip? = null,
 )
 
@@ -122,7 +127,10 @@ class Clips internal constructor(
         val clip = views[view]?.rows?.clip(key) ?: return
         clip.use {
             val steps = attempts.tap(key, it.seconds(), music().isUnderWay, time)
-            state.update { ui -> ui.copy(live = LiveClip(key, FfiClipPhase.STARTING, lengthMs = it.seconds().toLong() * 1_000)) }
+            val live = LiveClip(
+                key, FfiClipPhase.STARTING, lengthMs = it.seconds().toLong() * 1_000, otherEdition = it.otherEdition(),
+            )
+            state.update { ui -> ui.copy(live = live) }
             run(steps, it.address())
         }
     }
@@ -174,7 +182,9 @@ class Clips internal constructor(
     }
 
     private fun showRows(view: Long, at: View) {
-        val rows = at.listed.associateWith(at.rows::state)
+        val rows = at.listed.associateWith { key ->
+            RowClip(at.rows.state(key), at.rows.clip(key)?.use { it.otherEdition() })
+        }
         state.update { it.copy(rows = it.rows + (view to rows)) }
     }
 

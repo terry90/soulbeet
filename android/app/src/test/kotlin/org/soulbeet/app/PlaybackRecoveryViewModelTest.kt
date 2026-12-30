@@ -324,7 +324,7 @@ class PlaybackRecoveryViewModelTest {
         clips.show(MUSIC_RESULTS)
         clips.list(MUSIC_RESULTS, "tidal", true, setOf("a"))
         clips.see(MUSIC_RESULTS, listOf("a"))
-        waitFor("the answer") { clips.ui.value.rows[MUSIC_RESULTS]?.get("a") == FfiRowClip.READY }
+        waitFor("the answer") { clips.ui.value.rows[MUSIC_RESULTS]?.get("a")?.state == FfiRowClip.READY }
         return phone
     }
 

@@ -40,6 +40,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
@@ -49,6 +50,7 @@ import org.soulbeet.app.Clips
 import org.soulbeet.app.ClipsUi
 import org.soulbeet.app.LiveClip
 import org.soulbeet.app.R
+import org.soulbeet.app.RowClip
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.core.FfiClipPhase
 import org.soulbeet.core.FfiRowClip
@@ -99,12 +101,21 @@ internal fun ClipPlace(view: ClipView?, key: String?, title: String, isHere: Boo
     }
 }
 
-private data class RowClip(val state: FfiRowClip, val live: LiveClip?)
+private data class Shown(val row: RowClip, val live: LiveClip?)
 
-private fun ClipsUi.of(view: Long, key: String?) = RowClip(
-    state = if (key == null) FfiRowClip.NONE else rows[view]?.get(key) ?: FfiRowClip.WAITING,
+private fun ClipsUi.of(view: Long, key: String?) = Shown(
+    row = key?.let { rows[view]?.get(it) } ?: RowClip(if (key == null) FfiRowClip.NONE else FfiRowClip.WAITING, null),
     live = live?.takeIf { it.key == key },
 )
+
+/** What the row of a song says from the tap until its preview is over, when that is from another edition. */
+@Composable
+internal fun clipNotice(view: ClipView?, key: String?): String? {
+    if (view == null) return null
+    val live by remember(view, key) { view.clips.ui.map { it.of(view.id, key).live }.distinctUntilChanged() }
+        .collectAsStateWithLifecycle(view.clips.ui.value.of(view.id, key).live)
+    return live?.otherEdition?.let { stringResource(R.string.clip_other_edition, it) }
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -114,15 +125,17 @@ private fun ClipButton(view: ClipView, key: String?, title: String) {
     val clip by remember(view, key) { view.clips.ui.map { it.of(view.id, key) }.distinctUntilChanged() }
         .collectAsStateWithLifecycle(view.clips.ui.value.of(view.id, key))
     val live = clip.live
-    val isReady = live != null || clip.state == FfiRowClip.READY
+    val isReady = live != null || clip.row.state == FfiRowClip.READY
     val name = stringResource(
         when {
             live != null -> R.string.clip_stop
-            clip.state == FfiRowClip.NONE -> R.string.clip_none
+            clip.row.state == FfiRowClip.NONE -> R.string.clip_none
             else -> R.string.clip_play
         },
         title,
     )
+    val otherEdition = (if (live != null) live.otherEdition else clip.row.otherEdition)
+        ?.let { stringResource(R.string.clip_other_edition, it) }
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
         tooltip = { PlainTooltip { Text(name) } },
@@ -139,6 +152,7 @@ private fun ClipButton(view: ClipView, key: String?, title: String) {
                 .alpha(if (isReady) 1f else 0.4f)
                 .semantics {
                     contentDescription = name
+                    otherEdition?.let { stateDescription = it }
                     if (!isReady) disabled()
                 },
         ) {
