@@ -1599,3 +1599,45 @@ async fn a_catalog_asked_for_again_after_it_failed_its_checks_goes_on_after_a_cu
     catalog.update().await;
     assert_eq!(active_of(&catalog).as_deref(), Some(V2));
 }
+
+impl World {
+    /// A server that has to remove V1 before it can install V2, and may.
+    async fn with_room_for_one(&self) -> (Arc<Catalog>, Manifest) {
+        let catalog = self.with_installed(&[V1]).await;
+        let manifest = self.publish(V2).await;
+        self.set_free(CATALOG_RESERVE_BYTES + manifest.file_bytes - 1);
+        let allow = CatalogControl::ReplaceFirst(true);
+        catalog.control(allow).await.unwrap();
+        (catalog, manifest)
+    }
+}
+
+#[tokio::test]
+async fn the_old_catalog_is_not_removed_for_one_whose_parts_are_not_there() {
+    let world = World::new().await;
+    let (catalog, manifest) = world.with_room_for_one().await;
+    world.site.set(&manifest.parts[3].name, Answer::Missing);
+    update_due(&catalog).await;
+    let status = catalog.status().await.unwrap();
+    assert_eq!(status.active.unwrap().generation, V1);
+    assert_eq!(
+        status.last_failure.map(|f| f.code),
+        Some(FailureCode::TransferDisappeared)
+    );
+}
+
+#[tokio::test]
+async fn an_update_waits_for_the_space_of_the_catalog_it_removed() {
+    let world = World::new().await;
+    let (catalog, manifest) = world.with_room_for_one().await;
+    let updating = tokio::spawn({
+        let catalog = catalog.clone();
+        async move { update_due(&catalog).await }
+    });
+    // Some file systems give it back seconds after the removal.
+    until("the old one is gone", || copies(&world.catalog_dir()) == 0).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    world.set_free(CATALOG_RESERVE_BYTES + manifest.file_bytes);
+    updating.await.unwrap();
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+}

@@ -23,6 +23,8 @@ use crate::models::app_config::{keys, AppConfig};
 
 /// How long an installation waits for requests that still read an old catalog.
 const DRAIN_WAIT: Duration = Duration::from_secs(60);
+/// btrfs and ZFS count the space of a deleted file as free only seconds later.
+const FREED_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 60 });
 
 impl Claim {
     /// Installs `signed` and records how it ended.
@@ -109,6 +111,7 @@ impl Catalog {
         let cost = self.has_room(signed).await?;
 
         let old = if cost.replaces_first {
+            self.is_served(signed).await?;
             self.deactivate().await?
         } else {
             self.keep_only_active().await?
@@ -124,8 +127,23 @@ impl Catalog {
         let kept: Vec<_> = (self.active().iter().map(|active| active.generation)).collect();
         let store = self.store.clone();
         blocking(move || store.remove_others(&kept).map_err(Trouble::disk)).await?;
-        self.has_room(signed).await?;
+        let deadline = Instant::now() + FREED_WAIT;
+        while let Err(trouble) = self.has_room(signed).await {
+            if !matches!(trouble, Trouble::NoRoom) || Instant::now() > deadline {
+                return Err(trouble);
+            }
+            self.halts().check()?;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
         Ok(())
+    }
+
+    /// Asks for the first byte of every part that is not here yet.
+    async fn is_served(&self, signed: &Signed) -> Result<(), Trouble> {
+        let (store, of) = (self.store.clone(), signed.clone());
+        let done = blocking(move || Ok(store.parts_done(&of))).await?;
+        let asking = self.source()?.are_served(&signed.manifest.parts[done..]);
+        self.halts().guard(asking).await
     }
 
     /// Uses no catalog any more, and returns those that somebody can still read.

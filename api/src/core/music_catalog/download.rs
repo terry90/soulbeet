@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use axum::body::Bytes;
-use reqwest::{redirect, Client, Response};
+use reqwest::{header::RANGE, redirect, Client, RequestBuilder, Response};
 use soulbeet::local_catalog::manifest::{
     Manifest, Part, Unpacker, VerifyingKey, MAX_MANIFEST_BYTES, MAX_SIGNATURE_BYTES,
     SIGNATURE_SUFFIX,
@@ -137,8 +137,25 @@ impl Source {
             })
     }
 
+    /// Whether `parts` can be downloaded, without doing that.
+    pub(super) async fn are_served(&self, parts: &[Part]) -> Result<(), Trouble> {
+        for part in parts {
+            let first_byte = (self.client.get(self.part_url(part)?)).header(RANGE, "bytes=0-0");
+            self.send(first_byte).await?;
+        }
+        Ok(())
+    }
+
+    fn part_url(&self, part: &Part) -> Result<Url, Trouble> {
+        (self.manifest_url.join(&part.name)).map_err(|e| Trouble::Unreachable(e.to_string()))
+    }
+
     async fn get(&self, url: Url) -> Result<Response, Trouble> {
-        let response = (self.client.get(url).send().await).map_err(unreachable_server)?;
+        self.send(self.client.get(url)).await
+    }
+
+    async fn send(&self, request: RequestBuilder) -> Result<Response, Trouble> {
+        let response = (request.send().await).map_err(unreachable_server)?;
         let status = response.status();
         match status.as_u16() {
             _ if status.is_success() => Ok(response),
@@ -229,9 +246,7 @@ impl Source {
         chunks: mpsc::Sender<Bytes>,
         progress: impl Fn(u64),
     ) -> Result<(), Trouble> {
-        let url = (self.manifest_url.join(&part.name))
-            .map_err(|e| Trouble::Unreachable(e.to_string()))?;
-        let mut response = self.get(url).await?;
+        let mut response = self.get(self.part_url(part)?).await?;
         let mut received = 0;
         while let Some(chunk) = response.chunk().await.map_err(unreachable_server)? {
             received += chunk.len() as u64;

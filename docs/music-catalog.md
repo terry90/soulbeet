@@ -50,7 +50,7 @@ Soulbeet reads the catalog with plain reads and does not map it into memory. Whe
 
 ### On a small disk
 
-An update needs room for a second copy next to the one in use. Without it, Soulbeet does not start the update and the panel says how much is missing. You can turn on **Remove the old catalog before an update** instead. Such an update deletes the installed catalog first, then downloads the new one. Until that is done, searches use online services, and there is no version to go back to. With this on, Soulbeet still keeps both copies whenever they fit.
+An update needs room for a second copy next to the one in use. Without it, Soulbeet does not start the update and the panel says how much is missing. You can turn on **Remove the old catalog before an update** instead. Such an update makes sure that every part of the new catalog can be downloaded, deletes the installed one, then downloads the new one. Until that is done, searches use online services, and there is no version to go back to. With this on, Soulbeet still keeps both copies whenever they fit.
 
 ### When a catalog is withdrawn
 
