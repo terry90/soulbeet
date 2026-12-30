@@ -285,6 +285,45 @@ for (const locale of ['en', 'de', 'ru']) {
   });
 }
 
+test('whatever another edition is called, its notice moves nothing and ends with the clip', async ({ context, page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const server = await serve(page);
+  // A song that is listed twice, and one without an artist.
+  const rows = [song('Tidal Memory'), song('Tidal Memory', { id: 'again' }), song('Rust and Salt', { artist: '', artist_id: null })];
+  await page.route('**/api/metadata/search/unified', (route) =>
+    route.fulfill({ json: { query: 'tidal', provider: 'musicbrainz', tracks: rows, albums: [], artists: [] } }));
+  let name = '';
+  server.clips = (route, { keys }) => route.fulfill({
+    json: { clips: keys.map((key) => ({ key, state: { ready: { address: address('x'), seconds: 30, other_edition: name } } })) },
+  });
+  const { apple } = server;
+  await freshSession(context, page, 'clips');
+  const places = () => page.getByRole('main').locator('[role=listitem], [role=listitem] button')
+    .evaluateAll((all) => all.map((one) => JSON.stringify(one.getBoundingClientRect())));
+  for (name of ['Driftwood Codes', 'W'.repeat(200), 'Driftwood\nCodes\r\n(Live)', 'ذاكرة المد (نسخة فاخرة)', '潮の記憶'.repeat(50)]) {
+    server.apple = apple;
+    await performSearch(page, 'tidal');
+    const notice = page.getByRole('main').locator('p').filter({ hasText: 'Preview from another edition' });
+    const preview = page.getByRole('button', { name: 'Preview Tidal Memory', exact: true });
+    await expect(preview.last()).not.toHaveAttribute('aria-disabled', 'true');
+    const said = `Preview from another edition: ${name.replace(/\s+/g, ' ')}`;
+    await expect(preview.last()).toHaveAccessibleDescription(said);
+    const before = await places();
+    await preview.last().click();
+    await expect.poll(() => audible(page)).toEqual(['clip']);
+    await expect(notice).toHaveText([said, said]);
+    await expect(notice.first()).toHaveAttribute('aria-hidden', 'true');
+    expect(await places()).toEqual(before);
+
+    server.apple = (route) => route.fulfill({ status: 403, body: '' });
+    await page.getByRole('button', { name: 'Preview Rust and Salt', exact: true }).click();
+    await expect(notice).toHaveCount(0, { timeout: 2_000 });
+    await expect(preview).toHaveCount(2);
+    expect(await places()).toEqual(before);
+    await page.goto('/');
+  }
+});
+
 test('music waits for a clip and goes on, and nobody is told what was heard', async ({ context, page }) => {
   const server = await serve(page);
   const downloads = countDownloads(page);
