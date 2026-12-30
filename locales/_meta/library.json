@@ -1912,6 +1912,22 @@
     "context": "Heading over the songs of one disc of an album with several. {number} is 1, 2 and so on",
     "android": "app"
   },
+  "search.other_editions": {
+    "context": "Link on the page of an album whose edition the catalog no longer has: lists the others",
+    "android": "app"
+  },
+  "search.edition_barcode": {
+    "context": "In the line about an edition of an album, where two of them look the same otherwise",
+    "android": "app"
+  },
+  "search.released_worldwide": {
+    "context": "Where an edition of an album came out, in place of a country",
+    "android": "app"
+  },
+  "search.released_in_europe": {
+    "context": "Where an edition of an album came out, in place of a country",
+    "android": "app"
+  },
   "search.placeholder_direct": {
     "slot": "placeholder",
     "context": "In the empty field of Direct search",

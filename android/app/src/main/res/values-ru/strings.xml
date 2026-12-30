@@ -1828,6 +1828,7 @@
     <string name="search_download_play_song">Загрузить и включить %1$s</string>
     <string name="search_downloading_named">Загружается %1$s</string>
     <string name="search_downloading_named_percent">Загружается %1$s, %2$s %%</string>
+    <string name="search_edition_barcode">Штрихкод %1$s</string>
     <string name="search_editions_btn">Издания</string>
     <plurals name="search_fans_count">
         <item quantity="one">%1$d фанат</item>
@@ -1882,6 +1883,7 @@
     <string name="search_not_downloaded_named">Не удалось загрузить «%1$s»</string>
     <string name="search_open_settings">Открыть настройки</string>
     <string name="search_other_artists_named">Другие исполнители с именем %1$s</string>
+    <string name="search_other_editions">Другие издания</string>
     <plurals name="search_others_queued">
         <item quantity="one">Остальные треки в очереди: %1$d.</item>
         <item quantity="few">Остальные треки в очереди: %1$d.</item>
@@ -1960,6 +1962,8 @@
     <string name="search_release_remix">Ремикс</string>
     <string name="search_release_single">Сингл</string>
     <string name="search_release_soundtrack">Саундтрек</string>
+    <string name="search_released_in_europe">Европа</string>
+    <string name="search_released_worldwide">Весь мир</string>
     <string name="search_releases_incomplete">Показаны не все</string>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s в очереди, %1$d без источника</item>

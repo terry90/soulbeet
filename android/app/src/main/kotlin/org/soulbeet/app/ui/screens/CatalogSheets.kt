@@ -85,6 +85,7 @@ import org.soulbeet.app.ui.components.canRetry
 import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.sheetSection
+import org.soulbeet.app.ui.editionFacts
 import org.soulbeet.core.FfiCatalogEnd
 import org.soulbeet.core.FfiOnlineArtistMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
@@ -174,6 +175,7 @@ internal fun RemoteAlbumDetailSheet(
                 facts = releaseFacts(album) + listOfNotNull(
                     album.trackCount?.toInt()?.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.android_plural_tracks, it, it) },
                 ),
+                edition = editionFacts(album),
                 slot = slot,
                 isAlbum = true,
                 folder = state.folder,
@@ -183,25 +185,34 @@ internal fun RemoteAlbumDetailSheet(
             ) { AlbumEntries(album, slot, state.folder, actions, states.isListed(album), onAlbumPage = true) }
         }
         when {
-            detail.miss != null -> missed(detail.miss, detail.isLoading, tryAgain, onSettings)
+            detail.miss != null ->
+                missed(detail.miss, detail.isLoading, tryAgain, onSettings, onOtherEditions = { actions.chooseEdition(album) })
             detail.isLoading -> loadingSongs(album.trackCount?.toInt(), R.string.android_search_loading_tracklist)
             detail.tracks.isEmpty() -> item { SheetNote(stringResource(R.string.android_search_no_tracks_release)) }
             else -> {
                 item(key = "songs") {
                     CatalogSubheading(stringResource(R.string.android_library_cat_tracks)) { CatalogLegend(state.folder, actions) }
                 }
-                itemsIndexed(detail.tracks, key = { at, song -> "rad_${at}_${acquireTrackKey(song)}" }) { at, song ->
-                    val own = states.of(song)
-                    CatalogSong(
-                        song = song,
-                        // Its songs come with the album, so none of them is asked for on its own meanwhile.
-                        slot = if (slot is CatalogSlot.Getting && own == CatalogSlot.Get) CatalogSlot.Getting(isOld = slot.isOld) else own,
-                        folder = state.folder,
-                        actions = actions,
-                        wide = wide,
-                        number = at + 1,
-                        listed = states.isListed(song),
-                    )
+                val discs = detail.tracks.withIndex().groupBy { (_, song) -> song.disc ?: 1u }
+                for ((disc, songs) in discs) {
+                    if (discs.size > 1) {
+                        item(key = "disc_$disc") {
+                            CatalogSubheading(stringResource(R.string.search_disc_number, disc.toString()))
+                        }
+                    }
+                    itemsIndexed(songs, key = { _, (at, song) -> "rad_${at}_${acquireTrackKey(song)}" }) { nth, (_, song) ->
+                        val own = states.of(song)
+                        CatalogSong(
+                            song = song,
+                            // Its songs come with the album, so none of them is asked for on its own meanwhile.
+                            slot = if (slot is CatalogSlot.Getting && own == CatalogSlot.Get) CatalogSlot.Getting(isOld = slot.isOld) else own,
+                            folder = state.folder,
+                            actions = actions,
+                            wide = wide,
+                            number = song.position?.toInt() ?: (nth + 1),
+                            listed = states.isListed(song),
+                        )
+                    }
                 }
             }
         }
@@ -440,6 +451,8 @@ private fun CatalogDetailHead(
     artist: String,
     cover: Any?,
     facts: List<String?>,
+    /** What tells this edition from others. */
+    edition: String? = null,
     slot: CatalogSlot,
     isAlbum: Boolean,
     folder: FolderCheck,
@@ -495,6 +508,7 @@ private fun CatalogDetailHead(
                 slotReason(slot, isAlbum)?.let {
                     Text(text = it, style = type.bodySm, color = colors.textSecondary)
                 }
+                edition?.let { Text(text = it, style = type.bodySm, color = colors.textMuted) }
             }
             Spacer(Modifier.width(8.dp))
             SlotAndDots(title, artist, slot, isAlbum, folder == FolderCheck.READY, onSlot, entries)
@@ -545,8 +559,9 @@ private fun LazyListScope.missed(
     asking: Boolean,
     onRetry: () -> Unit,
     onSettings: () -> Unit,
+    onOtherEditions: (() -> Unit)? = null,
 ) = item(key = "miss") {
-    CatalogPageNotice(miss, asking, onRetry, onSettings, Modifier.padding(top = 12.dp))
+    CatalogPageNotice(miss, asking, onRetry, onSettings, Modifier.padding(top = 12.dp), onOtherEditions)
 }
 
 /** Asks again. The focus goes to the [title] once the button is gone. */

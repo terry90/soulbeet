@@ -336,6 +336,8 @@ internal fun CatalogPageNotice(
     onTryAgain: () -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
+    /** For an edition that is gone while the album may still be there. */
+    onOtherEditions: (() -> Unit)? = null,
 ) {
     val (title, words) = catalogWords(miss, SearchFilter.ALL)
     val detail = if (miss.why.canRetry) stringResource(R.string.search_catalog_retry, miss.words) else words
@@ -349,6 +351,10 @@ internal fun CatalogPageNotice(
                 miss.why.canRetry -> NoticeButton.TryAgain(asking, onTryAgain)
                 else -> null
             },
+            links = listOfNotNull(
+                onOtherEditions?.takeIf { miss.why == FfiCatalogWhy.NOT_THERE }
+                    ?.let { NoticeLink(stringResource(R.string.search_other_editions), onClick = it) },
+            ),
             color = LocalSoulbeetColors.current.surface,
         )
         SpokenEnd(says(title to detail).takeUnless { asking })

@@ -1682,6 +1682,7 @@
     <string name="search_download_play_song">Descargar y reproducir %1$s</string>
     <string name="search_downloading_named">Descargando %1$s</string>
     <string name="search_downloading_named_percent">Descargando %1$s, %2$s %%</string>
+    <string name="search_edition_barcode">Código de barras %1$s</string>
     <string name="search_editions_btn">Ediciones</string>
     <plurals name="search_fans_count">
         <item quantity="one">%1$d fan</item>
@@ -1730,6 +1731,7 @@
     <string name="search_not_downloaded_named">No se descargó %1$s</string>
     <string name="search_open_settings">Abrir Ajustes</string>
     <string name="search_other_artists_named">Otros artistas llamados %1$s</string>
+    <string name="search_other_editions">Otras ediciones</string>
     <plurals name="search_others_queued">
         <item quantity="one">La otra canción está en cola.</item>
         <item quantity="other">Las otras %1$d canciones están en cola.</item>
@@ -1788,6 +1790,8 @@
     <string name="search_release_remix">Remix</string>
     <string name="search_release_single">Sencillo</string>
     <string name="search_release_soundtrack">Banda sonora</string>
+    <string name="search_released_in_europe">Europa</string>
+    <string name="search_released_worldwide">Todo el mundo</string>
     <string name="search_releases_incomplete">No están todos</string>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s en cola, %1$d necesita una fuente</item>

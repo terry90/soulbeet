@@ -1682,6 +1682,7 @@
     <string name="search_download_play_song">Download and play %1$s</string>
     <string name="search_downloading_named">Downloading %1$s</string>
     <string name="search_downloading_named_percent">Downloading %1$s, %2$s%%</string>
+    <string name="search_edition_barcode">Barcode %1$s</string>
     <string name="search_editions_btn">Editions</string>
     <plurals name="search_fans_count">
         <item quantity="one">%1$d fan</item>
@@ -1730,6 +1731,7 @@
     <string name="search_not_downloaded_named">Couldn’t download %1$s</string>
     <string name="search_open_settings">Open Settings</string>
     <string name="search_other_artists_named">Other artists named %1$s</string>
+    <string name="search_other_editions">Other editions</string>
     <plurals name="search_others_queued">
         <item quantity="one">The other song is queued.</item>
         <item quantity="other">The other %1$d songs are queued.</item>
@@ -1788,6 +1790,8 @@
     <string name="search_release_remix">Remix</string>
     <string name="search_release_single">Single</string>
     <string name="search_release_soundtrack">Soundtrack</string>
+    <string name="search_released_in_europe">Europe</string>
+    <string name="search_released_worldwide">Worldwide</string>
     <string name="search_releases_incomplete">Not all are listed</string>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s queued, %1$d needs a source</item>
