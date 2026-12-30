@@ -39,7 +39,8 @@ if [ ! -e "$manifest" ]; then
   }
   cp "$published" "$manifest"
 elif jq -e --argjson withdrawn "$withdrawn" \
-  '.generation as $new | $withdrawn | index($new) != null' "$manifest" >/dev/null; then
+  '[.generation, .additions.generation] | any(. as $new | $withdrawn | index($new) != null)' \
+  "$manifest" >/dev/null; then
   echo 'This catalog is withdrawn. Build another one.' >&2
   exit 1
 fi
