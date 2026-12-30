@@ -80,10 +80,10 @@ class SourcesAppTest {
         vm = MainViewModel(app)
         vm.coreClientProvider = { core }
         vm.ioDispatcher = dispatcher
-        settle()
+        settleUntil { !vm.uiState.value.isBooting }
         // Writes to the recent searches, after which what is stored replaces the settings.
         vm.submitSearch("tidal")
-        pass()
+        settleUntil { "tidal" in vm.uiState.value.config.recentSearches }
         vm.updateUiStateForTest {
             it.copy(
                 isBooting = false,
@@ -102,7 +102,7 @@ class SourcesAppTest {
     fun tearDown() {
         // A write left halfway blocks every test after this one.
         vm.clearRecentSearches()
-        settle()
+        settleUntil { vm.uiState.value.config.recentSearches.isEmpty() }
         SoulbeetMediaRepository.shared.reset()
         Dispatchers.resetMain()
     }
@@ -111,6 +111,11 @@ class SourcesAppTest {
     private fun settle() = repeat(20) {
         dispatcher.scheduler.runCurrent()
         Thread.sleep(5)
+    }
+
+    private fun settleUntil(isDone: () -> Boolean) {
+        for (turn in 1..100) if (!isDone()) pass()
+        check(isDone())
     }
 
     private fun pass() {
