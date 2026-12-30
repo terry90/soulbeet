@@ -482,7 +482,7 @@ pub fn SearchView() -> Element {
         Box::pin(async move {
             let core = core.ok_or(CatalogMiss::new(CatalogTrouble::NotConnected))?;
             let provider = ask.provider.map(|provider| provider.as_str());
-            match core.search_remote(&ask.query, provider, 20).await {
+            match core.search_remote(&ask.query, provider, 20, None).await {
                 Ok(answer) => Ok(answer.into()),
                 Err(error) => {
                     tracing::warn!("asking the catalog failed: {error}");

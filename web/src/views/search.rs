@@ -494,6 +494,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             query: ask.query,
             provider: ask.provider,
             limit: None,
+            seen: None,
         };
         let answer = auth.call(api::search_unified(query));
         Box::pin(async move {
@@ -817,6 +818,8 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
                 PageOf::Album { album, .. } => {
                     let query = api::AlbumQuery {
                         id: album.id.clone(),
+                        artist: Some(album.artist.clone()),
+                        title: Some(album.title.clone()),
                     };
                     let answer = auth.call(api::find_catalog_album(query));
                     let answer =
@@ -1413,6 +1416,9 @@ fn build_acquire_request(track: &CatalogTrack, play: bool) -> AcquireAndPlayRequ
         // A song that is wanted at once comes from the fastest source.
         prefer_fast: play,
         play_now: Some(play),
+        key: track.key.clone(),
+        disc: track.disc,
+        position: track.position,
     }
 }
 
@@ -1442,7 +1448,23 @@ mod tests {
             cover_url: None,
             variant_label: variant_label.map(str::to_string),
             provider: CatalogProvider::Deezer,
+            key: None,
+            disc: None,
+            position: None,
+            release_group_mbid: None,
         }
+    }
+
+    #[test]
+    fn a_song_is_asked_for_with_its_place_in_the_catalog() {
+        let row = CatalogTrack {
+            key: Some("mb:track:r:t".into()),
+            disc: Some(2),
+            position: Some(7),
+            ..sample_catalog_track("Nora Vance", "Salt Choir", None, None)
+        };
+        let asked = build_acquire_request(&row, true);
+        assert_eq!((asked.key, asked.disc, asked.position), (row.key, row.disc, row.position));
     }
 
     fn library_session() -> NavidromeSessionInfo {
@@ -1608,6 +1630,10 @@ mod tests {
             release_types: Some(vec!["Album".into()]),
             track_count: Some(10),
             provider: CatalogProvider::Deezer,
+            release_group_mbid: None,
+            country: None,
+            format: None,
+            edition: None,
         };
         assert!(is_remote_album_owned(&remote, &keys));
         remote.track_count = None;
@@ -1667,6 +1693,8 @@ mod tests {
                     track_count: 10,
                     format: Some("12\" Vinyl".into()),
                     release_group_id: Some("rg-aof".into()),
+                    date: None,
+                    barcode: None,
                 },
                 AlbumEdition {
                     id: "22222222-2222-4222-8222-222222222222".into(),
@@ -1677,6 +1705,8 @@ mod tests {
                     track_count: 12,
                     format: Some("CD".into()),
                     release_group_id: Some("rg-aof".into()),
+                    date: None,
+                    barcode: None,
                 },
                 AlbumEdition {
                     id: "33333333-3333-4333-8333-333333333333".into(),
@@ -1687,6 +1717,8 @@ mod tests {
                     track_count: 18,
                     format: Some("2xCD".into()),
                     release_group_id: Some("rg-aof".into()),
+                    date: None,
+                    barcode: None,
                 },
             ];
             rsx! {

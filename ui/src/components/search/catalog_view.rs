@@ -151,6 +151,10 @@ pub fn bare_album(
         release_types: None,
         track_count: None,
         provider,
+        release_group_mbid: None,
+        country: None,
+        format: None,
+        edition: None,
     }
 }
 
@@ -1240,6 +1244,10 @@ mod tests {
             cover_url: None,
             variant_label: None,
             provider: CatalogProvider::Deezer,
+            key: None,
+            disc: None,
+            position: None,
+            release_group_mbid: None,
         }
     }
 

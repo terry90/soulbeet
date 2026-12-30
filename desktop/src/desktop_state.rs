@@ -3058,6 +3058,9 @@ fn song_request(
         // A song that is wanted at once comes from the fastest source.
         prefer_fast: play,
         play_now: Some(play),
+        key: remote.key.clone(),
+        disc: remote.disc,
+        position: remote.position,
     };
     let request = client
         .post(format!("{}/api/acquire-and-play", base.trim_end_matches('/')))
@@ -11467,6 +11470,10 @@ pub(crate) mod tests {
             cover_url: None,
             variant_label: None,
             provider: "deezer".into(),
+            key: None,
+            disc: None,
+            position: None,
+            release_group_mbid: None,
         }
     }
 
@@ -15019,7 +15026,36 @@ pub(crate) mod tests {
             cover_url: None,
             variant_label: None,
             provider: "deezer".into(),
+            key: None,
+            disc: None,
+            position: None,
+            release_group_mbid: None,
         }
+    }
+
+    #[test]
+    fn a_song_that_waits_is_asked_for_again_with_its_place_in_the_catalog() {
+        let row = RemoteCatalogTrack {
+            key: Some("mb:track:r:t".into()),
+            disc: Some(2),
+            position: Some(7),
+            ..tidal_memory()
+        };
+        let waits = WaitingRequest {
+            job_id: "j1".into(),
+            wanted: song_query(&row),
+            from_playlist: false,
+        };
+        let again = waiting::song_of(&waits).unwrap();
+        assert_eq!((&again.key, again.disc, again.position), (&row.key, row.disc, row.position));
+        let client = reqwest::Client::new();
+        let sent = song_request(&client, "http://server", None, &again, true)
+            .build()
+            .unwrap();
+        let body: serde_json::Value =
+            serde_json::from_slice(sent.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(body["req"]["key"], "mb:track:r:t");
+        assert_eq!((&body["req"]["disc"], &body["req"]["position"]), (&2.into(), &7.into()));
     }
 
     #[tokio::test]

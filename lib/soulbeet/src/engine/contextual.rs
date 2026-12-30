@@ -1942,6 +1942,9 @@ mod tests {
                         duration: None,
                         mbid: Some(format!("rec-mb-{i}")),
                         release_mbid: None,
+                        key: None,
+                        disc: None,
+                        position: None,
                     }));
                 }
                 Ok(out)

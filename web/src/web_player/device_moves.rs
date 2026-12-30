@@ -1105,6 +1105,9 @@ mod tests {
                 duration_s: None,
                 prefer_fast: true,
                 play_now: Some(true),
+                key: None,
+                disc: None,
+                position: None,
             };
             tab.run(|host| {
                 let effect = AcquireEffect::Play {
