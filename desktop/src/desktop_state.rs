@@ -11002,6 +11002,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
 
     // Register local `/cover-art/{id}` asset handler for zero-network offline artwork
     use_cover_art_asset_handler(move || core.peek().clone());
+    crate::catalog_covers::use_catalog_covers(studio);
 
     use_context_provider(|| studio);
 
