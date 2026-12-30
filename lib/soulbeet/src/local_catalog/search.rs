@@ -717,6 +717,10 @@ impl Search<'_> {
             .best(Table::Albums, asked, limit, Effort::Strict)
             .await?;
         if found.is_empty() {
+            // The album of a song can be anybody's.
+            if asked.artist.is_some() {
+                return Ok(Found::nothing());
+            }
             let songs = self.songs(asked, limit, songs).await?;
             if !songs.has_typed(asked) {
                 found = self.best(Table::Albums, asked, limit, Effort::Full).await?;

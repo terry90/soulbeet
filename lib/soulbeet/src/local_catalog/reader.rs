@@ -133,6 +133,13 @@ fn unreadable(error: sqlx::Error) -> OpenError {
     OpenError::NotACatalog(error.to_string())
 }
 
+fn asked_of(artist: Option<&str>, query: &str) -> Option<Asked> {
+    match artist {
+        Some(artist) => Asked::of(artist, query),
+        None => Asked::new(query),
+    }
+}
+
 impl File {
     /// And the generation of the full catalog that it belongs to if it has additions.
     async fn open(path: &Path) -> Result<(Self, Option<String>), OpenError> {
@@ -322,8 +329,8 @@ impl LocalCatalog {
     ) {
         let songs = SharedSongs::default();
         tokio::join!(
-            self.tracks_for(query, limit, &songs),
-            self.albums_for(query, limit, &songs),
+            self.tracks_for(Asked::new(query), limit, &songs),
+            self.albums_for(Asked::new(query), limit, &songs),
             self.artists_for(query, limit, &songs),
         )
     }
@@ -334,7 +341,18 @@ impl LocalCatalog {
         query: &str,
         limit: usize,
     ) -> Result<Found<CatalogTrack>, MetadataError> {
-        self.tracks_for(query, limit, &SharedSongs::default()).await
+        self.search_tracks_of(None, query, limit).await
+    }
+
+    /// The same for the songs of `artist` alone when given.
+    pub async fn search_tracks_of(
+        &self,
+        artist: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Found<CatalogTrack>, MetadataError> {
+        let asked = asked_of(artist, query);
+        self.tracks_for(asked, limit, &SharedSongs::default()).await
     }
 
     /// Like `find_albums`, with how sure the rows are.
@@ -343,7 +361,18 @@ impl LocalCatalog {
         query: &str,
         limit: usize,
     ) -> Result<Found<CatalogAlbum>, MetadataError> {
-        self.albums_for(query, limit, &SharedSongs::default()).await
+        self.search_albums_of(None, query, limit).await
+    }
+
+    /// The same for the albums of `artist` alone when given.
+    pub async fn search_albums_of(
+        &self,
+        artist: Option<&str>,
+        query: &str,
+        limit: usize,
+    ) -> Result<Found<CatalogAlbum>, MetadataError> {
+        let asked = asked_of(artist, query);
+        self.albums_for(asked, limit, &SharedSongs::default()).await
     }
 
     /// Like `find_artists`, with how sure the rows are.
@@ -358,11 +387,11 @@ impl LocalCatalog {
 
     async fn tracks_for(
         &self,
-        query: &str,
+        asked: Option<Asked>,
         limit: usize,
         songs: &SharedSongs,
     ) -> Result<Found<CatalogTrack>, MetadataError> {
-        let Some(asked) = Asked::new(query).filter(|_| limit > 0) else {
+        let Some(asked) = asked.filter(|_| limit > 0) else {
             return Ok(Found::nothing());
         };
         self.read(|mut lookup| {
@@ -374,11 +403,11 @@ impl LocalCatalog {
 
     async fn albums_for(
         &self,
-        query: &str,
+        asked: Option<Asked>,
         limit: usize,
         songs: &SharedSongs,
     ) -> Result<Found<CatalogAlbum>, MetadataError> {
-        let Some(asked) = Asked::new(query).filter(|_| limit > 0) else {
+        let Some(asked) = asked.filter(|_| limit > 0) else {
             return Ok(Found::nothing());
         };
         self.read(|mut lookup| {

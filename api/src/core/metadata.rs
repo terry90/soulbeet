@@ -134,12 +134,11 @@ async fn search_in(
     let query = bound_query(query);
     let artist = artist.map(bound_query).filter(|s| !s.is_empty());
     if let Some(local) = &readers.local {
-        let words = [artist.unwrap_or_default(), query].join(" ");
         let catalog = &local.catalog;
         let found = match kind {
-            SearchKind::Albums => (catalog.search_albums(&words, limit).await)
+            SearchKind::Albums => (catalog.search_albums_of(artist, query, limit).await)
                 .map(|found| sure_rows(found, |album| SearchResult::Album(album.to_album()))),
-            SearchKind::Tracks => (catalog.search_tracks(&words, limit).await)
+            SearchKind::Tracks => (catalog.search_tracks_of(artist, query, limit).await)
                 .map(|found| sure_rows(found, |track| SearchResult::Track(track.to_track()))),
         };
         match found {
@@ -581,6 +580,35 @@ mod tests {
             panic!("a song was asked for");
         };
         assert_eq!((asked.title.as_str(), asked.artist.as_str()), ("zzyzx 5", ""));
+    }
+
+    #[tokio::test]
+    async fn a_search_for_an_artist_lists_nobody_elses_songs_and_albums() {
+        let (readers, _) = with_catalog(FakeLive::default()).await;
+        let find = |kind, artist, query| search_in(&readers, &Echo, kind, Some(artist), query, 5);
+        let ids = |found: Vec<SearchResult>| -> Vec<String> {
+            let id = |row| match row {
+                SearchResult::Track(track) => track.id,
+                SearchResult::Album(album) => album.id,
+            };
+            found.into_iter().map(id).collect()
+        };
+        // An alias, and a guest.
+        for (artist, query, id) in [
+            ("sheena ringo", "丸の内サディスティック", mbid('d', 11)),
+            ("Romanthony", "one more time", mbid('d', 1)),
+        ] {
+            let found = find(SearchKind::Tracks, artist, query).await.unwrap();
+            assert_eq!(ids(found), [id], "{artist}");
+        }
+        // Night Fever by the Bee Gees, and Discovery by Daft Punk.
+        let found = find(SearchKind::Tracks, "Fever", "night").await.unwrap();
+        assert_eq!(ids(found), ["asked"]);
+        let found = find(SearchKind::Albums, "Discovery", "daft punk").await.unwrap();
+        assert_eq!(ids(found), ["asked"]);
+        // Only a song of theirs is called that.
+        let found = find(SearchKind::Albums, "Daft Punk", "aerodynamic").await.unwrap();
+        assert_eq!(ids(found), ["asked"]);
     }
 
     #[tokio::test]
