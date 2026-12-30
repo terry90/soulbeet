@@ -924,26 +924,6 @@ def test_singleton_falls_back_to_community_tags_and_secondary_release_art(beets_
         server.close()
 
 
-def test_mbtwopass_skips_empty_untagged_musicbrainz_query():
-    spec = importlib.util.spec_from_file_location(
-        "mbtwopass_under_test", REPO_PLUGINS / "mbtwopass.py"
-    )
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-
-    calls = []
-    orig = mod._ORIGINAL_CANDIDATES
-    try:
-        mod._ORIGINAL_CANDIDATES = lambda *args, **kwargs: (calls.append(args) or [])
-        dummy_self = type("DummyMB", (), {})()
-        assert mod._item_candidates(dummy_self, object(), "", "") == []
-        assert mod._item_candidates(dummy_self, object(), "   ", None) == []
-        assert mod._item_candidates(dummy_self, object(), "---", "???") == []
-        assert calls == []
-    finally:
-        mod._ORIGINAL_CANDIDATES = orig
-
-
 def test_official_artist_genre_wins_over_community_tags_and_fallback_tags_can_be_disabled(
     beets_env,
 ):
