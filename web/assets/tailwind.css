@@ -937,6 +937,9 @@
   .-mb-16 {
     margin-bottom: calc(var(--spacing) * -16);
   }
+  .-mb-\[4px\] {
+    margin-bottom: calc(4px * -1);
+  }
   .-mb-\[10px\] {
     margin-bottom: calc(10px * -1);
   }
@@ -1581,6 +1584,9 @@
   }
   .min-h-\[136px\] {
     min-height: 136px;
+  }
+  .min-h-\[266px\] {
+    min-height: 266px;
   }
   .min-h-\[336px\] {
     min-height: 336px;
@@ -5378,6 +5384,9 @@
   :is(:where(.group\/volume):has(:is(:focus-visible)) .group-has-\[\:focus-visible\]\/volume\:opacity-100) {
     opacity: 100%;
   }
+  :is(:where(.group\/devices):has(:is([data-member-player])) .group-has-\[\[data-member-player\]\]\/devices\:hidden) {
+    display: none;
+  }
   :is(:where(.group\/box)[aria-disabled="true"] .group-aria-disabled\/box\:opacity-45) {
     opacity: 45%;
   }
@@ -6981,6 +6990,9 @@
     }
     .sm\:px-\[16px\] {
       padding-inline: 16px;
+    }
+    .sm\:px-\[17px\] {
+      padding-inline: 17px;
     }
     .sm\:py-\[16px\] {
       padding-block: 16px;

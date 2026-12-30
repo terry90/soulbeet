@@ -51,6 +51,100 @@ struct PlayQueueTests {
         #expect(ids(queue) == ["a", "x", "y", "b", "c"])
     }
 
+    // MARK: Added songs
+
+    @Test(arguments: [false, true])
+    func addedSongsPlayNextInTheirOrder(shuffled: Bool) {
+        var queue = queue(["a", "b", "c"])
+        queue.setShuffled(shuffled)
+        queue.addToQueue(["x"])
+        queue.addToQueue(["y", "z"])
+        #expect(Array(ids(queue)[0...3]) == ["a", "x", "y", "z"] && ids(queue).count == 6)
+        queue.playNext(["first"])
+        queue.addToQueue(["last"])
+        #expect(Array(ids(queue)[0...5]) == ["a", "first", "x", "y", "z", "last"])
+        queue.setShuffled(false)
+        #expect(ids(queue) == ["a", "first", "x", "y", "z", "last", "b", "c"])
+    }
+
+    @Test func whatPlayedAlreadyNoLongerCounts() {
+        var queue = queue(["a", "b", "c"])
+        queue.addToQueue(["x", "y"])
+        _ = queue.advance(isAutomatic: true)
+        queue.addToQueue(["z"])
+        #expect(ids(queue) == ["a", "x", "y", "z", "b", "c"])
+        queue.jump(to: queue.entries[4].id)
+        queue.addToQueue(["new"])
+        #expect(ids(queue) == ["a", "x", "y", "z", "b", "new", "c"])
+        queue.start(["a", "b"], at: 0, shuffled: false)
+        queue.addToQueue(["x"])
+        #expect(ids(queue) == ["a", "x", "b"])
+    }
+
+    @Test func shufflingKeepsAddedSongsNext() {
+        let all = (0..<50).map(String.init)
+        var queue = queue(all)
+        queue.addToQueue(["x", "y"])
+        queue.setShuffled(true)
+        #expect(Array(ids(queue)[0...2]) == ["0", "x", "y"])
+        // Another song plays when the order comes back.
+        queue.jump(to: queue.entries[3].id)
+        queue.addToQueue(["v", "w"])
+        queue.setShuffled(false)
+        let place = queue.currentIndex ?? 0
+        #expect(Array(ids(queue)[(place + 1)...(place + 2)]) == ["v", "w"])
+        #expect(ids(queue).filter { Int($0) != nil } == all && ids(queue).count == 54)
+    }
+
+    /// In front of the playlist, b and c, stand x, y and z.
+    @Test(arguments: [
+        (from: 1, to: 4, then: ["a", "y", "z", "x", "new", "b", "c"]), (from: 5, to: 2, then: ["a", "x", "c", "y", "z", "new", "b"]),
+        (from: 3, to: 6, then: ["a", "x", "y", "new", "b", "c", "z"]), (from: 5, to: 4, then: ["a", "x", "y", "z", "new", "c", "b"]),
+    ])
+    func movedSongsKeepTheOthersInOrder(from: Int, to: Int, then: [String]) {
+        var queue = queue(["a", "b", "c"])
+        queue.addToQueue(["x", "y", "z"])
+        queue.move(fromOffsets: [from], toOffset: to)
+        queue.addToQueue(["new"])
+        #expect(ids(queue) == then)
+    }
+
+    @Test func removedSongsLeaveTheOthersInOrder() {
+        var queue = queue(["a", "b"])
+        queue.addToQueue(["x", "y", "z"])
+        queue.remove(queue.entries[3].id)
+        queue.keepOnly(["a", "b", "y"])
+        queue.addToQueue(["new"])
+        #expect(ids(queue) == ["a", "y", "new", "b"])
+    }
+
+    @Test func addedSongsStandBeforeEndless() {
+        var queue = endless(at: 2)
+        queue.addToQueue(["d"])
+        queue.addToQueue(["e"])
+        #expect(ids(queue) == ["a", "b", "c", "d", "e", "x", "y"] && marked(queue) == ["x", "y"])
+        var empty = PlayQueue()
+        empty.addToQueue(["a"])
+        empty.addToQueue(["b"])
+        empty.addToQueue(["c"])
+        #expect(ids(empty) == ["a", "b", "c"] && empty.currentIndex == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func addedSongsSurviveARestart(shuffled: Bool) throws {
+        var queue = queue(["a", "b", "c"], at: 1)
+        queue.setShuffled(shuffled)
+        queue.addToQueue(["x", "y", "z"])
+        let saved = queue.saved
+        var back = try #require(
+            PlayQueue.restored(
+                songIDs: saved.songIDs, currentIndex: saved.currentIndex, shuffleOrder: saved.shuffleOrder, added: queue.addedCount,
+                keeping: ["a", "b", "c", "x", "z"])).queue
+        back.addToQueue(["new"])
+        let place = back.currentIndex ?? 0
+        #expect(Array(ids(back)[place...(place + 3)]) == ["b", "x", "z", "new"])
+    }
+
     @Test func earlierIsTheLatestFirst() {
         #expect(queue(["a", "b", "c", "d"], at: 2).earlier.map(\.songID) == ["b", "a"])
         #expect(queue(["a", "b"]).earlier.isEmpty && PlayQueue().earlier.isEmpty)

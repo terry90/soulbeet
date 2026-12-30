@@ -35,10 +35,11 @@ struct SignInClient {
 
     /// The name of the browser sign-in, or nil when the server has none.
     func options() async throws -> String? {
-        struct Options: Decodable { let sso_provider: String? }
-        let answer = try await send("GET", "api/auth/options")
+        // Soulbeet always names it, even without one. Other websites do not know it.
+        let answer = try await send("GET", "api/auth/options", patience: 15)
         try answer.expectSuccess()
-        let name = try answer.decode(Options.self).sso_provider?.trimmingCharacters(in: .whitespaces)
+        guard let provider = try answer.decode([String: SomeValue].self)["sso_provider"] else { throw SignInError.notSoulbeet }
+        let name = provider.text?.trimmingCharacters(in: .whitespaces)
         return name?.isEmpty == false ? name : nil
     }
 
@@ -180,6 +181,12 @@ private final class RedirectRule: NSObject, URLSessionTaskDelegate {
         same.url = new
         return same
     }
+}
+
+/// Text, or anything else.
+private struct SomeValue: Decodable {
+    let text: String?
+    init(from decoder: any Decoder) throws { text = try? decoder.singleValueContainer().decode(String.self) }
 }
 
 private struct Answer {

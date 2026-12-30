@@ -29,8 +29,12 @@ struct AlbumsList: View {
     @Environment(AppServices.self) private var services
 
     var body: some View {
-        Loaded(emptyText: "No Albums", emptyIcon: "square.stack", load: services.library.albums, isEmpty: \.isEmpty) {
-            AlbumGrid(albums: $0)
+        let order = services.choices.order(of: .albums)
+        Loaded(
+            emptyText: "No Albums", emptyIcon: "square.stack", order: order, load: { try await services.library.albums(by: order) },
+            isEmpty: \.isEmpty
+        ) {
+            AlbumGrid(albums: $0).pageActions { SortMenu(list: .albums) }
         }
     }
 }
@@ -112,6 +116,7 @@ struct PlaylistsList: View {
                 }
             }
         }
+        .task { await services.playlists.lookUpVisibility() }
         // One may be deleted on the server meanwhile.
         .onChange(of: canArrange) { if !canArrange { arrange(false) } }
     }
@@ -432,6 +437,7 @@ struct PlaylistScreen: View {
             .onDisappear { hasHeader = false }
         }
         .pageTop(hasHeader ? "" : name)
+        .task { await services.playlists.lookUpVisibility() }
         .onChange(of: services.library.deletedPlaylists.contains(id)) { if $1 { dismiss() } }
     }
 

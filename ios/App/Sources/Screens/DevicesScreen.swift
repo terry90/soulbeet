@@ -5,6 +5,7 @@ import SwiftUI
 struct DevicesScreen: View {
     @Environment(AppServices.self) private var services
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
     /// Devices that leave stay until the page closes, so that no row moves under a finger.
     @State private var seen: [FfiConnectDevice] = []
@@ -28,14 +29,20 @@ struct DevicesScreen: View {
                         }
                     }
                     .card()
-                    nobody
+                    if phase == .active, services.connection.isOnline, services.devices.reach == .connected,
+                        case .signedIn(let account) = services.session.state
+                    {
+                        MemberControls { nobody }.id(account)
+                    } else {
+                        nobody
+                    }
                 }
                 .padding(16)
                 .animation(reducesMotion ? nil : .snappy(duration: 0.25), value: services.mover.question)
             }
             .pageTop("Devices", .sheet) { Button("Close", systemImage: "xmark") { dismiss() } }
         }
-        .overlay(alignment: .bottom) { NoticeView() }
+        .overlay(alignment: .bottom) { NoticeView(isInPlayer: true) }
         .onChange(of: services.devices.devices, initial: true) { meet() }
         .onChange(of: place.line) { AccessibilityNotification.Announcement("\(place.line). \(place.detail)").post() }
         .onAppear { services.cast.finder.start() }

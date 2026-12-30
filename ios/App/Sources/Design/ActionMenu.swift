@@ -91,9 +91,31 @@ private struct HoldGesture: UIGestureRecognizerRepresentable {
 
 // MARK: Entries that iOS and Android draw differently
 
-/// One of several, with a check mark when it is the chosen one.
+/// One of several, with a mark when it is the chosen one.
 struct MenuChoice: View {
+    enum Mark {
+        case check, ascending, descending
+
+        fileprivate var icon: String {
+            switch self {
+            case .check: "checkmark"
+            case .ascending: "arrow.up"
+            case .descending: "arrow.down"
+            }
+        }
+        fileprivate var words: String {
+            switch self {
+            case .check: ""
+            case .ascending: "Ascending"
+            case .descending: "Descending"
+            }
+        }
+    }
+
+    private static let empty = UIGraphicsImageRenderer(size: CGSize(width: 20, height: 20)).image { _ in }
+
     let title: String
+    var mark = Mark.check
     var detail: String?
     var icon: String?
     /// Stands below an entry with an icon, on the line of its title.
@@ -115,12 +137,21 @@ struct MenuChoice: View {
                         if let detail { Text(detail).role(.small).foregroundStyle(Palette.textSecondary) }
                     }
                     Spacer(minLength: 12)
-                    Image(systemName: "checkmark").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.green)
+                    Image(systemName: mark.icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.green)
                         .opacity(isChosen ? 1 : 0).accessibilityHidden(true)
                 }
                 .padding(.leading, isNested ? 34 : 0)
             }
             .accessibilityAddTraits(isChosen ? .isSelected : [])
+            .accessibilityValue(isChosen ? mark.words : "")
+        } else if mark != .check {
+            Button(action: choose) {
+                Text(title)
+                // The others get an empty picture, so that iOS lines up the names.
+                if isChosen { Image(systemName: mark.icon) } else { Image(uiImage: Self.empty) }
+            }
+            .accessibilityAddTraits(isChosen ? .isSelected : [])
+            .accessibilityValue(isChosen ? mark.words : "")
         } else {
             // A toggle, because it has the check mark.
             Toggle(isOn: Binding { isChosen } set: { _ in choose() }) {
@@ -204,6 +235,8 @@ struct FloatingMenu<Entries: View>: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .scrollIndicators(.automatic)
+                // Near the top of the screen, iOS draws a scrolling view beyond its own edge.
+                .clipShape(.rect(cornerRadius: Corner.md))
                 .card(.clear)
                 // Not on the card, or every word would have one.
                 .background {

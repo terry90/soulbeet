@@ -52,6 +52,7 @@ struct ChoiceRow<Value: Hashable>: View {
     let options: [(value: Value, name: String)]
     @Environment(AppServices.self) private var services
     @Environment(\.isEnabled) private var isEnabled
+    @State private var opener = MenuOpener()
 
     var body: some View {
         if services.connection.settings.look == .classic {
@@ -60,47 +61,45 @@ struct ChoiceRow<Value: Hashable>: View {
                     MenuChoice(title: option.name, isChosen: option.value == selection) { selection = option.value }
                 }
             } label: {
-                row(icon: "chevron.down").contentShape(.rect)
+                row {
+                    HStack(spacing: 6) {
+                        Text(name)
+                        Image(systemName: "chevron.down").font(.system(size: 12, weight: .semibold)).accessibilityHidden(true)
+                    }
+                    .foregroundStyle(Palette.green)
+                }
+                .contentShape(.rect)
             }
             .buttonStyle(.plain)
             .accessibilityElement(children: .combine)
         } else {
             // A picker of iOS would show the chosen value in its own font.
-            row(icon: "chevron.up.chevron.down").opacity(isEnabled ? 1 : 0.5).accessibilityHidden(true)
-                .overlay {
-                    TrailingMenu(
-                        title: title, value: name,
-                        choices: options.map { option in .init(title: option.name, isChosen: option.value == selection) { selection = option.value } }
-                    )
-                    // The whole height of a row in a list.
-                    .padding(.vertical, -12)
-                }
+            row {
+                GlassMenu(
+                    opener: opener, name: name, icon: "chevron.up.chevron.down", iconSize: 12, color: Palette.green,
+                    choices: options.map { option in .init(title: option.name, isChosen: option.value == selection) { selection = option.value } })
+            }
+            .opacity(isEnabled ? 1 : 0.5)
+            // The whole height of a row in a list.
+            .opensMenu(opener, title: title, value: name, reach: 12)
         }
     }
 
     private var name: String { options.first { $0.value == selection }?.name ?? "" }
 
-    private func row(icon: String) -> some View {
+    private func row(@ViewBuilder chosen: () -> some View) -> some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
-                Text(title)
+                Text(title).allowsHitTesting(false)
                 Spacer(minLength: 0)
-                chosen(icon)
+                chosen()
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                chosen(icon)
+                Text(title).allowsHitTesting(false)
+                chosen()
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-    }
-
-    private func chosen(_ icon: String) -> some View {
-        HStack(spacing: 6) {
-            Text(name)
-            Image(systemName: icon).font(.system(size: 12, weight: .semibold)).accessibilityHidden(true)
-        }
-        .foregroundStyle(Palette.green)
     }
 }
 

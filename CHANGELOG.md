@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Share the living room remote
+
+Someone else on your Soulbeet server can now control the music on a device you choose, even if you have different libraries.
+
+- **Share controls**: In Devices, pick a player and enter the member’s username to let them see the current song, even when paused.
+- **Shared with you**: Open a shared player to pause, resume, skip, seek or adjust the volume where supported, without moving the music or changing your own queue.
+- **Your privacy**: Sharing starts off for every device, and you can remove access even when the player is offline.
+
 ## 1.0.1 - 2026-12-29
 
 ### Word-by-word lyrics, Android remote control and Navidrome 0.66 library checks

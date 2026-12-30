@@ -94,6 +94,7 @@ final class FakeCore: SessionCore {
         /// Used up one by one. After that, every try works.
         var linkErrors: [FfiError] = []
         var reports: [FfiPlaybackSnapshot] = []
+        var memberVolume: Bool?
         var commands: [FfiConnectCommand] = []
         var moved: [(to: String, music: FfiPlaybackSnapshot, id: String?)] = []
         var cannotSend = false
@@ -128,6 +129,7 @@ final class FakeCore: SessionCore {
         /// By job.
         var waitingSources: [String: FfiPickFound] = [:]
         var matches: [String: FfiMatchChoices] = [:]
+        var diagnoses: [String: FfiDiagnosis] = [:]
         /// Used up one by one.
         var matchErrors: [FfiError] = []
         var holdsMatches = false
@@ -162,6 +164,9 @@ final class FakeCore: SessionCore {
     private let listening = Mutex<(any TransferEventListener)?>(nil)
     var listener: (any TransferEventListener)? { listening.withLock { $0 } }
 
+    let members = FakeMemberCore()
+    var memberService: any MemberRemoteCore { members }
+
     private let hearing = Mutex<(any CoreEventListener)?>(nil)
     func hear(_ devices: [FfiConnectDevice], active: String? = nil, connected: Bool = true) {
         let state = FfiConnectState(connected: connected, devices: devices, activeDeviceId: active, snapshots: [:])
@@ -169,6 +174,9 @@ final class FakeCore: SessionCore {
     }
     func hear(_ command: FfiConnectCommand, from id: String = "kitchen") {
         hearing.withLock { $0 }?.onConnectEvent(event: .command(fromDeviceId: id, command: command))
+    }
+    func hearMember(_ command: FfiMemberCommand) {
+        hearing.withLock { $0 }?.onConnectEvent(event: .memberCommand(command: command))
     }
     func hear(_ music: FfiPlaybackSnapshot, from id: String = "kitchen") {
         hearing.withLock { $0 }?.onConnectEvent(event: .playbackUpdated(deviceId: id, snapshot: music))
@@ -470,9 +478,12 @@ final class FakeCore: SessionCore {
 
     func disconnectWs() async throws { journal.add("unlink") }
 
-    func connectUpdateState(snapshot: FfiPlaybackSnapshot) async throws {
+    func connectUpdateStateForMember(snapshot: FfiPlaybackSnapshot, volume: Bool?) async throws {
         journal.add("report \(snapshot.songId ?? "-") \(snapshot.isPlaying)")
-        state.withLock { $0.reports.append(snapshot) }
+        state.withLock {
+            $0.reports.append(snapshot)
+            $0.memberVolume = volume
+        }
     }
 
     func connectSendCommand(targetDeviceId: String, command: FfiConnectCommand) async throws {
@@ -851,6 +862,12 @@ extension FakeCore {
     }
 
     func dismissWaiting(jobId: String) async throws { journal.add("dismiss waiting \(jobId)") }
+
+    func jobDiagnosis(jobId: String) async throws -> FfiDiagnosis {
+        journal.add("diagnosis \(jobId)")
+        guard let known = answers.diagnoses[jobId] else { throw FfiError.ServerHttp(status: 500, body: "") }
+        return known
+    }
 
     func fetchImportChoices(item: String) async throws -> FfiMatchChoices {
         journal.add("matches \(item)")

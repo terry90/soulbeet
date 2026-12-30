@@ -1382,6 +1382,19 @@
     <string name="library_tab_discovery">Рекомендации</string>
     <string name="library_tab_stats">Статистика</string>
     <string name="library_title">Медиатека</string>
+    <string name="member_access_error">Не удалось обновить права доступа. Попробуйте снова.</string>
+    <string name="member_allow">Разрешить управление</string>
+    <string name="member_device">Выбрать устройство</string>
+    <string name="member_failed">Не удалось изменить доступ. Проверьте имя пользователя и попробуйте снова.</string>
+    <string name="member_help">Участник увидит ваше имя пользователя, название устройства и текущий трек, даже на паузе. Он сможет управлять воспроизведением и, если устройство позволяет, громкостью мультимедиа. Он не сможет видеть или менять вашу очередь.</string>
+    <string name="member_manage">Кто может управлять вашими устройствами</string>
+    <string name="member_remote">Пульт управления</string>
+    <string name="member_remove">Отозвать доступ</string>
+    <string name="member_share">Поделиться управлением</string>
+    <string name="member_shared">Доступные вам устройства</string>
+    <string name="member_unavailable">Общий плеер недоступен</string>
+    <string name="member_username">Имя пользователя</string>
+    <string name="member_web">Только для этой вкладки</string>
     <string name="mix_detail_actions_menu_aria">Действия с миксом</string>
     <string name="mix_detail_refresh_failed_toast">Ошибка обновления: %1$s</string>
     <string name="mix_detail_refresh_mix">Обновить микс</string>
@@ -1606,6 +1619,7 @@
     <string name="player_remove_from_queue">Убрать из очереди</string>
     <string name="player_remove_track_from_queue_aria">Убрать «%1$s» из очереди</string>
     <string name="player_removed_song">Убрано: %1$s</string>
+    <string name="player_seek_aria">Перемотать трек</string>
     <string name="player_shuffle">Перемешать</string>
     <plurals name="player_song_count">
         <item quantity="one">%1$d трек</item>
@@ -1616,6 +1630,7 @@
     <string name="player_song_place">%1$s, %2$s из %3$d</string>
     <string name="player_unfavorite_track">Убрать из избранного</string>
     <string name="player_up_next">Далее в очереди</string>
+    <string name="player_volume_aria">Громкость</string>
     <string name="playlists_checking_library">Проверка медиатеки...</string>
     <string name="playlists_enter_name">Введите название плейлиста.</string>
     <string name="playlists_folder_missing_banner">Перед импортом выберите папку с музыкой в разделе «Настройки &gt; Моя медиатека».</string>

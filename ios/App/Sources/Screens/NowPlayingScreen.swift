@@ -21,38 +21,52 @@ struct NowPlayingScreen: View {
         let player = services.shown
         // The buttons to decide need room too.
         let isPick = player.currentSong.flatMap { services.edits.pick(for: $0) } != nil
+        let lyrics = services.connection.settings.showsLyricsInPlayer ? services.lyrics.timed(for: player.currentSong?.id) : nil
         VStack(spacing: 0) {
             topBar
             GeometryReader { space in
+                // The last buttons reach into the strip that iOS keeps free at the bottom. Not every iPhone has it.
+                let strip = space.safeAreaInsets.bottom
+                let bottom = strip > 0 ? max(8, strip - 14) : 8
                 ScrollView {
                     VStack(spacing: 0) {
-                        CoverView(
-                            id: player.currentSong?.coverArtId,
-                            side: max(0, min(space.size.width - 48, space.size.height * (textSize.isAccessibilitySize ? 0.25 : isPick ? 0.36 : 0.48))),
-                            corner: Corner.lg
-                        )
-                        .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
-                        .scaleEffect(coverScale(isActive: player.isActive, reducesMotion: reducesMotion))
-                        .animation(.spring(duration: 0.45, bounce: 0.2), value: player.isActive)
-                        Spacer(minLength: 12)
+                        // The cover takes what is left. So it alone makes room for the lyrics, and nothing below moves.
+                        VStack(spacing: 0) {
+                            GeometryReader { room in
+                                CoverView(
+                                    id: player.currentSong?.coverArtId,
+                                    side: max(0, min(room.size.width, room.size.height - 24)), corner: Corner.lg
+                                )
+                                .shadow(color: .black.opacity(0.35), radius: 16, y: 8)
+                                .scaleEffect(coverScale(isActive: player.isActive, reducesMotion: reducesMotion))
+                                .animation(.spring(duration: 0.45, bounce: 0.2), value: player.isActive)
+                                .frame(width: room.size.width, height: room.size.height)
+                            }
+                            if let lyrics {
+                                PlayerLyricsLine(lyrics: lyrics) { isShowingLyrics = true }
+                                    .id(player.queue.current?.id).padding(.top, 8).padding(.bottom, 12).transition(.opacity)
+                            }
+                        }
+                        .frame(minHeight: space.size.height * (textSize.isAccessibilitySize ? 0.3 : 0.25), maxHeight: .infinity)
                         if let song = player.currentSong { about(song) }
                         // A new song ends a drag that began in the one before.
                         ProgressBar { if let song = player.currentSong { tags(song) } }.id(player.queue.current?.id)
-                        Spacer(minLength: 8)
+                            // Its line is in the middle of the room for the finger.
+                            .padding(.top, -10).padding(.bottom, 10)
                         if let song = player.currentSong {
                             opinion(song, isPick: isPick)
                             // Another song starts with fresh buttons.
                             if isPick { DecisionRow(song: song).id(song.id).padding(.top, 8) }
                         }
-                        Spacer(minLength: 12)
-                        controls
-                        Spacer(minLength: 8)
+                        controls.padding(.top, 12).padding(.bottom, 10)
                         pages
                     }
-                    .padding(.horizontal, 24).padding(.top, 4).padding(.bottom, 8)
-                    .frame(maxWidth: .infinity, minHeight: space.size.height)
+                    .padding(.horizontal, 24).padding(.top, 4).padding(.bottom, bottom)
+                    .frame(maxWidth: .infinity, minHeight: space.size.height + strip)
+                    .animation(reducesMotion ? nil : .easeInOut(duration: 0.3), value: lyrics == nil)
                 }
                 .scrollBounceBehavior(.basedOnSize)
+                .ignoresSafeArea(.container, edges: .bottom)
             }
         }
         .background {
@@ -62,10 +76,11 @@ struct NowPlayingScreen: View {
             }
             .ignoresSafeArea()
         }
-        .overlay(alignment: .bottom) { NoticeView() }
+        .overlay(alignment: .bottom) { NoticeView(isInPlayer: true) }
         .editQuestions(isInFront: !isShowingQueue && !isShowingLyrics && !isShowingDevices)
         .playlistForms(isInFront: !isShowingQueue && !isShowingLyrics && !isShowingDevices, opens: open)
         .songDetails(isInFront: !isShowingQueue && !isShowingLyrics && !isShowingDevices)
+        .loadsLyrics()
         .presentationDragIndicator(.visible)
         .sheet(isPresented: $isShowingQueue) { QueueScreen() }
         .sheet(isPresented: $isShowingLyrics) { LyricsScreen() }
@@ -104,8 +119,8 @@ struct NowPlayingScreen: View {
             .disabled(song.albumId == nil)
             .accessibilityHint("Opens the album")
             Button { song.artistId.map { open(.artist(id: $0, albumID: song.albumId)) } } label: {
-                ScrollingText(song.artistName, role: .body).foregroundStyle(Palette.textOnTint)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading).contentShape(.rect)
+                ScrollingText(song.artistName, role: .body).foregroundStyle(Palette.textDimmed)
+                    .frame(maxWidth: .infinity, minHeight: 34, alignment: .topLeading).contentShape(.rect)
             }
             .disabled(song.artistId == nil)
             .accessibilityHint("Opens the artist")
@@ -138,7 +153,7 @@ struct NowPlayingScreen: View {
             RatingStars(song: song)
             Spacer(minLength: 0)
             ActionMenu {
-                SongMenu(song: song, open: open)
+                SongMenu(song: song, isInPlayer: true, open: open)
             } label: {
                 Image(systemName: "ellipsis").font(.system(size: 20, weight: .medium)).foregroundStyle(Palette.textOnTint)
                     .frame(width: 48, height: 48).contentShape(.rect)

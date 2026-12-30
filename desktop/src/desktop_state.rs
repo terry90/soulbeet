@@ -83,6 +83,7 @@ mod device_moves;
 mod hearts;
 mod history;
 pub(crate) mod lyrics;
+mod member_remote;
 mod offline_mode;
 mod missed_request;
 mod one_star;
@@ -6143,6 +6144,15 @@ impl DesktopStudio {
                     }
                     ev_res = event_rx.recv() => {
                         match ev_res {
+                            Ok(ConnectServerEventDto::MemberCommand { command, delivery }) => {
+                                if delivery.is_some_and(|stamp| stamp.is_fresh())
+                                    && studio.member_target(&state_rx.borrow())
+                                    && gen_arc.load(Ordering::SeqCst) == my_gen
+                                    && studio.is_current_core(&core) && !core.is_offline_only()
+                                {
+                                    studio.apply_member_command(player, command);
+                                }
+                            }
                             Ok(ConnectServerEventDto::Command { from_device_id, command }) => {
                                 if matches!(command, ConnectCommandDto::Pause)
                                     && ui::TakenMusic::holds_pause_of(
@@ -8558,8 +8568,9 @@ impl DesktopStudio {
             return;
         }
         let snap = self.own_snapshot(player);
+        let volume = self.offers_member_controls(player).then_some(true);
         spawn(async move {
-            let _ = core.connect_update_state(snap).await;
+            let _ = core.connect_update_state_for_member(snap, volume).await;
         });
     }
 
@@ -8633,8 +8644,10 @@ impl DesktopStudio {
         // Remote Control Mode once the user enters or switches controlled devices.
         self.connect_cmd_gen.peek().fetch_add(1, Ordering::SeqCst);
 
+        let mut withdraw = false;
         if self.controlled_device_id.peek().is_none() {
             let mut local_st = player.state_signal().peek().clone();
+            withdraw = local_st.status.is_active() || local_st.status == PlaybackStatus::Paused;
             let pos = *player.position_signal().peek();
             let dur = *player.duration_signal().peek();
             if local_st.status.is_active() {
@@ -8649,7 +8662,6 @@ impl DesktopStudio {
                 if let Ok(mut mc) = self.media_controls.peek().lock() {
                     mc.update_playback(&PlaybackStatus::Paused, pos);
                 }
-                self.publish_connect_snapshot(player);
             }
             local_st.remote_device_id = None;
             local_st.remote_device_name = None;
@@ -8661,6 +8673,10 @@ impl DesktopStudio {
             }));
         }
         self.controlled_device_id.set(Some(target_device_id));
+        if withdraw {
+            // Withdraw member controls even if the local song was already paused.
+            self.publish_local_connect_snapshot(player);
+        }
         self.mirror_remote_device_into_player(player, target_dev);
     }
 
@@ -11008,6 +11024,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
     crate::catalog_covers::use_catalog_covers(studio);
 
     use_context_provider(|| studio);
+    use_context_provider(|| studio.member_remote());
 
     let noop = use_callback(|_: PlayerCommand| {});
     let on_command = use_callback(move |cmd: PlayerCommand| {

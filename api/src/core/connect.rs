@@ -17,6 +17,9 @@ use tokio::sync::{broadcast, RwLock};
 
 use crate::auth::UserId;
 
+mod member_remote;
+use member_remote::{MemberIntent, MemberSession};
+
 const MAX_DEVICE_ID_CHARS: usize = 128;
 const MAX_DEVICE_NAME_CHARS: usize = 128;
 const MAX_QUEUE_TRACKS: usize = 100;
@@ -167,6 +170,8 @@ fn sanitize_snapshot(mut snapshot: PlaybackSnapshot, user: &UserId) -> PlaybackS
 /// immediately.
 #[derive(Debug, Clone)]
 pub(crate) enum ConnectEnvelope {
+    /// Checked against the live grant and the player again by its socket.
+    Member(MemberIntent),
     Event {
         target_device_id: Option<String>,
         target_conn_id: Option<u64>,
@@ -203,6 +208,7 @@ pub(crate) enum KeepaliveCheck {
 
 struct DeviceEntry {
     device: ConnectDevice,
+    member_session: Option<MemberSession>,
     conn_id: u64,
     /// True after another device took active playback while this device was playing.
     /// Stale in-flight `UpdateState { is_playing: true }` frames within the pause handshake
@@ -424,6 +430,9 @@ impl UserConnectRoom {
         let active = self.active_device_id.as_deref();
         for (id, entry) in &mut self.devices {
             entry.device.is_active = active == Some(id.as_str());
+            if !entry.device.is_active {
+                entry.member_session = None;
+            }
         }
     }
 
@@ -501,6 +510,9 @@ impl UserConnectRoom {
         }
         match self.devices.get_mut(device_id) {
             Some(entry) if entry.conn_id == conn_id => {
+                if !entry.recently_seen(now) {
+                    entry.member_session = None;
+                }
                 entry.device.last_seen_unix = now;
                 ConnStatus::Active
             }
@@ -522,6 +534,7 @@ impl UserConnectRoom {
                 self.devices.insert(
                     device_id.to_string(),
                     DeviceEntry {
+                        member_session: None,
                         device: ConnectDevice {
                             device_id: device_id.to_string(),
                             name: capped_name,
@@ -667,6 +680,7 @@ impl ConnectHub {
         room.devices.insert(
             device_id.clone(),
             DeviceEntry {
+                member_session: None,
                 device: ConnectDevice {
                     device_id: device_id.clone(),
                     name,
@@ -789,11 +803,12 @@ impl ConnectHub {
         let Some(room) = rooms.get_mut(user) else {
             return false;
         };
-        Self::apply_state_update(room, device_id, snapshot, Self::now_unix(), Self::now_ms())
+        Self::apply_state_update(room, device_id, snapshot, None, Self::now_unix(), Self::now_ms())
     }
 
     /// Connection-aware state update: recovers from stale pruning before applying `snapshot`,
     /// and ignores frames from a superseded `conn_id`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn update_state_conn(
         &self,
         user: &UserId,
@@ -802,6 +817,7 @@ impl ConnectHub {
         name: &str,
         platform: DevicePlatform,
         snapshot: PlaybackSnapshot,
+        member_volume: Option<bool>,
     ) -> ConnStatus {
         let snapshot = sanitize_snapshot(snapshot, user);
         let now = Self::now_unix();
@@ -810,7 +826,7 @@ impl ConnectHub {
         let room = rooms.entry(user.clone()).or_insert_with(UserConnectRoom::new);
         let status = room.ensure_conn(device_id, conn_id, name, platform, now);
         if status != ConnStatus::Superseded {
-            Self::apply_state_update(room, device_id, snapshot, now, now_ms);
+            Self::apply_state_update(room, device_id, snapshot, member_volume, now, now_ms);
         }
         status
     }
@@ -819,16 +835,27 @@ impl ConnectHub {
         room: &mut UserConnectRoom,
         device_id: &str,
         mut snapshot: PlaybackSnapshot,
+        member_volume: Option<bool>,
         now: i64,
         now_ms: i64,
     ) -> bool {
         room.settle(&mut snapshot);
         let asleep = song_of(&snapshot).and_then(|_| room.asleep.remove(device_id));
+        // A device keeps its last receipt on unrelated songs. Only the answer to an
+        // outstanding move can start a member session on a paused player.
+        let settled_move = room.open_moves.last().is_some_and(|open| {
+            open.device_id == device_id
+                && snapshot
+                    .receipt
+                    .as_ref()
+                    .is_some_and(|receipt| receipt.settled && receipt.move_id == open.move_id)
+        });
         let given_up = room.hear_answer(device_id, &mut snapshot);
         let can_promote = match room.devices.get_mut(device_id) {
             Some(entry) => {
                 entry.device.last_seen_unix = now;
                 if given_up == Some(GivenUp::Starts) {
+                    entry.member_session = None;
                     entry.awaiting_pause_ack = true;
                     entry.pause_ack_since_ms = Some(now_ms.max(snapshot.effective_updated_at_ms()));
                     entry.device.snapshot =
@@ -869,6 +896,11 @@ impl ConnectHub {
                     .into_iter()
                     .flatten()
                     .any(|before| before.moved_away && is_same_rest(before, &snapshot));
+                entry.record_member_session(
+                    &snapshot,
+                    member_volume.filter(|_| given_up.is_none()),
+                    settled_move,
+                );
                 // A list names a move only while somebody waits for it.
                 let receipt = snapshot.receipt.clone().filter(|_| given_up.is_none());
                 entry.device.snapshot = Some(PlaybackSnapshot { receipt, ..snapshot.clone() });
@@ -1212,6 +1244,7 @@ impl ConnectHub {
         }
 
         if let Some(target_entry) = room.devices.get_mut(target_device_id) {
+            target_entry.member_session = None;
             target_entry.awaiting_pause_ack = false;
             target_entry.pause_ack_since_ms = None;
             target_entry.device.snapshot = Some(PlaybackSnapshot {
@@ -2021,6 +2054,7 @@ mod tests {
                 "Old",
                 DevicePlatform::Desktop,
                 sample_snapshot("s-old", true),
+                None,
             )
             .await,
             ConnStatus::Superseded
@@ -2137,6 +2171,7 @@ mod tests {
                 "Old",
                 DevicePlatform::Desktop,
                 sample_snapshot("s-ghost", true),
+                None,
             )
             .await,
             ConnStatus::Superseded

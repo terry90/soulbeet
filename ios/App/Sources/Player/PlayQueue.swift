@@ -20,13 +20,23 @@ struct PlayQueue: Equatable {
     private var original: [UUID]?
     /// Why Endless added a song. Those that did not play yet stand behind all others.
     private(set) var reasons: [UUID: String] = [:]
+    /// What the listener asked to hear next.
+    private var added: Set<UUID> = []
 
     var isShuffled: Bool { original != nil }
     var current: Entry? { currentIndex.map { entries[$0] } }
     /// What stands before the current song, the latest first.
     var earlier: [Entry] { entries.prefix(currentIndex ?? 0).reversed() }
 
+    /// The added songs that play next, in front of the rest of an album or playlist.
+    private var waiting: ArraySlice<Entry> {
+        entries.dropFirst((currentIndex ?? -1) + 1).prefix { added.contains($0.id) }
+    }
+
     // MARK: Saving
+
+    /// How many songs behind the current one were added. The core does not keep that.
+    var addedCount: Int { waiting.count }
 
     /// As the core keeps it: the original order, and the playing order as places in it.
     var saved: (songIDs: [String], currentIndex: Int, shuffleOrder: [Int], endless: [Int]) {
@@ -40,7 +50,8 @@ struct PlayQueue: Equatable {
 
     /// Nil without any song that is left. When the current song is gone, the next one takes its place.
     static func restored(
-        songIDs: [String], currentIndex: Int, shuffleOrder: [Int], endless: [Int] = [], keeping: Set<String>
+        songIDs: [String], currentIndex: Int, shuffleOrder: [Int], endless: [Int] = [], added: Int = 0,
+        keeping: Set<String>
     ) -> (queue: PlayQueue, isSameSong: Bool)? {
         guard !songIDs.isEmpty else { return nil }
         let isOrder = shuffleOrder.count == songIDs.count && Set(shuffleOrder) == Set(songIDs.indices)
@@ -55,6 +66,7 @@ struct PlayQueue: Equatable {
         queue.entries = order.filter(isLeft).map { all[$0] }
         if isOrder { queue.original = songIDs.indices.filter(isLeft).map { all[$0].id } }
         for place in endless where all.indices.contains(place) && isLeft(place) { queue.reasons[all[place].id] = "" }
+        queue.added = Set(order[start...].dropFirst().prefix(max(added, 0)).filter(isLeft).map { all[$0].id })
         queue.currentIndex = queue.entries.firstIndex { $0.id == all[playing].id }
         return (queue, playing == current)
     }
@@ -82,6 +94,7 @@ struct PlayQueue: Equatable {
         original = shuffled ? entries.map(\.id) : nil
         self.repeatMode = repeatMode
         mark(endless)
+        forgetGone()
     }
 
     /// Devices do not send why a song was added.
@@ -106,35 +119,57 @@ struct PlayQueue: Equatable {
         entries = songIDs.map(Entry.init)
         original = nil
         reasons = [:]
+        added = []
         currentIndex = entries.isEmpty ? nil : min(max(index, 0), entries.count - 1)
         guard shuffled, !entries.isEmpty else { return }
         currentIndex = entries.indices.filter { canPlay(entries[$0].songID) }.randomElement() ?? 0
         setShuffled(true)
     }
 
+    /// Added songs stay next, whatever becomes of the order.
     mutating func setShuffled(_ on: Bool) {
         guard on != isShuffled else { return }
         let playing = current
+        let next = Array(waiting)
         if on {
             original = entries.map(\.id)
-            let rest = entries.filter { $0.id != playing?.id && !isEndless($0.id) }.shuffled()
-            entries = earlier.reversed().filter { isEndless($0.id) } + (playing.map { [$0] } ?? []) + rest
+            let rest = entries.filter { $0.id != playing?.id && !isEndless($0.id) && !next.contains($0) }.shuffled()
+            entries = earlier.reversed().filter { isEndless($0.id) } + (playing.map { [$0] } ?? []) + next + rest
                 + entries.dropFirst((currentIndex ?? -1) + 1).filter { isEndless($0.id) }
         } else {
             let places = Dictionary(uniqueKeysWithValues: (original ?? []).enumerated().map { ($1, $0) })
             entries.sort { places[$0.id, default: .max] < places[$1.id, default: .max] }
             original = nil
+            entries.removeAll { next.contains($0) }
+            entries.insert(contentsOf: next, at: entries.firstIndex { $0.id == playing?.id }.map { $0 + 1 } ?? 0)
         }
         currentIndex = entries.firstIndex { $0.id == playing?.id }
     }
 
+    /// In front of the songs that were added before.
     mutating func playNext(_ songIDs: [String]) {
-        guard let currentIndex, let current else { return append(songIDs) }
+        guard let currentIndex else { return begin(songIDs) }
+        add(songIDs, behind: currentIndex)
+    }
+
+    /// Behind the songs that were added before, and in front of all others.
+    mutating func addToQueue(_ songIDs: [String]) {
+        guard let currentIndex else { return begin(songIDs) }
+        add(songIDs, behind: currentIndex + waiting.count)
+    }
+
+    private mutating func add(_ songIDs: [String], behind index: Int) {
         let new = songIDs.map(Entry.init)
-        entries.insert(contentsOf: new, at: currentIndex + 1)
-        if let place = original?.firstIndex(of: current.id) {
+        if let place = original?.firstIndex(of: entries[index].id) {
             original?.insert(contentsOf: new.map(\.id), at: place + 1)
         }
+        entries.insert(contentsOf: new, at: index + 1)
+        added.formUnion(new.map(\.id))
+    }
+
+    private mutating func begin(_ songIDs: [String]) {
+        append(songIDs)
+        added = Set(entries.map(\.id))
     }
 
     /// In front of what Endless added.
@@ -192,6 +227,7 @@ struct PlayQueue: Equatable {
         let left = Set(entries.map(\.id))
         original?.removeAll { !left.contains($0) }
         reasons = reasons.filter { left.contains($0.key) }
+        added.formIntersection(left)
     }
 
     /// With `claims`, songs of Endless go among the listener's own.
@@ -202,8 +238,17 @@ struct PlayQueue: Equatable {
         entries = entries.enumerated().filter { !source.contains($0.offset) }.map(\.element)
         entries.insert(contentsOf: moved, at: target - before)
         currentIndex = entries.firstIndex { $0.id == playing?.id }
+        for entry in moved.reversed() { settle(entry.id) }
         if claims { claim(moved.map(\.id)) }
         ownFirst()
+    }
+
+    /// A song that was moved among the added ones is one of them, and one that was moved away is not.
+    private mutating func settle(_ id: UUID) {
+        guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+        let isInFront = entries.indices.contains(index + 1) && added.contains(entries[index + 1].id)
+        let isBehind = index > 0 && (index - 1 == currentIndex || added.contains(entries[index - 1].id))
+        if isInFront || (added.contains(id) && isBehind) { added.insert(id) } else { added.remove(id) }
     }
 
     /// Behind the current song, the listener's own songs come before those of Endless.
@@ -219,6 +264,7 @@ struct PlayQueue: Equatable {
         entries.remove(at: index)
         original?.removeAll { $0 == id }
         reasons[id] = nil
+        added.remove(id)
         let new = index < currentIndex ? currentIndex - 1 : min(currentIndex, entries.count - 1)
         self.currentIndex = new >= 0 ? new : nil
     }

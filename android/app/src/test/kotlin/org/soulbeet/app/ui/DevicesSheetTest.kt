@@ -56,6 +56,7 @@ import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.DeviceMove
 import org.soulbeet.app.KnownDevices
+import org.soulbeet.app.MemberRemoteState
 import org.soulbeet.app.MoveEnd
 import org.soulbeet.app.MoveQuestion
 import org.soulbeet.app.R
@@ -64,10 +65,15 @@ import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.DeviceActions
 import org.soulbeet.app.ui.screens.DevicesSheet
+import org.soulbeet.app.ui.screens.MemberActions
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectRepeatMode
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDevicePlatform
+import org.soulbeet.core.FfiMemberAccess
+import org.soulbeet.core.FfiMemberAction
+import org.soulbeet.core.FfiMemberGrant
+import org.soulbeet.core.FfiMemberPlayer
 import org.soulbeet.media.MediaPlaybackUiState
 
 /** SOULBEET_SCREENSHOT_DIR saves every state of the sheet. */
@@ -119,6 +125,9 @@ class DevicesSheetTest {
         DeviceMove("m1", from, to, "s1", "Signal Path", true, 104_000uL, 0uL, moving)
 
     private val state = mutableStateOf(here)
+    private val member = FfiMemberPlayer("a", "first", "Alex", "Television", "Morning Loop", "River", true, 12_000uL, 180_000uL, 0.4f)
+    private val members = mutableStateOf(MemberRemoteState(access = FfiMemberAccess("rev", emptyList())))
+    private val sent = mutableListOf<Pair<String, FfiMemberAction>>()
     private val move = mutableStateOf<DeviceMove?>(null)
     private val question = mutableStateOf<MoveQuestion?>(null)
     private val asked = mutableListOf<String>()
@@ -140,9 +149,15 @@ class DevicesSheetTest {
             rename = { asked += "name $it" },
             reconnect = { asked += "reconnect" },
             goOnline = { asked += "go online" },
+            members = MemberActions(
+                grant = { revision, id, name -> asked += "grant $revision $id $name" },
+                revoke = { revision, id -> asked += "revoke $revision $id" },
+                control = { player, command -> sent += player.session to command },
+                refresh = { asked += "refresh" },
+            ),
         )
         compose.setContent {
-            SoulbeetTheme { DevicesSheet(state.value, move.value, question.value, "test", actions, { closed++ }, {}) }
+            SoulbeetTheme { DevicesSheet(state.value, move.value, question.value, "test", actions, { closed++ }, {}, members.value) }
         }
         compose.focusSheet()
     }
@@ -176,6 +191,206 @@ class DevicesSheetTest {
     private fun row(text: String) = compose.onNode(hasText(text) and hasClickAction())
     private fun answer(text: String) = compose.onNode(hasText(text, substring = true) and hasClickAction())
     private fun says(text: String) = compose.onNodeWithText(text, substring = true).assertExists()
+
+    @Test
+    fun sharesOnlyTheChosenDeviceAndCanRevokeAfterItGoesOffline() {
+        open()
+        row(string(R.string.member_share)).press()
+        row(string(R.string.member_allow)).assertIsNotEnabled()
+        row(string(R.string.member_device)).press()
+        row("Living room").press()
+        says(string(R.string.member_web))
+        compose.onNode(hasSetTextAction()).performTextReplacement("  Sam  ")
+        compose.saveScreen("devices-share")
+        row(string(R.string.member_allow)).press()
+        val grant = FfiMemberGrant("live", "l", "Living room", "Sam")
+        turn {
+            members.value = MemberRemoteState(access = FfiMemberAccess("updated", listOf(grant)))
+            state.value = here.copy(connectState = null)
+        }
+        compose.onNodeWithText("Sam").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Remove access · Sam · Living room").press()
+        compose.runOnIdle { assertEquals(listOf("grant rev l Sam", "revoke updated live"), asked) }
+        back()
+        row("Kitchen").assertExists()
+        assertEquals(0, closed)
+    }
+
+    @Test
+    fun memberControlsDoNotMoveMusicAndDisappearOnRevocation() {
+        members.value = members.value.copy(players = listOf(member))
+        open()
+        compose.saveScreen("devices-with-player")
+        row(member.deviceName).performScrollTo().press()
+        compose.saveScreen("devices-member-remote")
+        says(member.title)
+        compose.onNodeWithText("Signal Path").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Pause").press()
+        compose.onNodeWithContentDescription("Next track").press()
+        compose.onNodeWithContentDescription("Previous track").press()
+        compose.onNodeWithContentDescription(string(R.string.player_seek_aria))
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(0.5f) }
+        compose.onNodeWithContentDescription(string(R.string.player_volume_aria))
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(0.7f) }
+        turn {
+            members.value = members.value.copy(players = listOf(member.copy(playing = false, session = "paused", volume = null)))
+        }
+        compose.onNodeWithContentDescription("Next track").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Previous track").assertIsNotEnabled()
+        compose.onNodeWithContentDescription(string(R.string.player_volume_aria)).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Play").press()
+        turn { members.value = members.value.copy(players = emptyList()) }
+        compose.onNodeWithText(member.title).assertDoesNotExist()
+        compose.onNodeWithText(member.deviceName).assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(4_100)
+        turn { members.value = members.value.copy(players = listOf(member)) }
+        compose.onNodeWithText(member.title).assertDoesNotExist()
+        compose.onNodeWithText("Signal Path").assertExists()
+        compose.runOnIdle {
+            assertTrue(asked.isEmpty())
+            assertEquals(
+                listOf(
+                    "first" to FfiMemberAction.Pause, "first" to FfiMemberAction.Next, "first" to FfiMemberAction.Previous,
+                    "first" to FfiMemberAction.Seek(90_000uL), "first" to FfiMemberAction.Volume(0.7f),
+                    "paused" to FfiMemberAction.Play,
+                ),
+                sent,
+            )
+        }
+    }
+
+    @Test
+    fun anExpiredSessionClosesSharingWithoutWaitingForTheNetwork() {
+        open()
+        row(string(R.string.member_share)).press()
+        turn {
+            state.value = state.value.copy(needsSignIn = true)
+            members.value = MemberRemoteState()
+        }
+        compose.onNodeWithText(string(R.string.member_share)).assertDoesNotExist()
+        row("Kitchen").assertExists()
+    }
+
+    @Test
+    fun theSharedSlidersAcceptTapsAboveAndBelowTheRail() {
+        members.value = members.value.copy(players = listOf(member))
+        open()
+        row(member.deviceName).performScrollTo().press()
+        for (label in listOf(R.string.player_seek_aria, R.string.player_volume_aria)) {
+            val slider = compose.onNodeWithContentDescription(string(label))
+            slider.performTouchInput { click(Offset(width * 0.75f, centerY - 21.dp.toPx())) }
+            slider.performTouchInput { click(Offset(width * 0.25f, centerY + 21.dp.toPx())) }
+        }
+        compose.runOnIdle {
+            assertEquals(4, sent.size)
+            assertTrue(sent.take(2).all { it.second is FfiMemberAction.Seek })
+            assertTrue(sent.drop(2).all { it.second is FfiMemberAction.Volume })
+        }
+    }
+
+    @Test
+    fun aDragPreviewsTheNewVolumeButCannotChangeTheNextSong() {
+        members.value = members.value.copy(players = listOf(member))
+        open()
+        row(member.deviceName).performScrollTo().press()
+        val slider = compose.onNodeWithContentDescription(string(R.string.player_volume_aria))
+        slider.performTouchInput {
+            down(percentOffset(0.4f, 0.5f))
+            moveTo(percentOffset(0.7f, 0.5f))
+            moveTo(percentOffset(0.9f, 0.5f))
+        }
+        compose.onNodeWithText("40%").assertDoesNotExist()
+        compose.runOnIdle { assertTrue(sent.isEmpty()) }
+        turn { members.value = members.value.copy(players = listOf(member.copy(session = "next"))) }
+        slider.performTouchInput { up() }
+        compose.runOnIdle { assertTrue(sent.isEmpty()) }
+        compose.onNodeWithText("40%").assertIsDisplayed()
+    }
+
+    @Test
+    fun aSharedPlayerComingAndGoingKeepsTheListenersDevicesInPlace() {
+        val siblings = here.connectState!!.run { copy(devices = devices.take(2), snapshots = emptyMap()) }
+        open(here.copy(connectState = siblings).known())
+        val kitchen = row("Kitchen").getUnclippedBoundsInRoot()
+        turn { members.value = members.value.copy(players = listOf(member)) }
+        row(member.deviceName).assertIsDisplayed()
+        assertEquals(kitchen, row("Kitchen").getUnclippedBoundsInRoot())
+        turn { members.value = members.value.copy(players = emptyList()) }
+        assertEquals(kitchen, row("Kitchen").getUnclippedBoundsInRoot())
+    }
+
+    @Test
+    fun aBriefSongChangeKeepsOnlyTheSelectedGrantAndAnErrorDropsIt() {
+        members.value = members.value.copy(players = listOf(member))
+        open()
+        row(member.deviceName).performScrollTo().press()
+        compose.onNodeWithContentDescription("Next track").press()
+        turn { members.value = members.value.copy(players = emptyList()) }
+        compose.onNodeWithText(member.title).assertDoesNotExist()
+        compose.onNodeWithText(member.owner, substring = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Next track").assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(2_100)
+        val next = member.copy(title = "Ocean Lights", session = "next")
+        turn { members.value = members.value.copy(players = listOf(next)) }
+        compose.onNodeWithText(next.title).assertExists()
+        compose.onNodeWithContentDescription("Pause").press()
+        compose.runOnIdle { assertEquals("next" to FfiMemberAction.Pause, sent.last()) }
+        turn { members.value = MemberRemoteState(unavailable = true) }
+        compose.onNodeWithText(next.title).assertDoesNotExist()
+        compose.onNodeWithText("Signal Path").assertExists()
+        turn { members.value = MemberRemoteState(players = listOf(next), access = FfiMemberAccess("rev", emptyList())) }
+        compose.onNodeWithText(next.title).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun aSharedPlayerIsReachableOnAnIdleNarrowPhone() {
+        members.value = members.value.copy(players = listOf(member))
+        val alone = here.connectState!!.copy(devices = listOf(device("phone", "Pixel", FfiDevicePlatform.ANDROID)))
+        open(here.copy(connectState = alone, playback = MediaPlaybackUiState()).known(), text = 2f)
+        row(member.deviceName).performScrollTo().press()
+        compose.saveScreen("devices-narrow-member-remote")
+        val split = compose.brokenWords()
+        compose.onNodeWithContentDescription(string(R.string.android_player_pause_cd)).performScrollTo().assertIsDisplayed()
+        back()
+        row(string(R.string.member_share)).press()
+        compose.saveScreen("devices-narrow-share")
+        row(string(R.string.member_allow)).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performScrollTo().assertIsDisplayed()
+        val headings = listOf(string(R.string.member_remote), string(R.string.member_share))
+        val broken = (split + compose.brokenWords()).filter { it.replace("/", "") in headings }
+        assertTrue("Heading split inside a word: $broken", broken.isEmpty())
+        val grant = FfiMemberGrant("live", "l", "Studio", "Alex")
+        turn { members.value = members.value.copy(access = FfiMemberAccess("rev", listOf(grant))) }
+        compose.onNodeWithContentDescription("${string(R.string.member_remove)} · Alex · Studio")
+            .performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp).press()
+        compose.runOnIdle { assertEquals(listOf("revoke rev live"), asked) }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w640dp-h320dp-land-xhdpi")
+    fun sharingKeepsThePlayingDeviceVisibleInLandscape() {
+        members.value = members.value.copy(players = listOf(member))
+        val pair = here.connectState!!.run { copy(devices = devices.take(2)) }
+        open(here.copy(connectState = pair).known(), text = 1.3f)
+        fun checkDevice() {
+            val device = compose.onNodeWithText("Pixel").assertIsDisplayed().fetchSemanticsNode()
+            assertEquals(device.size.height.toFloat(), device.boundsInWindow.height, 1f)
+        }
+        checkDevice()
+        row(member.deviceName).performScrollTo().assertIsDisplayed()
+        row(string(R.string.member_share)).performScrollTo().assertIsDisplayed()
+        checkDevice()
+    }
+
+    @Test
+    fun oldServersKeepTheOriginalDevicesSheet() {
+        members.value = MemberRemoteState(unsupported = true)
+        open()
+        compose.onNodeWithText(string(R.string.member_share)).assertDoesNotExist()
+        row("Kitchen").press()
+        compose.runOnIdle { assertEquals(listOf("move k null"), asked) }
+    }
 
     @Test
     fun theCardSaysWhereTheMusicIsAndARowMovesItOrOnlyControls() {

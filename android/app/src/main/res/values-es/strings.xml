@@ -1288,6 +1288,19 @@
     <string name="library_tab_discovery">Descubrir</string>
     <string name="library_tab_stats">Estadísticas</string>
     <string name="library_title">Biblioteca</string>
+    <string name="member_access_error">No se pudo actualizar el acceso. Inténtalo de nuevo.</string>
+    <string name="member_allow">Permitir el control</string>
+    <string name="member_device">Elegir dispositivo</string>
+    <string name="member_failed">No se pudo actualizar el acceso. Comprueba el nombre de usuario e inténtalo de nuevo.</string>
+    <string name="member_help">Este miembro verá tu nombre de usuario, el nombre del dispositivo y la canción actual, incluso en pausa. Podrá controlar la reproducción y, si el dispositivo lo permite, el volumen multimedia. No podrá ver ni modificar tu cola.</string>
+    <string name="member_manage">Quién puede controlar tus dispositivos</string>
+    <string name="member_remote">Control remoto</string>
+    <string name="member_remove">Retirar acceso</string>
+    <string name="member_share">Compartir controles</string>
+    <string name="member_shared">Compartidos contigo</string>
+    <string name="member_unavailable">Reproductor compartido no disponible</string>
+    <string name="member_username">Usuario del miembro</string>
+    <string name="member_web">Solo para esta pestaña</string>
     <string name="mix_detail_actions_menu_aria">Acciones del mix</string>
     <string name="mix_detail_refresh_failed_toast">Error al actualizar: %1$s</string>
     <string name="mix_detail_refresh_mix">Actualizar mix</string>
@@ -1498,6 +1511,7 @@
     <string name="player_remove_from_queue">Quitar de la cola</string>
     <string name="player_remove_track_from_queue_aria">Quitar %1$s de la cola</string>
     <string name="player_removed_song">Se quitó %1$s</string>
+    <string name="player_seek_aria">Cambiar posición de reproducción</string>
     <string name="player_shuffle">Aleatorio</string>
     <plurals name="player_song_count">
         <item quantity="one">%1$d canción</item>
@@ -1506,6 +1520,7 @@
     <string name="player_song_place">%1$s, %2$s de %3$d</string>
     <string name="player_unfavorite_track">Quitar de favoritos</string>
     <string name="player_up_next">A continuación</string>
+    <string name="player_volume_aria">Volumen</string>
     <string name="playlists_checking_library">Comprobando biblioteca...</string>
     <string name="playlists_enter_name">Introduce un nombre para la playlist.</string>
     <string name="playlists_folder_missing_banner">Elige una carpeta de música en Ajustes &gt; Mi biblioteca antes de importar.</string>
