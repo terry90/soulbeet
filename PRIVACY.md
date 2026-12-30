@@ -9,7 +9,7 @@
 
 For the iPhone app, see [Soulbeet for iPhone privacy policy](ios/PRIVACY.md).
 
-Soulbeet is an open-source, self-hosted music client for Android and Android Auto. It connects exclusively to the Soulbeet and Navidrome servers that you host and configure yourself.
+Soulbeet is an open-source, self-hosted music client for Android and Android Auto. It connects to the Soulbeet and Navidrome servers that you host and configure yourself. You can also choose to play music on a Google Cast receiver.
 
 The developer does **not** operate any central backend for the app, does **not** run analytics or advertising SDKs, and does **not** collect, store, sell, or share any personal data.
 
@@ -64,6 +64,12 @@ The Android app itself does not embed third-party analytics, crash-reporting ser
 - **Weather-reactive Moment Mixes (Open-Meteo and GeoJS):** To surface weather-matched mixes without storing fine location history, your server queries Open-Meteo (`api.open-meteo.com`, plus `geocoding-api.open-meteo.com` if you set a saved city) with coordinates rounded to `0.1` degrees (cached for 30 minutes). Only when neither opt-in coarse coordinates nor a saved city is provided does your server fall back to GeoJS (`get.geojs.io`) IP geolocation.
 - **Public ListenBrainz feedback** is separate from preview history and starts off. If enabled under **Settings > Discovery**, favorites, ratings and drops can publish public likes or dislikes for matched recordings.
 - **Recommendations from Deezer** are off by default. If enabled under **Settings > Discovery**, your server sends artist names to Deezer to find related artists and caches results locally for 30 days.
+
+### Google Cast on Android (optional)
+
+When you open Devices on a compatible phone, Soulbeet uses the Google Cast SDK and Google Play services to find receivers. When you select a receiver, it gets the song title, artist, album, duration, playback instructions and a link to your server for the current song. Other people with access to the receiver may see what’s playing. Google’s [privacy policy](https://policies.google.com/privacy) applies to its services.
+
+The link lets anyone who has it request that song for up to 30 minutes while your session remains valid. The receiver streams directly from your server. It does not get your sign-in token or Navidrome password. The server keeps the link’s permission in memory. Signing out online revokes the session and prevents further requests with that link.
 
 ### Web / PWA Browser Push Notifications (opt-in)
 

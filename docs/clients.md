@@ -484,6 +484,16 @@ On first play, Navidrome can send audio before it knows the byte length. Android
 - **Lockscreen & Quick Settings media controls:** Context-aware 2-slot notification actions adapt automatically: the first button is **Keep** for a pending Discovery track and the heart for a library track. A song that Soulbeet downloaded for a seasonal mix has the heart too. There it is named **Add to favorites and library**, and after the press the artist line says for a moment that the song is in your library. The second follows **Android Auto shortcut** in Settings, also in the car. With **1★ & Skip** it is **Drop** for a Discovery track and **1★ & Skip** for a library track. With **Track Radio** it is **Skip** for a Discovery track and **Track Radio** for a library track. A Drop from there has no Undo. A song you keep or favorite in the app changes the buttons there at once.
 - **4x2 Glance Home Screen Widget:** Control playback, view current track artwork and metadata, and jump straight into Now Playing from your launcher. While the phone controls another device on your account, the widget, the notification and the lock screen show and control the song that plays there, and name the device, also after Android has closed the app. If that device cannot be reached, nothing is changed and the widget says so. The volume keys change the volume of that device.
 
+### Google Cast on Android
+
+Update both the Android app and your Soulbeet server. Connect your phone and speaker to the same Wi-Fi network. In the player, open **Devices**, tap **Google Cast** and choose a speaker, TV or speaker group. The other devices listed in Soulbeet are players signed into your account through Soulbeet Connect.
+
+The phone keeps your queue, shuffle order and repeat setting. It sends one song at a time, so keep it connected. In Now Playing you can see which speaker is playing, adjust its volume, skip or seek. To stop, open **Devices > Google Cast** again. Your phone waits at the last known position until you press Play.
+
+- Google Cast needs Google Play services and an online library. If you’re controlling another Soulbeet player, return to this phone first.
+- The speaker streams from your Soulbeet server even when the phone has a downloaded copy. Use a server address the speaker can reach and a certificate it trusts. A VPN or private DNS setting on the phone alone won’t give the speaker access.
+- If the receiver can’t play the original format, Soulbeet can ask Navidrome for MP3. A server restart invalidates outstanding song links. Reconnect and play again to get a new link.
+
 ### Playback quality, offline sync and credential storage
 
 - **Automatic quality** uses a lossless profile on unmetered connections and Opus at 160 kbps on metered connections, including metered Wi-Fi. You can also choose a fixed quality for streams and downloads. Higher quality can use more data.

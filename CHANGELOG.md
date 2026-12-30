@@ -2,13 +2,15 @@
 
 ## Unreleased
 
-### Share the living room remote
+### Share playback controls and cast from Android
 
-Someone else on your Soulbeet server can now control the music on a device you choose, even if you have different libraries.
+Choose who can control a player, or send music from your Android phone to a Cast speaker, TV or speaker group.
 
 - **Share controls**: In Devices, pick a player and enter the member’s username to let them see the current song, even when paused.
 - **Shared with you**: Open a shared player to pause, resume, skip, seek or adjust the volume where supported, without moving the music or changing your own queue.
 - **Your privacy**: Sharing starts off for every device, and you can remove access even when the player is offline.
+- **Google Cast**: Update your server and Android app, then open Google Cast in Devices. Your phone keeps the queue and controls the speaker’s volume.
+- **Stop casting**: Open Google Cast again to disconnect. Your phone waits at the speaker’s last position until you press Play.
 
 ## 1.0.1 - 2026-12-29
 

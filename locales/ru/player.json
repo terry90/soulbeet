@@ -70,6 +70,7 @@
   "player.connect_not_reached": "{device} не отвечает. Ничего не изменено.",
   "player.connect_lost": "Связь с {device} потеряна. Управление снова здесь.",
   "player.connect_back_here": "Управление снова здесь.",
+  "player.google_cast": "Google Cast",
   "player.devices_title": "Устройства",
   "player.devices_move_to": "Перенести музыку на",
   "player.devices_control_another": "Управлять другим устройством",

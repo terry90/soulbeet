@@ -178,7 +178,7 @@ pub(crate) async fn load_any_session_claims(
 
 /// Check the session after the request has proved its identity.
 #[cfg(feature = "server")]
-pub(super) async fn current_session(
+pub(crate) async fn current_session(
     claims: &Claims,
     db: &SqlitePool,
 ) -> Result<UserCtx, (StatusCode, String)> {

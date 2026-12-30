@@ -123,11 +123,11 @@ class NowPlayingSmallScreenComposeTest {
         composeRule.waitForIdle()
     }
 
-    private fun assertTransportOnScreen(case: String) {
+    private fun assertTransportOnScreen(case: String, action: String = "Play") {
         val root = composeRule.onAllNodes(isRoot()).onLast()
         val rootBounds = root.getBoundsInRoot()
         System.getenv("SOULBEET_SCREENSHOT_DIR")?.let { dir -> saveTopWindow(File(dir), case) }
-        for (label in listOf("Previous track", "Play", "Next track")) {
+        for (label in listOf("Previous track", action, "Next track")) {
             val button = composeRule.onAllNodesWithContentDescription(label).onLast().assertIsDisplayed()
             val bounds = button.getUnclippedBoundsInRoot()
             assertTrue(
@@ -481,6 +481,18 @@ class NowPlayingSmallScreenComposeTest {
             composeRule.onNodeWithText("FLAC").assertDoesNotExist()
             composeRule.onNodeWithText("00:00").assertDoesNotExist()
         }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w390dp-h844dp-xhdpi")
+    fun castingShowsTheGroupAndSpeakerVolume() {
+        val playback = playingState.playback.copy(
+            isPlaying = true, castAvailable = true, castName = "Downstairs", castVolume = 0.4f,
+        )
+        showPlayer(1f, playingState.copy(playback = playback))
+        assertFullyVisible(composeRule.onNodeWithText("Playing on Downstairs"))
+        assertFullyVisible(composeRule.onNodeWithTag("RemoteVolumeRow"))
+        assertTransportOnScreen("google-cast", "Pause")
     }
 
     @Test

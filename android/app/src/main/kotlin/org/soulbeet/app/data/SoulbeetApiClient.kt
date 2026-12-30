@@ -1344,6 +1344,18 @@ class SoulbeetApiClient(
         }
     }
 
+    internal suspend fun castUrl(config: PersistedAppConfig, song: String, raw: Boolean): String {
+        val base = checkNotNull(normalizeBaseUrl(config.serverUrl).toHttpUrlOrNull())
+        check(base.username.isEmpty() && base.password.isEmpty() && base.query == null && base.fragment == null)
+        check(config.isConfigured && !config.offlineOnly)
+        val body = JSONObject().put("song_id", song).put("raw", raw)
+        val ticket = askAs(config, "api/client/cast", body) { status, response ->
+            check(status == 200)
+            JSONObject(response).getString("ticket").also { check(it.matches(Regex("[A-Za-z0-9_-]{43}"))) }
+        }
+        return base.newBuilder().addPathSegments("api/cast/stream").addQueryParameter("ticket", ticket).build().toString()
+    }
+
     internal fun parseContextualMix(obj: JSONObject): ContextualMixUi {
         val slug = obj.optNonNullString("slug").orEmpty()
         val i18nKey = obj.optNonNullString("i18n_key").orEmpty()

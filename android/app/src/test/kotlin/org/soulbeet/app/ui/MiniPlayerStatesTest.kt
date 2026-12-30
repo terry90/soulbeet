@@ -190,6 +190,8 @@ class MiniPlayerStatesTest {
             render("local-$name", local.copy(playback = playback), control)
         }
         track("playing", song)
+        track("google-cast", song.copy(castAvailable = true, castName = "Downstairs"))
+        compose.onNodeWithText("Playing on Downstairs").assertIsDisplayed()
         track("paused", paused, "Play")
         press("play", "Play")
         track("buffering", song.copy(isPlaying = false, isBuffering = true, bufferedPositionMs = 45_000L))
