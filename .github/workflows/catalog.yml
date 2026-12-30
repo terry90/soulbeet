@@ -158,7 +158,7 @@ jobs:
           sed -n '/^=== /,/^test result/p' "$RUNNER_TEMP/searches.log" >"$RUNNER_TEMP/sample"
 
       # The searches expect older albums. These are for whoever approves the publication.
-      - name: List the best known new albums
+      - name: List the best known albums that just came out
         if: steps.choose.outputs.kind == 'additions'
         run: |
           set -euo pipefail
