@@ -156,6 +156,42 @@ struct SegmentedChoice<Value: Hashable>: View {
     }
 }
 
+/// A few choices on a card, high enough for a finger and wide enough for large text.
+struct CardChoice<Value: Hashable>: View {
+    let title: String
+    @Binding var selection: Value
+    let options: [(value: Value, name: String, icon: String)]
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) { parts }
+            VStack(spacing: 0) { parts }
+        }
+        .card()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+
+    private var parts: some View {
+        ForEach(options, id: \.value) { option in
+            let isChosen = option.value == selection
+            Button { selection = option.value } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: option.icon).font(.system(size: 14))
+                    Text(option.name).role(.small, weight: .semibold)
+                }
+                .foregroundStyle(isChosen ? Palette.text : Palette.textSecondary)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background(isChosen ? Palette.surfaceHighest : .clear, in: .rect(cornerRadius: Corner.sm))
+                .padding(4).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isChosen ? .isSelected : [])
+        }
+    }
+}
+
 /// From 0 to 1. The owner describes it for VoiceOver.
 struct LevelSlider: View {
     @Binding var value: Double
