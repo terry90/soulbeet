@@ -179,17 +179,40 @@ async fn everybody_who_sees_the_same_shares_one_request() {
     assert!(lock(&clips.state).running.is_empty());
 }
 
+fn result(release: u32, recording: u32) -> CatalogKey {
+    CatalogKey::recording(&mbid('c', release), &mbid('d', recording)).unwrap()
+}
+
 #[tokio::test]
-async fn a_song_on_several_releases_or_unknown_is_not_looked_up() {
+async fn a_song_on_several_releases_is_the_one_on_the_shown_release() {
+    let open = small_catalog().await;
+    let song = &tracks_of(&open.catalog, 2).await[1];
+    assert_eq!(song.recording_mbid, mbid('d', 9));
+    let rows = vec![sold(song)];
+    let (clips, source) = FakeSource::new(move |_| Ok(rows.clone()));
+    for release in [2, 3] {
+        let ask = ClipAsk {
+            keys: vec![result(release, 9).to_string()],
+            ..ClipAsk::default()
+        };
+        let states = found(&clips, &open.catalog, &ask).await;
+        assert!(states.len() == 1 && is_ready(&states[0]), "{states:?}");
+    }
+    let barcodes = ["0720642442524", "720642442524"];
+    assert_eq!(
+        source.asked(),
+        barcodes.map(|code| ClipLookup::Barcode(code.to_string()))
+    );
+}
+
+#[tokio::test]
+async fn a_song_twice_on_the_shown_release_or_unknown_is_not_looked_up() {
     let open = small_catalog().await;
     let (clips, source) = FakeSource::new(|_| Ok(Vec::new()));
-    let several = CatalogKey::recording(&mbid('c', 2), &mbid('d', 9)).unwrap();
-    let several_found = open.catalog.find_by_key(&several).await.unwrap();
-    assert!(matches!(several_found, TrackFound::Several(_)));
     let gone = CatalogKey::track(&mbid('c', 2), &mbid('e', 999)).unwrap();
     let ask = ClipAsk {
         keys: vec![
-            several.to_string(),
+            result(13, 9).to_string(),
             gone.to_string(),
             "nonsense".to_string(),
         ],
@@ -198,6 +221,27 @@ async fn a_song_on_several_releases_or_unknown_is_not_looked_up() {
     };
     assert_eq!(found(&clips, &open.catalog, &ask).await, []);
     assert_eq!(source.asked(), []);
+}
+
+#[tokio::test]
+async fn one_request_serves_a_page_of_results_and_what_is_scrolled_to() {
+    let open = small_catalog().await;
+    let on_shown = tracks_of(&open.catalog, 2).await;
+    let rows: Vec<_> = on_shown.iter().map(sold).collect();
+    let (clips, source) = FakeSource::new(move |_| Ok(rows.clone()));
+    let ask = |keys: &[CatalogKey]| ClipAsk {
+        keys: keys.iter().map(CatalogKey::to_string).collect(),
+        words: Some("nirvana".to_string()),
+        region: None,
+    };
+    let page = ask(&[result(2, 8), result(2, 9), result(13, 8)]);
+    let states = found(&clips, &open.catalog, &page).await;
+    assert!(is_ready(&states[0]) && is_ready(&states[1]), "{states:?}");
+    assert_eq!(states[2], ClipState::None);
+    for key in [result(2, 9), result(3, 8)] {
+        assert_eq!(found(&clips, &open.catalog, &ask(&[key])).await.len(), 1);
+    }
+    assert_eq!(source.asked(), [words("nirvana")]);
 }
 
 #[tokio::test]

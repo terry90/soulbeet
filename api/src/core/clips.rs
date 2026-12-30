@@ -165,12 +165,12 @@ impl Clips {
                 continue;
             };
             match catalog.find_by_key(&key).await {
-                Ok(TrackFound::One(track)) => {
-                    tracks.push(*track);
-                    asked.push(text);
+                Ok(found) => {
+                    if let Some(track) = shown(found, &key) {
+                        tracks.push(track);
+                        asked.push(text);
+                    }
                 }
-                // Nothing tells which of several releases was meant.
-                Ok(TrackFound::Several(_) | TrackFound::Gone) => {}
                 Err(e) => debug!("No preview for a song that could not be read: {e}"),
             }
         }
@@ -293,6 +293,20 @@ async fn turn(state: &Mutex<State>, epoch: u64) -> Result<(), Duration> {
             return Err(wait);
         }
         tokio::time::sleep(wait).await;
+    }
+}
+
+/// The place that the row shows. None when the song is on that release twice.
+fn shown(found: TrackFound, key: &CatalogKey) -> Option<TrackOccurrence> {
+    match found {
+        TrackFound::One(track) => Some(*track),
+        TrackFound::Several(tracks) => {
+            let is_shown = |track: &TrackOccurrence| track.release_mbid == key.release();
+            let mut there = tracks.into_iter().filter(is_shown);
+            let track = there.next()?;
+            there.next().is_none().then_some(track)
+        }
+        TrackFound::Gone => None,
     }
 }
 
