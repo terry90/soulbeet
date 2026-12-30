@@ -309,14 +309,23 @@ fn is_same_artist(track: &TrackOccurrence, row: &ClipRow, has_barcode: bool) -> 
 
 /// The words of a list of names, with an empty one wherever a name can end.
 fn names(text: &str) -> Vec<String> {
+    let bare = |part: &str| {
+        let part = part.trim_matches(|c: char| "()[].,;".contains(c));
+        part.to_lowercase()
+    };
+    let is_joint = |part: &str| {
+        let bare = bare(part);
+        !part.ends_with([',', ';', ')', ']'])
+            && (JOINING.contains(&bare.as_str()) || GUEST.contains(&bare.as_str()))
+    };
+    let parts: Vec<&str> = text.split_whitespace().collect();
     let mut all = Vec::new();
-    for part in text.split_whitespace() {
-        let bare = part
-            .trim_matches(|c: char| "()[].,;".contains(c))
-            .to_lowercase();
-        if JOINING.contains(&bare.as_str()) || GUEST.contains(&bare.as_str()) {
+    for (at, part) in parts.iter().enumerate() {
+        // "X Japan" and "Malcolm X" are one name each.
+        let has_next = parts.get(at + 1).is_some_and(|next| !is_joint(next));
+        if at > 0 && has_next && is_joint(part) {
             all.push(String::new());
-        } else if bare != "the" {
+        } else if bare(part) != "the" {
             all.extend(words(part));
             all.extend(part.ends_with([',', ';', ')', ']']).then(String::new));
         }

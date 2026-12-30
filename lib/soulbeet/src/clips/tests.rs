@@ -593,6 +593,35 @@ fn one_fact_that_differs_is_enough() {
 }
 
 #[test]
+fn a_letter_of_a_name_does_not_join_two_names() {
+    let mut rows = answer!("phuket_sunrise_fr");
+    let id = rows[0].id;
+    let by = |artist: &str| TrackOccurrence {
+        credits: credit(&[(artist, "")]),
+        release_credits: credit(&[(artist, "")]),
+        ..phuket_sunrise()
+    };
+    for (whole, part) in [("X Japan", "Japan"), ("Malcolm X", "Malcolm")] {
+        rows[0].artist = whole.to_string();
+        for lookup in [typed(), barcode()] {
+            assert_eq!(why(&by(whole), &rows, id, &lookup), None, "{whole}");
+            assert_eq!(
+                why(&by(part), &rows, id, &lookup),
+                Some(Conflict::Artist),
+                "{part}"
+            );
+        }
+    }
+    rows[0].artist = "Lil Nas X & Zeds x Dead".to_string();
+    let three = TrackOccurrence {
+        credits: credit(&[("Lil Nas X", " & "), ("Zeds", " x "), ("Dead", "")]),
+        release_credits: credit(&[("Lil Nas X", "")]),
+        ..phuket_sunrise()
+    };
+    assert_eq!(why(&three, &rows, id, &typed()), None);
+}
+
+#[test]
 fn rows_of_one_release_need_one_request() {
     let upc = ClipLookup::Barcode("00044003238480".to_string());
     let words = |words: &str| ClipLookup::Words(words.to_string());
