@@ -5,16 +5,16 @@ use std::future::Future;
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-use shared::catalog_key::{canonical_mbid, CatalogKey};
+use shared::catalog_key::canonical_mbid;
 use shared::catalog_search::CATALOG_PAGE_WAIT_SECS;
 use shared::download::DownloadQuery;
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::metadata::{
     AlbumEdition, AlbumWithTracks, ArtistCatalog, ArtistSummary, CatalogAlbum,
-    CatalogAlbumDetail, CatalogArtist, CatalogProvider, CatalogTrack, Discography, SearchResult, Track,
+    CatalogAlbumDetail, CatalogArtist, CatalogProvider, CatalogTrack, Discography, SearchResult,
     UnifiedCatalogSearch,
 };
-use soulbeet::catalog_track::{ArtistRef, DeezerId, EditionsOf, LinkedToDeezer, TrackFound};
+use soulbeet::catalog_track::{ArtistRef, DeezerId, EditionsOf};
 use soulbeet::known_facts::KnownFacts;
 use soulbeet::local_catalog;
 use soulbeet::musicbrainz::{
@@ -276,56 +276,6 @@ async fn editions_in(
     found.await.map_err(|e| provider_failure(&e))
 }
 
-/// The song that `key` names, looked up again in the active catalog.
-pub async fn find_track(key: &CatalogKey) -> Result<TrackFound, Failure> {
-    find_track_in(&Readers::now(), key).await
-}
-
-async fn find_track_in(readers: &Readers, key: &CatalogKey) -> Result<TrackFound, Failure> {
-    let found = readers.ask(
-        |reader| reader.find_by_key(key),
-        |found| *found != TrackFound::Gone,
-    );
-    found.await.map_err(|e| provider_failure(&e))
-}
-
-/// The song that was kept as `track`: by its key, else by an id of a catalog that Soulbeet no
-/// longer reads when only one song agrees with everything kept. `Gone` leaves the caller with
-/// the names it has.
-pub async fn find_kept_track(track: &Track) -> Result<TrackFound, Failure> {
-    find_kept_track_in(&Readers::now(), track).await
-}
-
-async fn find_kept_track_in(readers: &Readers, track: &Track) -> Result<TrackFound, Failure> {
-    let key = match track.key.as_deref().and_then(|key| key.parse().ok()) {
-        Some(key) => Some(key),
-        None => match DeezerId::parse(&track.id) {
-            Some(old @ DeezerId::Track(_)) => old_track_key(readers, old, track).await?,
-            _ => None,
-        },
-    };
-    match key {
-        Some(key) => find_track_in(readers, &key).await,
-        None => Ok(TrackFound::Gone),
-    }
-}
-
-async fn old_track_key(
-    readers: &Readers,
-    old: DeezerId,
-    track: &Track,
-) -> Result<Option<CatalogKey>, Failure> {
-    let LinkedToDeezer::Tracks(mut tracks) = old_ids::linked(readers, old).await? else {
-        return Ok(None);
-    };
-    let known = KnownFacts::of_track(track);
-    tracks.retain(|track| known.fit_track(track));
-    let [track] = tracks.as_slice() else {
-        return Ok(None);
-    };
-    Ok(track.key.as_deref().and_then(|key| key.parse().ok()))
-}
-
 /// Artists by name or alias. Only MusicBrainz has all that is known of them, so the catalog on this
 /// server answers with their names alone, and only when MusicBrainz cannot be asked.
 pub async fn artists(query: &str, limit: u8) -> Result<Vec<ArtistMatch>, Failure> {
@@ -493,8 +443,8 @@ pub(crate) fn no_tracklist(title: &str, f: Failure) -> Failure {
 mod tests {
     use async_trait::async_trait;
     use shared::failure::Service;
-    use shared::metadata::Album;
-    use soulbeet::catalog_track::LateAlbum;
+    use shared::metadata::{Album, Track};
+    use soulbeet::catalog_track::{LateAlbum, LinkedToDeezer};
 
     use super::*;
     use crate::core::catalog_readers::test_readers::{
@@ -506,8 +456,6 @@ mod tests {
     const NOTHING_KNOWN: KnownFacts<'static> = KnownFacts {
         artist: None,
         title: None,
-        album: None,
-        duration_s: None,
     };
 
     fn kept_album(id: &str, title: &str, artist: &str) -> Album {
@@ -774,57 +722,6 @@ mod tests {
         let (readers, _) = without_catalog(live(vec![group(&id), group(&mbid('c', 998))]));
         let found = album_detail_in(&readers, "deezer:album:5", known).await;
         assert_eq!(found.unwrap_err().code, FailureCode::MetadataNotFound);
-    }
-
-    #[tokio::test]
-    async fn a_kept_song_is_found_by_its_key_or_by_everything_that_was_kept() {
-        let (readers, _) = with_catalog(FakeLive::default()).await;
-        let find = |track: Track| {
-            let readers = readers.clone();
-            async move { find_kept_track_in(&readers, &track).await.unwrap() }
-        };
-        let old = |title: &str, artist: &str| kept_track("deezer:track:3135553", title, artist);
-
-        // The link leads to two songs, so the number alone names neither.
-        assert_eq!(find(old("", "")).await, TrackFound::Gone);
-        assert_eq!(find(old("One More Time (Live)", "Daft Punk")).await, TrackFound::Gone);
-        let found = find(old("Soltera codiciada", "Trío Codicia")).await;
-        // One song, which is on two albums.
-        let TrackFound::Several(found) = found else {
-            panic!("{found:?}");
-        };
-        assert!(found.iter().all(|song| song.recording_mbid == mbid('d', 3)));
-
-        let key = format!("mb:track:{}:{}", mbid('c', 5), mbid('e', 11));
-        let keyed = Track {
-            key: Some(key),
-            ..old("whatever it was called", "")
-        };
-        let TrackFound::One(found) = find(keyed).await else {
-            panic!("a key names one song");
-        };
-        assert_eq!(found.recording_mbid, mbid('d', 2));
-        assert_eq!(find(kept_track("local:1", "x", "y")).await, TrackFound::Gone);
-    }
-
-    #[tokio::test]
-    async fn a_key_is_looked_up_again_in_the_catalog_that_is_active() {
-        let (readers, live) = with_catalog(FakeLive::default()).await;
-        let find = |key: String| {
-            let readers = readers.clone();
-            async move { find_track_in(&readers, &key.parse().unwrap()).await.unwrap() }
-        };
-        let merged = find(format!("mb:track:{}:{}", mbid('c', 102), mbid('e', 106))).await;
-        let TrackFound::One(merged) = merged else {
-            panic!("{merged:?}");
-        };
-        assert_eq!(merged.release_mbid, mbid('c', 2));
-        let several = find(format!("mb:recording:{}:{}", mbid('c', 3), mbid('d', 9))).await;
-        assert!(matches!(several, TrackFound::Several(_)), "{several:?}");
-        assert!(live.asked().is_empty());
-        let gone = find(format!("mb:track:{}:{}", mbid('c', 999), mbid('e', 1))).await;
-        assert_eq!(gone, TrackFound::Gone);
-        assert_eq!(live.asked(), ["key"]);
     }
 
     #[tokio::test]
