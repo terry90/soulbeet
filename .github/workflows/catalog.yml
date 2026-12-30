@@ -67,6 +67,9 @@ jobs:
             404) ;;
             200)
               published=$(jq -r .generation "$RUNNER_TEMP/published.json")
+              # Its signature is not checked here, and bash would run a command in a number.
+              [[ $published =~ ^[0-9]{8}-[0-9]{6}-[0-9]{1,9}$ ]] ||
+                { echo '::error::The published manifest names no catalog.'; exit 1; }
               if [[ $published == "$name"-* ]]; then
                 number=$((${published##*-} + 1))
               elif $PUBLISH && [[ ${published%-*} > $name ]]; then
