@@ -33,6 +33,8 @@ import org.soulbeet.core.FfiAutoBrowseNode
 import org.soulbeet.core.FfiCachePolicy
 import org.soulbeet.core.FfiCacheStats
 import org.soulbeet.core.FfiClientBootstrap
+import org.soulbeet.core.FfiClipAnswer
+import org.soulbeet.core.FfiClipAsk
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectState
 import org.soulbeet.core.FfiDiagnosis
@@ -1223,6 +1225,7 @@ class ShareViewModelTest {
         override suspend fun searchLocal(query: String, limit: UInt): FfiSearchResults = throw UnsupportedOperationException()
         override suspend fun searchRemote(query: String, provider: String?, limit: UInt, more: CatalogSearchListener): FfiRemoteCatalogResults = throw UnsupportedOperationException()
         override suspend fun catalogCover(releaseMbid: String, releaseGroupMbid: String?): ByteArray? = null
+        override suspend fun findClips(ask: FfiClipAsk): FfiClipAnswer = error("nobody has clips")
         override suspend fun setCachePolicy(policy: FfiCachePolicy) = Unit
         override fun setSharedAudioStorage(storage: org.soulbeet.core.SharedAudioStorage) = Unit
         override fun setEventListener(listener: CoreEventListener) = Unit
