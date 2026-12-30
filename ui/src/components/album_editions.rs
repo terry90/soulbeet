@@ -58,7 +58,7 @@ pub fn AlbumEditionsPickerPanel(props: AlbumEditionsPickerPanelProps) -> Element
                     h2 { class: "text-[18px] font-bold tracking-[-0.015em] text-beet-text-primary mt-1.5 truncate",
                         "{props.album_title}"
                     }
-                    p { class: "text-[12px] text-beet-text-secondary mt-0.5 truncate",
+                    p { class: "text-[12px] text-beet-text-secondary mt-0.5 [overflow-wrap:anywhere]",
                         if props.album_artist.trim().is_empty() {
                             "{t.search_select_edition_sub()}"
                         } else {

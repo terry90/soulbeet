@@ -1,6 +1,3 @@
-use std::cell::RefCell;
-use std::rc::Rc;
-
 use dioxus::prelude::*;
 
 use super::{tab_after_key, FOCUS_RING};
@@ -29,7 +26,6 @@ pub fn ChoiceRow(
     on_select: EventHandler<usize>,
     #[props(default, into)] class: String,
 ) -> Element {
-    let elements = use_hook(|| Rc::new(RefCell::new(vec![None::<Rc<MountedData>>; choices.len()])));
     let count = choices.len();
     rsx! {
         div {
@@ -45,36 +41,24 @@ pub fn ChoiceRow(
                     tabindex: if at == selected { "0" } else { "-1" },
                     class: "min-w-0 min-h-[44px] px-[14px] rounded-[10px] border inline-flex items-center justify-center gap-[8px] text-[14px] leading-[18px] font-medium transition-colors cursor-pointer {FOCUS_RING}",
                     class: if at == selected { "bg-beet-surface-highest border-beet-border-default text-beet-text-primary" } else { "border-transparent text-beet-text-secondary hover:text-beet-text-primary" },
-                    onmounted: {
-                        let elements = elements.clone();
-                        move |evt: MountedEvent| elements.borrow_mut()[at] = Some(evt.data())
-                    },
                     onclick: move |_| {
                         if at != selected {
                             on_select.call(at);
                         }
                     },
-                    onkeydown: {
-                        let elements = elements.clone();
-                        move |evt: KeyboardEvent| {
-                            let key = match evt.key() {
-                                Key::ArrowDown => Key::ArrowRight,
-                                Key::ArrowUp => Key::ArrowLeft,
-                                key => key,
-                            };
-                            let Some(next) = tab_after_key(&key, at, count) else {
-                                return;
-                            };
-                            evt.prevent_default();
-                            if next != selected {
-                                on_select.call(next);
-                            }
-                            let element = elements.borrow()[next].clone();
-                            if let Some(element) = element {
-                                spawn(async move {
-                                    let _ = element.set_focus(true).await;
-                                });
-                            }
+                    onkeydown: move |evt: KeyboardEvent| {
+                        let key = match evt.key() {
+                            Key::ArrowDown => Key::ArrowRight,
+                            Key::ArrowUp => Key::ArrowLeft,
+                            key => key,
+                        };
+                        let Some(next) = tab_after_key(&key, at, count) else {
+                            return;
+                        };
+                        evt.prevent_default();
+                        focus_choice(next);
+                        if next != selected {
+                            on_select.call(next);
                         }
                     },
                     {icon}
@@ -83,6 +67,14 @@ pub fn ChoiceRow(
             }
         }
     }
+}
+
+/// The page stays where it is, as each choice may have a place of its own in it.
+fn focus_choice(at: usize) {
+    document::eval(&format!(
+        "document.activeElement?.closest('[role=radiogroup]') \
+            ?.querySelectorAll('[role=radio]')[{at}]?.focus({{ preventScroll: true }});"
+    ));
 }
 
 #[cfg(test)]
