@@ -58,6 +58,8 @@ private struct PageTop<Actions: View>: ViewModifier {
                 if isClassic { Rectangle().fill(Palette.border).frame(height: 1).accessibilityHidden(true) }
             }
             .background { SwipeBack() }
+            // It covers the button that stops one.
+            .onAppear { if kind == .sheet { services.clips.leave() } }
     }
 }
 
