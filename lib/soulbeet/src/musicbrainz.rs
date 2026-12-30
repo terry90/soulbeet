@@ -46,6 +46,9 @@ use crate::MetadataError;
 mod late_albums;
 mod reader;
 
+/// Part of REQUEST_TIMEOUT_SECS.
+const CONNECT_TIMEOUT_SECS: u64 = 5;
+
 /// Timeout for individual MusicBrainz requests (15 seconds)
 const REQUEST_TIMEOUT_SECS: u64 = 15;
 
@@ -81,7 +84,7 @@ fn new_client(host: Option<&str>) -> MusicBrainzClient {
         .user_agent(format!(
             "Soulbeet/{version} ( https://github.com/terry90/soulbeet )"
         ))
-        .connect_timeout(Duration::from_secs(5))
+        .connect_timeout(Duration::from_secs(CONNECT_TIMEOUT_SECS))
         .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
         // As MusicBrainzClient::new sets it (hyperium/hyper#2136).
         .pool_max_idle_per_host(0)
@@ -182,7 +185,10 @@ impl From<musicbrainz_rs::Error> for MetadataError {
             Error::ReqwestError(e) if e.is_timeout() => MetadataError::Unavailable {
                 service,
                 status: None,
-                raw: format!("no answer within {REQUEST_TIMEOUT_SECS} s"),
+                raw: match e.is_connect() {
+                    true => format!("no connection within {CONNECT_TIMEOUT_SECS} s"),
+                    false => format!("no answer within {REQUEST_TIMEOUT_SECS} s"),
+                },
             },
             Error::ReqwestError(e) => MetadataError::Unavailable {
                 service,
@@ -204,8 +210,8 @@ impl From<musicbrainz_rs::Error> for MetadataError {
 }
 
 /// Retries an async operation with exponential backoff. Only retries
-/// transient errors (`MetadataError::is_transient`): no answer within
-/// REQUEST_TIMEOUT_SECS, or an HTTP exchange that failed. The client waits on
+/// transient errors (`MetadataError::is_transient`): no connection or no
+/// answer in time, or an HTTP exchange that failed. The client waits on
 /// the rate limit before each request it sends, so this does not.
 async fn with_retry<T, F, Fut>(operation_name: &str, mut operation: F) -> Result<T, MetadataError>
 where
@@ -2564,6 +2570,27 @@ mod tests {
                 "unavailable"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_connection_that_fails_is_not_told_as_a_slow_answer() {
+        // Takes connections and says nothing on them.
+        let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = silent.local_addr().unwrap();
+        let brief = Duration::from_millis(50);
+        for (scheme, told) in [
+            ("https", "no connection within 5 s"),
+            ("http", "no answer within 15 s"),
+        ] {
+            let client = reqwest::Client::builder().connect_timeout(brief);
+            let client = client.timeout(20 * brief).build().unwrap();
+            let failed = client.get(format!("{scheme}://{address}")).send().await;
+            let failed = musicbrainz_rs::Error::ReqwestError(failed.unwrap_err());
+            let MetadataError::Unavailable { raw, .. } = failed.into() else {
+                panic!("it is unavailable");
+            };
+            assert_eq!(raw, told);
+        }
     }
 
     #[test]
