@@ -314,6 +314,7 @@ async fn artists_of_one_name_and_other_names_are_found() {
     assert_eq!(catalog.artist_ids("sheena ringo").await, [mbid('a', 7)]);
     assert_eq!(catalog.artist_ids("trio codicia").await, [mbid('a', 9)]);
     assert_eq!(catalog.artist_ids("daft p").await[0], mbid('a', 2));
+    assert_eq!(catalog.artist_ids("nirvana live").await[0], mbid('a', 5));
     // Nobody is called that, but his song is.
     assert_eq!(catalog.artist_ids("rainbow chaser").await, [mbid('a', 6)]);
     assert_eq!(

@@ -1,8 +1,8 @@
 //! Which of the rows that hold the typed words come first, and which are the same song.
 //!
 //! The points add up on the scale of a natural logarithm: a row that is e times further down the
-//! list of the best known has one point less. So 5 points for a typed title put it before a song
-//! that is up to 150 times better known and only has the words somewhere.
+//! list of the best known has one point less. So 5 points for a title that was typed out put it
+//! before a song that is up to 150 times better known and only has the words somewhere.
 
 use std::collections::{HashMap, HashSet};
 
@@ -12,18 +12,22 @@ use shared::search_norm::{
     TrackVariantKind,
 };
 
-use super::asked::{is_version_word, Asked, Left, Typed};
+use super::asked::{Asked, Left, Typed};
 use crate::release_rules::PrimaryType;
 
-const TITLE_AND_ARTIST: f64 = 7.0;
-const TITLE_AND_PART_OF_ARTIST: f64 = 6.0;
+const TITLE_AND_ARTIST: f64 = 9.0;
+const TITLE_AND_PART_OF_ARTIST: f64 = 7.0;
+/// One of them is all that was typed.
+const JUST_ONE: f64 = 7.0;
 const TITLE: f64 = 5.0;
 const ARTIST: f64 = 5.0;
 const ARTIST_AND_PART_OF_TITLE: f64 = 3.0;
 /// Words that only the name of the album has.
-const ALBUM_WORDS: f64 = -1.0;
+const ALBUM_WORDS: f64 = -2.5;
 /// For each word that neither of them has: one of an alias, of another album, or of nothing.
 const OTHER_WORD: f64 = -3.0;
+/// A "radio edit" or a "rough mix" that nobody asked for.
+const OTHER_MIX: f64 = -1.0;
 /// Puts the version that was asked for before better known ones.
 const VERSION: f64 = 14.0;
 const UNOFFICIAL: f64 = -2.0;
@@ -93,6 +97,47 @@ fn prominence(id: i64) -> f64 {
     -(id.max(1) as f64).ln()
 }
 
+/// A title in the words of `search_text`.
+pub struct Title {
+    /// "dont fear" of "(Don't Fear) The Reaper", which people leave out.
+    lead: String,
+    main: String,
+    /// "remastered 2009".
+    qualifier: String,
+}
+
+impl Title {
+    /// `base` leaves out what tells the version or the edition.
+    fn new(title: &str, base: fn(&str) -> String) -> Self {
+        let in_brackets = title.trim_start().strip_prefix('(');
+        let split = in_brackets.and_then(|rest| rest.split_once(')'));
+        let (lead, main) = split
+            .map(|(lead, main)| (search_text(lead), search_text(&base(main))))
+            .filter(|(_, main)| !main.is_empty())
+            .unwrap_or_else(|| (String::new(), search_text(&base(title))));
+        let qualifier = beyond(&beyond(&search_text(title), &lead), &main);
+        Self {
+            lead,
+            main,
+            qualifier,
+        }
+    }
+
+    pub fn of_song(title: &str) -> Self {
+        Self::new(title, base_song_title_key)
+    }
+
+    pub fn of_album(title: &str) -> Self {
+        Self::new(title, canonical_title_key)
+    }
+
+    pub fn take(&self, left: &mut Left) -> Typed {
+        let of_main = left.take(&self.main);
+        let of_lead = left.take(&self.lead);
+        of_main.max(of_lead.min(Typed::Partly))
+    }
+}
+
 fn take_names(left: &mut Left, names: &[Name]) -> Typed {
     let mut best = Typed::None;
     for name in names {
@@ -117,10 +162,11 @@ fn beyond(text: &str, base: &str) -> String {
     more.collect::<Vec<_>>().join(" ")
 }
 
-fn word_points(title: Typed, artist: Typed) -> f64 {
+fn word_points(title: Typed, artist: Typed, is_exact: bool) -> f64 {
     match (title, artist) {
         (Typed::Whole, Typed::Whole) => TITLE_AND_ARTIST,
         (Typed::Whole, Typed::Partly) => TITLE_AND_PART_OF_ARTIST,
+        _ if is_exact => JUST_ONE,
         (Typed::Whole, Typed::None) => TITLE,
         (Typed::None, Typed::Whole) => ARTIST,
         (Typed::Partly, Typed::Whole) => ARTIST_AND_PART_OF_TITLE,
@@ -132,18 +178,18 @@ fn word_points(title: Typed, artist: Typed) -> f64 {
 /// a word can be in both.
 fn best_reading<'a>(
     asked: &'a Asked,
-    title: &str,
+    title: &Title,
     names: &[Name],
     rest: impl Fn(Left<'a>, Typed, Typed) -> Option<Fit>,
 ) -> Option<Fit> {
     let mut left = asked.left();
-    let of_title = left.take(title);
+    let of_title = title.take(&mut left);
     let of_artist = take_names(&mut left, names);
     let title_first = rest(left, of_title, of_artist);
 
     let mut left = asked.left();
     let of_artist = take_names(&mut left, names);
-    let of_title = left.take(title);
+    let of_title = title.take(&mut left);
     let artist_first = rest(left, of_title, of_artist);
     match (title_first, artist_first) {
         (Some(one), Some(other)) if other.score > one.score => Some(other),
@@ -181,84 +227,94 @@ fn unasked(variant: TrackVariantKind) -> f64 {
 
 /// None for a karaoke or tribute recording that nobody asked for.
 pub fn fit_song(asked: &Asked, song: &Song) -> Option<Fit> {
-    let base = search_text(&base_song_title_key(&song.title));
-    let qualifier = beyond(&search_text(&song.title), &base);
+    let title = Title::of_song(&song.title);
     let note = search_text(song.note.as_deref().unwrap_or_default());
     let albums = [&song.album, &song.edition].map(|title| title.as_deref().map(search_text));
+    let is_studio = song.variant == TrackVariantKind::Studio;
+    let is_karaoke = song.variant == TrackVariantKind::Karaoke;
+    let is_other_mix =
+        is_studio && canonical_title_key(&song.title) != base_song_title_key(&song.title);
 
-    best_reading(asked, &base, &song.names, |mut left, title, artist| {
-        let intent = left.intent();
-        let is_asked_kind = song.variant != TrackVariantKind::Studio && intent.allows(song.variant);
-        if song.variant == TrackVariantKind::Karaoke && !is_asked_kind && artist != Typed::Whole {
-            return None;
-        }
-        let asks = left.asks_for_version();
-        if is_asked_kind {
-            left.take_version();
-        }
-        left.take(&qualifier);
-        left.take(&note);
-        let version = version(asks, &left);
-        let is_exact = is_exact(&left, title, artist);
-        let mut after_album = left.clone();
-        albums.iter().flatten().for_each(|album| {
-            after_album.take(album);
-        });
-        let others = after_album.count();
-        let of_album = if others < left.count() {
-            ALBUM_WORDS
-        } else {
-            0.0
-        };
-        let score = word_points(title, artist)
-            + of_album
-            + OTHER_WORD * others as f64
-            + if song.is_official { 0.0 } else { UNOFFICIAL }
-            + prominence(song.id);
-        Some(Fit {
-            score,
-            is_exact,
-            left: owned(left),
-            version,
-        })
-    })
+    best_reading(
+        asked,
+        &title,
+        &song.names,
+        |mut left, of_title, of_artist| {
+            // The act may have the word in its name.
+            let is_asked_karaoke = is_karaoke && asked.left().intent().karaoke;
+            let is_asked_kind =
+                !is_studio && (left.intent().allows(song.variant) || is_asked_karaoke);
+            if is_karaoke && !is_asked_kind && of_artist != Typed::Whole {
+                return None;
+            }
+            let asks = left.asks_for_version() || is_asked_karaoke;
+            if is_asked_kind {
+                left.take_version();
+            }
+            left.take(&title.qualifier);
+            left.take(&note);
+            let is_exact = is_exact(&left, of_title, of_artist);
+            let mut after_album = left.clone();
+            albums.iter().flatten().for_each(|album| {
+                after_album.take(album);
+            });
+            let others = after_album.count();
+            let is_of_album = others < left.count();
+            let score = word_points(of_title, of_artist, is_exact)
+                + if is_of_album { ALBUM_WORDS } else { 0.0 }
+                + OTHER_WORD * others as f64
+                + if is_other_mix { OTHER_MIX } else { 0.0 }
+                + if song.is_official { 0.0 } else { UNOFFICIAL }
+                + prominence(song.id);
+            Some(Fit {
+                score,
+                is_exact,
+                version: version(asks, &left),
+                left: owned(left),
+            })
+        },
+    )
 }
 
 /// None for a karaoke or tribute album that nobody asked for.
 pub fn fit_album(asked: &Asked, album: &Album) -> Option<Fit> {
-    let base = search_text(&canonical_title_key(&album.title));
-    let qualifier = beyond(&search_text(&album.title), &base);
+    let title = Title::of_album(&album.title);
     let is = |kind: &str| album.kinds.iter().any(|own| own == kind);
     let is_karaoke = is_karaoke_or_tribute_artist(&album.credit)
         || is_karaoke_album_title(&fold_search_text(&album.title));
 
-    best_reading(asked, &base, &album.names, |mut left, title, artist| {
-        let intent = left.intent();
-        let is_asked_kind = intent.live && is("Live")
-            || intent.remix && is("Remix")
-            || intent.demo && is("Demo")
-            || is_karaoke && (intent.karaoke || intent.cover);
-        if is_karaoke && !is_asked_kind && artist != Typed::Whole {
-            return None;
-        }
-        let asks = left.asks_for_version();
-        if is_asked_kind {
-            left.take_version();
-        }
-        left.take(&qualifier);
-        // The album has a word of an edition somewhere, which is no miss.
-        let others = left.words.iter().filter(|word| !is_version_word(word));
-        let score = word_points(title, artist)
-            + OTHER_WORD * others.count() as f64
-            + if album.is_official { 0.0 } else { UNOFFICIAL }
-            + prominence(album.id);
-        Some(Fit {
-            score,
-            is_exact: is_exact(&left, title, artist),
-            version: version(asks, &left),
-            left: owned(left),
-        })
-    })
+    best_reading(
+        asked,
+        &title,
+        &album.names,
+        |mut left, of_title, of_artist| {
+            let intent = left.intent();
+            let is_asked_karaoke = is_karaoke && asked.left().intent().karaoke;
+            let is_asked_kind = intent.live && is("Live")
+                || intent.remix && is("Remix")
+                || intent.demo && is("Demo")
+                || is_asked_karaoke;
+            if is_karaoke && !is_asked_kind && of_artist != Typed::Whole {
+                return None;
+            }
+            let asks = left.asks_for_version() || is_asked_karaoke;
+            if is_asked_kind {
+                left.take_version();
+            }
+            left.take(&title.qualifier);
+            let is_exact = is_exact(&left, of_title, of_artist);
+            let score = word_points(of_title, of_artist, is_exact)
+                + OTHER_WORD * left.count() as f64
+                + if album.is_official { 0.0 } else { UNOFFICIAL }
+                + prominence(album.id);
+            Some(Fit {
+                score,
+                is_exact,
+                version: version(asks, &left),
+                left: owned(left),
+            })
+        },
+    )
 }
 
 /// What an album that is no plain one costs when its kind was not asked for.
@@ -410,4 +466,174 @@ fn fold<'a, T>(rows: impl Iterator<Item = (&'a Song, bool, T)>, limit: usize) ->
     first.extend(further);
     first.truncate(limit);
     first
+}
+
+#[cfg(test)]
+mod tests {
+    use shared::search_norm::classify_track_variant;
+
+    use super::*;
+
+    fn names(credit: &str) -> Vec<Name> {
+        let name = |name: &str| Name {
+            own: search_text(name),
+            credited: search_text(name),
+        };
+        credit.split(" & ").map(name).collect()
+    }
+
+    /// Known by `id`, on the album `album`.
+    fn song(id: i64, credit: &str, title: &str, album: &str) -> Song {
+        Song {
+            id,
+            artist: Some(credit.bytes().map(i64::from).sum()),
+            names: names(credit),
+            credit: credit.to_string(),
+            title: title.to_string(),
+            note: None,
+            variant: classify_track_variant(credit, title, Some(album), None, false),
+            is_official: true,
+            album: Some(album.to_string()),
+            edition: None,
+        }
+    }
+
+    fn album(id: i64, credit: &str, title: &str, primary: PrimaryType) -> Album {
+        Album {
+            id,
+            names: names(credit),
+            credit: credit.to_string(),
+            title: title.to_string(),
+            primary,
+            kinds: Vec::new(),
+            is_official: true,
+        }
+    }
+
+    fn order(query: &str, songs: &[Song]) -> Vec<i64> {
+        let picks = select_songs(&Asked::new(query).unwrap(), songs, 20);
+        picks.into_iter().map(|pick| pick.id).collect()
+    }
+
+    fn album_order(query: &str, albums: &[Album]) -> Vec<i64> {
+        let picks = select_albums(&Asked::new(query).unwrap(), albums, 20);
+        picks.into_iter().map(|pick| pick.id).collect()
+    }
+
+    #[test]
+    fn a_title_counts_as_typed_without_what_stands_in_brackets_before_it() {
+        let songs = [
+            song(
+                300,
+                "Blue Öyster Cult",
+                "(Don’t Fear) The Reaper",
+                "Agents of Fortune",
+            ),
+            song(
+                30_000,
+                "The Chainsmokers & Amy Shark",
+                "The Reaper",
+                "World War Joy",
+            ),
+        ];
+        assert_eq!(order("the reaper", &songs), [300, 30_000]);
+        assert_eq!(order("dont fear the reaper", &songs)[0], 300);
+        assert_eq!(order("chainsmokers the reaper", &songs)[0], 30_000);
+    }
+
+    #[test]
+    fn a_title_that_was_typed_out_comes_before_one_that_needs_the_album() {
+        let songs = [
+            song(200_000, "Danheim & Gealdýr", "Ragnarök", "Eptir Ragnarök"),
+            song(500_000, "Gealdýr", "Eptir Ragnarök", "Eptir Ragnarök"),
+        ];
+        assert_eq!(order("gealdyr eptir ragnarok", &songs), [500_000, 200_000]);
+        let songs = [
+            song(5, "Nirvana", "Come as You Are", "Nevermind"),
+            song(400, "Dennis Lloyd", "Nevermind", "Nevermind"),
+        ];
+        assert_eq!(order("nevermind", &songs)[0], 400);
+        assert_eq!(order("come as you are nevermind", &songs)[0], 5);
+    }
+
+    #[test]
+    fn a_word_of_a_title_is_no_version_and_no_artist() {
+        let songs = [
+            song(900, "Oasis", "Live Forever", "Definitely Maybe"),
+            song(20_000, "Forever", "Live", "Live"),
+            song(3_000, "KRS-One", "Forever (live)", "Live Album"),
+        ];
+        let found = select_songs(&Asked::new("live forever").unwrap(), &songs, 5);
+        assert_eq!(found[0].id, 900);
+        assert_eq!(found[0].fit.version, Version::NotAsked);
+        let songs = [
+            song(90, "Sam Smith", "Stay With Me", "In the Lonely Hour"),
+            song(4_000, "Me", "Stay With", "Stay"),
+        ];
+        assert_eq!(order("stay with me", &songs), [90, 4_000]);
+    }
+
+    #[test]
+    fn the_plain_recording_comes_before_its_other_mixes_unless_they_are_asked_for() {
+        let songs = [
+            song(1_000, "Metallica", "Enter Sandman (rough mix)", "Metallica"),
+            song(1_500, "Metallica", "Enter Sandman", "Metallica"),
+            song(400, "Metallica", "Enter Sandman (live)", "S&M"),
+        ];
+        assert_eq!(order("enter sandman", &songs), [1_500, 1_000, 400]);
+        assert_eq!(order("enter sandman live", &songs)[0], 400);
+        assert_eq!(order("metallica enter sandman rough mix", &songs)[0], 1_000);
+    }
+
+    #[test]
+    fn one_song_is_listed_once_per_version_and_others_never_disappear() {
+        let mut namesake = song(700, "Nirvana", "Lithium", "Other");
+        namesake.artist = Some(-1);
+        let songs = [
+            song(10, "Nirvana", "Lithium", "Nevermind"),
+            song(500, "Nirvana", "Lithium (remastered 2011)", "Nevermind"),
+            song(600, "Nirvana", "Lithium (live)", "One"),
+            song(610, "Nirvana", "Lithium (live)", "Two"),
+            song(620, "Nirvana", "Lithium (Butch remix)", "Three"),
+            song(630, "Nirvana", "Lithium (Vig remix)", "Three"),
+            song(800, "The Polyphonic Spree", "Lithium", "Wait"),
+            namesake,
+        ];
+        assert_eq!(order("lithium", &songs), [10, 700, 800, 620, 630, 600, 610]);
+    }
+
+    #[test]
+    fn karaoke_is_only_there_for_who_asks() {
+        let songs = [
+            song(10, "Queen", "Bohemian Rhapsody", "A Night at the Opera"),
+            song(
+                20,
+                "ProSource Karaoke",
+                "Bohemian Rhapsody (karaoke version)",
+                "Karaoke",
+            ),
+        ];
+        assert_eq!(order("bohemian rhapsody", &songs), [10]);
+        assert_eq!(order("bohemian rhapsody karaoke", &songs)[0], 20);
+    }
+
+    #[test]
+    fn a_number_that_is_a_title_beats_the_album_everyone_knows() {
+        let albums = [
+            album(
+                40,
+                "The Smashing Pumpkins",
+                "Siamese Dream",
+                PrimaryType::Album,
+            ),
+            album(
+                2_000,
+                "The Smashing Pumpkins",
+                "1979",
+                PrimaryType::SingleOrEp,
+            ),
+        ];
+        assert_eq!(album_order("1979 smashing pumpkins", &albums)[0], 2_000);
+        assert_eq!(album_order("smashing pumpkins", &albums)[0], 40);
+    }
 }

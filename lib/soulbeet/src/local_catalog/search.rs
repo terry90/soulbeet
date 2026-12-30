@@ -5,11 +5,11 @@ use std::time::{Duration, Instant};
 
 use itertools::Itertools;
 use shared::metadata::{CatalogAlbum, CatalogArtist, CatalogTrack};
-use shared::search_norm::{base_song_title_key, is_karaoke_or_tribute_artist, search_text};
+use shared::search_norm::{is_karaoke_or_tribute_artist, search_text};
 use sqlx::{FromRow, SqliteConnection};
 
 use super::asked::{all_of, is_version_word, Asked, Left, Typed};
-use super::rank::{select_albums, select_songs, Pick, Version};
+use super::rank::{select_albums, select_songs, Pick, Title, Version};
 use super::rows::{self, json_list, Codes};
 use super::schema::decode_date;
 use super::spelling;
@@ -137,7 +137,9 @@ impl Search<'_> {
     ) -> sqlx::Result<(Vec<i64>, bool)> {
         let mut ids = self.matches(table, &all_of(asked.sought())).await?;
         let has_more = ids.len() == CANDIDATES;
-        let core = asked.without_version().map(all_of);
+        // "Live Forever" is no artist named "Forever".
+        let core = asked.without_version().filter(|_| table != Table::Artists);
+        let core = core.map(all_of);
         for expression in [asked.unfinished(), core].into_iter().flatten() {
             if ids.len() < wanted {
                 ids.extend(self.matches(table, &expression).await?);
@@ -183,7 +185,7 @@ impl Search<'_> {
             };
             let expression = (0..core.len()).map(without).join(" OR ");
             found.ids = self.matches(table, &expression).await?;
-            found.is_partial = true;
+            found.is_partial = !found.ids.is_empty();
         }
         Ok(found)
     }
@@ -282,7 +284,7 @@ impl Search<'_> {
         let rows = rows.fetch_all(&mut *self.db).await?;
         let typed_out = rows.into_iter().filter_map(|(id, title)| {
             let mut left = asked.left();
-            let title = left.take(&search_text(&base_song_title_key(&title)));
+            let title = Title::of_song(&title).take(&mut left);
             (title == Typed::Whole).then_some((left.count(), id))
         });
         let best = typed_out.sorted_unstable().take(DEEP_CANDIDATES);

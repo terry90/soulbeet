@@ -133,6 +133,11 @@ impl LocalCatalog {
         })
     }
 
+    /// Waits for what still runs and lets go of the file.
+    pub async fn close(&self) {
+        self.pool.close().await;
+    }
+
     pub(super) async fn lookup(&self) -> sqlx::Result<Lookup> {
         let mut db = self.pool.acquire().await?;
         let is_over = Arc::new(AtomicBool::new(false));
