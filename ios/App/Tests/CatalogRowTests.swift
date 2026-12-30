@@ -35,9 +35,9 @@ struct CatalogRowTests {
         #expect(CatalogSlot.get.kind != CatalogSlot.ready.kind)
     }
 
-    @Test func picturesOnlyOverHTTPS() {
-        #expect(pictureURL("https://example.com/a.jpg")?.host() == "example.com")
-        for address in ["http://example.com/a.jpg", "file:///a.jpg", "/a.jpg", "", nil] { #expect(pictureURL(address) == nil) }
+    @Test func addressesOnlyOverHTTPS() {
+        #expect(secureURL("https://example.com/a.jpg")?.host() == "example.com")
+        for address in ["http://example.com/a.jpg", "file:///a.jpg", "/a.jpg", "", nil] { #expect(secureURL(address) == nil) }
     }
 
     @Test(arguments: [

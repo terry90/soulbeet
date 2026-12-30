@@ -78,7 +78,7 @@ final class CatalogCovers {
     private func source(release: String?, group: String?, address: String?) -> Source? {
         guard let serves = serves() else { return nil }
         if serves, let release = release?.unlessBlank { return .release(id: release, group: group?.unlessBlank) }
-        return pictureURL(address).map(Source.address)
+        return secureURL(address).map(Source.address)
     }
 
     /// What can be shown at once.
@@ -166,7 +166,7 @@ final class CatalogCovers {
 }
 
 /// Only from an encrypted address.
-func pictureURL(_ address: String?) -> URL? {
+func secureURL(_ address: String?) -> URL? {
     guard let url = address.flatMap(URL.init), url.scheme?.lowercased() == "https", url.host() != nil else { return nil }
     return url
 }

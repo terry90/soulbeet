@@ -12,6 +12,7 @@ final class Stage {
     let speaker = FakeCastChannel()
     let phone = FakePhoneVolume()
     let silence = FakeSilence()
+    let clipOutput = FakeClipOutput()
     let services: AppServices
     let account: Account
     private let folder = URL.temporaryDirectory.appending(path: "Stage-\(UUID().uuidString)")
@@ -38,7 +39,7 @@ final class Stage {
                 stepLimit: .milliseconds(200)), settings: settings, choices: nil,
             engine: engine, finder: CastFinder(looks: false),
             speaker: { [speaker] _ in speaker }, picked: PickedLyrics(), phone: phone, silence: silence,
-            network: StubServer.configuration)
+            clipOutput: clipOutput, network: StubServer.configuration)
         core.answers.streams = website.url
         await services.session.start()
         // A sync that is held never ends.

@@ -113,6 +113,8 @@ protocol SessionCore: AnyObject, Sendable {
     func searchRemote(
         query: String, provider: String?, limit: UInt32, more: any CatalogSearchListener
     ) async throws -> FfiRemoteCatalogResults
+    /// Which songs have a preview, and where this iPhone streams it from. Only when `FfiClipRows` says so.
+    func findClips(ask: FfiClipAsk) async throws -> FfiClipAnswer
     /// Nil when the release has no cover.
     func catalogCover(releaseMbid: String, releaseGroupMbid: String?) async throws -> Data?
     func getRemoteAlbum(albumId: String, title: String) async throws -> FfiRemoteAlbumDetail

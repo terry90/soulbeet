@@ -91,6 +91,7 @@ struct OnlineAlbumScreen: View {
         }
         .pageTop("")
         .catalogPage(songs: page?.tracks ?? [])
+        .clips(of: page?.tracks ?? [], isSettled: page != nil)
         .editionSheet($edition)
     }
 
@@ -164,6 +165,7 @@ struct OnlineArtistScreen: View {
         }
         .pageTop("")
         .catalogPage(songs: page?.topTracks ?? [])
+        .clips(of: page?.topTracks ?? [], isSettled: page != nil)
         .editionSheet($edition)
     }
 

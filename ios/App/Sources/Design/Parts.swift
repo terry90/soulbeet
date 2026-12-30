@@ -52,6 +52,16 @@ struct PlaySymbol: View {
     }
 }
 
+/// A part of a circle, from the top.
+struct Arc: View {
+    let part: Double
+    let width: CGFloat
+
+    var body: some View {
+        Circle().trim(from: 0, to: part).stroke(.tint, style: .init(lineWidth: width, lineCap: .round)).rotationEffect(.degrees(-90))
+    }
+}
+
 /// A short word in capitals, such as the kind of a mix.
 struct Tag: View {
     let text: String
