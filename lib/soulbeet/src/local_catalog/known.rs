@@ -1,6 +1,6 @@
 //! What of an artist is in the catalog, to ask MusicBrainz for the rest.
 
-use super::reader::{unavailable, LocalCatalog};
+use super::reader::{LocalCatalog, Lookup};
 use super::rows::mbid_text;
 use super::schema::{CodeOf, Kind, STATUS_OFFICIAL};
 use crate::MetadataError;
@@ -13,11 +13,16 @@ impl LocalCatalog {
         artist: &str,
         at_most: usize,
     ) -> Result<Option<Vec<String>>, MetadataError> {
-        self.read_known(artist, at_most).await.map_err(unavailable)
+        self.read(|lookup| self.read_known(lookup, artist, at_most))
+            .await
     }
 
-    async fn read_known(&self, artist: &str, at_most: usize) -> sqlx::Result<Option<Vec<String>>> {
-        let mut lookup = self.lookup().await?;
+    async fn read_known(
+        &self,
+        mut lookup: Lookup,
+        artist: &str,
+        at_most: usize,
+    ) -> sqlx::Result<Option<Vec<String>>> {
         let own = lookup.files.ids_of(Kind::Artist, artist).await?;
         if own.is_empty() {
             return Ok(None);
@@ -40,8 +45,7 @@ impl LocalCatalog {
 
     /// Whether one of these releases is here, also under an MBID that it had before.
     pub async fn has_any_release(&self, releases: &[String]) -> Result<bool, MetadataError> {
-        let look = async {
-            let mut lookup = self.lookup().await?;
+        let look = |mut lookup: Lookup| async move {
             for release in releases {
                 let found = lookup.files.ids_of(Kind::Edition, release).await?;
                 if !found.is_empty() {
@@ -50,6 +54,6 @@ impl LocalCatalog {
             }
             Ok(false)
         };
-        look.await.map_err(unavailable)
+        self.read(look).await
     }
 }

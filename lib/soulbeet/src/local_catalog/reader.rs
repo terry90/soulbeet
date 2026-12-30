@@ -1,12 +1,14 @@
 //! Answers from a snapshot on disk as a `CatalogReader`.
 
 use std::collections::{HashMap, HashSet};
+use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
+use futures::TryFutureExt;
 use shared::catalog_key::CatalogKey;
 use shared::failure::Service;
 use shared::metadata::{
@@ -19,6 +21,7 @@ use shared::search_norm::{
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use sqlx::{FromRow, SqliteConnection, SqlitePool};
 use thiserror::Error;
+use tracing::warn;
 
 use super::asked::Asked;
 use super::files::{without_twins, Files, Id, NamesOfFiles, Place};
@@ -43,6 +46,7 @@ const CONNECTIONS: u32 = 4;
 const TIME_LIMIT: Duration = Duration::from_secs(8);
 /// Steps of SQLite between two looks at whether to stop, well under a millisecond of them.
 const STEPS: i32 = 1000;
+const SQLITE_INTERRUPT: &str = "9";
 
 const TOP_TRACKS: usize = 25;
 /// The best known recordings of an artist among which his top tracks are.
@@ -78,6 +82,7 @@ pub struct LocalCatalog {
     merged: Arc<HashSet<Id>>,
     codes: Codes,
     words: Words,
+    unread_additions: OnceLock<String>,
 }
 
 struct File {
@@ -99,7 +104,13 @@ impl Drop for Lookup {
     }
 }
 
-pub(super) fn unavailable(error: sqlx::Error) -> MetadataError {
+/// Whether a lookup ended because it took too long.
+fn is_stopped(error: &sqlx::Error) -> bool {
+    let code = error.as_database_error().and_then(|e| e.code());
+    code.as_deref() == Some(SQLITE_INTERRUPT)
+}
+
+fn unavailable(error: sqlx::Error) -> MetadataError {
     MetadataError::Unavailable {
         service: Service::Musicbrainz,
         status: None,
@@ -200,6 +211,7 @@ impl LocalCatalog {
             merged: Arc::default(),
             codes,
             words,
+            unread_additions: OnceLock::new(),
         };
         if let Some(additions) = additions {
             catalog.add(additions).await?;
@@ -228,6 +240,11 @@ impl LocalCatalog {
         Some(self.files.get(1)?.generation.as_str())
     }
 
+    /// Why the full catalog had to answer without its additions, the first time.
+    pub fn unread_additions(&self) -> Option<&str> {
+        self.unread_additions.get().map(String::as_str)
+    }
+
     /// Waits for what still runs and lets go of the file.
     pub async fn close(&self) {
         for file in &self.files {
@@ -235,12 +252,33 @@ impl LocalCatalog {
         }
     }
 
+    /// What `ask` finds. In the full catalog alone when its additions cannot be read.
+    pub(super) async fn read<T, F>(&self, ask: impl Fn(Lookup) -> F) -> Result<T, MetadataError>
+    where
+        F: Future<Output = sqlx::Result<T>>,
+    {
+        let error = match self.lookup().and_then(&ask).await {
+            Err(e) if self.additions().is_some() && !is_stopped(&e) => e,
+            found => return found.map_err(unavailable),
+        };
+        let full = self.lookup_in(&self.files[..1], Arc::default());
+        let found = full.and_then(&ask).await.map_err(unavailable)?;
+        if self.unread_additions.set(error.to_string()).is_ok() {
+            warn!("The full music catalog answers without its additions: {error}");
+        }
+        Ok(found)
+    }
+
     pub(super) async fn lookup(&self) -> sqlx::Result<Lookup> {
+        self.lookup_in(&self.files, self.merged.clone()).await
+    }
+
+    async fn lookup_in(&self, of: &[File], merged: Arc<HashSet<Id>>) -> sqlx::Result<Lookup> {
         let is_over = Arc::new(AtomicBool::new(false));
         let started = Instant::now();
-        let mut files = Vec::with_capacity(self.files.len());
+        let mut files = Vec::with_capacity(of.len());
         // One after the other, so that no two lookups wait for each other.
-        for file in &self.files {
+        for file in of {
             let mut db = file.pool.acquire().await?;
             let is_over = is_over.clone();
             let goes_on =
@@ -249,10 +287,7 @@ impl LocalCatalog {
             files.push(db);
         }
         Ok(Lookup {
-            files: Files {
-                dbs: files,
-                merged: self.merged.clone(),
-            },
+            files: Files { dbs: files, merged },
             is_over,
             started,
         })
@@ -269,7 +304,7 @@ impl LocalCatalog {
         Result<Found<CatalogAlbum>, MetadataError>,
         Result<Found<CatalogArtist>, MetadataError>,
     ) {
-        let songs = SharedSongs::new();
+        let songs = SharedSongs::default();
         tokio::join!(
             self.tracks_for(query, limit, &songs),
             self.albums_for(query, limit, &songs),
@@ -283,7 +318,7 @@ impl LocalCatalog {
         query: &str,
         limit: usize,
     ) -> Result<Found<CatalogTrack>, MetadataError> {
-        self.tracks_for(query, limit, &SharedSongs::new()).await
+        self.tracks_for(query, limit, &SharedSongs::default()).await
     }
 
     /// Like `find_albums`, with how sure the rows are.
@@ -292,7 +327,7 @@ impl LocalCatalog {
         query: &str,
         limit: usize,
     ) -> Result<Found<CatalogAlbum>, MetadataError> {
-        self.albums_for(query, limit, &SharedSongs::new()).await
+        self.albums_for(query, limit, &SharedSongs::default()).await
     }
 
     /// Like `find_artists`, with how sure the rows are.
@@ -301,7 +336,8 @@ impl LocalCatalog {
         query: &str,
         limit: usize,
     ) -> Result<Found<CatalogArtist>, MetadataError> {
-        self.artists_for(query, limit, &SharedSongs::new()).await
+        self.artists_for(query, limit, &SharedSongs::default())
+            .await
     }
 
     async fn tracks_for(
@@ -313,9 +349,11 @@ impl LocalCatalog {
         let Some(asked) = Asked::new(query).filter(|_| limit > 0) else {
             return Ok(Found::nothing());
         };
-        let mut lookup = self.lookup().await.map_err(unavailable)?;
-        let found = self.search(&mut lookup).tracks(&asked, limit, songs).await;
-        found.map_err(unavailable)
+        self.read(|mut lookup| {
+            let asked = &asked;
+            async move { self.search(&mut lookup).tracks(asked, limit, songs).await }
+        })
+        .await
     }
 
     async fn albums_for(
@@ -327,9 +365,11 @@ impl LocalCatalog {
         let Some(asked) = Asked::new(query).filter(|_| limit > 0) else {
             return Ok(Found::nothing());
         };
-        let mut lookup = self.lookup().await.map_err(unavailable)?;
-        let found = self.search(&mut lookup).albums(&asked, limit, songs).await;
-        found.map_err(unavailable)
+        self.read(|mut lookup| {
+            let asked = &asked;
+            async move { self.search(&mut lookup).albums(asked, limit, songs).await }
+        })
+        .await
     }
 
     async fn artists_for(
@@ -341,9 +381,11 @@ impl LocalCatalog {
         let Some(asked) = Asked::new(query).filter(|_| limit > 0) else {
             return Ok(Found::nothing());
         };
-        let mut lookup = self.lookup().await.map_err(unavailable)?;
-        let found = self.search(&mut lookup).artists(&asked, limit, songs).await;
-        found.map_err(unavailable)
+        self.read(|mut lookup| {
+            let asked = &asked;
+            async move { self.search(&mut lookup).artists(asked, limit, songs).await }
+        })
+        .await
     }
 
     fn search<'a>(&'a self, lookup: &'a mut Lookup) -> Search<'a> {
@@ -356,8 +398,11 @@ impl LocalCatalog {
     }
 
     /// None when there is no such release.
-    async fn read_album(&self, release: &str) -> sqlx::Result<Option<CatalogAlbumDetail>> {
-        let mut lookup = self.lookup().await?;
+    async fn read_album(
+        &self,
+        mut lookup: Lookup,
+        release: &str,
+    ) -> sqlx::Result<Option<CatalogAlbumDetail>> {
         for db in &mut lookup.files.dbs {
             let found = self.album_in(db, release).await?;
             if found.is_some() {
@@ -427,10 +472,10 @@ impl LocalCatalog {
     /// None when there is no such artist.
     async fn read_artist(
         &self,
+        mut lookup: Lookup,
         artist: ArtistRef<'_>,
         limit: usize,
     ) -> sqlx::Result<Option<ArtistCatalog>> {
-        let mut lookup = self.lookup().await?;
         let files = &mut lookup.files;
         let mbid = match artist {
             ArtistRef::Name(name) => {
@@ -529,8 +574,11 @@ impl LocalCatalog {
     }
 
     /// None when there is no such release or release group.
-    async fn read_editions(&self, of: EditionsOf<'_>) -> sqlx::Result<Option<Vec<AlbumEdition>>> {
-        let mut lookup = self.lookup().await?;
+    async fn read_editions(
+        &self,
+        mut lookup: Lookup,
+        of: EditionsOf<'_>,
+    ) -> sqlx::Result<Option<Vec<AlbumEdition>>> {
         let album = match of {
             EditionsOf::Mbid(mbid) => lookup.files.album_with(mbid).await?,
             EditionsOf::Named { artist, title } => {
@@ -605,8 +653,7 @@ impl LocalCatalog {
         Ok(Some(list_editions(editions.collect())))
     }
 
-    async fn read_key(&self, key: &CatalogKey) -> sqlx::Result<TrackFound> {
-        let mut lookup = self.lookup().await?;
+    async fn read_key(&self, mut lookup: Lookup, key: &CatalogKey) -> sqlx::Result<TrackFound> {
         for db in &mut lookup.files.dbs {
             let found = self.key_in(db, key).await?;
             if found != TrackFound::Gone {
@@ -762,8 +809,11 @@ impl LocalCatalog {
     }
 
     /// None when nothing is linked to it.
-    async fn read_linked(&self, id: DeezerId) -> sqlx::Result<Option<LinkedToDeezer>> {
-        let mut lookup = self.lookup().await?;
+    async fn read_linked(
+        &self,
+        mut lookup: Lookup,
+        id: DeezerId,
+    ) -> sqlx::Result<Option<LinkedToDeezer>> {
         for db in &mut lookup.files.dbs {
             let found = self.linked_in(db, id).await?;
             if found.is_some() {
@@ -855,7 +905,9 @@ impl CatalogReader for LocalCatalog {
     }
 
     async fn album_detail(&self, release_mbid: &str) -> Result<CatalogAlbumDetail, MetadataError> {
-        let found = self.read_album(release_mbid).await.map_err(unavailable)?;
+        let found = self
+            .read(|lookup| self.read_album(lookup, release_mbid))
+            .await?;
         found.ok_or_else(|| not_found(format!("no release {release_mbid}")))
     }
 
@@ -864,21 +916,23 @@ impl CatalogReader for LocalCatalog {
         artist: ArtistRef<'_>,
         limit: usize,
     ) -> Result<ArtistCatalog, MetadataError> {
-        let found = self.read_artist(artist, limit).await.map_err(unavailable)?;
+        let found = self
+            .read(|lookup| self.read_artist(lookup, artist, limit))
+            .await?;
         found.ok_or_else(|| not_found(format!("no artist for {artist:?}")))
     }
 
     async fn editions(&self, of: EditionsOf<'_>) -> Result<Vec<AlbumEdition>, MetadataError> {
-        let found = self.read_editions(of).await.map_err(unavailable)?;
+        let found = self.read(|lookup| self.read_editions(lookup, of)).await?;
         found.ok_or_else(|| not_found(format!("no album for {of:?}")))
     }
 
     async fn find_by_key(&self, key: &CatalogKey) -> Result<TrackFound, MetadataError> {
-        self.read_key(key).await.map_err(unavailable)
+        self.read(|lookup| self.read_key(lookup, key)).await
     }
 
     async fn linked_to_deezer(&self, id: DeezerId) -> Result<LinkedToDeezer, MetadataError> {
-        let found = self.read_linked(id).await.map_err(unavailable)?;
+        let found = self.read(|lookup| self.read_linked(lookup, id)).await?;
         found.ok_or_else(|| not_found(format!("nothing is linked to {id:?}")))
     }
 }

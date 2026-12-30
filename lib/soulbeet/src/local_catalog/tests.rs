@@ -1407,6 +1407,50 @@ async fn an_album_a_key_or_a_deezer_number_is_found_in_either_file() {
 }
 
 #[tokio::test]
+async fn the_full_catalog_answers_alone_when_its_additions_cannot_be_read() {
+    let folder = tempfile::tempdir().unwrap();
+    let [full, additions] = ["full", "additions"].map(|name| folder.path().join(name));
+    build_snapshot(&full).unwrap();
+    build_additions(&additions).unwrap();
+    // Opening them needs none of these.
+    let lost = ["artist", "album", "edition", "recording", "deezer"];
+    let sql = lost.map(|table| format!("DROP TABLE {table};")).concat();
+    change(&additions, &sql).await;
+    let both = LocalCatalog::open_with(&full, &additions).await.unwrap();
+    let alone = LocalCatalog::open(&full).await.unwrap();
+
+    for words in ["nirvana", "come as you are", "nevermind", "nirvna"] {
+        let (tracks, albums, artists) = both.search_all(words, 20).await;
+        let own = alone.search_all(words, 20).await;
+        assert_eq!(tracks.unwrap(), own.0.unwrap(), "{words}");
+        assert_eq!(albums.unwrap(), own.1.unwrap(), "{words}");
+        assert_eq!(artists.unwrap(), own.2.unwrap(), "{words}");
+    }
+    let (nirvana, nevermind) = (mbid('a', 5), mbid('c', 2));
+    for artist in [ArtistRef::Name("Nirvana"), ArtistRef::Mbid(&nirvana)] {
+        let page = both.artist_catalog(artist, 50).await.unwrap();
+        assert_eq!(page, alone.artist_catalog(artist, 50).await.unwrap());
+    }
+    let (artist, title) = ("Nirvana", "Nevermind");
+    let named = EditionsOf::Named { artist, title };
+    for of in [EditionsOf::Mbid(&nevermind), named] {
+        let found = both.editions(of).await.unwrap();
+        assert_eq!(found, alone.editions(of).await.unwrap());
+    }
+    // What the full catalog does not have is looked for in the other file.
+    let missing = mbid('c', 999);
+    let gone = both.album_detail(&missing).await.unwrap_err();
+    assert!(matches!(gone, MetadataError::NotFound { .. }), "{gone}");
+    let key = CatalogKey::track(&missing, &mbid('e', 999)).unwrap();
+    assert_eq!(both.find_by_key(&key).await.unwrap(), TrackFound::Gone);
+    let gone = both.linked_to_deezer(DeezerId::Album(1)).await.unwrap_err();
+    assert!(matches!(gone, MetadataError::NotFound { .. }), "{gone}");
+    let known = both.known_albums(&nirvana, 50).await.unwrap();
+    assert_eq!(known, alone.known_albums(&nirvana, 50).await.unwrap());
+    assert!(!both.has_any_release(&[missing]).await.unwrap());
+}
+
+#[tokio::test]
 async fn an_album_that_was_merged_into_a_new_one_is_not_shown_beside_it() {
     let folder = tempfile::tempdir().unwrap();
     let [full, additions] = ["full", "additions"].map(|name| folder.path().join(name));

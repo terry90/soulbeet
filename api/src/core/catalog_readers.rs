@@ -125,7 +125,7 @@ async fn sample(catalog: &LocalCatalog) -> Result<(), String> {
             page.await.map_err(broken)?;
         }
     }
-    Ok(())
+    catalog.unread_additions().map_or(Ok(()), |e| Err(e.into()))
 }
 
 /// Whom one request asks. It stays on the catalog that was active when it came in.
@@ -447,6 +447,16 @@ mod tests {
         assert!(refused.contains(ADDITIONS_GENERATION), "{refused}");
         std::fs::write(&additions, "no catalog").unwrap();
         assert!(probe(&files).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn additions_that_open_and_cannot_be_read_are_not_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let (full, additions) = installed(dir.path());
+        test_readers::change(&additions, "DROP TABLE recording").await;
+        let additions = Some(additions);
+        let refused = probe(&Files { full, additions }).await.unwrap_err();
+        assert!(refused.contains("recording"), "{refused}");
     }
 
     #[tokio::test]

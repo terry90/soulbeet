@@ -154,7 +154,8 @@ pub struct Songs {
 }
 
 /// The songs for some words, which searches for other kinds of rows with the same words share.
-pub type SharedSongs = OnceCell<Songs>;
+/// First those of the full catalog alone, then those of both files.
+pub type SharedSongs = [OnceCell<Songs>; 2];
 
 impl Songs {
     /// The best of them, as many as speak for their artists and albums.
@@ -578,7 +579,7 @@ impl Search<'_> {
         shared: &'s SharedSongs,
     ) -> sqlx::Result<&'s Songs> {
         let limit = limit.max(SPEAKING_SONGS);
-        shared
+        shared[self.files.dbs.len() - 1]
             .get_or_try_init(|| self.look_for_songs(asked, limit))
             .await
     }
