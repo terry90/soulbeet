@@ -145,6 +145,8 @@ struct World {
     unreadable: Arc<Mutex<Vec<String>>>,
     /// How long the readers take to move to another catalog.
     move_takes: Arc<Mutex<Duration>>,
+    probe_takes: Arc<Mutex<Duration>>,
+    probing: Arc<()>,
 }
 
 impl World {
@@ -162,6 +164,8 @@ impl World {
             activated: Arc::default(),
             unreadable: Arc::default(),
             move_takes: Arc::default(),
+            probe_takes: Arc::default(),
+            probing: Arc::default(),
         };
         world.set_free(PLENTY);
         world
@@ -255,10 +259,14 @@ impl World {
     async fn started_with(&self, trusted: Vec<VerifyingKey>) -> Arc<Catalog> {
         let (heard, unreadable) = (self.activated.clone(), self.unreadable.clone());
         let move_takes = self.move_takes.clone();
+        let (probe_takes, probing) = (self.probe_takes.clone(), self.probing.clone());
         let reader = Reader {
             probe: Box::new(move |files| {
                 let unreadable = lock(&unreadable).clone();
+                let (takes, probing) = (*lock(&probe_takes), probing.clone());
                 Box::pin(async move {
+                    let _probing = probing;
+                    tokio::time::sleep(takes).await;
                     for file in [Some(files.full), files.additions].into_iter().flatten() {
                         if unreadable.contains(&title(&file).await?) {
                             return Err("no such column".into());
@@ -702,6 +710,21 @@ async fn a_file_that_answers_no_lookups_is_not_used() {
         last_code(&status),
         Some(FailureCode::TransferChecksumMismatch)
     );
+    assert_eq!(active_of(&catalog).as_deref(), Some(V1));
+}
+
+#[tokio::test]
+async fn a_long_look_at_a_new_catalog_ends_when_the_installation_is_stopped() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1]).await;
+    world.publish(V2).await;
+    *lock(&world.probe_takes) = Duration::from_secs(3600);
+    let idle = Arc::strong_count(&world.probing);
+    catalog.control(CatalogControl::Install).await.unwrap();
+    until("the look at it", || Arc::strong_count(&world.probing) > idle).await;
+    catalog.control(CatalogControl::Cancel).await.unwrap();
+    ended(&catalog).await;
+    until("its end", || Arc::strong_count(&world.probing) == idle).await;
     assert_eq!(active_of(&catalog).as_deref(), Some(V1));
 }
 

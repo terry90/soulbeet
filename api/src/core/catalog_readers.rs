@@ -3,6 +3,7 @@
 
 use std::any::Any;
 use std::sync::{Arc, LazyLock};
+use std::time::Duration;
 
 use futures::future::BoxFuture;
 use soulbeet::catalog_track::{ArtistRef, EditionsOf, TrackFound};
@@ -19,6 +20,8 @@ use crate::services;
 
 /// Some of these words are in every catalog worth having.
 const SAMPLES: [&str; 3] = ["love", "live", "the"];
+/// How long they are looked for. A disk that takes longer says nothing about the file.
+const SAMPLE_TIME: Duration = Duration::from_secs(60);
 
 /// Keeps answers of MusicBrainz for everybody on this server.
 pub(super) static KEPT: LazyLock<Arc<dyn KnowledgeCache>> =
@@ -38,7 +41,7 @@ pub struct OpenCatalog {
 /// Opens what `music_catalog` activates.
 pub fn opener() -> Reader {
     Reader {
-        probe: Box::new(|files| Box::pin(async move { probe(&files).await })),
+        probe: Box::new(|files| Box::pin(async move { probe(&files, SAMPLE_TIME).await })),
         activated: Box::new(|snapshot| Box::pin(activate(snapshot))),
     }
 }
@@ -78,8 +81,8 @@ async fn open(files: &Files) -> Result<LocalCatalog, OpenError> {
 }
 
 /// Tells whether `files` can be used: the newest is what the manifest beside it says, and the pages
-/// of what a search finds in them open.
-async fn probe(files: &Files) -> Result<(), String> {
+/// of what a search finds in them open, as far as `time` allows to look.
+async fn probe(files: &Files, time: Duration) -> Result<(), String> {
     let newest = files.additions.as_ref().unwrap_or(&files.full);
     let manifest = tokio::fs::read(newest.with_file_name("manifest.json")).await;
     let manifest = manifest.map_err(|e| format!("its manifest cannot be read: {e}"))?;
@@ -90,16 +93,22 @@ async fn probe(files: &Files) -> Result<(), String> {
     };
     let listed = listed.map(|generation| generation.to_string());
     let catalog = open(files).await.map_err(|e| e.to_string())?;
+    let catalog = catalog.with_time_limit(Duration::MAX);
     let own = catalog.additions().or_else(|| catalog.generation());
     let result = if own == listed.as_deref() {
-        sample(&catalog).await
+        let sampled = tokio::time::timeout(time, sample(&catalog)).await;
+        sampled.unwrap_or_else(|_| {
+            warn!("The disk is too slow to try the whole music catalog, which is used");
+            Ok(())
+        })
     } else {
         let named = |generation: Option<&str>| generation.unwrap_or("unknown").to_string();
         let (own, listed) = (named(own), named(listed.as_deref()));
         Err(format!("it is version {own} and not {listed}"))
     };
+    let unread = catalog.unread_additions().map(str::to_string);
     catalog.close().await;
-    result
+    result.and(unread.map_or(Ok(()), Err))
 }
 
 async fn sample(catalog: &LocalCatalog) -> Result<(), String> {
@@ -125,7 +134,7 @@ async fn sample(catalog: &LocalCatalog) -> Result<(), String> {
             page.await.map_err(broken)?;
         }
     }
-    catalog.unread_additions().map_or(Ok(()), |e| Err(e.into()))
+    Ok(())
 }
 
 /// Whom one request asks. It stays on the catalog that was active when it came in.
@@ -176,7 +185,6 @@ pub(crate) mod test_readers {
     use std::collections::HashSet;
     use std::path::Path;
     use std::sync::Mutex;
-    use std::time::Duration;
 
     use async_trait::async_trait;
     use shared::catalog_key::CatalogKey;
@@ -416,15 +424,15 @@ mod tests {
             full: full.clone(),
             additions: None,
         };
-        assert_eq!(probe(&files).await, Ok(()));
+        assert_eq!(probe(&files, SAMPLE_TIME).await, Ok(()));
 
         list(&full, "20270101-000000-1", None);
-        let refused = probe(&files).await.unwrap_err();
+        let refused = probe(&files, SAMPLE_TIME).await.unwrap_err();
         assert!(refused.contains(GENERATION), "{refused}");
         assert!(refused.contains("20270101-000000-1"), "{refused}");
 
         std::fs::write(&full, "no catalog").unwrap();
-        assert!(probe(&files).await.is_err());
+        assert!(probe(&files, SAMPLE_TIME).await.is_err());
     }
 
     #[tokio::test]
@@ -435,18 +443,18 @@ mod tests {
             full: full.clone(),
             additions: Some(additions.clone()),
         };
-        assert_eq!(probe(&files).await, Ok(()));
+        assert_eq!(probe(&files, SAMPLE_TIME).await, Ok(()));
         let with_itself = Files {
             full: full.clone(),
             additions: Some(full.clone()),
         };
-        assert!(probe(&with_itself).await.is_err());
+        assert!(probe(&with_itself, SAMPLE_TIME).await.is_err());
 
         list(&additions, GENERATION, Some("20270201-000000-1"));
-        let refused = probe(&files).await.unwrap_err();
+        let refused = probe(&files, SAMPLE_TIME).await.unwrap_err();
         assert!(refused.contains(ADDITIONS_GENERATION), "{refused}");
         std::fs::write(&additions, "no catalog").unwrap();
-        assert!(probe(&files).await.is_err());
+        assert!(probe(&files, SAMPLE_TIME).await.is_err());
     }
 
     #[tokio::test]
@@ -455,8 +463,25 @@ mod tests {
         let (full, additions) = installed(dir.path());
         test_readers::change(&additions, "DROP TABLE recording").await;
         let additions = Some(additions);
-        let refused = probe(&Files { full, additions }).await.unwrap_err();
+        let refused = probe(&Files { full, additions }, SAMPLE_TIME).await.unwrap_err();
         assert!(refused.contains("recording"), "{refused}");
+    }
+
+    #[tokio::test]
+    async fn a_catalog_on_a_disk_too_slow_to_tell_is_used() {
+        let dir = tempfile::tempdir().unwrap();
+        let (full, _) = installed(dir.path());
+        // Its rows never end.
+        let slow = "ALTER TABLE recording RENAME TO kept;
+                    CREATE VIEW recording AS
+                    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
+                    SELECT kept.* FROM kept, n WHERE n.i < 0";
+        test_readers::change(&full, slow).await;
+        let files = Files {
+            full,
+            additions: None,
+        };
+        assert_eq!(probe(&files, Duration::from_millis(300)).await, Ok(()));
     }
 
     #[tokio::test]
