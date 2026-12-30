@@ -240,7 +240,7 @@ mod tests {
         let deps = RecordingDeps::into_ledger(importer.clone(), acq.ledger.clone());
         let restarted = ImportQueue::new(deps);
         let restored = ImportJob::from_stored(kept, alice());
-        restarted.restore(restored, &[shown.clone()]).await.unwrap();
+        restarted.restore(restored, std::slice::from_ref(&shown)).await.unwrap();
         importer.script(no_match(0));
         for choice in [ImportChoice::Auto, ImportChoice::AsIs] {
             until_kept(&restarted, &shown.item).await;

@@ -2078,6 +2078,7 @@ mod tests {
             attempts: 1,
             queue_position: None,
             pending_retry: None,
+            tries_again_at: None,
             job: None,
             job_id: None,
             request: None,
