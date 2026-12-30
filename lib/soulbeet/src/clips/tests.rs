@@ -803,6 +803,23 @@ fn the_film_of_an_album_is_not_an_edition_of_it() {
 }
 
 #[test]
+fn the_name_of_an_album_is_one_clean_line() {
+    let named = |name: &str| {
+        let body = serde_json::json!({"results": [{"kind": "song", "trackId": 1, "artistName": "A",
+            "trackName": "T", "collectionName": name, "collectionId": 1, "discNumber": 1,
+            "discCount": 1, "trackNumber": 1, "trackCount": 1, "country": "FRA"}]});
+        parse(body.to_string().as_bytes()).unwrap().remove(0).album
+    };
+    assert_eq!(
+        named(" Catching\n\u{0}Z's \u{202e}(Deluxe)\u{2069}  "),
+        "Catching Z's (Deluxe)"
+    );
+    // Joins the letters of some scripts.
+    let joined = "\u{0645}\u{06cc}\u{200c}\u{062e}\u{0648}\u{0627}\u{0647}\u{0645}";
+    assert_eq!(named(joined), joined);
+}
+
+#[test]
 fn an_edition_behind_the_same_barcode_is_told_by_its_tracks() {
     let rows = answer!("riptide_barcode_us");
     let track = track(
