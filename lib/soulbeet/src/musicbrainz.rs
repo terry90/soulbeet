@@ -7,7 +7,7 @@ use musicbrainz_rs::{
         release_group::{ReleaseGroup, ReleaseGroupPrimaryType, ReleaseGroupSecondaryType},
         BrowseResult,
     },
-    Browse, Fetch, MusicBrainzClient, Search,
+    Browse, BrowseQuery, Fetch, MusicBrainzClient, Search,
 };
 use serde::Serialize;
 use shared::catalog_search::CatalogSection;
@@ -1947,13 +1947,10 @@ fn country_preference_rank(country: Option<&str>) -> u8 {
     }
 }
 
-/// Converts MusicBrainz release-group releases into deduplicated, sorted audio-only
-/// `AlbumEdition` entries. Keeps official audio releases when present (falling back
-/// to status-less releases if no official release exists, never bootlegs/promos),
-/// excludes DVD-Video/Blu-ray/data discs, deduplicates by
-/// `(title, disambiguation, track_count, year)`, and sorts earliest year + standard
-/// track count first.
-pub(crate) fn editions_from_releases(
+/// The official audio pressings among `releases`, best match first: earliest year, then fewest
+/// tracks. Releases with no status count only when none is official, bootlegs and promotions
+/// never. Video and data discs are not counted. Releases that show the same facts are one.
+fn editions_from_releases(
     releases: Vec<Release>,
     release_group_id: Option<&str>,
 ) -> Vec<AlbumEdition> {
@@ -1968,105 +1965,111 @@ pub(crate) fn editions_from_releases(
                 > 0
     });
 
-    type DedupKey = (String, String, u32, String);
-    type EditionRank = (u8, u8, bool, String);
-    let mut best_by_key: HashMap<DedupKey, (EditionRank, AlbumEdition)> = HashMap::new();
-
-    for r in releases {
-        let status_ok = if any_official_audio {
-            r.status == Some(ReleaseStatus::Official)
-        } else {
-            r.status.is_none() || r.status == Some(ReleaseStatus::Official)
-        };
-        if !status_ok {
-            continue;
-        }
-
-        let media = r.media.as_deref().unwrap_or(&[]);
-        let audio_media: Vec<&Media> = media
-            .iter()
-            .filter(|m| !is_non_audio_medium_format(m.format.as_deref()))
-            .collect();
-        let track_count: u32 = audio_media.iter().map(|m| audio_track_count_for_medium(m)).sum();
-        if track_count == 0 {
-            continue;
-        }
-
-        let title = r.title.trim().to_string();
-        if title.is_empty() {
-            continue;
-        }
-        let year = extract_year(r.date.as_ref().map(|d| d.0.as_str()));
-        let country = r
-            .country
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let disambiguation = r
-            .disambiguation
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let format = format_audio_media_summary(&audio_media);
-
-        let key: DedupKey = (
-            fold_search_text(&title),
-            disambiguation
-                .as_deref()
-                .map(fold_search_text)
-                .unwrap_or_default(),
-            track_count,
-            year.clone().unwrap_or_default(),
-        );
-
-        let rank = (
-            format_preference_rank(format.as_deref()),
-            country_preference_rank(country.as_deref()),
-            r.date.is_none(),
-            r.id.clone(),
-        );
-
-        let edition = AlbumEdition {
-            id: r.id,
-            title,
-            year,
-            country,
-            disambiguation,
-            track_count,
-            format,
-            release_group_id: release_group_id.map(str::to_string),
-            date: r.date.as_ref().map(|d| d.0.clone()),
-            barcode: r.barcode.filter(|b| !b.is_empty()),
-        };
-
-        match best_by_key.get(&key) {
-            Some((existing_rank, _)) if *existing_rank <= rank => {}
-            _ => {
-                best_by_key.insert(key, (rank, edition));
+    let mut editions: Vec<AlbumEdition> = releases
+        .into_iter()
+        .filter_map(|r| {
+            let status_ok = r.status == Some(ReleaseStatus::Official)
+                || (!any_official_audio && r.status.is_none());
+            let audio_media = audio_media(&r);
+            let track_count: u32 = audio_media
+                .iter()
+                .map(|m| audio_track_count_for_medium(m))
+                .sum();
+            let title = r.title.trim().to_string();
+            if !status_ok || track_count == 0 || title.is_empty() {
+                return None;
             }
-        }
-    }
-
-    let mut editions: Vec<AlbumEdition> = best_by_key
-        .into_values()
-        .map(|(_, edition)| edition)
+            let format = format_audio_media_summary(&audio_media);
+            Some(AlbumEdition {
+                id: r.id,
+                title,
+                year: extract_year(r.date.as_ref().map(|d| d.0.as_str())),
+                country: trimmed(r.country),
+                disambiguation: trimmed(r.disambiguation),
+                track_count,
+                format,
+                release_group_id: release_group_id.map(str::to_string),
+                date: trimmed(r.date.map(|d| d.0)),
+                barcode: trimmed(r.barcode),
+            })
+        })
         .collect();
 
-    editions.sort_by(|a, b| {
-        let a_no_year = a.year.is_none();
-        let b_no_year = b.year.is_none();
-        a_no_year
-            .cmp(&b_no_year)
-            .then_with(|| a.year.cmp(&b.year))
-            .then_with(|| a.track_count.cmp(&b.track_count))
-            .then_with(|| a.disambiguation.is_some().cmp(&b.disambiguation.is_some()))
-            .then_with(|| fold_search_text(&a.title).cmp(&fold_search_text(&b.title)))
-            .then_with(|| a.id.cmp(&b.id))
+    editions.sort_by_cached_key(|e| {
+        (
+            e.year.is_none(),
+            e.year.clone(),
+            e.track_count,
+            e.disambiguation.is_some(),
+            fold_search_text(&e.title),
+            format_preference_rank(e.format.as_deref()),
+            country_preference_rank(e.country.as_deref()),
+            e.date.is_none(),
+            e.date.clone(),
+            e.id.clone(),
+        )
     });
-
+    let mut shown = HashSet::new();
+    editions.retain(|e| {
+        shown.insert((
+            e.title.clone(),
+            e.date.clone(),
+            e.country.clone(),
+            e.format.clone(),
+            e.barcode.clone(),
+            e.disambiguation.clone(),
+            e.track_count,
+        ))
+    });
     editions
+}
+
+/// The discs of `release` that hold music.
+fn audio_media(release: &Release) -> Vec<&Media> {
+    release
+        .media
+        .iter()
+        .flatten()
+        .filter(|m| !is_non_audio_medium_format(m.format.as_deref()))
+        .collect()
+}
+
+/// None for a text MusicBrainz leaves empty or blank.
+fn trimmed(text: Option<String>) -> Option<String> {
+    given(text.map(|t| t.trim().to_string()))
+}
+
+/// Pages of releases read for the pressings of one album, 100 releases at most on each.
+const EDITION_PAGES: usize = 5;
+
+/// Up to `pages` pages of the releases `query` browses, and whether that is all of them.
+async fn browse_releases(
+    client: &MusicBrainzClient,
+    operation_name: &str,
+    pages: usize,
+    query: &BrowseQuery<Release>,
+) -> Result<(Vec<Release>, bool), MetadataError> {
+    let mut releases = Vec::new();
+    for _ in 0..pages {
+        let offset = u16::try_from(releases.len()).expect("a few pages fit an offset");
+        let page = with_retry(operation_name, || {
+            let mut query = query.clone();
+            async move {
+                query
+                    .limit(100)
+                    .offset(offset)
+                    .execute_with_client(client)
+                    .await
+            }
+        })
+        .await?;
+        let empty = page.entities.is_empty();
+        releases.extend(page.entities);
+        if empty || releases.len() >= usize::try_from(page.count).unwrap_or(0) {
+            return Ok((releases, true));
+        }
+    }
+    Ok((releases, false))
 }
 
 /// Fetches available official audio editions from MusicBrainz for `id` (which may be
@@ -2113,23 +2116,17 @@ async fn find_album_editions_for_release_group_with(
     client: &MusicBrainzClient,
     release_group_id: &str,
 ) -> Result<Vec<AlbumEdition>, MetadataError> {
-    let page = with_retry("MusicBrainz release-group editions", || {
-        let rg = release_group_id.to_string();
-        async move {
-            Release::browse()
-                .by_release_group(&rg)
-                .with_medias()
-                .limit(100)
-                .execute_with_client(client)
-                .await
-        }
-    })
+    let mut query = Release::browse();
+    query.by_release_group(release_group_id).with_medias();
+    let (releases, _) = browse_releases(
+        client,
+        "MusicBrainz release-group editions",
+        EDITION_PAGES,
+        &query,
+    )
     .await?;
 
-    Ok(editions_from_releases(
-        page.entities,
-        Some(release_group_id),
-    ))
+    Ok(editions_from_releases(releases, Some(release_group_id)))
 }
 
 /// Resolves a MusicBrainz release group by `artist` and `title` (useful for Deezer
@@ -4685,7 +4682,7 @@ mod tests {
     }
 
     #[test]
-    fn editions_from_releases_filters_non_audio_deduplicates_and_sorts() {
+    fn editions_from_releases_filters_non_audio_and_sorts() {
         let releases: Vec<Release> = serde_json::from_value(serde_json::json!([
             {
                 "id": "rel-std-jp",
@@ -4750,9 +4747,9 @@ mod tests {
         .unwrap();
 
         let editions = editions_from_releases(releases, Some("rg-abbey"));
-        assert_eq!(editions.len(), 3, "DVD-only, bootleg, and duplicate 1969 pressing removed");
-
-        // 1969 standard pressing prefers CD/GB over Vinyl/JP on dedup tie-break
+        assert_eq!(editions.len(), 4, "the DVD-only disc and the bootleg are left out");
+        // Of the two 1969 pressings, CD from GB comes before vinyl from JP.
+        assert_eq!(editions[1].id, "rel-std-jp");
         assert_eq!(editions[0].id, "rel-std-gb");
         assert_eq!(editions[0].year.as_deref(), Some("1969"));
         assert_eq!(editions[0].country.as_deref(), Some("GB"));
@@ -4761,20 +4758,66 @@ mod tests {
         assert_eq!(editions[0].release_group_id.as_deref(), Some("rg-abbey"));
 
         // 2009 remaster excludes the 9-track DVD-Video disc
-        assert_eq!(editions[1].id, "rel-remaster-cd-dvd");
-        assert_eq!(editions[1].year.as_deref(), Some("2009"));
+        assert_eq!(editions[2].id, "rel-remaster-cd-dvd");
+        assert_eq!(editions[2].year.as_deref(), Some("2009"));
         assert_eq!(
-            editions[1].disambiguation.as_deref(),
+            editions[2].disambiguation.as_deref(),
             Some("2009 Remastered Edition")
         );
-        assert_eq!(editions[1].track_count, 12);
-        assert_eq!(editions[1].format.as_deref(), Some("CD"));
+        assert_eq!(editions[2].track_count, 12);
+        assert_eq!(editions[2].format.as_deref(), Some("CD"));
 
         // 2019 Deluxe combines 2 CDs into "2xCD" with 18 audio tracks (excluding 15-track Blu-ray)
-        assert_eq!(editions[2].id, "rel-deluxe");
-        assert_eq!(editions[2].year.as_deref(), Some("2019"));
-        assert_eq!(editions[2].track_count, 18);
-        assert_eq!(editions[2].format.as_deref(), Some("2xCD"));
+        assert_eq!(editions[3].id, "rel-deluxe");
+        assert_eq!(editions[3].year.as_deref(), Some("2019"));
+        assert_eq!(editions[3].track_count, 18);
+        assert_eq!(editions[3].format.as_deref(), Some("2xCD"));
+    }
+
+    #[test]
+    fn pressings_that_differ_in_anything_shown_stay_apart() {
+        let page: BrowseResult<Release> = serde_json::from_str(include_str!(
+            "fixtures/musicbrainz/release_browse_pressings.json"
+        ))
+        .unwrap();
+        let editions = editions_from_releases(page.entities, None);
+        let kept: Vec<&str> = editions.iter().map(|e| &e.id[..8]).collect();
+        // The ninth shows what the first shows. Best match first: digital before CD.
+        assert_eq!(
+            kept,
+            [
+                "00000004", "00000001", "00000003", "00000005", "00000002", "00000007",
+                "00000006", "00000008"
+            ]
+        );
+        assert_eq!(editions[1].barcode.as_deref(), Some("0724384960650"));
+    }
+
+    #[tokio::test]
+    async fn every_page_of_pressings_is_read() {
+        use crate::test_http::{serve, Reply};
+        let reply = |body: String| Reply { status: 200, body };
+        let page: serde_json::Value = serde_json::from_str(include_str!(
+            "fixtures/musicbrainz/release_browse_pressings.json"
+        ))
+        .unwrap();
+        let slice = |range: std::ops::Range<usize>| {
+            serde_json::json!({
+                "release-count": 8,
+                "release-offset": range.start,
+                "releases": page["releases"].as_array().unwrap()[range].to_vec(),
+            })
+            .to_string()
+        };
+        let (base, seen) = serve(vec![reply(slice(0..5)), reply(slice(5..8))]);
+        let editions =
+            find_album_editions_for_release_group_with(&stub_client(&base), "a-release-group")
+                .await
+                .unwrap();
+        assert_eq!(editions.len(), 8);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[1].target.contains("offset=5"), "{}", seen[1].target);
     }
 
     #[tokio::test]
