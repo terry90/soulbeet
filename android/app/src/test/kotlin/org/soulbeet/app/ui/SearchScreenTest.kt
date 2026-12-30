@@ -371,7 +371,6 @@ class SearchScreenTest {
         state = state.copy(searchResults = found(songs = listOf(tidal.copy(coverUrl = "https://covers.invalid/7.jpg"), catalogSong("Rust and Salt"))))
         compose.waitForIdle()
         assertEquals(before, places())
-        compose.onNodeWithText("T").assertDoesNotExist()
     }
 
     @Test

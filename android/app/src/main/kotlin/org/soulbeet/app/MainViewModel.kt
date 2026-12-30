@@ -803,6 +803,8 @@ data class AppUiState(
     val hasMusicFolder: Boolean? = null,
     val config: PersistedAppConfig = PersistedAppConfig(),
     val liveWeatherLocationEnabled: Boolean = false,
+    /** The server keeps the covers of the catalog. Null while it did not say. */
+    val keepsCovers: Boolean? = null,
     /** The button whose sign-in is being set up. */
     val connecting: SignInPlace? = null,
     val failedSignIn: FailedSignIn? = null,
@@ -1432,6 +1434,7 @@ class MainViewModel @JvmOverloads constructor(
     }
     private var localSearchJob: Job? = null
     private var remoteSearchJob: Job? = null
+    private var askingForCovers: Job? = null
     private val localSearchGen = java.util.concurrent.atomic.AtomicLong(0L)
     private val remoteSearchGen = java.util.concurrent.atomic.AtomicLong(0L)
     private var catalogPageTurn = 0L
@@ -2991,6 +2994,7 @@ class MainViewModel @JvmOverloads constructor(
             runCatching { core.fetchBootstrap() }.getOrNull()
         } ?: return null
         if (coreClientProvider() !== core) return null
+        _uiState.update { it.copy(keepsCovers = boot.catalogCovers) }
         val linked = withContext(ioDispatcher) { runCatching { core.hasMusicServer() }.getOrNull() }
         if (linked != null) _uiState.update { it.copy(favorites = it.favorites.copy(linked = linked)) }
         if (backfillRole) {
@@ -8150,10 +8154,18 @@ class MainViewModel @JvmOverloads constructor(
         remoteSearchJob?.cancel()
         val gen = remoteSearchGen.incrementAndGet()
         _uiState.update { it.copy(catalog = next) }
+        askForCovers()
         remoteSearchJob = viewModelScope.launch {
             if (delayMs > 0L) delay(delayMs)
             runRemoteSearch(ask, gen)
         }
+    }
+
+    /** The server may not have said it, as after a start without a connection. */
+    private fun askForCovers() {
+        if (_uiState.value.keepsCovers != null || askingForCovers?.isActive == true) return
+        val core = coreClientProvider() ?: return
+        askingForCovers = viewModelScope.launch { refreshBootstrapFromCore(core) }
     }
 
     private fun launchSplitSearch(

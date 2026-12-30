@@ -35,7 +35,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -53,8 +52,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
@@ -793,75 +790,41 @@ private fun SearchMusicBrainz(onClick: () -> Unit) {
     }
 }
 
+/** The picture of an artist, or the first letter of the name. */
 @Composable
-internal fun RemoteArtwork(
-    imageUrl: String?,
-    fallbackTitle: String,
-    size: Dp? = null,
-    shape: Shape = SoulbeetShapes.xs,
-    /** Stands in the place of a picture. Without it the first letter does. */
-    fallback: ImageVector? = null,
-    modifier: Modifier = Modifier,
-) {
+internal fun ArtistPicture(artist: FfiOnlineArtistMatch, size: Dp) {
     val colors = LocalSoulbeetColors.current
-    val type = LocalSoulbeetTypography.current
-    val context = LocalContext.current
-    val cleanUrl = imageUrl?.trim()?.takeIf { it.isNotEmpty() }
-    val sizeMod = if (size != null) modifier.size(size) else modifier
-
-    val placeholder: @Composable (Boolean) -> Unit = { drawBorder ->
+    val url = artist.pictureUrl?.trim()?.takeIf { it.isNotEmpty() }
+    val letter: @Composable () -> Unit = {
         Box(
+            contentAlignment = Alignment.Center,
             modifier = Modifier
                 .fillMaxSize()
-                .clip(shape)
                 .background(
                     Brush.linearGradient(
                         colors = listOf(colors.surfaceHigh, colors.surfaceLow),
                         start = Offset.Zero,
                         end = Offset(120f, 120f),
                     ),
-                )
-                .then(
-                    if (drawBorder) Modifier.border(1.dp, colors.borderSubtle, shape) else Modifier,
                 ),
-            contentAlignment = Alignment.Center,
         ) {
-            val initial = fallbackTitle.trim().firstOrNull()?.uppercaseChar()?.toString()
-            if (fallback == null && initial != null) {
-                Text(
-                    text = initial,
-                    style = if (size != null && size >= 96.dp) type.display else type.titleMd,
-                    color = colors.textMuted,
-                )
-            } else {
-                Icon(
-                    imageVector = fallback ?: Icons.Filled.MusicNote,
-                    contentDescription = null,
-                    tint = colors.textMuted,
-                    modifier = Modifier.size(
-                        if (size != null) (size * 0.44f).coerceIn(16.dp, 38.dp) else 28.dp,
-                    ),
-                )
-            }
+            Text(
+                text = artist.name.trim().take(1).uppercase(),
+                style = LocalSoulbeetTypography.current.titleMd,
+                color = colors.textMuted,
+            )
         }
     }
-
-    if (cleanUrl == null) {
-        Box(modifier = sizeMod) { placeholder(true) }
-    } else {
+    Box(Modifier.size(size).clip(SoulbeetShapes.full).border(1.dp, colors.borderSubtle, SoulbeetShapes.full)) {
+        if (url == null) return@Box letter()
         SubcomposeAsyncImage(
-            model = ImageRequest.Builder(context)
-                .data(cleanUrl)
-                .crossfade(true)
-                .build(),
+            model = ImageRequest.Builder(LocalContext.current).data(url).crossfade(true).build(),
             // Its name always stands beside it.
             contentDescription = null,
             contentScale = ContentScale.Crop,
-            loading = { placeholder(false) },
-            error = { placeholder(false) },
-            modifier = sizeMod
-                .clip(shape)
-                .border(1.dp, colors.borderSubtle, shape),
+            loading = { letter() },
+            error = { letter() },
+            modifier = Modifier.fillMaxSize(),
         )
     }
 }
@@ -894,12 +857,7 @@ internal fun RemoteArtistCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        RemoteArtwork(
-            imageUrl = artist.pictureUrl,
-            fallbackTitle = artist.name,
-            size = 76.dp,
-            shape = SoulbeetShapes.full,
-        )
+        ArtistPicture(artist, size = 76.dp)
         Text(
             text = artist.name,
             style = type.bodySm,

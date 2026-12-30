@@ -126,6 +126,7 @@ import org.soulbeet.app.data.moodTrouble
 import org.soulbeet.app.decisionsOff
 import org.soulbeet.app.musicPlace
 import org.soulbeet.app.playingSong
+import org.soulbeet.app.ui.components.WithCovers
 import org.soulbeet.app.ui.components.DecisionSize
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
 import org.soulbeet.app.ui.components.HeaderLogo
@@ -316,11 +317,13 @@ fun SoulbeetApp(
 
             else -> {
                 CompositionLocalProvider(LocalOpenOneStarDeletion provides viewModel::openOneStarSetting) {
-                    MainStudioShell(
-                        state = state,
-                        vibeStudioState = vibeStudioState,
-                        viewModel = viewModel,
-                    )
+                    WithCovers(state.keepsCovers == true, state.config.offlineOnly) {
+                        MainStudioShell(
+                            state = state,
+                            vibeStudioState = vibeStudioState,
+                            viewModel = viewModel,
+                        )
+                    }
                 }
             }
         }

@@ -23,8 +23,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.outlined.Album
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ModalBottomSheet
@@ -67,6 +65,7 @@ import org.soulbeet.app.RemoteArtistDetailUi
 import org.soulbeet.app.RemoteSongDetailUi
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.acquireTrackKey
+import org.soulbeet.app.cover
 import org.soulbeet.app.data.FolderCheck
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.LocalSoulbeetColors
@@ -79,6 +78,8 @@ import org.soulbeet.app.ui.components.SheetList
 import org.soulbeet.app.ui.components.SongGap
 import org.soulbeet.app.ui.components.SongReach
 import org.soulbeet.app.ui.components.TextTabs
+import org.soulbeet.app.ui.components.LocalCoverLoading
+import org.soulbeet.app.ui.components.VinylCover
 import org.soulbeet.app.ui.components.WidePage
 import org.soulbeet.app.ui.components.canRetry
 import org.soulbeet.app.ui.components.reachesOver
@@ -169,7 +170,7 @@ internal fun RemoteAlbumDetailSheet(
                 title = album.title,
                 focus = title,
                 artist = album.artist,
-                imageUrl = album.coverUrl,
+                cover = album.cover(LocalCoverLoading.current.keepsCovers),
                 facts = releaseFacts(album) + listOfNotNull(
                     album.trackCount?.toInt()?.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.android_plural_tracks, it, it) },
                 ),
@@ -234,12 +235,7 @@ internal fun RemoteArtistDetailSheet(
         sheetSection {
             below?.let { BackTo(it, onDismiss) }
             Row(verticalAlignment = Alignment.CenterVertically) {
-                RemoteArtwork(
-                    imageUrl = artist.pictureUrl,
-                    fallbackTitle = artist.name,
-                    size = 64.dp,
-                    shape = SoulbeetShapes.full,
-                )
+                ArtistPicture(artist, size = 64.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
@@ -365,7 +361,7 @@ internal fun RemoteSongSheet(
             CatalogDetailHead(
                 title = song.title,
                 artist = song.artist,
-                imageUrl = song.coverUrl,
+                cover = song.cover(LocalCoverLoading.current.keepsCovers),
                 facts = listOf(
                     song.variantLabel,
                     song.album,
@@ -442,7 +438,7 @@ private fun BackTo(name: String, onBack: () -> Unit) {
 private fun CatalogDetailHead(
     title: String,
     artist: String,
-    imageUrl: String?,
+    cover: Any?,
     facts: List<String?>,
     slot: CatalogSlot,
     isAlbum: Boolean,
@@ -458,13 +454,7 @@ private fun CatalogDetailHead(
     val type = LocalSoulbeetTypography.current
     Box(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            RemoteArtwork(
-                imageUrl = imageUrl,
-                fallbackTitle = title,
-                size = 64.dp,
-                shape = SoulbeetShapes.sm,
-                fallback = if (isAlbum) Icons.Outlined.Album else Icons.Filled.MusicNote,
-            )
+            VinylCover(cover, size = 64.dp, shape = SoulbeetShapes.sm)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(
