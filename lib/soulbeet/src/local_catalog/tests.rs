@@ -1283,16 +1283,17 @@ const ENDLESS: &str = "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 F
 
 #[tokio::test]
 async fn a_lookup_that_is_dropped_stops_and_gives_its_connection_back() {
-    let catalog = snapshot().await;
-    for _ in 0..8 {
+    let catalog = with_additions().await;
+    for at in 0..16 {
         let mut lookup = catalog.lookup().await.unwrap();
-        let endless = sqlx::query_scalar::<_, i64>(ENDLESS).fetch_one(&mut *lookup.files.dbs[0]);
+        let db = &mut *lookup.files.dbs[at % 2];
+        let endless = sqlx::query_scalar::<_, i64>(ENDLESS).fetch_one(db);
         let stopped = tokio::time::timeout(Duration::from_millis(50), endless).await;
         assert!(stopped.is_err());
     }
     // There are fewer connections than lookups were dropped, so some are used again.
     let started = Instant::now();
-    let searches = (0..8).map(|_| catalog.find_tracks("nirvana come as you are", 5));
+    let searches = (0..40).map(|_| catalog.find_tracks("nirvana come as you are", 5));
     for found in futures::future::join_all(searches).await {
         assert_eq!(found.unwrap()[0].id, mbid('d', 9));
     }

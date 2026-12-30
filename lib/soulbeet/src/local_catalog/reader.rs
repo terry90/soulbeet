@@ -74,6 +74,7 @@ pub enum OpenError {
 pub struct LocalCatalog {
     /// The full catalog, then its additions if there are any.
     files: Vec<File>,
+    /// See `Files`.
     merged: Arc<HashSet<Id>>,
     codes: Codes,
     words: Words,
@@ -84,7 +85,8 @@ struct File {
     generation: String,
 }
 
-/// A connection to each file for one lookup, which stops what it runs when it is dropped or takes too long.
+/// A connection to each file for one lookup, which stops what it runs when it is dropped or takes
+/// too long.
 pub(super) struct Lookup {
     pub(super) files: Files,
     is_over: Arc<AtomicBool>,
