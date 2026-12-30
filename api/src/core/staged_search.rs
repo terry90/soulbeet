@@ -40,12 +40,7 @@ pub(super) async fn search(readers: Readers, ask: Ask, progress: Progress) -> Op
         CatalogSection::Artists,
     ];
     if let Some(local) = readers.local.as_ref().filter(|_| !only_musicbrainz) {
-        let catalog = &local.catalog;
-        let (tracks, albums, artists) = tokio::join!(
-            catalog.search_tracks(&words, limit),
-            catalog.search_albums(&words, limit),
-            catalog.search_artists(&words, limit),
-        );
+        let (tracks, albums, artists) = local.catalog.search_all(&words, limit).await;
         answer.pending.clear();
         let pending = &mut answer.pending;
         answer.tracks = rows_of(tracks, CatalogSection::Tracks, pending);

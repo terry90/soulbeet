@@ -159,6 +159,8 @@ pub struct Fit {
     /// Typed words that are in neither of them.
     pub left: Vec<String>,
     pub version: Version,
+    /// The last word was only the start of one of its own.
+    pub is_completed: bool,
 }
 
 /// A row that is worth showing.
@@ -183,6 +185,7 @@ impl Pick {
             reading,
             left: Vec::new(),
             version: Version::NotAsked,
+            is_completed: false,
         };
         Self { id, mbid, fit }
     }
@@ -395,6 +398,7 @@ pub fn fit_song(asked: &Asked, song: &Song) -> Option<Fit> {
                 score,
                 reading,
                 version: version(asks, &left),
+                is_completed: left.is_completed,
                 left: owned(left),
             })
         },
@@ -441,6 +445,7 @@ pub fn fit_album(asked: &Asked, album: &Album) -> Option<Fit> {
                 score,
                 reading,
                 version: version(asks, &left),
+                is_completed: left.is_completed,
                 left: owned(left),
             })
         },

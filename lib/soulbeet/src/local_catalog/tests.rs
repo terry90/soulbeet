@@ -784,6 +784,26 @@ fn recording(nth: u32, title: &str, credit: u32) -> String {
     format!("{nth}\t{mbid}\t{title}\t{credit}\t\\N\t\t0\t2026-01-01 00:00:00+00\tf\n")
 }
 
+/// The rows of an artist and of a credit of his, both with the number `nth`.
+fn artist(nth: u32, name: &str) -> [(&'static str, String); 3] {
+    let changed = "2026-01-01 00:00:00+00";
+    let (own, credit) = (mbid('a', nth), mbid('8', nth));
+    let dates = "\t\\N".repeat(6);
+    [
+        (
+            "artist",
+            format!(
+                "{nth}\t{own}\t{name}\t{name}{dates}\t2\t\\N\t\\N\t\t0\t{changed}\tf\t\\N\t\\N\n"
+            ),
+        ),
+        (
+            "artist_credit",
+            format!("{nth}\t{name}\t1\t1\t{changed}\t0\t{credit}\n"),
+        ),
+        ("artist_credit_name", format!("{nth}\t0\t{nth}\t{name}\t\n")),
+    ]
+}
+
 /// The fixture with more recordings, and with listeners for some of all.
 async fn snapshot_with(recordings: &str, heard: &[(u32, u32)]) -> Snapshot {
     snapshot_with_rows(&[("recording", recordings)], heard).await
@@ -879,21 +899,12 @@ async fn a_name_or_a_title_that_exists_stays_before_a_far_better_known_neighbour
     rows += &recording(901, "Aerodynamik", 5);
     rows.extend((1000..1003).map(|nth| recording(nth, &format!("Aerodynamic {nth}"), 4)));
     heard.extend([(8, 1_000_000), (2, 900_000)]);
-    let artist = format!(
-        "20\t{}\tNirvanna\tNirvanna{}\t2\t\\N\t\\N\t\t0\t2026-01-01 00:00:00+00\tf\t\\N\t\\N\n",
-        mbid('a', 20),
-        "\t\\N".repeat(6)
-    );
-    let credit = format!(
-        "20\tNirvanna\t1\t1\t2026-01-01 00:00:00+00\t0\t{}\n",
-        mbid('8', 20)
-    );
-    let more = [
-        ("recording", rows.as_str()),
-        ("artist", &artist),
-        ("artist_credit", &credit),
-        ("artist_credit_name", "20\t0\t20\tNirvanna\t\n"),
-    ];
+    let nirvanna = artist(20, "Nirvanna");
+    let more: Vec<_> = nirvanna
+        .iter()
+        .map(|(table, row)| (*table, row.as_str()))
+        .collect();
+    let more = [more, vec![("recording", rows.as_str())]].concat();
     let catalog = snapshot_with_rows(&more, &heard).await;
     for (query, respelled, first) in [
         (
@@ -921,6 +932,59 @@ async fn a_name_or_a_title_that_exists_stays_before_a_far_better_known_neighbour
         assert_eq!(songs[..first.len()], *first, "{query}: {songs:?}");
         assert_eq!(found.respelled.as_deref(), respelled, "{query}");
     }
+}
+
+#[tokio::test]
+async fn the_artist_of_a_far_better_known_song_comes_before_those_who_are_called_like_it() {
+    let (mut rows, mut heard) = filler();
+    rows += &recording(900, "Something Else", 20);
+    rows += &recording(901, "Another Thing", 21);
+    rows += &recording(902, "Nirvana", 4);
+    heard.extend([(2, 1_000_000), (902, 900_000), (901, 800_000), (8, 700_000)]);
+    let more = [artist(20, "Aerodynamic"), artist(21, "Aerodynamic Boys")].concat();
+    let mut more: Vec<_> = more
+        .iter()
+        .map(|(table, row)| (*table, row.as_str()))
+        .collect();
+    more.push(("recording", &rows));
+    let catalog = snapshot_with_rows(&more, &heard).await;
+    let [daft_punk, nirvana, namesake, called_so, boys] =
+        [2, 5, 6, 20, 21].map(|nth| mbid('a', nth));
+    let words = "aerodynamic";
+    assert_eq!(
+        catalog.artist_ids(words).await,
+        [daft_punk.clone(), called_so, boys]
+    );
+    // Somebody known has a name that goes on where the typing stopped.
+    assert!(!catalog.artist_ids("aerody").await.contains(&daft_punk));
+    // Known by a song that is about as well known as the one with his name.
+    assert_eq!(catalog.artist_ids("nirvana").await, [nirvana, namesake]);
+
+    let (songs, albums, artists) = catalog.search_all(words, 20).await;
+    assert_eq!(
+        songs.unwrap(),
+        catalog.search_tracks(words, 20).await.unwrap()
+    );
+    assert_eq!(
+        albums.unwrap(),
+        catalog.search_albums(words, 20).await.unwrap()
+    );
+    assert_eq!(
+        artists.unwrap(),
+        catalog.search_artists(words, 20).await.unwrap()
+    );
+}
+
+#[tokio::test]
+async fn a_new_song_of_a_known_artist_does_not_make_him_less_known() {
+    let nirvana = super::schema::encode_mbid(&mbid('a', 5)).unwrap();
+    let mut places = Vec::new();
+    for catalog in [snapshot().await, with_additions().await] {
+        let mut lookup = catalog.lookup().await.unwrap();
+        let known = lookup.files.best_known_songs(&[nirvana]).await.unwrap();
+        places.push(known[&nirvana]);
+    }
+    assert_eq!(places[0], places[1]);
 }
 
 #[tokio::test]
@@ -1231,7 +1295,8 @@ async fn an_album_is_found_below_hundreds_of_which_one_was_merged_since() {
     let [full, additions] = ["full", "additions"].map(|name| folder.path().join(name));
     build_snapshot(&full).unwrap();
     build_additions(&additions).unwrap();
-    let copies = "WITH RECURSIVE nth(n) AS (SELECT 1000 UNION ALL SELECT n + 1 FROM nth WHERE n < 1600)
+    let copies =
+        "WITH RECURSIVE nth(n) AS (SELECT 1000 UNION ALL SELECT n + 1 FROM nth WHERE n < 1600)
         INSERT INTO album
           SELECT n, randomblob(16), iif(n = 1600, 'The Night', 'The Day of the Night ' || n),
                  credit, kind, kinds, date, 90000 + n, 90000 + n

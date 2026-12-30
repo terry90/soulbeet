@@ -28,7 +28,7 @@ use super::schema::{
     decode_date, encode_mbid, reads, Kind, OtherLayout, RecordingFlags, BASE, KIND, KIND_ADDITIONS,
     SCHEMA_VERSION, STATUS_OFFICIAL,
 };
-use super::search::{Found, Search};
+use super::search::{Found, Search, SharedSongs};
 use super::spelling::Words;
 use crate::catalog_track::{
     ArtistRef, DeezerId, EditionsOf, LinkedToDeezer, TrackFound, TrackOccurrence, MAX_OCCURRENCES,
@@ -258,18 +258,32 @@ impl LocalCatalog {
         })
     }
 
+    /// Songs, albums and artists for the same words, for less than the three searches cost one by
+    /// one.
+    pub async fn search_all(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> (
+        Result<Found<CatalogTrack>, MetadataError>,
+        Result<Found<CatalogAlbum>, MetadataError>,
+        Result<Found<CatalogArtist>, MetadataError>,
+    ) {
+        let songs = SharedSongs::new();
+        tokio::join!(
+            self.tracks_for(query, limit, &songs),
+            self.albums_for(query, limit, &songs),
+            self.artists_for(query, limit, &songs),
+        )
+    }
+
     /// Like `find_tracks`, with how sure the rows are.
     pub async fn search_tracks(
         &self,
         query: &str,
         limit: usize,
     ) -> Result<Found<CatalogTrack>, MetadataError> {
-        let Some(asked) = Asked::new(query).filter(|_| limit > 0) else {
-            return Ok(Found::nothing());
-        };
-        let mut lookup = self.lookup().await.map_err(unavailable)?;
-        let found = self.search(&mut lookup).tracks(&asked, limit).await;
-        found.map_err(unavailable)
+        self.tracks_for(query, limit, &SharedSongs::new()).await
     }
 
     /// Like `find_albums`, with how sure the rows are.
@@ -278,12 +292,7 @@ impl LocalCatalog {
         query: &str,
         limit: usize,
     ) -> Result<Found<CatalogAlbum>, MetadataError> {
-        let Some(asked) = Asked::new(query).filter(|_| limit > 0) else {
-            return Ok(Found::nothing());
-        };
-        let mut lookup = self.lookup().await.map_err(unavailable)?;
-        let found = self.search(&mut lookup).albums(&asked, limit).await;
-        found.map_err(unavailable)
+        self.albums_for(query, limit, &SharedSongs::new()).await
     }
 
     /// Like `find_artists`, with how sure the rows are.
@@ -292,11 +301,48 @@ impl LocalCatalog {
         query: &str,
         limit: usize,
     ) -> Result<Found<CatalogArtist>, MetadataError> {
+        self.artists_for(query, limit, &SharedSongs::new()).await
+    }
+
+    async fn tracks_for(
+        &self,
+        query: &str,
+        limit: usize,
+        songs: &SharedSongs,
+    ) -> Result<Found<CatalogTrack>, MetadataError> {
         let Some(asked) = Asked::new(query).filter(|_| limit > 0) else {
             return Ok(Found::nothing());
         };
         let mut lookup = self.lookup().await.map_err(unavailable)?;
-        let found = self.search(&mut lookup).artists(&asked, limit).await;
+        let found = self.search(&mut lookup).tracks(&asked, limit, songs).await;
+        found.map_err(unavailable)
+    }
+
+    async fn albums_for(
+        &self,
+        query: &str,
+        limit: usize,
+        songs: &SharedSongs,
+    ) -> Result<Found<CatalogAlbum>, MetadataError> {
+        let Some(asked) = Asked::new(query).filter(|_| limit > 0) else {
+            return Ok(Found::nothing());
+        };
+        let mut lookup = self.lookup().await.map_err(unavailable)?;
+        let found = self.search(&mut lookup).albums(&asked, limit, songs).await;
+        found.map_err(unavailable)
+    }
+
+    async fn artists_for(
+        &self,
+        query: &str,
+        limit: usize,
+        songs: &SharedSongs,
+    ) -> Result<Found<CatalogArtist>, MetadataError> {
+        let Some(asked) = Asked::new(query).filter(|_| limit > 0) else {
+            return Ok(Found::nothing());
+        };
+        let mut lookup = self.lookup().await.map_err(unavailable)?;
+        let found = self.search(&mut lookup).artists(&asked, limit, songs).await;
         found.map_err(unavailable)
     }
 
