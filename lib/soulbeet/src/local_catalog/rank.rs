@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use itertools::Itertools;
 use shared::search_norm::{
     base_song_title_key, canonical_artist_key, canonical_title_key, fold_search_text,
     is_edition_only_qualifier, is_karaoke_album_title, is_karaoke_or_tribute_artist, search_text,
@@ -62,7 +63,7 @@ pub struct Song {
 impl Song {
     /// The standard studio recording, remastered or not, which is no "radio edit" and is on a
     /// release that is no bootleg.
-    fn is_plain(&self) -> bool {
+    pub fn is_plain(&self) -> bool {
         self.variant == TrackVariantKind::Studio
             && self.is_official
             && self.album.is_some()
@@ -76,6 +77,13 @@ impl Song {
             names.any(|known| known.0.first() == name.0.first())
         };
         self.names.iter().all(is_on_other)
+    }
+
+    /// The words of its plain recording: the title without the version, and the first artist.
+    pub fn plain_text(&self) -> String {
+        let artist = self.names.first().and_then(|name| name.0.first());
+        let title = search_text(&base_song_title_key(&self.title));
+        std::iter::once(&title).chain(artist).join(" ")
     }
 
     /// Every word that a search can see of it.

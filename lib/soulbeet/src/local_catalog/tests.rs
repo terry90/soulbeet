@@ -846,6 +846,24 @@ async fn the_plain_song_comes_first_and_the_version_everybody_knows_right_after(
 }
 
 #[tokio::test]
+async fn the_plain_song_is_found_below_hundreds_that_hold_its_title() {
+    let known = 1000..1600;
+    let longer = |nth: u32| recording(nth, &format!("Come as You Are or Not {nth}"), 2);
+    let rows = recording(900, "Come as You Are (Vig remix)", 5)
+        + &known.clone().map(longer).collect::<String>();
+    let mut heard: Vec<_> = known.map(|nth| (nth, 500)).collect();
+    heard.push((900, 1_000_000));
+    let catalog = snapshot_with(&rows, &heard).await;
+    assert_eq!(
+        catalog.songs("come as you are").await[..2],
+        [
+            "Come as You Are / Nirvana",
+            "Come as You Are (Vig remix) / Nirvana / Remix"
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_key_leads_to_the_same_track_after_a_rebuild_that_renumbers_everything() {
     let before = snapshot().await;
     // Listener counts give other ids to nearly every row.

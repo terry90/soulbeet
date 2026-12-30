@@ -376,7 +376,19 @@ impl Search<'_> {
             let albums = rows::albums(self.db, self.codes, names, ids).await?;
             return Ok(select_albums(asked, &albums, limit));
         }
-        let songs = rows::songs(self.db, names, ids).await?;
+        let mut songs = rows::songs(self.db, names, ids).await?;
+        let picks = select_songs(asked, &songs, limit);
+        // The plain recording of the first song may be too little known to be among them.
+        let first = picks.first().filter(|_| ids.len() >= CANDIDATES);
+        let first = first.filter(|pick| pick.fit.version != Version::Found);
+        let first = first.and_then(|pick| songs.iter().find(|song| song.id == pick.id));
+        let Some(first) = first.filter(|song| !song.is_plain()) else {
+            return Ok(picks);
+        };
+        let text = first.plain_text();
+        let mut more = self.matches(table, &all_of(text.split(' '))).await?;
+        more.retain(|id| !ids.contains(id));
+        songs.extend(rows::songs(self.db, names, &more).await?);
         Ok(select_songs(asked, &songs, limit))
     }
 
