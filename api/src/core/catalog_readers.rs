@@ -225,6 +225,12 @@ pub(crate) mod test_readers {
         .unwrap()
     }
 
+    /// Damage after which no lookup of a song ends.
+    pub const ENDLESS_SONGS: &str = "ALTER TABLE recording RENAME TO kept;
+        CREATE VIEW recording AS
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
+        SELECT kept.* FROM kept, n WHERE n.i < 0";
+
     /// The builder's small catalog, opened.
     pub async fn small_catalog() -> Arc<OpenCatalog> {
         damaged_catalog("").await
@@ -471,12 +477,7 @@ mod tests {
     async fn a_catalog_on_a_disk_too_slow_to_tell_is_used() {
         let dir = tempfile::tempdir().unwrap();
         let (full, _) = installed(dir.path());
-        // Its rows never end.
-        let slow = "ALTER TABLE recording RENAME TO kept;
-                    CREATE VIEW recording AS
-                    WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n)
-                    SELECT kept.* FROM kept, n WHERE n.i < 0";
-        test_readers::change(&full, slow).await;
+        test_readers::change(&full, test_readers::ENDLESS_SONGS).await;
         let files = Files {
             full,
             additions: None,

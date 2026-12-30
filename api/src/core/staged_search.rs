@@ -40,7 +40,8 @@ pub(super) async fn search(readers: Readers, ask: Ask, progress: Progress) -> Op
         CatalogSection::Artists,
     ];
     if let Some(local) = readers.local.as_ref().filter(|_| !only_musicbrainz) {
-        let (tracks, albums, artists) = local.catalog.search_all(&words, limit).await;
+        let found = local.catalog.search_all(&words, limit);
+        let (tracks, albums, artists) = progress.while_asked(found).await?;
         answer.pending.clear();
         let pending = &mut answer.pending;
         answer.tracks = rows_of(tracks, CatalogSection::Tracks, pending);
@@ -150,7 +151,8 @@ mod tests {
 
     use super::*;
     use crate::core::catalog_readers::test_readers::{
-        album, artist, mbid, track, with_catalog, without_catalog, FakeLive,
+        album, artist, damaged_catalog, mbid, track, with_catalog, without_catalog, FakeLive,
+        ENDLESS_SONGS,
     };
     use crate::core::metadata::search_with;
     use crate::core::running_searches::{RunningSearches, CATALOG_DEADLINE};
@@ -359,6 +361,23 @@ mod tests {
         let answer = ask(&searches, &readers, NEVERMIND, None).await.unwrap();
         assert_eq!(ids(&answer), ["t1", "r1"]);
         assert_eq!(live.asked()[1..3], ["tracks", "albums"]);
+    }
+
+    #[tokio::test]
+    async fn the_catalog_here_is_searched_no_more_once_everybody_left() {
+        let (readers, _) = without_catalog(songs());
+        let local = Some(damaged_catalog(ENDLESS_SONGS).await);
+        let catalog = Arc::downgrade(local.as_ref().unwrap());
+        let readers = Readers { local, ..readers };
+        let searches = RunningSearches::default();
+        let hung_up = tokio::time::timeout(
+            Duration::from_millis(200),
+            ask(&searches, &readers, NEVERMIND, None),
+        );
+        assert!(hung_up.await.is_err());
+        drop(readers);
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(catalog.upgrade().is_none(), "somebody still reads it");
     }
 
     #[tokio::test(start_paused = true)]
