@@ -33,12 +33,15 @@ final class FakeClipOutput: ClipOutput {
 final class FakeClip: FfiClipProtocol {
     private let text: String
     private let length: UInt32
-    init(_ text: String = "https://clips.invalid/a", seconds: UInt32 = 30) {
+    private let edition: String?
+    init(_ text: String = "https://clips.invalid/a", seconds: UInt32 = 30, from edition: String? = nil) {
         self.text = text
         length = seconds
+        self.edition = edition
     }
     func address() -> String { text }
     func seconds() -> UInt32 { length }
+    func otherEdition() -> String? { edition }
 }
 
 /// A clock that only tests move.
