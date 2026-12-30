@@ -203,13 +203,13 @@ class DirectSearchPageTest {
     @Test
     fun theFocusGoesOnToTheCardWhenALinkLedHere() {
         show(byLink = true)
-        compose.onNodeWithText("Search your sources directly").assertIsFocused()
+        compose.onNodeWithText("Look in your sources").assertIsFocused()
     }
 
     @Test
     fun theFocusStaysWhenTheViewWasChosen() {
         show()
-        compose.onNodeWithText("Search your sources directly").assertIsNotFocused()
+        compose.onNodeWithText("Look in your sources").assertIsNotFocused()
         field.assertIsNotFocused()
     }
 
@@ -360,7 +360,7 @@ class DirectSearchPageTest {
         val known = direct.value
         direct.value = known.copy(services = null, isSettled = false)
         show()
-        val card = compose.onNodeWithText("Search your sources directly")
+        val card = compose.onNodeWithText("Look in your sources")
         card.assertDoesNotExist()
         turnTo(pickView())
         compose.onNodeWithText("2 sources").assertDoesNotExist()
@@ -466,7 +466,10 @@ class DirectSearchPageTest {
             compose.onNodeWithText(resources.getString(words), useUnmergedTree = true)
                 .performSemanticsAction(GetTextLayoutResult) { it(layouts) }
             val layout = layouts.single()
-            assertFalse(layout.layoutInput.text.text, layout.hasVisualOverflow)
+            assertFalse(layout.layoutInput.text.text, layout.didOverflowHeight)
+            // A text of one line always counts as too wide here, so its lines are measured.
+            val widest = (0 until layout.lineCount).maxOf(layout::getLineRight)
+            assertTrue(layout.layoutInput.text.text, widest <= layout.layoutInput.constraints.maxWidth)
             assertTrue("${layout.lineCount} lines", layout.lineCount <= 3)
         }
     }
