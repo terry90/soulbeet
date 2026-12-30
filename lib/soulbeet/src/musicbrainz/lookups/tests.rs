@@ -53,6 +53,15 @@ fn always(catalog: Option<Arc<Held>>) -> CatalogNow {
 
 fn lookups(musicbrainz: &str, patience: Patience, catalog: CatalogNow) -> Lookups {
     let turns = Arc::new(MbTurns::every(Duration::from_millis(1)));
+    lookups_over(musicbrainz, turns, patience, catalog)
+}
+
+fn lookups_over(
+    musicbrainz: &str,
+    turns: Arc<MbTurns>,
+    patience: Patience,
+    catalog: CatalogNow,
+) -> Lookups {
     let host = musicbrainz.strip_prefix("http://");
     let patient = Patient::new(reqwest::Client::builder(), host, turns, patience);
     Lookups::new(patient, catalog, Duration::from_secs(30))
@@ -135,6 +144,26 @@ async fn nobody_asks_before_the_pause_that_musicbrainz_wants_is_over() {
         let waited = later.at - seen[0].at;
         assert!(waited >= Duration::from_millis(950), "{waited:?}");
     }
+}
+
+#[tokio::test]
+async fn questions_of_imports_keep_the_pace_and_let_the_server_go_first() {
+    const INTERVAL: Duration = Duration::from_millis(50);
+    let (url, seen) = stand_in(|_| false);
+    let turns = Arc::new(MbTurns::every(INTERVAL));
+    let lookups = Arc::new(lookups_over(&url, turns.clone(), QUICK, always(None)));
+    let asking = turns.ask();
+    let mut import = std::pin::pin!(lookups.answer("/ws/2/artist/a"));
+    assert!(timeout(INTERVAL * 4, &mut import).await.is_err());
+    assert!(seen.lock().unwrap().is_empty());
+    drop(asking);
+    assert_eq!(import.await.status, StatusCode::OK);
+
+    let started = Instant::now();
+    let targets = ["b", "c", "d", "e"].map(|id| format!("/ws/2/artist/{id}"));
+    futures::future::join_all(targets.iter().map(|target| lookups.answer(target))).await;
+    assert!(started.elapsed() >= INTERVAL * 3);
+    assert_eq!(seen.lock().unwrap().len(), 5);
 }
 
 #[tokio::test]
