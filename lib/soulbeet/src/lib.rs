@@ -13,6 +13,7 @@ pub mod history;
 pub mod http;
 pub mod knowledge;
 pub mod listenbrainz;
+pub mod local_catalog;
 pub mod matching;
 pub mod metadata_error;
 pub mod musicbrainz;
