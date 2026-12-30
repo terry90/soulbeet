@@ -1120,6 +1120,18 @@ async fn a_start_leaves_a_folder_alone_that_is_not_its_own() {
 }
 
 #[tokio::test]
+async fn a_start_finishes_a_deletion_that_a_power_cut_stopped() {
+    for left in [store::CATALOG_FILE, "manifest.json", "manifest.json.sig"] {
+        let world = World::new().await;
+        let staging = world.catalog_dir().join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        std::fs::write(staging.join(left), "part").unwrap();
+        world.started().await;
+        assert!(!staging.exists(), "{left}");
+    }
+}
+
+#[tokio::test]
 async fn only_space_that_an_old_catalog_really_takes_counts_as_room() {
     let world = World::new().await;
     let catalog = world.with_installed(&[V1, V2]).await;

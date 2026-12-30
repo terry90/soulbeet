@@ -100,11 +100,13 @@ impl Store {
     }
 
     pub(super) fn discard_staged(&self) -> io::Result<()> {
-        // `stage` writes the signature first. A folder without one is somebody else's.
-        if !self.staging().join(signature_file()).exists() {
+        let staging = self.staging();
+        let ours = [CATALOG_FILE, MANIFEST_FILE, &signature_file()];
+        // One with none of these is somebody else's.
+        if !ours.iter().any(|name| staging.join(name).exists()) {
             return Ok(());
         }
-        remove_folder(&self.staging())
+        remove_folder(&staging)
     }
 
     /// Moves the staged catalog to its place in one step.
