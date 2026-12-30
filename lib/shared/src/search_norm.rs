@@ -197,6 +197,57 @@ pub fn fold_search_text(s: &str) -> String {
     discovery_name(&spaced)
 }
 
+/// The words of a text as the local catalog indexes and looks them up, one space apart.
+/// Han and Kana are written without spaces, so a run of them becomes its overlapping pairs.
+/// A text of signs alone, like the band "!!!", keeps them.
+pub fn search_text(s: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+
+    let plain: String = s
+        .nfkc()
+        .map(|c| match c {
+            '(' | ')' | '[' | ']' | '{' | '}' | '<' | '>' | '「' | '」' | '『' | '』' | '【'
+            | '】' | '〈' | '〉' | '《' | '》' | '〔' | '〕' | ':' | ';' | '|' | '~' | '〜' => ' ',
+            _ => c,
+        })
+        .collect();
+    let folded = fold_search_text(&fold_latin_ascii(&plain));
+    if folded.is_empty() {
+        let signs: String = s.nfkc().collect::<String>().to_lowercase();
+        return signs.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+
+    let mut out = String::with_capacity(folded.len());
+    let mut last: Option<char> = None;
+    let mut chars = folded.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next_is_paired = chars.peek().is_some_and(|next| is_han_or_kana(*next));
+        if is_han_or_kana(c) {
+            let is_alone = !last.is_some_and(is_han_or_kana) && !next_is_paired;
+            if next_is_paired || is_alone {
+                if last.is_some_and(|last| last != ' ') {
+                    out.push(' ');
+                }
+                out.push(c);
+                out.extend(chars.peek().filter(|_| next_is_paired));
+            }
+        } else {
+            if c != ' ' && last.is_some_and(is_han_or_kana) {
+                out.push(' ');
+            }
+            out.push(c);
+        }
+        last = Some(c);
+    }
+    out
+}
+
+fn is_han_or_kana(c: char) -> bool {
+    matches!(u32::from(c),
+        0x3005..=0x3007 | 0x3041..=0x3096 | 0x309D..=0x309F | 0x30A1..=0x30FF | 0x31F0..=0x31FF
+        | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x3FFFF)
+}
+
 /// Extracts parenthetical / bracketed / dash-suffix qualifier segments from a title.
 /// Example: `"Watermark (Remastered 2009)"` -> `["remastered 2009"]`.
 /// Example: `"(Don't Fear) The Reaper"` -> `[]` (leading parenthetical is part of the song title).
@@ -1051,5 +1102,65 @@ mod tests {
         assert_eq!(fold_latin_ascii("か\u{3099}は\u{309A}"), "か\u{3099}は\u{309A}");
         assert_eq!(fold_latin_ascii("がぱカタカナ"), "がぱカタカナ");
         assert_eq!(fold_latin_ascii("Кино и\u{0306}"), "Кино и\u{0306}");
+    }
+
+    #[test]
+    fn search_text_folds_case_accents_and_letters_that_do_not_decompose() {
+        assert_eq!(search_text("Björk – Jóga"), "bjork joga");
+        assert_eq!(search_text("Bjo\u{0308}rk"), "bjork");
+        assert_eq!(search_text("MØ Łódź Straße"), "mo lodz strasse");
+        assert_eq!(search_text("Ёлка й"), "елка и");
+        assert_eq!(search_text("ＰＥＲＦＥＣＴ　ＤＡＹ"), "perfect day");
+    }
+
+    #[test]
+    fn search_text_joins_what_an_apostrophe_or_a_dot_splits_and_parts_what_brackets_hold() {
+        assert_eq!(search_text("Don’t S.O.S. AC/DC"), "dont sos ac dc");
+        assert_eq!(search_text("Get Lucky(Live)[Remix]"), "get lucky live remix");
+        assert_eq!(search_text("Act II:Finale"), "act ii finale");
+    }
+
+    #[test]
+    fn search_text_pairs_the_neighbours_of_han_and_kana() {
+        assert_eq!(search_text("東京事変"), "東京 京事 事変");
+        assert_eq!(search_text("愛"), "愛");
+        assert_eq!(search_text("ガラス"), "カラ ラス");
+        assert_eq!(search_text("ｶﾞﾗｽ"), search_text("ガラス"));
+        assert_eq!(
+            search_text("レッド・ツェッペリン"),
+            search_text("レッドツェッペリン")
+        );
+        assert_eq!(search_text("「愛」と『恋』"), "愛 と 恋");
+    }
+
+    #[test]
+    fn search_text_parts_a_word_where_the_script_changes() {
+        assert_eq!(search_text("Perfumeの曲2nd"), "perfume の曲 2nd");
+        assert_eq!(search_text("BTS (방탄소년단)").split(' ').count(), 2);
+    }
+
+    #[test]
+    fn search_text_finds_the_start_of_a_korean_word_by_its_start() {
+        let word = search_text("아이유");
+        assert!(!word.contains(' '));
+        assert!(word.starts_with(&search_text("아이")));
+        assert_eq!(word, search_text("\u{110B}\u{1161}\u{110B}\u{1175}\u{110B}\u{1172}"));
+    }
+
+    #[test]
+    fn search_text_keeps_a_name_of_signs_alone() {
+        assert_eq!(search_text("!!!"), "!!!");
+        assert_eq!(search_text(" ÷  × "), "÷ ×");
+        assert_eq!(search_text("P!nk"), "pnk");
+        assert_eq!(search_text(""), "");
+        assert_eq!(search_text(" \t\u{3000}"), "");
+    }
+
+    #[test]
+    fn search_text_of_search_text_is_itself() {
+        for text in ["Björk – Jóga", "아이유", "AC/DC", "!!!", "Кино", "ΑΣ"] {
+            let once = search_text(text);
+            assert_eq!(search_text(&once), once, "{text:?}");
+        }
     }
 }
