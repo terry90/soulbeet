@@ -4,6 +4,7 @@ use rmcp::model::{CallToolResult, JsonObject};
 use serde_json::{json, Map, Value};
 use shared::failure::{cut_json, json_chars, TEXT_MAX_CHARS};
 use shared::metadata::{asks_no_title, Album, AlbumWithTracks, ArtistSummary, SearchResult, Track};
+use soulbeet::known_facts::KnownFacts;
 use soulbeet::musicbrainz::{ArtistAlbums, ArtistMatch, RecordingReleases};
 
 use super::args::Args;
@@ -329,7 +330,7 @@ pub(crate) async fn get_release(
             let release_id = args.mbid("release_id")?;
             let page = Page::read(&args, json!({"release_id": release_id}))?;
             args.finish()?;
-            let release = metadata::album(&release_id).await.map_err(|f| {
+            let release = metadata::album(&release_id, KnownFacts::default()).await.map_err(|f| {
                 upstream_error(
                     f,
                     object(json!({"release_id": release_id})),

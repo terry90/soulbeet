@@ -119,6 +119,7 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.22.1",
+ "catalog-builder",
  "chrono",
  "dioxus",
  "futures",

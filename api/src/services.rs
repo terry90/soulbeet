@@ -2,7 +2,7 @@
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, PoisonError},
 };
 
 #[cfg(feature = "server")]
@@ -26,6 +26,8 @@ use soulbeet::{
 #[cfg(feature = "server")]
 use tokio::sync::RwLock;
 
+#[cfg(feature = "server")]
+use crate::core::catalog_readers::OpenCatalog;
 #[cfg(feature = "server")]
 use crate::models::app_config::{keys, AppConfig};
 
@@ -55,6 +57,23 @@ static MUSIC_IMPORTERS: LazyLock<RwLock<HashMap<String, Arc<dyn MusicImporter>>>
 #[cfg(feature = "server")]
 static NAVIDROME_CLIENTS: LazyLock<RwLock<HashMap<String, Arc<NavidromeClient>>>> =
     LazyLock::new(|| RwLock::new(HashMap::new()));
+
+/// The music catalog on this server, when one is installed.
+#[cfg(feature = "server")]
+static LOCAL_CATALOG: std::sync::RwLock<Option<Arc<OpenCatalog>>> = std::sync::RwLock::new(None);
+
+/// A request asks once and stays on what it got.
+#[cfg(feature = "server")]
+pub(crate) fn local_catalog() -> Option<Arc<OpenCatalog>> {
+    let active = LOCAL_CATALOG.read();
+    active.unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+#[cfg(feature = "server")]
+pub(crate) fn set_local_catalog(active: Option<Arc<OpenCatalog>>) {
+    let mut held = LOCAL_CATALOG.write().unwrap_or_else(PoisonError::into_inner);
+    *held = active;
+}
 
 #[cfg(feature = "server")]
 type NavidromeAdminClient = (String, Arc<NavidromeClient>);

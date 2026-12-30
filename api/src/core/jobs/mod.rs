@@ -8,6 +8,7 @@ use crate::core::deletion::{App, REPLACE_CONSENT_SECS};
 use crate::core::folders::owned_in;
 use crate::core::index::NavidromeOf;
 use crate::core::library::{find, MatchKind, Reference};
+use crate::core::metadata::hydrate_from_here;
 use crate::core::sources::{self, Candidate, RECENT_FAILURES_SECS};
 use crate::core::database_failure;
 use crate::ledger::store::{self, AttemptRecord, JobRecord, StoredSearch, TimelineEntry};
@@ -430,7 +431,7 @@ pub(crate) async fn ensure_with_origin(
             for_playlist,
         };
         let id = batch.id.clone();
-        let jobs: Vec<NewJob> = (wanting.iter())
+        let mut jobs: Vec<NewJob> = (wanting.iter())
             .map(|(i, _, replacing)| {
                 let set = (taken.as_ref()).filter(|_| !replacing.is_empty()).map(
                     |(grant_id, files, expires_at)| ReplaceSet {
@@ -449,6 +450,9 @@ pub(crate) async fn ensure_with_origin(
                 new_job(ctx, &folder, &items[*i], &options)
             })
             .collect();
+        for job in &mut jobs {
+            hydrate_from_here(&mut job.wanted).await;
+        }
         let ids: Vec<String> = jobs.iter().map(|job| job.id.clone()).collect();
         let admitted = (acquire.ledger.create_batch(batch, jobs).await)
             .map_err(|e| after_take(database_failure(Stage::Input, e)))?;

@@ -1880,7 +1880,7 @@ mod tests {
     #[tokio::test]
     async fn sparse_consensus_falls_back_to_tag_radio_and_metadata_provider() {
         use crate::MetadataError;
-        use shared::metadata::{AlbumWithTracks, SearchResult as MetaSearchResult, Track as MetaTrack};
+        use shared::metadata::{SearchResult as MetaSearchResult, Track as MetaTrack};
 
         struct EmptyPool;
 
@@ -1948,14 +1948,6 @@ mod tests {
                     }));
                 }
                 Ok(out)
-            }
-
-            async fn get_album(&self, _id: &str) -> Result<AlbumWithTracks, MetadataError> {
-                Err(MetadataError::NotFound {
-                    service: shared::failure::Service::Musicbrainz,
-                    status: Some(404),
-                    raw: "unused".into(),
-                })
             }
         }
 

@@ -17,7 +17,7 @@ use crate::traits::CatalogReader;
 const APPEARANCE_PAGES: usize = 3;
 
 impl MusicBrainzProvider {
-    /// Keeps what each section of a search answered, for a while.
+    /// Keeps what was answered, for a while.
     pub fn kept_in(mut self, cache: Arc<dyn KnowledgeCache>) -> Self {
         self.cache = Some(cache);
         self
@@ -41,38 +41,37 @@ impl MusicBrainzProvider {
     where
         T: Serialize + DeserializeOwned,
     {
-        let Some(cache) = &self.cache else {
+        let words = search_cache_fragment(query);
+        let key = format!("{name}:{words}:{limit}");
+        self.kept(&key, TTL_MUSICBRAINZ_SEARCH, ask).await
+    }
+
+    /// What was answered under `key` a while ago, else what `ask` says now. Without its cache it
+    /// still answers.
+    async fn kept<T>(
+        &self,
+        key: &str,
+        ttl: Duration,
+        ask: impl Future<Output = Result<T, MetadataError>>,
+    ) -> Result<T, MetadataError>
+    where
+        T: Serialize + DeserializeOwned,
+    {
+        let Some(cache) = self.cache.as_deref() else {
             return ask.await;
         };
-        let words = search_cache_fragment(query);
-        let key = format!("kc1:musicbrainz:{name}:{words}:{limit}");
-        remembered(cache.as_ref(), &key, |_| true, ask).await
-    }
-}
-
-/// What was answered under `key` a while ago, else what `ask` says now, kept when it is `whole`.
-/// Without its cache it still answers.
-pub(super) async fn remembered<T>(
-    cache: &dyn KnowledgeCache,
-    key: &str,
-    whole: impl FnOnce(&T) -> bool,
-    ask: impl Future<Output = Result<T, MetadataError>>,
-) -> Result<T, MetadataError>
-where
-    T: Serialize + DeserializeOwned,
-{
-    match knowledge::read::<T>(cache, key).await {
-        Ok(Some(kept)) => return Ok(kept),
-        Ok(None) => {}
-        Err(e) => warn!("Could not look for an earlier MusicBrainz search: {e}"),
-    }
-    let found = ask.await?;
-    if whole(&found) {
-        if let Err(e) = knowledge::store(cache, key, &found, TTL_MUSICBRAINZ_SEARCH).await {
-            warn!("Could not keep a MusicBrainz search: {e}");
+        let key = format!("kc1:musicbrainz:{key}");
+        match knowledge::read::<T>(cache, &key).await {
+            Ok(Some(kept)) => return Ok(kept),
+            Ok(None) => {}
+            Err(e) => warn!("Could not look for an earlier MusicBrainz answer: {e}"),
         }
+        let found = ask.await?;
+        if let Err(e) = knowledge::store(cache, &key, &found, ttl).await {
+            warn!("Could not keep a MusicBrainz answer: {e}");
+        }
+        Ok(found)
     }
-    Ok(found)
 }
 
 pub(super) async fn track_rows(
@@ -414,8 +413,13 @@ impl CatalogReader for MusicBrainzProvider {
     }
 
     async fn album_detail(&self, release_mbid: &str) -> Result<CatalogAlbumDetail, MetadataError> {
-        let release = fetch_release(&self.client, &mbid(release_mbid)?).await?;
-        Ok(catalog_album_detail_from_release(release))
+        let release = mbid(release_mbid)?;
+        let ask = async {
+            let release = fetch_release(&self.client, &release).await?;
+            Ok(catalog_album_detail_from_release(release))
+        };
+        self.kept(&format!("album:{release}"), TTL_MUSICBRAINZ_PAGE, ask)
+            .await
     }
 
     async fn artist_catalog(
@@ -423,11 +427,18 @@ impl CatalogReader for MusicBrainzProvider {
         artist: ArtistRef<'_>,
         limit: usize,
     ) -> Result<ArtistCatalog, MetadataError> {
-        let found = match artist {
-            ArtistRef::Mbid(id) => artist_catalog_by_mbid_with(&self.client, id, limit).await?,
-            ArtistRef::Name(name) => artist_catalog_with(&self.client, name, None, limit).await?,
+        let key = match artist {
+            ArtistRef::Mbid(id) => format!("artist:{}:{limit}", mbid(id)?),
+            ArtistRef::Name(name) => format!("artist-named:{}:{limit}", search_cache_fragment(name)),
         };
-        found.ok_or_else(|| not_found("no such artist"))
+        let ask = async {
+            let found = match artist {
+                ArtistRef::Mbid(id) => artist_catalog_by_mbid_with(&self.client, id, limit).await?,
+                ArtistRef::Name(name) => artist_catalog_with(&self.client, name, limit).await?,
+            };
+            found.ok_or_else(|| not_found("no such artist"))
+        };
+        self.kept(&key, TTL_MUSICBRAINZ_PAGE, ask).await
     }
 
     async fn editions(&self, of: EditionsOf<'_>) -> Result<Vec<AlbumEdition>, MetadataError> {

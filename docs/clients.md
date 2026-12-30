@@ -264,10 +264,11 @@ While you control another device, on every client:
 
 ### When the catalog does not answer
 
-Search asks Deezer, and MusicBrainz when Deezer has nothing or is down. One card says how that ended, on the web, in the desktop app and on Android: the catalog could not be reached, it took longer than 12 seconds, the server does not know this device any more, no server is connected, it has no matches, or you already own them all. Songs from your library stay above it and play as usual. When only one kind of result is missing, one line below the others says which one.
+Search looks in the [music catalog](configuration.md#music-catalog) on your server when there is one, and shows what it finds at once. For what that lacks, or without one, it asks MusicBrainz, and those rows come in below the others. The rows you already see stay where they are. One card says how that ended, on the web, in the desktop app and on Android: the catalog could not be reached, it took longer than 12 seconds, the server does not know this device any more, no server is connected, it has no matches, or you already own them all. Songs from your library stay above it and play as usual. When only one kind of result is missing, one line below the others says which one.
 
 - **Try again** sends the same words to the same catalog once. An answer that came late is kept, so this can be quick.
 - **Search MusicBrainz** appears only when the last search did not reach MusicBrainz.
+- Albums and artists that an earlier version saved from Deezer still open when it can tell for sure which one was meant. Otherwise the page says that the album can no longer be opened. Search for it by name to find it again.
 - **Choose a source** opens **Direct search** with your words. It looks for files by artist, album, track or filename without the catalog, in the services you tick, once you press **Search sources**. When some services do not answer, the files of the others stay, and **Try again** asks only the missing ones.
 
 ### 1-Tap Acquire & Play and quality upgrades

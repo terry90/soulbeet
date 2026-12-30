@@ -15,7 +15,7 @@ Through Soulbeet, an MCP client can:
 - read Soulbeet's status: whether slskd, beets and Navidrome work, your folders and their free space;
 - read and browse your Navidrome library: search it, filter/sort songs or albums by folder, genre, rating, format, bitrate, year or missing state, find tracks by MusicBrainz id or artist and title, list artists' albums, favorites and playlists, and trigger quick or full Navidrome scans;
 - summarize your listening history, preview recommendations read-only without downloading, audit library health (untracked files, missing tracks, split albums, missing MBIDs, art or lyrics), and fetch missing cover art and synced `.lrc` lyrics;
-- look up recordings and releases on MusicBrainz;
+- look up recordings and releases, in the [music catalog](configuration.md#music-catalog) of the server when there is one and on MusicBrainz;
 - search Soulseek for sources and download a chosen one;
 - get a list of tracks or albums into your library in one batch, and follow it;
 - decide imports that beets skipped;
@@ -323,7 +323,7 @@ What each tool does, in the order an MCP client sees them. Every tool answers on
 
 ### Music metadata
 
-- `search_music`: searches MusicBrainz for recordings, releases or artists, to check that a recording exists and get its ids. With kind `release`, an `artist` and no `query` (or `*`), it lists that artist's albums, EPs and singles, studio albums first, singles last and each part oldest first, and names in `other_artists` the other artists of that name; pass one's `mbid` as `artist_mbid` to list theirs. The listing comes in pages that `cursor` follows, and `complete` is true on its last page when it held every album, EP and single MusicBrainz has for the artist.
+- `search_music`: searches for recordings, releases or artists, to check that a recording exists and get its MusicBrainz ids. The music catalog of the server answers what it knows well, MusicBrainz the rest. With kind `release`, an `artist` and no `query` (or `*`), it lists that artist's albums, EPs and singles, studio albums first, singles last and each part oldest first, and names in `other_artists` the other artists of that name; pass one's `mbid` as `artist_mbid` to list theirs. The listing comes in pages that `cursor` follows, and `complete` is true on its last page when it held every album, EP and single MusicBrainz has for the artist.
 - `get_release`: a release with its tracks, by MusicBrainz release id.
 - `get_recording_releases`: a recording and the releases it appears on, to tell a studio album from a compilation or a live record.
 
@@ -535,7 +535,7 @@ The ones you are most likely to see:
 | `no_listening_data` | `input` | Discovery found nothing played or added to favorites, and no ListenBrainz history, every history having answered. User action `listen_in_navidrome`. | Play music or add songs to favorites, then run discovery again. |
 | `rate_limited` | `input`, `source_search`, `enqueue`, `transfer` | Too many tool calls from this app, 3 source searches already waiting for this user, or 200 unfinished app jobs for this user; or YouTube rate-limited this server, which holds every YouTube Music download for an hour (`retry_after_seconds` says how long is left); or GD Studio refused a download's call for too many requests. | Wait; `retry_after_seconds` says how long where it is known. |
 | `metadata_unavailable` | `metadata`, `input` | MusicBrainz did not answer or answered with an error. At stage `input`, a discovery run had no listening data to start from while a listening history such as ListenBrainz failed; the message names it. | Try again later. |
-| `metadata_not_found` | `metadata` | MusicBrainz has no such recording, release or artist, or a download names an album from a Last.fm search, which Soulbeet no longer uses. | Search again with other words or another id. |
+| `metadata_not_found` | `metadata` | MusicBrainz has no such recording, release or artist, or a download names an album by an id of Last.fm or Deezer, which Soulbeet no longer searches, and no single release agrees with it. | Search again with other words or another id. |
 | `metadata_rate_limited` | `metadata` | MusicBrainz refused for too many requests. | Try again later. |
 | `navidrome_unreachable` | `library_check`, `index`, `playlist`, `delete` | Navidrome did not answer, answered an HTTP error (often a proxy or a wrong `NAVIDROME_URL`), or answered something that is not its API. From `find_duplicates`: Navidrome's pages held fewer songs than it counts. | Check that Navidrome runs and `NAVIDROME_URL` is right; try again. |
 | `navidrome_auth_failed` | `library_check`, `index`, `playlist`, `delete` | Navidrome refused the stored Navidrome password. User action `relink_navidrome`. | Enter your current Navidrome password under Connect Navidrome, in **Settings > Account**. |

@@ -1156,7 +1156,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Step 2: hydration populates 16 tracks and persists them via update_search_query.
+        // Step 2: hydration populates 16 tracks and persists them via keep_tracklist.
         let tracks: Vec<shared::metadata::Track> = (1..=16)
             .map(|i| shared::metadata::Track {
                 id: format!("t{i}"),
@@ -1175,7 +1175,7 @@ mod tests {
             .collect();
         let hydrated_query = DownloadQuery::new(tracks).album(album.clone());
         ledger
-            .update_search_query("s-hydrated", hydrated_query)
+            .keep_tracklist("s-hydrated", &hydrated_query)
             .await
             .unwrap();
 

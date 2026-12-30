@@ -8,7 +8,7 @@ use shared::{
     },
     failure::{Failure, UserAction},
     metadata::{
-        AlbumEdition, AlbumWithTracks, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail,
+        AlbumEdition, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail,
         CatalogArtist, CatalogTrack, SearchResult as MetadataSearchResult,
     },
     recommendation::{
@@ -63,16 +63,6 @@ pub trait MetadataProvider: Send + Sync {
             MetadataSearchResult::Album(_) => false,
         });
         Ok(results)
-    }
-
-    async fn get_album(&self, id: &str) -> std::result::Result<AlbumWithTracks, MetadataError>;
-
-    /// Lists distinct official audio editions (pressings) for an album release or release group.
-    async fn get_album_editions(
-        &self,
-        _id: &str,
-    ) -> std::result::Result<Vec<AlbumEdition>, MetadataError> {
-        Ok(Vec::new())
     }
 }
 

@@ -136,7 +136,7 @@ Change **Keep playing when the queue ends** and **Music variety** in **General**
 
 ### Music catalog
 
-A server can keep its own copy of the music listings, so that searches for new music are quicker and work while online services are down. It is off until an administrator installs it, and nothing about it is requested before that.
+A server can keep its own copy of the music listings, so that searches for new music are quicker and work while online services are down. Albums and artists open from it too. What it does not have is looked up on MusicBrainz, one request a second for the whole server. It is off until an administrator installs it, and nothing about it is requested before that.
 
 In **Settings > System > Music catalog**, choose **See what it needs**. Soulbeet shows the download size, the space needed and the free space on the disk that holds the catalog, then **Install** starts the download. You can leave the page. If the connection drops, Soulbeet tries again for a few minutes and then once a day, and goes on where it stopped. After a restart of the server it goes on at once. **Dismiss** gives up and deletes what was downloaded.
 
