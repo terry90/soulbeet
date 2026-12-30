@@ -22,9 +22,15 @@ Plan on **about 21 GB** for all of it. The first installation alone needs about 
 
 A server downloads **about 20 GB a year**: a full catalog of 4.9 GB in January, April, July and October, and in each of the other months a small file with only the albums that are newer than the full one. These small files add less than 1 GB a year. The daily look for a new one takes less than 10 KB.
 
-So the catalog knows new albums about a month after MusicBrainz does, at most. What it does not know yet is looked up on MusicBrainz as before.
+An album that is new on MusicBrainz is in the catalog of your server one to seven weeks later, depending on the day. What it does not know yet is looked up on MusicBrainz as before.
 
 The download takes about 7 minutes at 100 Mbit/s. Soulbeet then reads the file once from start to end to check it. That took 9 seconds on a PC with an NVMe disk. Expect about a minute on a hard disk, which was not measured. The server used about 100 MB of memory while installing. During an update, searches go on using the installed catalog. Going back and removing take about a second.
+
+### Which disk
+
+Use an SSD if you can. A search reads a few hundred places all over the file, which an SSD does in well under a second. A hard disk was only simulated, by making each jump to another place take as long as on such a disk. With 8 ms for each, the first search for some words took 5 to 8 seconds, and the same search again well under a second. With 14 ms, as on a slow or busy disk, most first searches reached the limit of 8 seconds. MusicBrainz is then asked for what is missing. A search that you type over is stopped, so that it does not hold up the next one.
+
+A slow disk does not keep a catalog from being installed: Soulbeet tries sample searches for up to a minute, and a download whose checksum is right is used also when they take longer.
 
 ## Installing
 
@@ -36,7 +42,7 @@ The catalog is kept in `catalog` next to the database. To put it on another disk
 
 When the disk with the catalog was not connected at the start, searches use online services. Connect it and choose **Check again**, or wait for the daily look. In Docker, restart the container.
 
-Every download is checked against a signature. A new catalog replaces the one in use only after all of it has arrived, its checksum is right and a few sample searches found something. SQLite's own check of the whole file runs once, where the catalog is built. A server does not repeat it, as the checksum proves that the file is the same one. That saves 4 to 9 minutes on a server with two cores, and more on a hard disk, since that check reads the file out of order.
+Every download is checked against a signature. A new catalog replaces the one in use only after all of it has arrived, its checksum is right and a few sample searches found no mistake in it. SQLite's own check of the whole file runs once, where the catalog is built. A server does not repeat it, as the checksum proves that the file is the same one. That saves 4 to 9 minutes on a server with two cores, and more on a hard disk, since that check reads the file out of order.
 
 ## New music between updates
 
