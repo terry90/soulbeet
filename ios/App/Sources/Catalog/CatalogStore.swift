@@ -47,8 +47,11 @@ final class CatalogStore {
     private var ask: Ask?
     private var running: Ask?
     private var miss: FfiCatalogEnd?
+    /// The first part of what runs is shown.
+    private var isPartlyThere = false
     private var librarySearch: Task<Void, Never>?
     private var catalogSearch: Task<Void, Never>?
+    private var showingParts: Task<Void, Never>?
 
     private let store: LibraryStore
     private let connection: Connection
@@ -119,28 +122,48 @@ final class CatalogStore {
     }
 
     private func send(_ new: Ask, after delay: Duration = .zero) {
+        stopAsking()
         running = new
-        catalogSearch?.cancel()
+        let (parts, line) = AsyncStream.makeStream(of: FfiRemoteCatalogResults.self)
+        showingParts = Task {
+            for await part in parts {
+                await libraryAnswered()
+                guard !Task.isCancelled else { return }
+                show(part, of: new)
+                isPartlyThere = true
+            }
+        }
         catalogSearch = Task {
             do { try await Task.sleep(for: delay) } catch { return }
             guard let core = core() else { return running = nil }
             let answer: Result<FfiRemoteCatalogResults, any Error>
             do {
-                answer = .success(try await core.searchRemote(query: new.words, provider: new.provider, limit: Self.limit, seen: nil))
+                answer = .success(try await core.searchRemote(query: new.words, provider: new.provider, limit: Self.limit, more: Parts(line: line)))
             } catch {
                 answer = .failure(error)
             }
             await libraryAnswered()
-            guard !Task.isCancelled, running == new else { return }
-            running = nil
+            guard !Task.isCancelled else { return }
+            stopAsking()
             switch answer {
-            case .success(let results):
-                ask = new
-                found = results
-                miss = nil
+            case .success(let results): show(results, of: new)
             case .failure(let error): missed(new, error)
             }
         }
+    }
+
+    /// A part that comes too late finds its task cancelled.
+    private func stopAsking() {
+        catalogSearch?.cancel()
+        showingParts?.cancel()
+        running = nil
+        isPartlyThere = false
+    }
+
+    private func show(_ results: FfiRemoteCatalogResults, of new: Ask) {
+        ask = new
+        found = results
+        miss = nil
     }
 
     private func missed(_ missed: Ask, _ error: any Error) {
@@ -165,11 +188,10 @@ final class CatalogStore {
     }
 
     private func clearCatalog() {
-        catalogSearch?.cancel()
+        stopAsking()
         found = nil
         miss = nil
         ask = nil
-        running = nil
     }
 
     func close() {
@@ -205,6 +227,7 @@ final class CatalogStore {
             // Without it, one song in the library would count as the album.
             if page.album.trackCount ?? 0 == 0 { page.album.trackCount = UInt32(page.tracks.count) }
             page.album.coverUrl = page.album.coverUrl?.unlessBlank ?? known.coverUrl
+            page.album.releaseGroupMbid = page.album.releaseGroupMbid ?? known.releaseGroupMbid
             return page
         }
     }
@@ -272,7 +295,20 @@ final class CatalogStore {
             }
         }
         guard let end = miss ?? (inCatalog.isEmpty ? under?.endWhenOwned ?? under?.end : under?.end) else { return nil }
-        return Notice(end: end, isAsking: isAsking, isAskingMusicBrainz: isAsking && running != ask)
+        return Notice(end: end, isAsking: isAsking && !isPartlyThere, isAskingMusicBrainz: isAsking && running != ask)
+    }
+
+    /// The kinds that have no rows yet and are still looked up.
+    var pending: [FfiCatalogSection] {
+        guard isAsking, let found else { return [] }
+        let rows = inCatalog
+        return found.pending.filter { kind in
+            switch kind {
+            case .tracks: shows(.tracks) && rows.songs.isEmpty
+            case .albums: shows(.albums) && rows.albums.isEmpty
+            case .artists: shows(.artists) && rows.artists.isEmpty
+            }
+        }
     }
 
     /// The kinds that are missing beside the rows.
@@ -280,6 +316,15 @@ final class CatalogStore {
 
     /// Below the rows. Without rows, the notice offers it.
     var offersMusicBrainz: Bool {
-        !inCatalog.isEmpty && notice == nil && ask != nil && found?.provider.lowercased() != Self.musicBrainz
+        !inCatalog.isEmpty && notice == nil && ask != nil && !isPartlyThere && found?.provider.lowercased() != Self.musicBrainz
     }
+}
+
+/// The core calls it from threads of its own. The line keeps the order.
+private final class Parts: CatalogSearchListener {
+    private let line: AsyncStream<FfiRemoteCatalogResults>.Continuation
+
+    init(line: AsyncStream<FfiRemoteCatalogResults>.Continuation) { self.line = line }
+
+    func onPart(found: FfiRemoteCatalogResults) { line.yield(found) }
 }

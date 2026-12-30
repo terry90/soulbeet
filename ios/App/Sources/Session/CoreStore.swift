@@ -108,8 +108,13 @@ protocol SessionCore: AnyObject, Sendable {
     func dismissTransfers(items: [String]) async throws -> UInt32
     func clearTransferHistory(items: [String]) async throws -> UInt32
 
-    /// Without a provider, the server chooses the catalog.
-    func searchRemote(query: String, provider: String?, limit: UInt32, seen: UInt32?) async throws -> FfiRemoteCatalogResults
+    /// Without a provider, the server chooses the catalog. Tells `more` each part before the complete answer, from any thread,
+    /// and once more even when nobody waits for it.
+    func searchRemote(
+        query: String, provider: String?, limit: UInt32, more: any CatalogSearchListener
+    ) async throws -> FfiRemoteCatalogResults
+    /// Nil when the release has no cover.
+    func catalogCover(releaseMbid: String, releaseGroupMbid: String?) async throws -> Data?
     func getRemoteAlbum(albumId: String, title: String) async throws -> FfiRemoteAlbumDetail
     func getRemoteArtist(artistId: String, name: String?) async throws -> FfiRemoteArtistDetail
     /// Gives the batch it downloads as.

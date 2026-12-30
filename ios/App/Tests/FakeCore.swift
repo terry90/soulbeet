@@ -107,6 +107,12 @@ final class FakeCore: SessionCore {
         var catalogErrors: [String: any Error] = [:]
         /// How long the catalog takes for words, in milliseconds.
         var catalogDelays: [String: Int] = [:]
+        /// Told at once, one after the other.
+        var catalogParts: [String: [FfiRemoteCatalogResults]] = [:]
+        var catalogListeners: [String: any CatalogSearchListener] = [:]
+        /// By release. Those that are not here have none.
+        var catalogCovers: [String: Result<Data, FfiError>] = [:]
+        var holdsCatalogCovers = false
         var remoteAlbums: [String: FfiRemoteAlbumDetail] = [:]
         var remoteArtists: [String: FfiRemoteArtistDetail] = [:]
         /// Used up one by one.
@@ -768,9 +774,13 @@ extension FfiPickSong {
 }
 
 extension FakeCore {
-    func searchRemote(query: String, provider: String?, limit: UInt32, seen: UInt32?) async throws -> FfiRemoteCatalogResults {
+    func searchRemote(
+        query: String, provider: String?, limit: UInt32, more: any CatalogSearchListener
+    ) async throws -> FfiRemoteCatalogResults {
         let words = [query, provider].compactMap(\.self).joined(separator: " ")
+        state.withLock { $0.catalogListeners[words] = more }
         journal.add("catalog \(words)")
+        for part in answers.catalogParts[words] ?? [] { more.onPart(found: part) }
         if let delay = answers.catalogDelays[words] {
             // Like the core, this does not notice that nobody waits any more.
             await Task.detached { try? await Task.sleep(for: .milliseconds(delay)) }.value
@@ -778,6 +788,13 @@ extension FakeCore {
         if let error = answers.catalogErrors[words] { throw error }
         guard let found = answers.catalog[words] else { throw FfiError.ServerHttp(status: 500, body: "") }
         return found
+    }
+
+    func catalogCover(releaseMbid: String, releaseGroupMbid: String?) async throws -> Data? {
+        journal.add("online cover \(releaseMbid) \(releaseGroupMbid ?? "nil")")
+        // Like the core, this does not notice that nobody waits any more.
+        while answers.holdsCatalogCovers { try? await Task.detached { try await Task.sleep(for: .milliseconds(5)) }.value }
+        return try answers.catalogCovers[releaseMbid]?.get()
     }
 
     func getRemoteAlbum(albumId: String, title: String) async throws -> FfiRemoteAlbumDetail {
@@ -906,11 +923,11 @@ extension FfiNavidromeCredentials {
 }
 
 extension FfiClientBootstrap {
-    static func with(navidrome: FfiNavidromeCredentials?) -> FfiClientBootstrap {
+    static func with(navidrome: FfiNavidromeCredentials?, covers: Bool = false) -> FfiClientBootstrap {
         FfiClientBootstrap(
             userId: "u1", username: "alice", isAdmin: false, navidrome: navidrome, promoteThreshold: 4,
             autoDeleteEnabled: nil, discoveryEnabled: true, locale: nil, scrobbleDiscoveryPreviews: nil,
-            scrobbleDiscoveryGeneration: nil)
+            scrobbleDiscoveryGeneration: nil, catalogCovers: covers)
     }
 }
 
