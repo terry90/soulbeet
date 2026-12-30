@@ -616,6 +616,18 @@ class Choose(unittest.TestCase):
         _, chosen = self.choose(month="02")
         self.assertEqual(chosen, {"kind": "full", "generation": "20270127-002619-1"})
 
+    def test_nothing_is_added_to_a_full_catalog_that_was_withdrawn(self):
+        published = {"generation": self.FULL, "withdrawn": ["20261030-002619-1", self.FULL]}
+        _, chosen = self.choose(month="02", published=published)
+        self.assertEqual(chosen["kind"], "full")
+        _, chosen = self.choose(asked="full", name=NAME, published=published)
+        self.assertEqual(chosen["generation"], f"{NAME}-2")
+        ran, _ = self.choose(asked="additions", published=published)
+        self.assertNotEqual(ran.returncode, 0)
+        published["withdrawn"].remove(self.FULL)
+        _, chosen = self.choose(month="02", published=published)
+        self.assertEqual(chosen["kind"], "additions")
+
     def test_a_choice_by_hand_wins_over_the_month(self):
         published = {"generation": self.FULL}
         _, chosen = self.choose(month="02", asked="full", published=published)

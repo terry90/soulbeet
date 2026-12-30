@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # choose.sh <full, additions or nothing> <export> <published manifest>
 # Prints which catalog to build from the export, and its name. Without a choice that is a full one
-# every three months, or when none is published, and the albums that are newer than it otherwise.
+# every three months, or when none is published or the published one was withdrawn, and otherwise
+# the albums that are newer than it.
 # With PUBLISH=false, an export older than what is published is fine for a full one.
 set -euo pipefail
 
@@ -14,7 +15,7 @@ fail() {
 }
 
 [[ $name =~ ^[0-9]{8}-[0-9]{6}$ ]] || fail "$name is not an export."
-full='' additions=''
+full='' additions='' base=''
 if [ -e "$manifest" ]; then
   full=$(jq -r .generation "$manifest")
   additions=$(jq -r 'if .additions then .additions.generation else "" end' "$manifest")
@@ -23,6 +24,9 @@ if [ -e "$manifest" ]; then
     [[ $published =~ ^[0-9]{8}-[0-9]{6}-[0-9]{1,9}$ ]] ||
       fail 'The published manifest names no catalog.'
   done
+  # Nothing is added to a full catalog that was withdrawn.
+  base=$(jq -r '.generation | select(IN($listed[]) | not)' \
+    --argjson listed "$(jq '.withdrawn // []' "$manifest")" "$manifest")
 fi
 
 if [ -z "$kind" ]; then
@@ -30,12 +34,12 @@ if [ -z "$kind" ]; then
     01 | 04 | 07 | 10) kind=full ;;
     *) kind=additions ;;
   esac
-  [ -n "$full" ] || kind=full
+  [ -n "$base" ] || kind=full
 fi
 case $kind in
   full) ;;
   additions)
-    [ -n "$full" ] || fail 'No full catalog is published that newer albums could be added to.'
+    [ -n "$base" ] || fail 'No full catalog is published that newer albums could be added to.'
     [[ $name > ${full%-*} ]] || fail "$name has no newer albums than the full catalog $full."
     ;;
   *) fail "$kind is not a kind of catalog." ;;

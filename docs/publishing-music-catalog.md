@@ -74,7 +74,7 @@ Do this when a published catalog is wrong. Servers stop using it within about a 
 2. Open `scripts/catalog/withdrawn` on GitHub, choose the pencil, add the name on a line of its own and save the change to `master`. Leave the older lines there.
 3. Open **Actions**, then **Music catalog**, and choose **Run workflow**. Turn on **Build nothing, publish the list in scripts/catalog/withdrawn after approval**, and start it.
 4. Approve it as above. This takes a minute, not hours.
-5. When the reason is fixed, start a new build of the same kind by hand.
+5. When the reason is fixed, start a new build of the same kind by hand. If you took back a full catalog, the next monthly build is a full one, whatever the month.
 
 ## When something goes wrong
 
