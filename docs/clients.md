@@ -279,6 +279,8 @@ The member sees your username, device name and current song, including Discovery
 
 The remote gives no access to your library, queue, favorites or ratings. Members can’t transfer the music. Plays count toward your listening history according to your settings, and early skips can influence [Endless suggestions](endless.md#live-skip-steering-and-hard-guardrails).
 
+While a [preview of a song you do not have](#previews-of-songs-you-do-not-have) plays on an Android phone, a member cannot start the music over it. If the music waits for the preview, the phone leaves **Shared with you** until the music goes on. A member who pauses the music before the preview is heard stops the preview, and the music stays paused.
+
 If a shared player is missing, check that it’s online and start a song there. Reconnecting with a saved queue alone doesn’t make the player available. A TV or iPhone can disconnect when you leave the app while paused.
 
 ### When the catalog does not answer
@@ -304,7 +306,9 @@ Beside the search field you choose where Search looks. **Music** is your library
 
 With [song previews](configuration.md#song-previews) on, every song under **Music** that is not in your library has a round Play button, in every app. It plays up to 30 seconds straight from Apple. The button is dimmed while Soulbeet looks for a preview, when there is none and while there is no connection. Press it again to stop.
 
-Music that plays on this device pauses when the preview starts and goes on after it, unless you or another device touched the player in between. Queue, saved position, history and scrobbles stay as they are. While the music waits, your other devices show it as paused. A preview that does not start within a second and a half is dropped, and the music never stops for it. Leaving the page, **Sources**, turning **Offline only** on, putting the app or the window away, a call and a change of the sound output end a preview. On a phone, so does opening anything on top of the page. While you control another player there are none.
+When only another edition of the same album has a preview, that one plays. On Android the row then says **Preview from another edition** and its name in place of the artist until the preview ends, and screen readers hear it before you press.
+
+Music that plays on this device pauses when the preview starts and goes on after it, unless you or another device touched the player in between. Queue, saved position, history and scrobbles stay as they are. While the music waits, your other devices show it as paused. A preview that does not start within a second and a half is dropped, and the music never stops for it. On Android one that stands still for as long in the middle ends, and the music goes on. Leaving the page, **Sources**, turning **Offline only** on, putting the app or the window away, a call and a change of the sound output end a preview. On a phone, so does opening anything on top of the page. While you control another player there are none.
 
 ### 1-Tap Acquire & Play and quality upgrades
 
