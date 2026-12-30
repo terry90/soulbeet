@@ -1729,7 +1729,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             fake_pkgs.join("beets/autotag/match.py"),
-            "class Recommendation:\n    strong = 'strong'\n",
+            "class Recommendation:\n    strong = 'strong'\ndef _recommendation(matches): pass\n",
         )
         .unwrap();
         std::fs::write(
