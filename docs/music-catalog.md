@@ -10,21 +10,25 @@ The catalog of 30 December 2026:
 
 | | |
 |---|---|
-| Download | 4.9 GB, at each update |
+| Download of a full catalog, four times a year | 4.9 GB |
+| Download in the months between | about 60 MB for each month since the full one |
 | One copy, between updates | 8.7 GB |
+| Albums newer than the full catalog | about 110 MB for each month since then |
 | Second copy, during an update and for a week after it | 8.7 GB |
 | Album covers of search results | up to 1 GB |
 | Kept free | 2 GB |
 
-Plan on **about 20.5 GB** for all of it. The first installation alone needs 10.7 GB free. There are never three copies. Your music, downloads and backups come on top. A download stops before less than 2 GB are free, and album covers take no more space from then on.
+Plan on **about 21 GB** for all of it. The first installation alone needs about 11 GB free. There are never three copies. Your music, downloads and backups come on top. A download stops before less than 2 GB are free, and album covers take no more space from then on.
 
-New catalogs come about four times a year, so a server downloads about 20 GB a year for them. The daily look for one takes less than 10 KB.
+A server downloads **about 20 GB a year**: a full catalog of 4.9 GB in January, April, July and October, and in each of the other months a small file with only the albums that are newer than the full one. These small files add less than 1 GB a year. The daily look for a new one takes less than 10 KB.
+
+So the catalog knows new albums about a month after MusicBrainz does, at most. What it does not know yet is looked up on MusicBrainz as before.
 
 The download takes about 7 minutes at 100 Mbit/s. Soulbeet then reads the file once from start to end to check it. That took 9 seconds on a PC with an NVMe disk. Expect about a minute on a hard disk, which was not measured. The server used about 100 MB of memory while installing. During an update, searches go on using the installed catalog. Going back and removing take about a second.
 
 ## Installing
 
-In **Settings > System > Music catalog**, choose **See what it needs**. Soulbeet shows the download size, the space needed, the free space on the disk that holds the catalog and what later updates need. **Install** starts the download at once. You can leave the page.
+In **Settings > System > Music catalog**, choose **See what it needs**. Soulbeet shows the download size, the space needed, the free space on the disk that holds the catalog, how much the monthly and quarterly downloads are and what later updates need. **Install** starts the download at once. You can leave the page.
 
 If the connection drops, Soulbeet tries again for a few minutes, then within the hour, then less and less often, at least once a day. It goes on where it stopped. After a restart of the server it goes on at once. **Dismiss** gives up and deletes what was downloaded.
 
@@ -36,15 +40,17 @@ Every download is checked against a signature. A new catalog replaces the one in
 
 ## Updates and going back
 
-Soulbeet looks for a new catalog once a day while one is installed. It downloads a new one at a random moment within 7 days after it first saw it, so that not all servers download at the same time. The panel shows the day. **Update** does not wait. With **Update automatically** off, the panel only tells you that there is a new one.
+Soulbeet looks for a new catalog once a day while one is installed. It downloads a full one at a random moment within 7 days after it first saw it, and a small one within a day, so that not all servers download at the same time. The panel shows the day. **Update** does not wait. With **Update automatically** off, the panel only tells you that there is a new one.
 
-The panel shows how old the listings are. When the newest published catalog is more than about six months old, it says that too.
+The panel shows up to which date music is listed. When nothing newer was published for about 100 days, it says that too.
+
+Each small file has all albums since the full catalog and replaces the one before. So a missed month breaks nothing: until the next one, only the newest albums are missing. A server that was off for months downloads the newest full catalog and the newest small file, and nothing in between. A small file works only with its own full catalog, and the next full catalog makes it unnecessary. If a small file does not work, searches go on with the full catalog alone.
 
 If an update fails, searches keep using the installed catalog, the panel says why, and Soulbeet tries again as described above. A catalog that arrived whole but does not work is not tried again until you choose **Update** or a newer one comes.
 
-**Use the version from** switches to the other copy on the disk. It is offered for a week after an update. Then the other copy is deleted. Automatic updates leave your choice alone until something newer than both is published.
+**Use the version from** switches to the other copy on the disk. It is offered for a week after an update. Then the other copy is deleted. The albums of the months after a full catalog do not come back with it. Automatic updates leave your choice alone until something newer than both is published.
 
-**Remove** deletes both copies. Album covers stay, since searches show them without the catalog too.
+**Remove** deletes everything. Album covers stay, since searches show them without the catalog too.
 
 Soulbeet reads the catalog with plain reads and does not map it into memory. When its disk disappears, a search in the catalog fails and the server keeps running.
 
@@ -54,7 +60,7 @@ An update needs room for a second copy next to the one in use. Without it, Soulb
 
 ### When a catalog is withdrawn
 
-A published catalog can turn out to be wrong. The publisher then lists it as withdrawn, and every server that uses it stops within about a day, also with automatic updates off. It goes back to the other copy on its disk. Without one, searches use online services until a corrected catalog is installed. The panel says what happened. A withdrawn catalog is never installed again, and an older list cannot undo that.
+A published catalog can turn out to be wrong. The publisher then lists it as withdrawn, and every server that uses it stops within about a day, also with automatic updates off. When only the small file with newer albums was wrong, the full catalog stays in use without it. Otherwise the server goes back to the other copy on its disk. Without one, searches use online services until a corrected catalog is installed. The panel says what happened. A withdrawn catalog is never installed again, and an older list cannot undo that.
 
 ### When Soulbeet is too old
 
@@ -71,7 +77,18 @@ You can build a catalog yourself and serve it from any web server. Building need
 
 An address with `http://` works on your network, but redirects are followed only to `https://` addresses. To publish an update, pack it under a higher generation: servers take only a catalog newer than the ones they have. Replace `manifest.json` and its signature after the new parts are there, and keep the parts of the catalog before for servers that are still downloading it.
 
-To withdraw a catalog, run `catalog-builder withdraw --manifest manifest.json --generation <name>`, sign the manifest again and replace both files. Do the same with the manifest of the next catalog, so that a server that was off meanwhile hears of it too. Packing and withdrawing number the manifest by the clock, and servers refuse one with a lower number than they have seen at this address. Keep the clock of that computer right.
+For newer albums without a new full catalog, build a small file from a later export and list it in the same manifest. The parts of the full catalog stay as they are:
+
+```bash
+catalog-builder --export export --out additions.db --generation <name> \
+  --additions-to published/manifest.json
+catalog-builder pack --file additions.db --out pack --generation <name> --source-date <day> \
+  --additions-to published/manifest.json
+```
+
+`published/manifest.json` is the one you serve now. Upload the new parts from `pack` next to the others, then the signed `manifest.json` and its signature.
+
+To withdraw a catalog, or only the small file, run `catalog-builder withdraw --manifest manifest.json --generation <name>`, sign the manifest again and replace both files. Do the same with the manifest of the next catalog, so that a server that was off meanwhile hears of it too. Packing and withdrawing number the manifest by the clock, and servers refuse one with a lower number than they have seen at this address. Keep the clock of that computer right.
 
 ## Where the data comes from
 

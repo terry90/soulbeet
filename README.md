@@ -128,7 +128,7 @@ Read the [changelog](CHANGELOG.md) for recent changes. See [localization](docs/l
 | Category | Guide | What it covers |
 | :--- | :--- | :--- |
 | **Setup & Ops** | [Configuration](docs/configuration.md) | Environment variables, `compose.yaml` defaults, reverse proxy & WebSockets, single-folder libraries, and web UI settings |
-| **Setup & Ops** | [Music Catalog](docs/music-catalog.md) | The optional local copy of the music listings: disk, download and update cost, and hosting your own |
+| **Setup & Ops** | [Music Catalog](docs/music-catalog.md) | The optional local copy of the music listings: disk, download and update cost, hosting your own, and [approving a new one](docs/publishing-music-catalog.md) |
 | **Setup & Ops** | [Health Check](docs/health-check.md) | `/healthz` probes, Service status, Library Care Studio overview, and `:full` audio analysis diagnostics |
 | **Setup & Ops** | [Single Sign-On](docs/sso.md) | OpenID Connect login, zero-reconfig native browser sign-in (Android, iPhone and desktop), QR Device Pairing, and reverse-proxy header auth |
 | **Setup & Ops** | [Upgrading](docs/upgrading.md) | Upgrade notes, legacy folder migration, and breaking changes |
