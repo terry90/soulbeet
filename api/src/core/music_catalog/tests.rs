@@ -1,0 +1,894 @@
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use axum::body::Body;
+use axum::extract::State;
+use axum::http::{header, StatusCode, Uri};
+use axum::response::{IntoResponse, Redirect, Response};
+use axum::Router;
+use futures::StreamExt;
+use serde_json::{json, Value};
+use shared::failure::FailureCode;
+use soulbeet::local_catalog::manifest::{pack, sign, PackMeta, SigningKey};
+
+use url::Url;
+
+use super::*;
+use crate::connection::test_util::{announced_never_sent, serve_on_loopback};
+use crate::db::test_db;
+
+const V1: &str = "20261230-002619-1";
+const V2: &str = "20270130-002619-1";
+const V3: &str = "20270228-002619-1";
+const PART: u64 = 20_000;
+const PLENTY: u64 = 1_000_000_000_000;
+
+fn key() -> SigningKey {
+    SigningKey::from_bytes(&[7; 32])
+}
+
+#[derive(Clone)]
+enum Answer {
+    Bytes(Vec<u8>),
+    /// Announces all of them and stops after some.
+    CutAfter(usize, Vec<u8>),
+    Stalls,
+    Missing,
+    Elsewhere(String),
+}
+
+/// Where catalogs are published, and what a server in `dir` asks of it.
+#[derive(Default)]
+struct Site {
+    files: Mutex<HashMap<String, Answer>>,
+    asked: Mutex<Vec<String>>,
+    dir: Mutex<PathBuf>,
+    most_copies: AtomicUsize,
+}
+
+impl Site {
+    fn asked(&self) -> Vec<String> {
+        std::mem::take(&mut *lock(&self.asked))
+    }
+
+    /// The parts asked for since the last look, by number.
+    fn parts_asked(&self) -> Vec<usize> {
+        (self.asked().iter())
+            .filter_map(|name| name.strip_suffix(".zst")?.rsplit('-').next()?.parse().ok())
+            .collect()
+    }
+
+    fn set(&self, name: &str, answer: Answer) {
+        lock(&self.files).insert(name.into(), answer);
+    }
+
+    fn bytes(&self, name: &str) -> Vec<u8> {
+        match lock(&self.files).get(name) {
+            Some(Answer::Bytes(bytes)) => bytes.clone(),
+            _ => panic!("{name} is not served"),
+        }
+    }
+}
+
+async fn serve(State(site): State<Arc<Site>>, uri: Uri) -> Response {
+    let name = uri.path().trim_start_matches('/').to_string();
+    let copies = copies(&lock(&site.dir));
+    site.most_copies.fetch_max(copies, Ordering::SeqCst);
+    lock(&site.asked).push(name.clone());
+    let answer = lock(&site.files).get(&name).cloned();
+    match answer {
+        Some(Answer::Bytes(bytes)) => bytes.into_response(),
+        Some(Answer::CutAfter(sent, bytes)) => {
+            let first = futures::stream::iter([Ok(bytes[..sent].to_vec())]);
+            let gone = futures::stream::once(async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Err(std::io::Error::other("gone"))
+            });
+            let length = [(header::CONTENT_LENGTH, bytes.len())];
+            (length, Body::from_stream(first.chain(gone))).into_response()
+        }
+        Some(Answer::Stalls) => announced_never_sent(1000),
+        Some(Answer::Elsewhere(url)) => Redirect::temporary(&url).into_response(),
+        Some(Answer::Missing) | None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+/// Catalog files on the disk of the server, whole or not.
+fn copies(catalog: &Path) -> usize {
+    let snapshots = std::fs::read_dir(catalog.join("snapshots"));
+    let snapshots = snapshots.into_iter().flatten().flatten();
+    (snapshots.map(|entry| entry.path()))
+        .chain([catalog.join("staging")])
+        .filter(|folder| folder.join(store::CATALOG_FILE).exists())
+        .count()
+}
+
+/// One server with its disk, its database and the site it downloads from.
+struct World {
+    dir: tempfile::TempDir,
+    db: SqlitePool,
+    site: Arc<Site>,
+    url: Url,
+    activated: Arc<Mutex<Vec<Option<String>>>>,
+    /// Generations whose lookups fail.
+    unreadable: Arc<Mutex<Vec<String>>>,
+}
+
+
+impl World {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let site = Arc::new(Site::default());
+        *lock(&site.dir) = dir.path().join("catalog");
+        let app = Router::new().fallback(serve).with_state(site.clone());
+        let (addr, _) = serve_on_loopback(app).await;
+        let world = Self {
+            dir,
+            db: test_db::migrated().await,
+            site,
+            url: format!("http://{addr}/manifest.json").parse().unwrap(),
+            activated: Arc::default(),
+            unreadable: Arc::default(),
+        };
+        world.set_free(PLENTY);
+        world
+    }
+
+    fn catalog_dir(&self) -> PathBuf {
+        self.dir.path().join("catalog")
+    }
+
+    fn set_free(&self, bytes: u64) {
+        std::fs::write(self.dir.path().join("free"), bytes.to_string()).unwrap();
+    }
+
+    async fn publish(&self, generation: &str) -> Manifest {
+        let file = self.dir.path().join("built.db");
+        let _ = std::fs::remove_file(&file);
+        let url = format!("sqlite://{}?mode=rwc", file.display());
+        let db = SqlitePool::connect(&url).await.unwrap();
+        sqlx::query("CREATE TABLE album (title TEXT, noise BLOB)")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO album VALUES (?, randomblob(60000))")
+            .bind(generation)
+            .execute(&db)
+            .await
+            .unwrap();
+        db.close().await;
+        self.publish_file(&file, generation)
+    }
+
+    fn publish_file(&self, file: &Path, generation: &str) -> Manifest {
+        let out = self.dir.path().join("site");
+        let _ = std::fs::remove_dir_all(&out);
+        let meta = PackMeta {
+            generation: generation.parse().unwrap(),
+            source_date: "2026-12-30".parse().unwrap(),
+            counts: Default::default(),
+            popularity: None,
+            part_bytes: PART,
+        };
+        let manifest = pack(file, &out, meta, &key()).unwrap();
+        assert!(manifest.parts.len() >= 3);
+        for entry in std::fs::read_dir(&out).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap();
+            self.site
+                .set(name, Answer::Bytes(std::fs::read(&path).unwrap()));
+        }
+        manifest
+    }
+
+    /// Signs the published manifest again after a change.
+    fn change_manifest(&self, change: impl FnOnce(&mut Value)) {
+        let mut json = serde_json::from_slice(&self.site.bytes("manifest.json")).unwrap();
+        change(&mut json);
+        let bytes = json.to_string().into_bytes();
+        let signature = sign(&bytes, &key()).into_bytes();
+        self.site.set("manifest.json", Answer::Bytes(bytes));
+        self.site.set("manifest.json.sig", Answer::Bytes(signature));
+    }
+
+    /// The catalog as a started server has it, before it goes on with anything.
+    async fn started(&self) -> Arc<Catalog> {
+        self.started_with(key().verifying_key()).await
+    }
+
+    async fn started_with(&self, trusted: VerifyingKey) -> Arc<Catalog> {
+        let (heard, unreadable) = (self.activated.clone(), self.unreadable.clone());
+        let reader = Reader {
+            probe: Box::new(move |file| {
+                let unreadable = lock(&unreadable).clone();
+                Box::pin(async move {
+                    let title = title(&file).await?;
+                    if unreadable.contains(&title) {
+                        return Err("no such column".into());
+                    }
+                    Ok(())
+                })
+            }),
+            activated: Box::new(move |snapshot| {
+                lock(&heard).push(snapshot.map(|s| s.generation().to_string()));
+                Box::pin(async {})
+            }),
+        };
+        let source = Source::new(
+            self.url.clone(),
+            vec![trusted],
+            Duration::from_millis(400),
+            vec![Duration::from_millis(1); 2],
+        );
+        let catalog = Catalog::new(
+            self.db.clone(),
+            Store::new(self.catalog_dir()),
+            Ok(source),
+            reader,
+            FreeSpaceReads::new(told_in_a_file, Duration::from_secs(5)),
+        );
+        catalog.open_installed().await;
+        catalog
+    }
+
+    async fn with_installed(&self, generations: &[&str]) -> Arc<Catalog> {
+        let catalog = self.started().await;
+        for generation in generations {
+            self.publish(generation).await;
+            install(&catalog).await.unwrap();
+            assert_eq!(active_of(&catalog).as_deref(), Some(*generation));
+        }
+        self.site.asked();
+        catalog
+    }
+
+    async fn setting(&self, key: &str) -> Option<String> {
+        AppConfig::get_in(&self.db, key).await.unwrap()
+    }
+}
+
+fn told_in_a_file(volume: &Path) -> Result<u64, String> {
+    let told = (volume.ancestors()).find_map(|dir| std::fs::read_to_string(dir.join("free")).ok());
+    told.unwrap().parse().map_err(|_| "unreadable".into())
+}
+
+async fn title(file: &Path) -> Result<String, String> {
+    let db = SqlitePool::connect(&format!("sqlite://{}?mode=ro&immutable=1", file.display()))
+        .await
+        .map_err(|e| e.to_string())?;
+    let title = sqlx::query_scalar("SELECT title FROM album")
+        .fetch_one(&db)
+        .await
+        .map_err(|e| e.to_string());
+    db.close().await;
+    title
+}
+
+/// Asks for an installation and waits for its end.
+async fn install(catalog: &Arc<Catalog>) -> Result<CatalogStatus, Failure> {
+    catalog.control(CatalogControl::Install).await?;
+    ended(catalog).await;
+    catalog.status().await
+}
+
+async fn ended(catalog: &Arc<Catalog>) {
+    let _ = tokio::time::timeout(Duration::from_secs(20), catalog.slot.lock())
+        .await
+        .expect("the run ends");
+}
+
+async fn until(what: &str, holds: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if holds() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("never: {what}");
+}
+
+fn active_of(catalog: &Catalog) -> Option<String> {
+    catalog.active().map(|s| s.generation().to_string())
+}
+
+fn previous_of(catalog: &Catalog) -> Option<String> {
+    catalog.previous().map(|s| s.generation().to_string())
+}
+
+fn code(failed: Result<CatalogStatus, Failure>) -> FailureCode {
+    failed.unwrap_err().code
+}
+
+fn last_code(status: &CatalogStatus) -> Option<FailureCode> {
+    status.last_failure.as_ref().map(|failure| failure.code)
+}
+
+#[tokio::test]
+async fn nothing_is_asked_of_the_network_while_no_catalog_is_installed() {
+    let world = World::new().await;
+    world.publish(V1).await;
+    let catalog = world.started().await;
+    catalog.finish_interrupted().await;
+    let status = catalog
+        .control(CatalogControl::UpdateItself(true))
+        .await
+        .unwrap();
+    assert!(status.updates_itself && status.active.is_none() && status.offer.is_none());
+    catalog.update().await;
+    catalog.control(CatalogControl::Cancel).await.unwrap();
+    catalog.control(CatalogControl::Remove).await.unwrap();
+    catalog.update().await;
+    catalog.close().await;
+    assert_eq!(world.site.asked(), Vec::<String>::new());
+    assert!(!world.catalog_dir().exists());
+}
+
+#[tokio::test]
+async fn a_catalog_is_offered_with_its_cost_and_then_installed() {
+    let world = World::new().await;
+    let manifest = world.publish(V1).await;
+    let catalog = world.started().await;
+
+    let status = catalog.control(CatalogControl::Check).await.unwrap();
+    let offer = status.offer.unwrap();
+    assert_eq!(offer.snapshot.generation, V1);
+    assert_eq!(offer.snapshot.source_date, "2026-12-30");
+    assert_eq!(offer.transfer_bytes, manifest.transfer_bytes());
+    assert_eq!(
+        offer.needed_bytes,
+        manifest.file_bytes + CATALOG_RESERVE_BYTES
+    );
+    assert_eq!(offer.free_bytes, PLENTY);
+    assert!(status.checked_at.is_some());
+    assert_eq!(world.site.asked(), ["manifest.json", "manifest.json.sig"]);
+
+    let status = install(&catalog).await.unwrap();
+    assert_eq!(status.active.unwrap().installed_bytes, manifest.file_bytes);
+    assert_eq!(
+        (status.offer, status.run, status.last_failure),
+        (None, None, None)
+    );
+    assert_eq!(world.site.parts_asked(), [0, 1, 2, 3]);
+    let snapshot = catalog.active().unwrap();
+    assert_eq!(title(&snapshot.path()).await.unwrap(), V1);
+    assert_eq!(
+        std::fs::read(snapshot.path()).unwrap(),
+        std::fs::read(world.dir.path().join("built.db")).unwrap()
+    );
+    assert_eq!(*lock(&world.activated), [Some(V1.to_string())]);
+    assert!(!world.catalog_dir().join("staging").exists());
+
+    let status = catalog.control(CatalogControl::Check).await.unwrap();
+    assert!(status.offer.is_none(), "it is the newest one");
+
+    drop(catalog);
+    let restarted = world.started().await;
+    assert_eq!(active_of(&restarted).as_deref(), Some(V1));
+}
+
+#[tokio::test]
+async fn a_catalog_nobody_trusted_signed_is_not_downloaded() {
+    let world = World::new().await;
+    world.publish(V1).await;
+    let stranger = SigningKey::from_bytes(&[8; 32]).verifying_key();
+    let catalog = world.started_with(stranger).await;
+    assert_eq!(
+        code(install(&catalog).await),
+        FailureCode::TransferChecksumMismatch
+    );
+
+    let catalog = world.started().await;
+    let changed = [world.site.bytes("manifest.json"), b" ".to_vec()].concat();
+    world.site.set("manifest.json", Answer::Bytes(changed));
+    assert_eq!(
+        code(install(&catalog).await),
+        FailureCode::TransferChecksumMismatch
+    );
+    world.publish(V1).await;
+    world
+        .site
+        .set("manifest.json.sig", Answer::Bytes(b"AAAA".to_vec()));
+    assert_eq!(
+        code(install(&catalog).await),
+        FailureCode::TransferChecksumMismatch
+    );
+
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+    assert!(!world.catalog_dir().exists());
+}
+
+#[tokio::test]
+async fn a_changed_part_is_asked_for_again_and_never_used() {
+    let world = World::new().await;
+    let manifest = world.publish(V1).await;
+    let catalog = world.started().await;
+    let name = &manifest.parts[1].name;
+    let right = world.site.bytes(name);
+    let mut wrong = right.clone();
+    wrong[100] ^= 1;
+    world.site.set(name, Answer::Bytes(wrong));
+
+    let status = install(&catalog).await.unwrap();
+    assert_eq!(
+        last_code(&status),
+        Some(FailureCode::TransferChecksumMismatch)
+    );
+    assert!(status.active.is_none());
+    assert_eq!(world.site.parts_asked(), [0, 1, 1, 1]);
+
+    world.site.set(name, Answer::Bytes(right));
+    assert_eq!(
+        install(&catalog).await.unwrap().active.unwrap().generation,
+        V1
+    );
+    assert_eq!(
+        world.site.parts_asked(),
+        [1, 2, 3],
+        "the first part is kept"
+    );
+}
+
+#[tokio::test]
+async fn a_cut_download_goes_on_at_the_part_that_is_missing() {
+    let world = World::new().await;
+    let manifest = world.publish(V1).await;
+    let catalog = world.started().await;
+    let name = &manifest.parts[2].name;
+    let whole = world.site.bytes(name);
+    for broken in [
+        Answer::CutAfter(whole.len() / 2, whole.clone()),
+        Answer::Bytes(whole[..whole.len() - 1].to_vec()),
+        Answer::Stalls,
+    ] {
+        world.site.set(name, broken);
+        let status = install(&catalog).await.unwrap();
+        assert_eq!(
+            last_code(&status),
+            Some(FailureCode::TransferConnectionFailed)
+        );
+        let left = status.offer.unwrap().needed_bytes - CATALOG_RESERVE_BYTES;
+        assert_eq!(left, manifest.file_bytes - 2 * PART, "two parts are there");
+    }
+    assert_eq!(world.site.parts_asked(), [0, 1, 2, 2, 2, 2, 2, 2, 2, 2, 2]);
+
+    // The failure and the parts outlive a restart.
+    drop(catalog);
+    let catalog = world.started().await;
+    let failure = catalog.status().await.unwrap().last_failure.unwrap();
+    assert_eq!(failure.code, FailureCode::TransferConnectionFailed);
+    world.site.set(name, Answer::Bytes(whole));
+    let status = install(&catalog).await.unwrap();
+    assert_eq!(
+        (
+            status.active.unwrap().generation.as_str(),
+            status.last_failure
+        ),
+        (V1, None)
+    );
+    assert_eq!(world.site.parts_asked(), [2, 3]);
+}
+
+#[tokio::test]
+async fn an_installation_goes_on_after_the_server_restarts() {
+    let world = World::new().await;
+    let manifest = world.publish(V1).await;
+    let name = &manifest.parts[2].name;
+    let whole = world.site.bytes(name);
+    world.site.set(name, Answer::Stalls);
+    let catalog = world.started().await;
+    catalog.control(CatalogControl::Install).await.unwrap();
+    let status = catalog.status().await.unwrap();
+    assert_eq!(status.run.unwrap().total_bytes, manifest.transfer_bytes());
+    until("the third part is asked for", || {
+        lock(&world.site.asked).contains(name)
+    })
+    .await;
+    catalog.close().await;
+    assert!(catalog.claim().is_err(), "nothing starts any more");
+    drop(catalog);
+    world.site.asked();
+
+    world.site.set(name, Answer::Bytes(whole));
+    let catalog = world.started().await;
+    assert_eq!(
+        world.site.asked(),
+        Vec::<String>::new(),
+        "a start does not wait"
+    );
+    catalog.finish_interrupted().await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V1));
+    let names: Vec<_> = manifest.parts[2..].iter().map(|p| p.name.clone()).collect();
+    assert_eq!(world.site.asked(), names);
+}
+
+#[tokio::test]
+async fn a_manifest_that_lies_about_sizes_is_stopped_at_what_it_lists() {
+    type Lie = fn(&mut Value);
+    let lies: [(Lie, FailureCode); 4] = [
+        (
+            |m| m["parts"][0]["bytes"] = json!(m["parts"][0]["bytes"].as_u64().unwrap() - 1),
+            FailureCode::TransferChecksumMismatch,
+        ),
+        (
+            |m| {
+                m["parts"][3]["raw_bytes"] =
+                    json!(m["parts"][3]["raw_bytes"].as_u64().unwrap() - 1);
+                m["file_bytes"] = json!(m["file_bytes"].as_u64().unwrap() - 1);
+            },
+            FailureCode::TransferChecksumMismatch,
+        ),
+        (
+            |m| {
+                m["parts"][3]["raw_bytes"] =
+                    json!(m["parts"][3]["raw_bytes"].as_u64().unwrap() + 1);
+                m["file_bytes"] = json!(m["file_bytes"].as_u64().unwrap() + 1);
+            },
+            FailureCode::TransferChecksumMismatch,
+        ),
+        (
+            |m| m["file_sha256"] = json!("0".repeat(64)),
+            FailureCode::TransferChecksumMismatch,
+        ),
+    ];
+    for (lie, expected) in lies {
+        let world = World::new().await;
+        world.publish(V1).await;
+        world.change_manifest(lie);
+        let catalog = world.started().await;
+        let status = install(&catalog).await.unwrap();
+        assert_eq!(last_code(&status), Some(expected));
+        assert!(status.active.is_none() && catalog.active().is_none());
+    }
+
+    let world = World::new().await;
+    world.publish(V1).await;
+    world.change_manifest(|m| m["file_bytes"] = json!(1));
+    let catalog = world.started().await;
+    assert_eq!(
+        code(install(&catalog).await),
+        FailureCode::TransferChecksumMismatch
+    );
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+}
+
+#[tokio::test]
+async fn a_catalog_for_a_newer_soulbeet_is_refused_before_it_is_downloaded() {
+    let world = World::new().await;
+    world.publish(V1).await;
+    world.change_manifest(|m| m["min_reader"] = json!(99));
+    let catalog = world.started().await;
+    assert_eq!(
+        code(install(&catalog).await),
+        FailureCode::BackendResponseUnreadable
+    );
+    world.publish(V1).await;
+    world.change_manifest(|m| m["schema"] = json!(0));
+    assert_eq!(code(install(&catalog).await), FailureCode::MetadataNotFound);
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+}
+
+#[tokio::test]
+async fn a_file_that_answers_no_lookups_is_not_used() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1]).await;
+    lock(&world.unreadable).push(V2.into());
+    world.publish(V2).await;
+    let status = install(&catalog).await.unwrap();
+    assert_eq!(
+        last_code(&status),
+        Some(FailureCode::TransferChecksumMismatch)
+    );
+    assert_eq!(active_of(&catalog).as_deref(), Some(V1));
+    assert_eq!(copies(&world.catalog_dir()), 1, "it is not kept");
+
+    let file = world.dir.path().join("no.db");
+    std::fs::write(&file, vec![7; 70_000]).unwrap();
+    world.publish_file(&file, V3);
+    let status = install(&catalog).await.unwrap();
+    assert_eq!(
+        last_code(&status),
+        Some(FailureCode::TransferChecksumMismatch)
+    );
+    assert_eq!(active_of(&catalog).as_deref(), Some(V1));
+}
+
+#[tokio::test]
+async fn an_update_that_does_not_fit_changes_nothing() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1, V2]).await;
+    let manifest = world.publish(V3).await;
+    // The version before the active one makes room, the active one never does.
+    let needed = CATALOG_RESERVE_BYTES + manifest.file_bytes
+        - std::fs::read_dir(world.catalog_dir().join("snapshots").join(V1))
+            .unwrap()
+            .map(|file| file.unwrap().metadata().unwrap().len())
+            .sum::<u64>();
+    world.set_free(needed - 1);
+    assert_eq!(code(install(&catalog).await), FailureCode::DownloadDiskFull);
+    let offer = catalog.status().await.unwrap().offer.unwrap();
+    assert_eq!(offer.shortfall(), Some(1));
+    catalog.update().await;
+    let status = catalog.status().await.unwrap();
+    assert_eq!(last_code(&status), Some(FailureCode::DownloadDiskFull));
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V1), "still there");
+
+    // What the file system says once the old version is gone is what counts.
+    world.set_free(needed);
+    let status = install(&catalog).await.unwrap();
+    assert_eq!(last_code(&status), Some(FailureCode::DownloadDiskFull));
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+
+    world.set_free(CATALOG_RESERVE_BYTES + manifest.file_bytes);
+    install(&catalog).await.unwrap();
+    assert_eq!(active_of(&catalog).as_deref(), Some(V3));
+}
+
+#[tokio::test]
+async fn a_stopped_installation_leaves_nothing_behind() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1]).await;
+    let manifest = world.publish(V2).await;
+    let name = &manifest.parts[1].name;
+    world.site.set(name, Answer::Stalls);
+    catalog.control(CatalogControl::Install).await.unwrap();
+    until("the second part is asked for", || {
+        lock(&world.site.asked).contains(name)
+    })
+    .await;
+    let status = catalog.control(CatalogControl::Cancel).await.unwrap();
+    assert!(status.run.unwrap().is_stopping);
+    ended(&catalog).await;
+    let status = catalog.status().await.unwrap();
+    assert_eq!((status.run, status.last_failure), (None, None));
+    assert_eq!(active_of(&catalog).as_deref(), Some(V1));
+    assert!(!world.catalog_dir().join("staging").exists());
+    assert_eq!(world.setting(keys::CATALOG_INSTALLING).await, None);
+
+    world.publish(V2).await;
+    install(&catalog).await.unwrap();
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2), "the stop is over");
+}
+
+#[tokio::test]
+async fn a_second_installation_is_refused_while_one_runs() {
+    let world = World::new().await;
+    world.publish(V1).await;
+    let catalog = world.started().await;
+    let (one, two) = tokio::join!(
+        catalog.control(CatalogControl::Install),
+        catalog.control(CatalogControl::Install)
+    );
+    let (started, refused) = if one.is_ok() { (one, two) } else { (two, one) };
+    assert!(started.is_ok());
+    assert_eq!(code(refused), FailureCode::AlreadyRunning);
+    ended(&catalog).await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V1));
+    assert_eq!(world.site.parts_asked(), [0, 1, 2, 3], "each once");
+}
+
+#[tokio::test]
+async fn a_crash_between_any_two_steps_leaves_a_working_catalog() {
+    for steps in 0..=6 {
+        let world = World::new().await;
+        let catalog = world.with_installed(&[V1]).await;
+        let manifest = world.publish(V2).await;
+        let signed = catalog.look().await.unwrap().unwrap();
+        let generation = manifest.generation;
+        if steps >= 1 {
+            catalog.make_room(&signed).await.unwrap();
+        }
+        if steps >= 2 {
+            assert_eq!(catalog.stage(&signed).await.unwrap(), 0);
+        }
+        if steps >= 3 {
+            catalog.download(&manifest, 0).await.unwrap();
+        }
+        if steps >= 4 {
+            catalog.check(&manifest).await.unwrap();
+        }
+        if steps >= 5 {
+            catalog.promote(generation).await.unwrap();
+        }
+        if steps >= 6 {
+            catalog.switch_to(generation).await.unwrap();
+        }
+        drop(catalog);
+        world.site.asked();
+
+        let catalog = world.started().await;
+        let before = if steps == 6 { V2 } else { V1 };
+        assert_eq!(active_of(&catalog).as_deref(), Some(before), "{steps}");
+        let file = catalog.active().unwrap().path();
+        assert_eq!(title(&file).await.unwrap(), before, "{steps}");
+
+        catalog.finish_interrupted().await;
+        let after = if steps >= 2 { V2 } else { V1 };
+        assert_eq!(active_of(&catalog).as_deref(), Some(after), "{steps}");
+        let parts: &[usize] = if steps == 2 { &[0, 1, 2, 3] } else { &[] };
+        assert_eq!(world.site.parts_asked(), parts, "{steps}");
+        assert!(!world.catalog_dir().join("staging").exists(), "{steps}");
+        assert_eq!(world.setting(keys::CATALOG_INSTALLING).await, None);
+        assert_eq!(copies(&world.catalog_dir()), 1 + (after == V2) as usize);
+    }
+}
+
+#[tokio::test]
+async fn going_back_is_kept_until_something_newer_is_published() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1]).await;
+    let refused = catalog.control(CatalogControl::GoBack).await;
+    assert_eq!(code(refused), FailureCode::UnknownHandle);
+    world.publish(V2).await;
+    install(&catalog).await.unwrap();
+
+    let status = catalog.control(CatalogControl::GoBack).await.unwrap();
+    assert_eq!(status.active.unwrap().generation, V1);
+    assert_eq!(status.previous.unwrap().generation, V2);
+    assert_eq!(lock(&world.activated).last(), Some(&Some(V1.to_string())));
+    catalog.update().await;
+    assert!(catalog.status().await.unwrap().offer.is_none());
+    drop(catalog);
+    let catalog = world.started().await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V1));
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V2));
+
+    world.publish(V3).await;
+    catalog.update().await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V3));
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V1));
+}
+
+#[tokio::test]
+async fn an_older_catalog_never_replaces_a_newer_one() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V2]).await;
+    world.publish(V1).await;
+    catalog.update().await;
+    install(&catalog).await.unwrap();
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+}
+
+#[tokio::test]
+async fn a_removed_catalog_stays_on_the_disk_until_its_last_reader_is_done() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1, V2]).await;
+    let held = catalog.active().unwrap();
+    let status = catalog.control(CatalogControl::Remove).await.unwrap();
+    assert!(status.active.is_none() && status.previous.is_none());
+    assert_eq!(lock(&world.activated).last(), Some(&None));
+    assert_eq!(title(&held.path()).await.unwrap(), V2);
+    assert_eq!(copies(&world.catalog_dir()), 1, "the unread one is gone");
+    drop(held);
+    assert_eq!(copies(&world.catalog_dir()), 0);
+    catalog.update().await;
+    assert_eq!(world.site.asked(), Vec::<String>::new());
+    drop(catalog);
+    assert!(world.started().await.active().is_none());
+}
+
+#[tokio::test]
+async fn there_are_never_three_copies_on_the_disk() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1]).await;
+    let held = catalog.active().unwrap();
+    world.publish(V2).await;
+    install(&catalog).await.unwrap();
+    world.publish(V3).await;
+    world.site.asked();
+
+    // The installation waits for the reader of the oldest one before it downloads.
+    catalog.control(CatalogControl::Install).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(world.site.parts_asked(), Vec::<usize>::new());
+    assert_eq!(title(&held.path()).await.unwrap(), V1);
+    drop(held);
+    ended(&catalog).await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V3));
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V2));
+    assert_eq!(world.site.most_copies.load(Ordering::SeqCst), 2);
+    assert_eq!(copies(&world.catalog_dir()), 2);
+}
+
+#[tokio::test]
+async fn a_failed_update_keeps_the_working_copy_and_says_so() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1]).await;
+    let manifest = world.publish(V2).await;
+    world.site.set(&manifest.parts[1].name, Answer::Missing);
+    catalog.update().await;
+    let status = catalog.status().await.unwrap();
+    assert_eq!(status.active.unwrap().generation, V1);
+    let failure = status.last_failure.unwrap();
+    assert_eq!(
+        failure.message,
+        "There is no music catalog to download right now. Try again later."
+    );
+    assert_eq!(
+        world.site.parts_asked(),
+        [0, 1],
+        "what is not there is asked for once"
+    );
+
+    drop(catalog);
+    let catalog = world.started().await;
+    assert_eq!(catalog.status().await.unwrap().last_failure, Some(failure));
+    assert_eq!(copies(&world.catalog_dir()), 2, "the parts are kept");
+    let status = catalog.control(CatalogControl::Cancel).await.unwrap();
+    assert_eq!(status.last_failure, None);
+    assert_eq!(copies(&world.catalog_dir()), 1);
+}
+
+#[tokio::test]
+async fn updates_wait_for_the_administrator_when_they_are_off() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1]).await;
+    world.publish(V2).await;
+    let off = CatalogControl::UpdateItself(false);
+    assert!(!catalog.control(off).await.unwrap().updates_itself);
+    catalog.update().await;
+    assert_eq!(world.site.asked(), Vec::<String>::new());
+    let on = CatalogControl::UpdateItself(true);
+    assert!(catalog.control(on).await.unwrap().updates_itself);
+    catalog.update().await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V2));
+}
+
+#[tokio::test]
+async fn a_broken_catalog_gives_way_to_the_one_before_it_and_is_repaired() {
+    let world = World::new().await;
+    let catalog = world.with_installed(&[V1, V2]).await;
+    let broken = catalog.active().unwrap().path();
+    drop(catalog);
+    std::fs::write(&broken, b"cut").unwrap();
+
+    let catalog = world.started().await;
+    assert_eq!(active_of(&catalog).as_deref(), Some(V1));
+    let status = catalog.status().await.unwrap();
+    assert_eq!(last_code(&status), Some(FailureCode::MetadataUnavailable));
+    let status = install(&catalog).await.unwrap();
+    assert_eq!(
+        (active_of(&catalog).as_deref(), status.last_failure),
+        (Some(V2), None)
+    );
+    assert_eq!(previous_of(&catalog).as_deref(), Some(V1));
+
+    lock(&world.unreadable).extend([V1.to_string(), V2.to_string()]);
+    drop(catalog);
+    let catalog = world.started().await;
+    assert!(catalog.active().is_none());
+    assert_eq!(copies(&world.catalog_dir()), 2, "a start gives nothing up");
+}
+
+#[tokio::test]
+async fn a_redirect_to_an_address_without_encryption_is_refused() {
+    let world = World::new().await;
+    world.publish(V1).await;
+    let real = world.url.join("/real.json").unwrap().to_string();
+    let bytes = world.site.bytes("manifest.json");
+    world.site.set("real.json", Answer::Bytes(bytes));
+    world.site.set("manifest.json", Answer::Elsewhere(real));
+    let catalog = world.started().await;
+    assert_eq!(
+        code(install(&catalog).await),
+        FailureCode::TransferConnectionFailed
+    );
+    assert_eq!(world.site.asked(), ["manifest.json"]);
+}
+
+#[test]
+fn a_check_is_due_a_day_after_the_last_one() {
+    let hours = |h: u64| Duration::from_secs(h * 3600);
+    let now = 1_800_000_000;
+    assert_eq!(until_next_check(None, now), Duration::ZERO);
+    assert_eq!(until_next_check(Some(now - 3600), now), hours(23));
+    assert_eq!(until_next_check(Some(now - 90_000), now), Duration::ZERO);
+    assert_eq!(
+        until_next_check(Some(now + 90_000), now),
+        hours(24),
+        "the clock was wrong"
+    );
+}

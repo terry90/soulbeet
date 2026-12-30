@@ -370,6 +370,7 @@ fn main() {
             api::core::playlists::fill::start();
             api::core::index::start();
             api::core::sonic::start().await;
+            api::core::music_catalog::start().await;
             // Reads the unfinished jobs before the router below takes a request.
             api::core::reconcile::start().await;
             api::core::library_import::recover_on_startup().await;
@@ -445,6 +446,7 @@ fn main() {
             api::core::sonic::SONIC
                 .wait_for_shutdown(std::time::Duration::from_secs(3))
                 .await;
+            api::core::music_catalog::shutdown().await;
             api::globals::stop_active_backends().await;
 
             match tokio::time::timeout(

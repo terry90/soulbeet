@@ -29,6 +29,7 @@ pub mod library_care;
 pub mod library_import;
 pub(crate) mod listenbrainz_feedback;
 pub mod metadata;
+pub mod music_catalog;
 pub mod navidrome_libraries;
 pub mod playlists;
 pub mod push;

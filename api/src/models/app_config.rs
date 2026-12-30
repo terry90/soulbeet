@@ -8,6 +8,17 @@ use sqlx::{Executor, Sqlite};
 pub mod keys {
     /// Admin pause survives restarts independently of the SONIC startup switch.
     pub const SONIC_PAUSED: &str = "sonic_paused";
+    /// Generations of the installed music catalog, of the one before it, and of one whose
+    /// installation has not ended yet.
+    pub const CATALOG_ACTIVE: &str = "catalog_active";
+    pub const CATALOG_PREVIOUS: &str = "catalog_previous";
+    pub const CATALOG_INSTALLING: &str = "catalog_installing";
+    /// Absent means on.
+    pub const CATALOG_UPDATES_ITSELF: &str = "catalog_updates_itself";
+    /// Unix seconds.
+    pub const CATALOG_CHECKED_AT: &str = "catalog_checked_at";
+    /// The `Failure` of the last installation, as JSON.
+    pub const CATALOG_FAILURE: &str = "catalog_failure";
     pub const SLSKD_API_KEY: &str = "slskd_api_key";
     pub const SLSKD_URL: &str = "slskd_url";
     /// This install's id, made on first use: what tells two installs sharing a downloads
