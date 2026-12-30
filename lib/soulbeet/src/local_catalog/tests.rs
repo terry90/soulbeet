@@ -861,6 +861,26 @@ async fn a_little_known_title_of_common_words_is_found_below_hundreds_that_hold_
     }
 }
 
+/// Each has to be looked up before it is known to lack the words typed twice like the others.
+#[tokio::test]
+async fn a_song_recorded_very_often_is_found_by_words_it_has_only_once() {
+    let takes = 1000..1100;
+    let take = |nth: u32| {
+        let (recording, track) = (mbid('d', nth), mbid('e', nth));
+        let (length, position) = (100_000 + nth * 20_000, nth - 900);
+        let end = "0\t2026-01-01 00:00:00+00\tf\n";
+        (
+            format!("{nth}\t{recording}\tCome as You Are\t5\t{length}\t\t{end}"),
+            format!("{nth}\t{track}\t{nth}\t3\t{position}\t{position}\tCome as You Are\t5\t{length}\t{end}"),
+        )
+    };
+    let (recordings, tracks): (String, String) = takes.map(take).unzip();
+    let more = [("recording", &*recordings), ("track", &*tracks)];
+    let catalog = snapshot_with_rows(&more, &[]).await;
+    let found = catalog.songs("nirvana come as you are come as you are").await;
+    assert_eq!(found[0], "Come as You Are / Nirvana");
+}
+
 /// Thousands of songs better known than any that nobody has heard.
 fn filler() -> (String, Vec<(u32, u32)>) {
     let known = 10_000..16_000;
