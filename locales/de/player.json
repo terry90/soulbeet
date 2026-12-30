@@ -316,5 +316,6 @@
   "player.preview_wont_count": "Diese Vorschau zählt im Hörverlauf nicht mit.",
   "clip.play": "Hörprobe von {title}",
   "clip.stop": "Hörprobe von {title} beenden",
-  "clip.none": "Keine Hörprobe für {title}"
+  "clip.none": "Keine Hörprobe für {title}",
+  "clip.other_edition": "Hörprobe aus anderer Ausgabe: {edition}"
 }

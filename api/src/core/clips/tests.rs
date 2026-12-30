@@ -61,6 +61,7 @@ fn region(code: &str) -> ClipRegion {
 fn sold(track: &TrackOccurrence) -> ClipRow {
     ClipRow {
         id: track.position.into(),
+        release: 1,
         is_video: false,
         region: Some(region("FR")),
         artist: track.credits[0].name.clone(),
@@ -145,6 +146,29 @@ async fn a_release_is_asked_once_and_remembered_for_ten_minutes() {
     tokio::time::advance(Duration::from_secs(10)).await;
     found(&clips, &open.catalog, &ask).await;
     assert_eq!(source.asked().len(), 2);
+}
+
+#[tokio::test]
+async fn another_edition_is_named_also_from_what_is_remembered() {
+    let open = small_catalog().await;
+    let tracks = tracks_of(&open.catalog, 2).await;
+    let mut rows: Vec<_> = tracks.iter().map(sold).collect();
+    rows[1].album.push_str(" (Deluxe Edition)");
+    rows[1].track_count += 9;
+    rows[1].year = tracks[1].date.as_ref().map(|date| date[..4].to_string());
+    let (clips, source) = FakeSource::new(move |_| Ok(rows.clone()));
+    for _ in 0..2 {
+        let states = found(&clips, &open.catalog, &ask_for(&tracks)).await;
+        let named: Vec<_> = states
+            .iter()
+            .map(|state| match state {
+                ClipState::Ready { other_edition, .. } => other_edition.as_deref(),
+                other => panic!("no clip: {other:?}"),
+            })
+            .collect();
+        assert_eq!(named, [None, Some("Nevermind (Deluxe Edition)")]);
+    }
+    assert_eq!(source.asked().len(), 1);
 }
 
 #[tokio::test]

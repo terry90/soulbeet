@@ -316,5 +316,6 @@
   "player.preview_wont_count": "Cet aperçu ne comptera pas dans votre historique d'écoute.",
   "clip.play": "Écouter un extrait de {title}",
   "clip.stop": "Arrêter l'extrait de {title}",
-  "clip.none": "Pas d'extrait pour {title}"
+  "clip.none": "Pas d'extrait pour {title}",
+  "clip.other_edition": "Extrait d'une autre édition : {edition}"
 }

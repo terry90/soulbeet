@@ -11,6 +11,9 @@ use crate::edition_words::{edition_tokens_match, is_edition_word};
 /// Catalogs round the length of a song differently.
 const LENGTH_SLACK_MS: u32 = 3_000;
 
+/// Between two editions, where the place does not hold a song.
+const MOVED_SLACK_MS: u32 = 1_500;
+
 /// Between two names, folded or as a sign.
 const JOINING: &[&str] = &["and", "&", "+", "x", "vs", "/"];
 
@@ -58,6 +61,24 @@ const PLAIN_NOTES: &[&str] = &[
     "audio", "digital", "apple", "explicit", "clean", "censored",
 ];
 
+/// Words of an edition with songs of their own, or with another sound.
+const OTHER_SONGS: &[&str] = &["mono", "stereo", "archive", "anthology"];
+
+/// Words of an edition that say nothing without "deluxe", "remastered" and the like beside them.
+const BESIDE_REISSUE: &[&str] = &["track", "tracks", "digital"];
+
+/// Words of an edition whose songs were mixed or played again.
+const REDONE: &[&str] = &[
+    "mix",
+    "mixes",
+    "mixed",
+    "remix",
+    "remixes",
+    "remixed",
+    "rerecorded",
+    "recorded",
+];
+
 /// What a catalog may leave out of a name that the other one has in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Leeway {
@@ -66,16 +87,59 @@ enum Leeway {
     Pressing,
     /// Of a release.
     Edition,
+    /// Of a song on another edition: "2011 remaster", which is the same performance.
+    Remaster,
+    /// Of another edition with the same songs: "30th anniversary deluxe".
+    Reissue,
 }
 
 impl Leeway {
-    fn allows(self, word: &str) -> bool {
+    /// Whether `word` can be missing. `said` are all the words of both names.
+    fn allows(self, word: &str, said: &[String]) -> bool {
+        let has = |is: fn(&str) -> bool| said.iter().any(|word| is(word));
         match self {
             Self::Nothing => false,
             Self::Pressing => is_edition_word(word) && !SOUNDING.contains(&word),
             Self::Edition => is_edition_word(word),
+            Self::Remaster => {
+                is_remaster(word) || (is_year(word) || word == "digital") && has(is_remaster)
+            }
+            Self::Reissue => {
+                is_reissue(word)
+                    || (is_year(word) || is_ordinal(word) || BESIDE_REISSUE.contains(&word))
+                        && has(is_reissue)
+            }
         }
     }
+}
+
+fn is_remaster(word: &str) -> bool {
+    matches!(word, "remaster" | "remastered")
+}
+
+fn is_year(word: &str) -> bool {
+    is_edition_word(word) && word.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// Like "30th".
+fn is_ordinal(word: &str) -> bool {
+    let number = word.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    number.parse::<u32>().is_ok() && matches!(&word[number.len()..], "st" | "nd" | "rd" | "th")
+}
+
+/// Whether an edition called so has the recordings of the first one.
+fn is_reissue(word: &str) -> bool {
+    is_edition_word(word)
+        && !is_year(word)
+        && !SOUNDING.contains(&word)
+        && !OTHER_SONGS.contains(&word)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FoundClip<'a> {
+    pub row: &'a ClipRow,
+    /// The album of `row` as the service writes it, unless it is the edition that is shown.
+    pub other_edition: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,10 +167,31 @@ pub(super) enum Conflict {
     Date,
 }
 
-/// The one row of an answer to `lookup` that is `track`. A barcode names the release, so there a
-/// catalog may say less. After words alone every fact has to be there and agree.
+/// The row of an answer to `lookup` that is `track`: the one of the edition that is shown, else the
+/// same recording on another edition of the album.
 /// The ISRC of the track is no help: Apple does not say it, and unlike songs share one.
 pub fn clip_of<'a>(
+    track: &TrackOccurrence,
+    rows: &'a [ClipRow],
+    region: ClipRegion,
+    lookup: &ClipLookup,
+) -> Result<FoundClip<'a>, NoClip> {
+    let row = exact_clip(track, rows, region, lookup).or_else(|reason| {
+        match same_recording(track, rows, region, lookup) {
+            Err(NoClip::NoSuchSong) => Err(reason),
+            found => found,
+        }
+    })?;
+    let is_other = conflict(track, row, region, lookup).is_some();
+    Ok(FoundClip {
+        row,
+        other_edition: is_other.then_some(&row.album),
+    })
+}
+
+/// The one row on the edition that is shown. A barcode names the release, so there a catalog may
+/// say less. After words alone every fact has to be there and agree.
+fn exact_clip<'a>(
     track: &TrackOccurrence,
     rows: &'a [ClipRow],
     region: ClipRegion,
@@ -129,6 +214,164 @@ pub fn clip_of<'a>(
         .as_ref()
         .map(|_| row)
         .ok_or(NoClip::NothingToHear)
+}
+
+/// A row that is the recording of `track`, whichever edition it is on. Two that may differ from one
+/// another are none.
+fn same_recording<'a>(
+    track: &TrackOccurrence,
+    rows: &'a [ClipRow],
+    region: ClipRegion,
+    lookup: &ClipLookup,
+) -> Result<&'a ClipRow, NoClip> {
+    let fits = |row: &&ClipRow| {
+        conflict(track, row, region, lookup).is_none()
+            || conflict_elsewhere(track, row, region).is_none()
+    };
+    let found: Vec<&ClipRow> = rows.iter().filter(fits).unique_by(|row| row.id).collect();
+    // Its explicit twin may be what was meant.
+    let is_unsaid = track.is_explicit.is_none();
+    if found.is_empty() || is_unsaid && found.iter().any(|row| row.words == Wording::Clean) {
+        return Err(NoClip::NoSuchSong);
+    }
+    if !(found.iter().tuple_combinations()).all(|(a, b)| is_one_recording(track, a, b)) {
+        return Err(NoClip::Several);
+    }
+    // A cut song is not always marked, but its album is.
+    let is_uncut = |row: &&ClipRow| !is_unsaid || row.album_words != Wording::Clean;
+    let mut uncut = found.into_iter().filter(is_uncut).peekable();
+    uncut.peek().ok_or(NoClip::NoSuchSong)?;
+    let nearest = uncut.filter(|row| row.address.is_some()).min_by_key(|row| {
+        let is_other = conflict(track, row, region, lookup).is_some();
+        let is_moved = (track.disc, track.position) != (row.disc, row.position);
+        let length = track.duration_ms.zip(row.duration_ms);
+        let apart = length.map(|(a, b)| a.abs_diff(b));
+        (is_other, is_moved, apart, row.id)
+    });
+    nearest.ok_or(NoClip::NothingToHear)
+}
+
+/// Whether two rows that both fit `track` are the same. One edition has a song twice only when
+/// something sets the two apart.
+fn is_one_recording(track: &TrackOccurrence, a: &ClipRow, b: &ClipRow) -> bool {
+    let lengths = a.duration_ms.zip(b.duration_ms);
+    a.release != b.release
+        && lengths.is_some_and(|(a, b)| a.abs_diff(b) <= MOVED_SLACK_MS)
+        && (track.is_explicit.is_some() || a.words == b.words)
+}
+
+/// Like `conflict` for a row on another edition of the album. The place no longer holds the song,
+/// so nothing may be missing and the length has to be closer.
+fn conflict_elsewhere(
+    track: &TrackOccurrence,
+    row: &ClipRow,
+    region: ClipRegion,
+) -> Option<Conflict> {
+    if row.is_video {
+        return Some(Conflict::Video);
+    }
+    if row.region != Some(region) {
+        return Some(Conflict::Region);
+    }
+    // Later discs have the other versions.
+    if row.disc > track.disc {
+        return Some(Conflict::Place);
+    }
+    let lengths = track.duration_ms.zip(row.duration_ms);
+    if lengths.is_none_or(|(ours, theirs)| ours.abs_diff(theirs) > MOVED_SLACK_MS) {
+        return Some(Conflict::Length);
+    }
+    if !is_same_wording(track, row) {
+        return Some(Conflict::Wording);
+    }
+    let ours = said_of_track(track);
+    let theirs = said_of_row(row);
+    let titles = [&track.title, &track.recording_title];
+    let is_same_title = titles
+        .iter()
+        .any(|title| is_same_name(title, &ours, &row.title, &theirs, Leeway::Remaster));
+    if !is_same_title
+        || !is_version_told(&track.title, &theirs, Leeway::Remaster)
+        || !is_recording_told(track, &theirs)
+    {
+        return Some(Conflict::Title);
+    }
+    if !is_same_artist(track, row, false) || !is_release_artist_named(track, row) {
+        return Some(Conflict::Artist);
+    }
+    if !is_same_version(track, row, false)
+        || !is_note_told(track, row, &theirs, Leeway::Remaster)
+        || !is_same_sound(track, row)
+    {
+        return Some(Conflict::Version);
+    }
+    let (our_album, their_album) = (&track.release_title, album_name(row));
+    let edition = words(track.edition.as_deref().unwrap_or_default());
+    let mut edition = edition.iter().map(String::as_str);
+    let is_apart = |word: &str| {
+        let sounds = SOUNDING.contains(&word) && !is_plain_note(word);
+        sounds || OTHER_SONGS.contains(&word) || REDONE.contains(&word)
+    };
+    if !is_same_name(our_album, &ours, their_album, &theirs, Leeway::Reissue)
+        || is_of_various(track, row)
+        || edition.any(|word| is_apart(word) && !is_explained(word, &theirs.facts))
+    {
+        return Some(Conflict::Album);
+    }
+    // One recorded again is sold under the same names.
+    let named = words(&format!("{} {}", track.title, our_album));
+    let is_reissue = words(&format!("{} {their_album}", row.title))
+        .iter()
+        .any(|word| is_reissue(word) && !named.contains(word));
+    let year = track.date.as_deref().and_then(|date| date.get(..4));
+    let is_known = year
+        .zip(row.year.as_deref())
+        .is_some_and(|(ours, theirs)| theirs <= ours || is_reissue);
+    (!is_known || is_older_concert(track, row)).then_some(Conflict::Date)
+}
+
+/// Whether the row was out before the concert of `track`: an act plays the same songs again, and
+/// sells them under the same name. A song that kept its place is on the same release.
+fn is_older_concert(track: &TrackOccurrence, row: &ClipRow) -> bool {
+    let year = |text: &str| -> Option<u32> {
+        let words = words(text);
+        words.iter().find(|word| is_year(word))?.parse().ok()
+    };
+    let told = [track.recording_note.as_ref(), Some(&track.release_title)];
+    let of_concert = told.into_iter().flatten().find_map(|text| year(text));
+    // Without the year of the concert, the edition cannot be long after it.
+    let of_edition = || Some(year(track.date.as_deref()?)?.saturating_sub(1));
+    let first = of_concert.or_else(of_edition);
+    let theirs = row.year.as_deref().and_then(year);
+    track.variant == TrackVariantKind::Live
+        && track.release_types.iter().any(|kind| kind == "Live")
+        && (track.disc, track.position) != (row.disc, row.position)
+        && first
+            .zip(theirs)
+            .is_some_and(|(first, theirs)| theirs < first)
+}
+
+/// Whether both are in mono or both are not. A release that has both sounds tells neither for one
+/// of its songs, but there the ones in mono are marked.
+fn is_same_sound(track: &TrackOccurrence, row: &ClipRow) -> bool {
+    let has = |words: &[String], sound: &str| words.iter().any(|word| word == sound);
+    let has_both = |release: &[String]| has(release, "mono") && has(release, "stereo");
+    let is_mono = |song: &[String], release: &[String]| {
+        has(song, "mono") || !has(song, "stereo") && has(release, "mono") && !has_both(release)
+    };
+    let note = track.recording_note.as_deref().unwrap_or_default();
+    let edition = track.edition.as_deref().unwrap_or_default();
+    let our_song = words(&format!("{} {} {note}", track.title, track.recording_title));
+    let our_release = words(&format!("{} {edition}", track.release_title));
+    let (their_song, their_release) = (words(&row.title), words(&row.album));
+    !(has_both(&our_release) || has_both(&their_release))
+        || is_mono(&our_song, &our_release) == is_mono(&their_song, &their_release)
+}
+
+/// Whether one of the releases is by various artists and the other is not.
+fn is_of_various(track: &TrackOccurrence, row: &ClipRow) -> bool {
+    is_various(&credit_text(&track.release_credits))
+        != is_various(row.album_artist.as_deref().unwrap_or(&row.artist))
 }
 
 pub(super) fn conflict(
@@ -202,14 +445,13 @@ pub(super) fn conflict(
     if !is_release_artist_named(track, row) {
         return Some(Conflict::Artist);
     }
-    if !is_note_told(track, row, &theirs) {
+    if !is_note_told(track, row, &theirs, Leeway::Nothing) {
         return Some(Conflict::Version);
     }
     let edition = words(track.edition.as_deref().unwrap_or_default());
     let mut edition = edition.iter().filter(|word| is_edition_word(word));
     if !is_same_album
-        || is_various(&credit_text(&track.release_credits))
-            != is_various(row.album_artist.as_deref().unwrap_or(&row.artist))
+        || is_of_various(track, row)
         || edition.any(|word| !is_plain_note(word) && !is_explained(word, &theirs.facts))
     {
         return Some(Conflict::Album);
@@ -318,7 +560,7 @@ fn is_plain_note(word: &str) -> bool {
 
 /// Whether the row tells what sets this recording apart, like "re-recording" or "French version".
 /// The date and place in the note of a concert are left to the album.
-fn is_note_told(track: &TrackOccurrence, row: &ClipRow, theirs: &Said) -> bool {
+fn is_note_told(track: &TrackOccurrence, row: &ClipRow, theirs: &Said, leeway: Leeway) -> bool {
     let note = words(track.recording_note.as_deref().unwrap_or_default());
     let has = |words: &[String], any: &[&str]| words.iter().any(|w| any.contains(&w.as_str()));
     let in_title = parted(&row.title).1.concat();
@@ -328,6 +570,7 @@ fn is_note_told(track: &TrackOccurrence, row: &ClipRow, theirs: &Said) -> bool {
             && !word.is_empty()
             && !is_plain_note(word)
             && !is_explained(word, &theirs.facts)
+            && !leeway.allows(word, &note)
     });
     !is_other_cut && missing.next().is_none()
 }
@@ -335,8 +578,19 @@ fn is_note_told(track: &TrackOccurrence, row: &ClipRow, theirs: &Said) -> bool {
 /// Whether the other side tells what follows the name in brackets or after a dash.
 fn is_version_told(name: &str, others: &Said, leeway: Leeway) -> bool {
     let (_, rest) = parted(name);
+    let said = rest.concat();
     let mut missing = rest.iter().flat_map(|part| unexplained(part, others));
-    missing.all(|word| leeway.allows(word))
+    missing.all(|word| leeway.allows(word, &said))
+}
+
+/// Whether the row tells the version that only the recording is named by, like "6/2/79 version".
+fn is_recording_told(track: &TrackOccurrence, theirs: &Said) -> bool {
+    let is_told_by_title = !parted(&track.title).1.is_empty();
+    let (_, rest) = parted(&track.recording_title);
+    let said = rest.concat();
+    let mut missing = rest.iter().flat_map(|part| unexplained(part, theirs));
+    is_told_by_title
+        || missing.all(|word| is_plain_note(word) || Leeway::Remaster.allows(word, &said))
 }
 
 /// Whether two names are one, and what either adds is known of the other.
@@ -363,10 +617,11 @@ fn is_same_name(ours: &str, we: &Said, theirs: &str, they: &Said, leeway: Leeway
     let missing_there = missing(our_tail, &our_rest, they);
     let missing_here = missing(their_tail, &their_rest, we);
     let mut all = missing_there.iter().chain(&missing_here);
+    let said = [words(ours), words(theirs)].concat();
     shared > 0
         && (our_tail.is_empty() || their_tail.is_empty())
         && tails.all(is_version)
-        && all.all(|word| leeway.allows(word))
+        && all.all(|word| leeway.allows(word, &said))
         && (leeway != Leeway::Pressing || missing_there.is_empty() || missing_here.is_empty())
 }
 

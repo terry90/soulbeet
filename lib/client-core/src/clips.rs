@@ -52,7 +52,7 @@ mod tests {
     use axum::routing::post;
     use axum::{Json, Router};
     use serde_json::{json, Value};
-    use shared::clips::ClipState;
+    use shared::clips::{ClipAddress, ClipState};
     use tempfile::TempDir;
 
     use super::*;
@@ -103,16 +103,18 @@ mod tests {
     #[tokio::test]
     async fn the_server_is_asked_as_the_signed_in_listener() {
         let dir = TempDir::new().unwrap();
-        let state = json!({ "ready": { "address": ADDRESS, "seconds": 30 } });
+        let state = json!({ "ready": { "address": ADDRESS, "seconds": 30, "other_edition": "B" } });
         let said = json!({ "clips": [{ "key": "mb:track:a:b", "state": state }] });
         let (core, asked) = core(&dir, StatusCode::OK, said).await;
 
         let answer = core.find_clips(&ask()).await.unwrap();
 
-        let ClipState::Ready { address, seconds } = &answer.clips[0].state else {
-            panic!("no clip: {answer:?}");
+        let ready = ClipState::Ready {
+            address: ClipAddress::new(ADDRESS.into()),
+            seconds: 30,
+            other_edition: Some("B".into()),
         };
-        assert_eq!((address.reveal(), *seconds), (ADDRESS, 30));
+        assert_eq!(answer.clips[0].state, ready);
         let sent = json!({ "ask": { "keys": ["mb:track:a:b"], "region": "FR", "words": null } });
         assert_eq!(*asked.lock().unwrap(), [sent]);
     }

@@ -316,5 +316,6 @@
   "player.preview_wont_count": "This preview won’t count in your listening history.",
   "clip.play": "Preview {title}",
   "clip.stop": "Stop preview of {title}",
-  "clip.none": "No preview for {title}"
+  "clip.none": "No preview for {title}",
+  "clip.other_edition": "Preview from another edition: {edition}"
 }

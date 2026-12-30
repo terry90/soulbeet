@@ -146,7 +146,7 @@ To find a preview, the server sends Apple the barcode of a release, the artist a
 
 **Country for previews** is the store that is asked. By default it is the region each listener's device is set to. Songs that Apple does not sell there have no preview.
 
-A song only gets a preview when its artist, title, version, place on the release and length agree with what Apple sells. When two of Apple's songs fit, neither is used. A song found in Search is looked up on the release shown with it, and has no preview when it is on that release twice. The server asks Apple at most 15 times a minute for everybody together, and keeps the answers in memory for 10 minutes. While Apple asks it to slow down, new previews take longer to appear.
+A song only gets a preview when its artist, title, version, place on the release and length agree with what Apple sells. If that edition of the album has none, the preview comes from another edition with the same recording, such as a deluxe one, and the listener is told which. When two of Apple's songs fit and could be different recordings, neither is used. A song found in Search is looked up on the release shown with it, and has no preview when it is on that release twice. The server asks Apple at most 15 times a minute for everybody together, and keeps the answers in memory for 10 minutes. While Apple asks it to slow down, new previews take longer to appear.
 
 | Setting (`app_config`) | Description | Default |
 | --- | --- | --- |

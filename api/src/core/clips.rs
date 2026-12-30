@@ -316,14 +316,15 @@ fn state_of(
     region: ClipRegion,
     lookup: &ClipLookup,
 ) -> ClipState {
-    let row = clip_of(track, rows, region, lookup).ok();
-    match row.and_then(|row| row.address.clone()) {
-        Some(address) => ClipState::Ready {
-            address,
+    let found = clip_of(track, rows, region, lookup).ok();
+    let ready = found.and_then(|found| {
+        Some(ClipState::Ready {
+            address: found.row.address.clone()?,
             seconds: CLIP_SECS,
-        },
-        None => ClipState::None,
-    }
+            other_edition: found.other_edition.map(str::to_string),
+        })
+    });
+    ready.unwrap_or(ClipState::None)
 }
 
 /// The clips of the songs that somebody sees. Asks nobody while clips are off.

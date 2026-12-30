@@ -148,7 +148,13 @@ fn picked(
     code: &str,
     lookup: &ClipLookup,
 ) -> Result<u64, NoClip> {
-    clip_of(track, rows, region(code), lookup).map(|row| row.id)
+    clip_of(track, rows, region(code), lookup).map(|found| found.row.id)
+}
+
+/// The edition that the listener is told of.
+fn told<'a>(track: &TrackOccurrence, rows: &'a [ClipRow], lookup: &ClipLookup) -> Option<&'a str> {
+    let region = rows[0].region.unwrap();
+    clip_of(track, rows, region, lookup).unwrap().other_edition
 }
 
 /// Why the row `id` is not `track`.
@@ -390,8 +396,8 @@ fn the_same_song_twice_on_a_release_is_told_by_its_place() {
 }
 
 #[test]
-fn several_editions_that_fit_are_none() {
-    let rows = answer!("reaper_us");
+fn of_two_equal_pressings_either_will_do() {
+    let mut rows = answer!("reaper_us");
     let track = TrackOccurrence {
         release_title: "Rock: The Train Kept a Rollin’".to_string(),
         release_credits: credit(&[("Various Artists", "")]),
@@ -401,7 +407,365 @@ fn several_editions_that_fit_are_none() {
         duration_ms: Some(230_800),
         ..reaper()
     };
+    assert_eq!(picked(&track, &rows, "US", &typed()), Ok(155679743));
+    assert_eq!(told(&track, &rows, &typed()), None);
+    let first = rows.iter_mut().find(|row| row.id == 155679743).unwrap();
+    first.address = None;
+    assert_eq!(picked(&track, &rows, "US", &typed()), Ok(333333917));
+    assert_eq!(told(&track, &rows, &typed()), None);
+    let second = rows.iter_mut().find(|row| row.id == 333333917).unwrap();
+    // Both can be the song, but they are not one another.
+    second.duration_ms = Some(232_900);
     assert_eq!(picked(&track, &rows, "US", &typed()), Err(NoClip::Several));
+}
+
+/// "phuket sunrise" as another edition sells it.
+fn reissued(change: impl Fn(&mut ClipRow)) -> Vec<ClipRow> {
+    let mut rows = answer!("phuket_sunrise_fr");
+    rows[0].album = "Catching Z’s (Deluxe Edition)".to_string();
+    rows[0].track_count = 20;
+    change(&mut rows[0]);
+    rows
+}
+
+#[test]
+fn another_edition_of_the_album_has_the_same_recording() {
+    let track = phuket_sunrise();
+    let found = |change: &dyn Fn(&mut ClipRow)| {
+        let rows = reissued(change);
+        let found = picked(&track, &rows, "FR", &typed());
+        assert_eq!(picked(&track, &rows, "FR", &barcode()), found);
+        found
+    };
+    let same = Ok(1553119901);
+    assert_eq!(found(&|_| {}), same);
+    for album in [
+        "Catching Z's",
+        "Catching Z's (Remastered)",
+        "Catching Z's (2031 Remaster)",
+        "Catching Z's (10th Anniversary Super Deluxe Edition)",
+        "Catching Z's (Bonus Track Version)",
+        "Catching Z's [Expanded Edition]",
+    ] {
+        assert_eq!(found(&|row| row.album = album.into()), same, "{album}");
+    }
+    for title in [
+        "phuket sunrise (Remastered)",
+        "phuket sunrise - Remastered 2031",
+        "phuket sunrise (2031 Digital Remaster)",
+    ] {
+        assert_eq!(found(&|row| row.title = title.into()), same, "{title}");
+    }
+}
+
+#[test]
+fn another_edition_with_another_recording_is_refused() {
+    let track = phuket_sunrise();
+    let refused = |what: &str, change: &dyn Fn(&mut ClipRow)| {
+        let rows = reissued(change);
+        for lookup in [typed(), barcode()] {
+            let found = picked(&track, &rows, "FR", &lookup);
+            assert_eq!(found, Err(NoClip::NoSuchSong), "{what}");
+        }
+    };
+    for album in [
+        "Catching Z's (Acoustic)",
+        "Catching Z's (Instrumental Edition)",
+        "Catching Z's (2031)",
+        "Catching Z's (2031 Mix)",
+        "Catching Z's (Mono)",
+        "Catching Z's Sessions",
+        "Catching Z's (Re-Recorded)",
+        "Catching Z's (Zeds' Version)",
+        "Catching Z's 2",
+        "Greatest Hits",
+    ] {
+        refused(album, &|row| row.album = album.into());
+    }
+    for title in [
+        "phuket sunrise (2031)",
+        "phuket sunrise (2031 Mix)",
+        "phuket sunrise (Mono)",
+        "phuket sunrise (Deluxe)",
+        "phuket sunrise (Live)",
+        "phuket sunrise (Alternate Take)",
+        "phuket sunrise (Remastered Demo)",
+    ] {
+        refused(title, &|row| row.title = title.into());
+    }
+    refused("length", &|row| row.duration_ms = Some(227_000));
+    refused("no length", &|row| row.duration_ms = None);
+    refused("video", &|row| row.is_video = true);
+    refused("artist", &|row| row.artist = "Zeds Dead & Else".into());
+    refused("clean", &|row| row.words = Wording::Clean);
+    refused("bonus disc", &|row| row.disc = 2);
+    refused("compilation", &|row| {
+        row.album_artist = Some("Various Artists".into())
+    });
+}
+
+#[test]
+fn a_newer_song_has_to_say_that_it_is_a_reissue() {
+    let newer = |album: &str| {
+        let rows = reissued(|row| {
+            row.album = album.to_string();
+            row.year = Some("2031".to_string());
+        });
+        picked(&phuket_sunrise(), &rows, "FR", &typed())
+    };
+    assert_eq!(newer("Catching Z's"), Err(NoClip::NoSuchSong));
+    assert_eq!(newer("Catching Z's (Remastered)"), Ok(1553119901));
+    let legacy = TrackOccurrence {
+        release_title: "Legacy".to_string(),
+        ..phuket_sunrise()
+    };
+    let rows = reissued(|row| {
+        row.album = "Legacy".to_string();
+        row.year = Some("2031".to_string());
+    });
+    assert_eq!(
+        picked(&legacy, &rows, "FR", &typed()),
+        Err(NoClip::NoSuchSong)
+    );
+    let undated = TrackOccurrence {
+        date: None,
+        ..phuket_sunrise()
+    };
+    let rows = reissued(|_| {});
+    assert_eq!(
+        picked(&undated, &rows, "FR", &typed()),
+        Err(NoClip::NoSuchSong)
+    );
+}
+
+#[test]
+fn what_sets_our_edition_apart_is_heard_in_no_other() {
+    let rows = reissued(|_| {});
+    let found = |edition: &str, note: &str| {
+        let track = TrackOccurrence {
+            edition: Some(edition.to_string()),
+            recording_note: Some(note.to_string()),
+            ..phuket_sunrise()
+        };
+        picked(&track, &rows, "FR", &typed()).is_ok()
+    };
+    for edition in [
+        "mono",
+        "2031 remix",
+        "new mix",
+        "re-recorded",
+        "instrumental",
+    ] {
+        assert!(!found(edition, ""), "{edition}");
+    }
+    for note in ["mono", "2031 mix", "re-recording", "demo", "alternate take"] {
+        assert!(!found("", note), "{note}");
+    }
+    assert!(found("limited edition, digipak", "2031 remaster"));
+}
+
+#[test]
+fn a_song_twice_on_another_edition_is_neither() {
+    let mut rows = reissued(|_| {});
+    let mut twin = rows[0].clone();
+    twin.id += 1;
+    twin.position = 17;
+    rows.push(twin);
+    let track = phuket_sunrise();
+    assert_eq!(picked(&track, &rows, "FR", &typed()), Err(NoClip::Several));
+    // On two editions they are one recording, and the place tells which is nearer.
+    rows[1].release += 1;
+    assert_eq!(picked(&track, &rows, "FR", &typed()), Ok(rows[0].id));
+    rows[1].words = Wording::Explicit;
+    assert_eq!(picked(&track, &rows, "FR", &typed()), Err(NoClip::Several));
+}
+
+#[test]
+fn a_song_without_bad_words_is_taken_from_the_uncut_album() {
+    let mut rows = reissued(|row| row.album_words = Wording::Clean);
+    let track = phuket_sunrise();
+    // Even there a cut song can lack the mark.
+    assert_eq!(
+        picked(&track, &rows, "FR", &typed()),
+        Err(NoClip::NoSuchSong)
+    );
+    let mut uncut = rows[0].clone();
+    (uncut.id, uncut.release, uncut.album_words) = (1, 1, Wording::Explicit);
+    uncut.duration_ms = Some(226_000);
+    rows.push(uncut);
+    assert_eq!(picked(&track, &rows, "FR", &typed()), Ok(1));
+    rows[1].words = Wording::Explicit;
+    assert_eq!(picked(&track, &rows, "FR", &typed()), Err(NoClip::Several));
+}
+
+#[test]
+fn the_edition_that_is_shown_comes_first() {
+    let mut rows = reissued(|row| (row.id, row.release) = (1, 1));
+    rows.extend(answer!("phuket_sunrise_fr"));
+    let track = TrackOccurrence {
+        duration_ms: Some(224_000),
+        ..phuket_sunrise()
+    };
+    rows[0].duration_ms = track.duration_ms;
+    assert_eq!(picked(&track, &rows, "FR", &typed()), Ok(1553119901));
+    rows[1].address = None;
+    assert_eq!(picked(&track, &rows, "FR", &typed()), Ok(1));
+}
+
+#[test]
+fn only_another_edition_is_named() {
+    let track = phuket_sunrise();
+    let shown = answer!("phuket_sunrise_fr");
+    let deluxe = reissued(|_| {});
+    // The name stays as the service writes it.
+    let short = reissued(|row| row.album = "Catching Z's - EP".to_string());
+    for lookup in [typed(), barcode()] {
+        assert_eq!(told(&track, &shown, &lookup), None);
+        let name = "Catching Z’s (Deluxe Edition)";
+        assert_eq!(told(&track, &deluxe, &lookup), Some(name));
+        assert_eq!(told(&track, &short, &lookup), Some("Catching Z's - EP"));
+    }
+}
+
+#[test]
+fn of_two_shown_pressings_one_is_taken_before_a_nearer_edition() {
+    let mut rows = reissued(|row| (row.id, row.release) = (1, 1));
+    let track = TrackOccurrence {
+        duration_ms: Some(224_000),
+        ..phuket_sunrise()
+    };
+    rows[0].duration_ms = track.duration_ms;
+    for id in [2, 3] {
+        let mut pressing = answer!("phuket_sunrise_fr").remove(0);
+        (pressing.id, pressing.release) = (id, id);
+        rows.push(pressing);
+    }
+    assert_eq!(picked(&track, &rows, "FR", &typed()), Ok(2));
+    assert_eq!(told(&track, &rows, &typed()), None);
+    rows[1].address = None;
+    rows[2].address = None;
+    let name = "Catching Z’s (Deluxe Edition)";
+    assert_eq!(told(&track, &rows, &typed()), Some(name));
+}
+
+/// A row of the store with the facts of `track`, on another edition.
+fn sold(track: &TrackOccurrence, title: &str, album: &str, year: &str) -> Vec<ClipRow> {
+    let mut row = answer!("phuket_sunrise_fr").remove(0);
+    row.artist = track.credits[0].name.clone();
+    (row.title, row.album) = (title.to_string(), album.to_string());
+    row.year = Some(year.to_string());
+    row.duration_ms = track.duration_ms.map(|ms| ms + 500);
+    (row.disc, row.position, row.track_count) = (1, 2, 30);
+    vec![row]
+}
+
+#[test]
+fn a_concert_is_not_an_older_one_with_the_same_songs() {
+    let title = "Do You Need the Service?";
+    let live = |date: &str, note: Option<&str>| TrackOccurrence {
+        variant: TrackVariantKind::Live,
+        release_types: vec!["Album".to_string(), "Live".to_string()],
+        date: Some(date.to_string()),
+        recording_note: note.map(str::to_string),
+        ..track(
+            "Gary Numan",
+            title,
+            "Replicas Live",
+            [1, 1, 11, 12],
+            218_000,
+        )
+    };
+    let found = |track: &TrackOccurrence, year: &str| {
+        let rows = sold(
+            track,
+            &format!("{title} (Live)"),
+            "Replicas Live (Live)",
+            year,
+        );
+        picked(track, &rows, "FR", &typed()).is_ok()
+    };
+    assert!(!found(&live("2016-05", None), "1998"));
+    assert!(found(&live("2016-05", None), "2016"));
+    assert!(found(&live("2016-05", None), "2015"));
+    // A later pressing of the concert has the song in its place.
+    let pressing = TrackOccurrence {
+        position: 2,
+        ..live("2016-05", None)
+    };
+    assert!(found(&pressing, "1998"));
+    let noted = live("2016-05", Some("live, 2008-03-08: Manchester, UK"));
+    assert!(!found(&noted, "1998"));
+    assert!(found(&noted, "2008"));
+    let named = TrackOccurrence {
+        release_title: "Replicas Live 2008".to_string(),
+        ..live("2016-05", None)
+    };
+    let rows = |year| {
+        sold(
+            &named,
+            &format!("{title} (Live)"),
+            "Replicas Live 2008",
+            year,
+        )
+    };
+    assert!(picked(&named, &rows("2008"), "FR", &typed()).is_ok());
+    assert!(picked(&named, &rows("1998"), "FR", &typed()).is_err());
+}
+
+#[test]
+fn an_album_in_mono_and_stereo_tells_neither_of_a_song() {
+    let ours = |title: &str, note: Option<&str>, edition: Option<&str>| TrackOccurrence {
+        date: Some("2001".to_string()),
+        recording_note: note.map(str::to_string),
+        edition: edition.map(str::to_string),
+        ..track(
+            "The Beach Boys",
+            title,
+            "Pet Sounds",
+            [1, 1, 3, 27],
+            150_106,
+        )
+    };
+    let found = |track: &TrackOccurrence, title: &str| {
+        let album = "Pet Sounds (Mono & Stereo) [2001 Remaster]";
+        picked(track, &sold(track, title, album, "1966"), "FR", &typed()).is_ok()
+    };
+    let (stereo, mono) = ("That's Not Me", "That's Not Me (Mono)");
+    let both = Some("Remastered, Stereo, Mono");
+    let noted = ours("That’s Not Me", Some("mono"), both);
+    assert!(!found(&noted, stereo));
+    assert!(found(&noted, mono));
+    assert!(!found(&ours("That’s Not Me", None, both), mono));
+    assert!(found(&ours("That’s Not Me (mono)", None, both), mono));
+    assert!(found(&ours("That’s Not Me (stereo)", None, both), stereo));
+    assert!(!found(&ours("That’s Not Me", None, Some("mono")), stereo));
+}
+
+#[test]
+fn a_version_named_by_the_recording_alone_is_not_the_song_of_the_album() {
+    let named = |recording: &str| TrackOccurrence {
+        date: Some("2015-12-04".to_string()),
+        edition: Some("deluxe edition".to_string()),
+        recording_title: recording.to_string(),
+        ..track("Fleetwood Mac", "Storms", "Tusk", [3, 5, 7, 20], 331_600)
+    };
+    let found = |recording: &str| {
+        let track = named(recording);
+        let rows = sold(&track, "Storms", "Tusk (Remastered)", "1979");
+        picked(&track, &rows, "FR", &typed()).is_ok()
+    };
+    assert!(!found("Storms (6/2/79 version)"));
+    assert!(!found("Storms (alternate take)"));
+    assert!(found("Storms"));
+    assert!(found("Storms (2015 remaster)"));
+    assert!(found("Storms (single edit)"));
+    let told = TrackOccurrence {
+        title: "Storms (demo)".to_string(),
+        variant: TrackVariantKind::Demo,
+        ..named("Storms (sketch)")
+    };
+    let rows = sold(&told, "Storms (Demo)", "Tusk (Remastered)", "1979");
+    assert!(picked(&told, &rows, "FR", &typed()).is_ok());
 }
 
 #[test]
@@ -791,7 +1155,7 @@ fn rows_of_one_release_need_one_request() {
 }
 
 const ROW: &str = r#"{"results": [{"kind": "song", "trackId": 1, "artistName": "A",
-    "trackName": "T", "collectionName": "C", "discNumber": 1, "discCount": 1, "trackNumber": 1,
+    "trackName": "T", "collectionName": "C", "collectionId": 1, "discNumber": 1, "discCount": 1, "trackNumber": 1,
     "trackCount": 1, "country": "FRA", "previewUrl": "ADDRESS"}]}"#;
 
 async fn asked(

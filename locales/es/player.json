@@ -316,5 +316,6 @@
   "player.preview_wont_count": "Esta vista previa no contará en tu historial de escucha.",
   "clip.play": "Escuchar un fragmento de {title}",
   "clip.stop": "Detener el fragmento de {title}",
-  "clip.none": "No hay fragmento de {title}"
+  "clip.none": "No hay fragmento de {title}",
+  "clip.other_edition": "Fragmento de otra edición: {edition}"
 }
