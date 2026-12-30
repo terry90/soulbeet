@@ -13,13 +13,14 @@ extension FfiCatalogEnd {
 extension FfiRemoteCatalogResults {
     static func fake(
         _ words: String, songs: [String] = [], albums: [String] = [], artists: [String] = [], provider: String = "deezer",
-        end: FfiCatalogEnd? = nil, endWhenOwned: FfiCatalogEnd? = .fake(.allOwned), gap: FfiCatalogGap? = nil
+        end: FfiCatalogEnd? = nil, endWhenOwned: FfiCatalogEnd? = .fake(.allOwned), gap: FfiCatalogGap? = nil,
+        pending: [FfiCatalogSection] = []
     ) -> FfiRemoteCatalogResults {
         let tab = FfiCatalogTab(end: end, endWhenOwned: endWhenOwned)
         return FfiRemoteCatalogResults(
             query: words, provider: provider, fallbackUsed: false, tracks: songs.map { .fake($0) },
             albums: albums.map { .fake($0) }, artists: artists.map { .fake($0) },
-            tabs: FfiCatalogTabs(all: tab, tracks: tab, albums: tab, artists: tab, gap: gap))
+            tabs: FfiCatalogTabs(all: tab, tracks: tab, albums: tab, artists: tab, gap: gap), pending: pending)
     }
 }
 
@@ -209,6 +210,82 @@ struct CatalogStoreTests {
         #expect(store.inCatalog.artists.count == 6)
         store.tab = .artists
         #expect(store.inCatalog.artists.count == 9)
+    }
+
+    // MARK: An answer in parts
+
+    @Test func showsEachPartOfAnAnswer() async throws {
+        core.answers.catalogParts["tide"] = [
+            .fake("tide", songs: ["Tide"], endWhenOwned: nil, pending: [.albums, .artists]),
+            .fake("tide", songs: ["Tide", "Tide II"], albums: ["Morning"], endWhenOwned: nil, pending: [.artists]),
+        ]
+        core.answers.catalog["tide"] = .fake("tide", songs: ["Tide", "Tide II"], albums: ["Morning"], artists: ["Harbor"])
+        core.answers.catalogDelays["tide"] = 400
+        let store = makeStore()
+        search(store, "tide")
+        try await eventually { store.inCatalog.songs.count == 2 }
+        #expect(store.isAsking && store.pending == [.artists] && store.notice == nil && !store.offersMusicBrainz)
+        store.tab = .albums
+        #expect(store.pending.isEmpty && store.inCatalog.albums.count == 1)
+        store.tab = .artists
+        #expect(store.pending == [.artists])
+        store.tab = .all
+        try await eventually { !store.isAsking }
+        #expect(store.inCatalog.artists.count == 1 && store.pending.isEmpty && store.offersMusicBrainz && asked.count == 1)
+    }
+
+    /// The core calls from a thread of its own, also after other words were asked for.
+    @Test func partsOfAnOldQuestionAreDropped() async throws {
+        core.answers.catalogDelays = ["old": 400, "new": 200]
+        core.answers.catalog["old"] = .fake("old", songs: ["Old"])
+        core.answers.catalog["new"] = .fake("new", songs: ["New"])
+        let store = makeStore()
+        search(store, "old")
+        try await eventually { asked.count == 1 }
+        let old = try #require(core.answers.catalogListeners["old"])
+        search(store, "new")
+        await Task.detached { old.onPart(found: .fake("old", songs: ["Old"], pending: [.albums])) }.value
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(store.inCatalog.isEmpty)
+        try await eventually { !store.isAsking }
+        old.onPart(found: .fake("old", songs: ["Old"], pending: [.albums]))
+        let new = try #require(core.answers.catalogListeners["new"])
+        new.onPart(found: .fake("new", pending: [.tracks]))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(store.inCatalog.songs.map(\.title) == ["New"] && store.pending.isEmpty)
+    }
+
+    @Test func noPartComesAfterSigningOut() async throws {
+        core.answers.catalogDelays["tide"] = 200
+        let store = makeStore()
+        search(store, "tide")
+        try await eventually { asked.count == 1 }
+        let late = try #require(core.answers.catalogListeners["tide"])
+        store.close()
+        late.onPart(found: .fake("tide", songs: ["Tide"], pending: [.albums]))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(store.found == nil && !store.isAsking && store.pending.isEmpty)
+    }
+
+    /// The first part takes the place of what was said before, and of what MusicBrainz is asked to add to.
+    @Test func aPartEndsTheWaitOfTheNotice() async throws {
+        core.answers.catalogErrors["tide"] = FfiCatalogMiss.Missed(end: .fake(.timedOut))
+        let store = makeStore()
+        search(store, "tide")
+        try await eventually { !store.isAsking }
+        core.answers.catalogErrors = [:]
+        core.answers.catalogParts["tide"] = [
+            .fake("tide", albums: ["Morning"], end: .fake(.otherTab), endWhenOwned: nil, pending: [.artists])
+        ]
+        core.answers.catalog["tide"] = .fake("tide", albums: ["Morning"], artists: ["Harbor"])
+        core.answers.catalogDelays["tide"] = 200
+        store.tab = .tracks
+        store.tryAgain()
+        #expect(store.notice?.isAsking == true)
+        try await eventually { store.notice?.end.why == .otherTab }
+        // Of the songs, everything is known.
+        #expect(store.isAsking && store.notice?.isAsking == false && store.pending.isEmpty)
+        try await eventually { !store.isAsking }
     }
 
     // MARK: Pages

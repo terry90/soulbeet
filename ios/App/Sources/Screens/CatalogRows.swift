@@ -80,8 +80,8 @@ struct CatalogSongRow: View {
         let slot = albumIsComing && own == .get ? CatalogSlot.getting(percent: nil, isOld: false) : own
         let album = number == nil ? song.onlineAlbum : nil
         CatalogRow(
-            title: song.title, line: [song.artist, variant].compactMap { $0 }.joined(separator: " · "), picture: song.coverUrl,
-            icon: "music.note", number: number, slot: slot, isSong: true, open: album.map { album in { navigator.open(.onlineAlbum(album)) } }
+            title: song.title, line: [song.artist, variant].compactMap { $0 }.joined(separator: " · "),
+            picture: services.covers.source(of: song), number: number, slot: slot, isSong: true, open: album.map { album in { navigator.open(.onlineAlbum(album)) } }
         ) {
             services.requests.press(song)
         } menu: {
@@ -115,7 +115,7 @@ struct CatalogAlbumRow: View {
         let slot = services.requests.slot(of: album)
         let facts = isOfArtist ? releaseFacts(album) : [album.artist, releaseYear(album)].compactMap { $0 }
         CatalogRow(
-            title: album.title, line: facts.joined(separator: " · "), picture: album.coverUrl, icon: "square.stack", slot: slot,
+            title: album.title, line: facts.joined(separator: " · "), picture: services.covers.source(of: album), slot: slot,
             isSong: false, open: { navigator.open(.onlineAlbum(album)) }
         ) {
             services.press(album)
@@ -165,8 +165,7 @@ extension CatalogSlot {
 private struct CatalogRow<Menu: View>: View {
     let title: String
     let line: String
-    let picture: String?
-    let icon: String
+    let picture: CatalogCovers.Source?
     var number: Int?
     let slot: CatalogSlot
     let isSong: Bool
@@ -193,8 +192,9 @@ private struct CatalogRow<Menu: View>: View {
         return HStack(spacing: 12) {
             if let number {
                 Text("\(number)").role(.mono).foregroundStyle(Palette.textSecondary).frame(minWidth: 24)
+                    .accessibilityLabel("Track \(number)")
             } else if !isLarge {
-                WebPicture(address: picture, side: 48, icon: icon)
+                CatalogPicture(source: picture, side: 48)
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).role(.body).foregroundStyle(Palette.text).lineLimit(isLarge ? 4 : 2)
@@ -255,6 +255,7 @@ struct SlotLine: View {
 /// Two in a row, one with large text.
 struct CatalogArtists: View {
     let artists: [FfiOnlineArtistMatch]
+    @Environment(AppServices.self) private var services
     @Environment(Navigator.self) private var navigator
     @Environment(\.dynamicTypeSize) private var textSize
 
@@ -262,8 +263,8 @@ struct CatalogArtists: View {
         LazyVGrid(
             columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: textSize.isAccessibilitySize ? 1 : 2), spacing: 10
         ) {
-            ForEach(Array(artists.enumerated()), id: \.offset) { _, artist in
-                Button { navigator.open(.onlineArtist(id: artist.id, name: artist.name)) } label: { card(artist) }
+            ForEach(named(artists, by: \.id)) { artist in
+                Button { navigator.open(.onlineArtist(id: artist.row.id, name: artist.row.name)) } label: { card(artist.row) }
                     .buttonStyle(.plain)
                     .accessibilityElement(children: .combine)
             }
@@ -272,7 +273,7 @@ struct CatalogArtists: View {
 
     private func card(_ artist: FfiOnlineArtistMatch) -> some View {
         HStack(spacing: 10) {
-            WebPicture(address: artist.pictureUrl, side: 44, icon: "music.mic", isRound: true)
+            CatalogPicture(source: services.covers.source(of: artist), side: 44, isArtist: true)
             VStack(alignment: .leading, spacing: 1) {
                 Text(artist.name).role(.small, weight: .semibold).foregroundStyle(Palette.text)
                 if let about = artist.disambiguation?.unlessBlank ?? fansText(artist.fanCount) {
@@ -287,6 +288,33 @@ struct CatalogArtists: View {
         .card()
         .contentShape(.rect)
     }
+}
+
+/// Holds the place of a kind that is still looked up.
+struct PendingRows: View {
+    let kind: FfiCatalogSection
+
+    var body: some View {
+        let isArtists = kind == .artists
+        HStack(spacing: isArtists ? 10 : 12) {
+            if isArtists {
+                ForEach(0..<2, id: \.self) { _ in shape(Corner.md) }
+            } else {
+                shape(Corner.xs).frame(width: 48)
+                VStack(alignment: .leading, spacing: 8) {
+                    shape(Corner.xs).frame(width: 160, height: 12)
+                    shape(Corner.xs).frame(width: 96, height: 10)
+                }
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(height: isArtists ? 60 : 48)
+        .listRowSeparator(.hidden)
+        .accessibilityElement()
+        .accessibilityLabel(pendingText(kind))
+    }
+
+    private func shape(_ corner: CGFloat) -> some View { RoundedRectangle(cornerRadius: corner).fill(Palette.surface) }
 }
 
 /// `Tracks` or `Albums` over the rows of a part.

@@ -88,4 +88,59 @@ struct CatalogRowTests {
         song.albumId = " "
         #expect(song.onlineAlbum == nil)
     }
+
+    @Test func eachDiscHasItsOwnNumbers() {
+        func song(_ title: String, _ disc: UInt32?, _ position: UInt32?) -> FfiOnlineTrackMatch {
+            var song = FfiOnlineTrackMatch.fake(title)
+            (song.disc, song.position) = (disc, position)
+            return song
+        }
+        let discs = albumDiscs([song("A", 1, 1), song("B", 1, 3), song("C", 2, 1), song("D", 2, nil)])
+        #expect(discs.map(\.id) == [1, 2] && discs.map { $0.songs.map(\.number) } == [[1, 3], [1, 2]])
+        #expect(discs[1].songs.map(\.song.title) == ["C", "D"])
+        // An older catalog knows no discs.
+        #expect(albumDiscs([song("A", nil, nil), song("B", nil, nil)]).map { $0.songs.map(\.number) } == [[1, 2]])
+        #expect(albumDiscs([]).isEmpty)
+    }
+
+    private let english = Locale(identifier: "en_US")
+
+    @Test(arguments: [
+        ("2009", "2009"), ("2009-05", "May 2009"), ("2009-05-10", "May 10, 2009"), ("2009-13-01", "2009"), ("0000", nil), ("", nil),
+        ("soon", nil),
+    ] as [(String, String?)])
+    func aDateSaysWhatIsKnown(date: String, words: String?) { #expect(releaseDay(date, locale: english) == words) }
+
+    @Test func anEditionSaysWhatItIs() {
+        var album = FfiOnlineAlbumMatch.fake("Morning")
+        album.releaseDate = "2009-05-10"
+        (album.edition, album.format, album.country) = ("2009 remaster", "2xCD", "XW")
+        #expect(editionFacts(album, locale: english) == ["2009 remaster", "2xCD", "Worldwide", "May 10, 2009"])
+        album.releaseDate = "2009"
+        (album.edition, album.format, album.country) = (nil, " ", "GB")
+        #expect(editionFacts(album, locale: english) == ["United Kingdom"])
+    }
+
+    /// Two of the same year need the day, and two of the same day the barcode.
+    @Test func editionsCanBeToldApart() {
+        func edition(_ id: String, _ date: String?, _ barcode: String?) -> Edition {
+            Edition(
+                id: id, title: "Morning", year: "2009", country: "GB", disambiguation: nil, format: "CD", trackCount: 12, date: date,
+                barcode: barcode)
+        }
+        let lines = editionLines(
+            [edition("a", "2009-05-10", "001"), edition("b", "2009-06-01", "002"), edition("c", "2009-06-01", "003"), edition("d", nil, "004")],
+            locale: english)
+        #expect(
+            lines == [
+                "May 10, 2009 · United Kingdom · CD · 12 tracks", "Jun 1, 2009 · United Kingdom · CD · 12 tracks · Barcode 002",
+                "Jun 1, 2009 · United Kingdom · CD · 12 tracks · Barcode 003", "2009 · United Kingdom · CD · 12 tracks",
+            ])
+    }
+
+    /// A row that others join above it stays the same row.
+    @Test func rowsKeepTheirNames() {
+        #expect(named(["a", "b", "a"], by: \.self).map(\.id) == ["a", "b", "a 1"])
+        #expect(named(["a", "b", "a", "c"], by: \.self).map(\.id) == ["a", "b", "a 1", "c"])
+    }
 }

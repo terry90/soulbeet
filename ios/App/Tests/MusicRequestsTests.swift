@@ -20,8 +20,12 @@ final class FakeCatalogServer: CatalogAsking {
     }
 
     func hasFolder() async throws -> Bool { try folder.get() }
-    func editions(artist: String, title: String) async throws -> [Edition] {
-        [Edition(id: "e1", title: title + " (Deluxe)", year: "2022", country: "GB", disambiguation: nil, format: "CD", trackCount: 18)]
+    var editionsAsked: [String?] = []
+    func editions(group: String?, artist: String, title: String) async throws -> [Edition] {
+        editionsAsked.append(group)
+        return [
+            Edition(id: "e1", title: title + " (Deluxe)", year: "2022", country: "GB", disambiguation: nil, format: "CD", trackCount: 18)
+        ]
     }
 }
 
@@ -441,13 +445,27 @@ struct MusicRequestsTests {
     }
 
     @Test func choosingAnEditionDownloadsThatOne() async throws {
+        var morning = morning
+        morning.releaseGroupMbid = "g1"
         let edition = try #require(await requests.editions(of: morning).first)
+        #expect(server.editionsAsked == ["g1"])
         let album = morning.edition(edition)
         #expect(album.id == "e1" && album.mbid == "e1" && album.title == "Morning (Deluxe)" && album.trackCount == 18)
         #expect(album.provider == "musicbrainz" && album.artist == "Artist" && album.releaseDate == "2022")
+        #expect(album.releaseGroupMbid == "g1" && album.format == "CD" && album.country == "GB")
         requests.get(album)
         try await eventually { core.journal.all == ["get album e1"] }
         #expect(requests.slot(of: album) == .getting(percent: nil, isOld: false))
+    }
+
+    /// The one of the disc that was pressed, not another song of the same name.
+    @Test func asksForTheSongOfThatEdition() async throws {
+        var song = tide
+        (song.releaseMbid, song.key, song.disc, song.position) = ("r1", "mb:track:r1:t9", 2, 9)
+        requests.get(song, plays: false)
+        try await eventually { server.asked.count == 1 }
+        #expect(server.asked[0].releaseID == "r1" && server.asked[0].catalogKey == "mb:track:r1:t9")
+        #expect(server.asked[0].disc == 2 && server.asked[0].position == 9)
     }
 
     /// Without the sources that were found, for one on the list of transfers.
