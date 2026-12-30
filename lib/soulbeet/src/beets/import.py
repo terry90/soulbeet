@@ -91,7 +91,7 @@ import beets.ui
 import requests
 from beets import config, util
 from beets.autotag.hooks import AlbumMatch
-from beets.autotag.match import Recommendation
+from beets.autotag.match import Recommendation, _recommendation
 from beets.dbcore import types
 from beets.dbcore.query import NoneQuery
 from beets.importer import Action
@@ -1014,6 +1014,12 @@ def is_same_version(match):
     return all(versions(item.title) == versions(info.title) for item, info in pairs)
 
 
+def is_taken(matches):
+    """Whether the first match is applied without asking."""
+    is_strong = _recommendation(matches) == Recommendation.strong
+    return is_strong and is_same_version(matches[0])
+
+
 def look_up_first(cls, asked_for):
     """Makes each task of `cls` look up the id `asked_for` before it searches.
     The answer is taken only when beets itself recommends it strongly, or a
@@ -1023,12 +1029,17 @@ def look_up_first(cls, asked_for):
 
     def lookup_candidates(self, search_ids):
         look_up(self, [asked_for])
-        if self.rec == Recommendation.strong and is_same_version(self.candidates[0]):
-            return
         asked = self.candidates
+        if is_taken(asked):
+            return
         look_up(self, search_ids)
         # A strong match is applied as the first candidate.
         if self.rec == Recommendation.strong:
+            # The lookup may have been refused, while the search tells of the same id.
+            same = [m for m in self.candidates if m.info.identifier[1] == asked_for]
+            if is_taken(same):
+                others = [m for m in self.candidates if m is not same[0]]
+                self.candidates = [same[0], *others]
             return
         found = {match.info.identifier for match in self.candidates}
         missing = [m for m in asked if m.info.identifier not in found]

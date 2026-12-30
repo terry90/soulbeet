@@ -4,7 +4,9 @@ appends each question it is asked to the file ASKEDSRC_LOG.
 ASKEDSRC_KNOWS describes them as JSON: "title", "artist" and "length" of the
 songs, one title per song. ASKEDSRC_REFUSES=1 refuses each lookup by id.
 A search finds a recording or release of its own that fits the files exactly
-when ASKEDSRC_FINDS=1, else one that does not fit."""
+when ASKEDSRC_FINDS=1, else one that does not fit. With ASKEDSRC_FINDS_ASKED
+set to an id it finds the recording of that id as well, longer than
+the file by the length it is known with."""
 
 import json
 import os
@@ -69,7 +71,15 @@ class AskedSrcPlugin(MetadataSourcePlugin):
     def item_candidates(self, item, artist, title):
         _asked("search track")
         if os.environ.get("ASKEDSRC_FINDS"):
-            return _songs("found", [item.title], item.artist, item.length)
+            found = _songs("found", [item.title], item.artist, item.length)
+            asked = os.environ.get("ASKEDSRC_FINDS_ASKED")
+            if asked:
+                known = json.loads(os.environ["ASKEDSRC_KNOWS"])
+                length = item.length + known["length"]
+                [song] = _songs("asked", known["titles"], known["artist"], length)
+                song.track_id = asked
+                found.append(song)
+            return found
         return _songs("found", ["Something Else"], "Somebody Else", item.length + 90)
 
     def candidates(self, items, artist, album, va_likely):

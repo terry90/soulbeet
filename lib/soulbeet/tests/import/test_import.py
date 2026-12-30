@@ -609,6 +609,26 @@ def test_a_refused_lookup_of_what_was_asked_for_still_searches_and_is_logged(bee
     assert run.report["items"] == []
 
 
+@pytest.mark.parametrize(
+    ("longer", "title", "taken"),
+    [
+        (12, "Song Number 1", ASKED),
+        (200, "Song Number 1", "found-1"),
+        (12, "Song Number 1 (Live)", "found-1"),
+    ],
+)
+def test_a_search_that_finds_what_was_asked_for_goes_with_it_if_it_fits(
+    beets_env, longer, title, taken
+):
+    one_track(beets_env)
+    env, asked = asked_for(beets_env, [title], refuses=True, finds=True, length=longer)
+    env["ASKEDSRC_FINDS_ASKED"] = ASKED
+    run = beets_env.driver("auto", f"--asked-for={ASKED}", singleton=True, env=env)
+
+    assert asked() == [f"track {ASKED}", "search track"], run
+    assert [item["recording_mbid"] for item in run.report["items"]] == [taken], run
+
+
 def test_pick_applies_a_weak_track_and_tags_it(beets_env):
     track = one_track(beets_env)
     skipped = beets_env.driver("auto", singleton=True, env=WEAK)
