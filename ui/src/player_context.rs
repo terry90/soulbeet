@@ -9,6 +9,7 @@ use shared::replaygain::{sanitize_preamp_db, ReplayGainInfo, ReplayGainMode};
 mod clip;
 mod preview;
 mod queue_cut;
+pub(crate) use clip::use_clip_ends_below;
 pub use clip::{use_clip_host, ClipHost, ClipPlayer};
 pub use preview::{use_queue_after_preview, GoneBefore};
 pub use queue_cut::{EndlessHold, QueueCut};
@@ -488,7 +489,7 @@ pub fn can_share_playback(state: &PlayerState, position_secs: f64, duration_secs
 }
 
 /// Recheck the song and play state at the moment of dispatch, before translating to a toggle.
-pub fn local_member_action(
+fn local_member_action(
     state: &PlayerState,
     position_secs: f64,
     duration_secs: f64,

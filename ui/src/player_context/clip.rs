@@ -6,8 +6,11 @@ use dioxus::prelude::*;
 use shared::clips::{
     Clip, ClipAddress, ClipAnswer, ClipAsk, ClipAttempts, ClipPhase, ClipReport, ClipRows, ClipStep,
 };
+use shared::member_remote::{MemberAction, MemberCommand};
 
-use super::{music_choices, peek_music_choices, PlaybackStatus, PlayerCommand, PlayerContext};
+use super::{
+    local_member_action, music_choices, peek_music_choices, PlaybackStatus, PlayerCommand, PlayerContext,
+};
 use crate::components::search::Pending;
 use crate::{monotonic_ms, sleep_ms};
 
@@ -44,6 +47,9 @@ pub struct ClipHost {
     attempts: Signal<ClipAttempts>,
     /// When `attempts` was looked at last.
     now: Signal<u64>,
+    /// The row that was tapped and its clip, until that is over. The rows can forget it before.
+    pressed: Signal<Option<(String, Clip)>>,
+    mark: CopyValue<Option<Mark>>,
     is_offered: Memo<bool>,
     region: CopyValue<Option<String>>,
     player: PlayerContext,
@@ -75,6 +81,12 @@ impl ClipHost {
         self.attempts.read().phase(key, (self.now)())
     }
 
+    /// The clip of `key` from the tap until it is over.
+    pub(crate) fn pressed(&self, key: &str) -> Option<Clip> {
+        let pressed = self.pressed.read();
+        pressed.as_ref().filter(|(of, _)| of == key).map(|(_, clip)| clip.clone())
+    }
+
     pub fn tap(&self, key: &str, clip: Clip) {
         self.turn.call(Turn::Tap(key.to_string(), clip));
     }
@@ -97,6 +109,13 @@ impl ClipHost {
     pub fn cut(&self) {
         self.turn.call(Turn::Cut);
     }
+
+    /// Somebody else chose another place in the music, which still goes on after the clip.
+    fn allow_seek(mut self) {
+        if let Some(mark) = self.mark.write().as_mut() {
+            mark.seek = self.player.clip_mark().seek;
+        }
+    }
 }
 
 /// `is_offered` says whether server and player can do it. `region` is that of the device, and `find`
@@ -116,12 +135,13 @@ pub fn use_clip_host(
     let mut held = use_hook(|| CopyValue::new(None::<String>));
     // A clip was heard, so music that plays now came from elsewhere.
     let mut sounded = use_hook(|| CopyValue::new(false));
-    let mut address = use_hook(|| CopyValue::new(None::<ClipAddress>));
+    let mut pressed = use_signal(|| None::<(String, Clip)>);
     let mut sleeper = use_hook(|| CopyValue::new(None::<Task>));
 
     let run = move |step: ClipStep| match step {
         ClipStep::Start { attempt } => {
-            if let Some(address) = address.write().take() {
+            let address = pressed.peek().as_ref().map(|(_, clip)| clip.address.clone());
+            if let Some(address) = address {
                 backend.start.call((attempt, address));
             }
         }
@@ -161,8 +181,9 @@ pub fn use_clip_host(
                 Turn::Tap(key, clip) => {
                     // The next clip still waits for the end of the music that the last one paused.
                     let plays = player.state.peek().status.is_active();
-                    address.set(Some(clip.address));
-                    attempts.write().tap(&key, clip.seconds, plays, at)
+                    let steps = attempts.write().tap(&key, clip.seconds, plays, at);
+                    pressed.set(Some((key, clip)));
+                    steps
                 }
                 Turn::Report(attempt, report) => attempts.write().report(attempt, report, at),
                 Turn::Time => attempts.write().tick(at),
@@ -180,6 +201,7 @@ pub fn use_clip_host(
         let Some(wake) = wake else {
             held.set(None);
             sounded.set(false);
+            pressed.set(None);
             return;
         };
         sleeper.set(Some(spawn(async move {
@@ -220,6 +242,8 @@ pub fn use_clip_host(
     let host = use_context_provider(|| ClipHost {
         attempts,
         now,
+        pressed,
+        mark,
         is_offered,
         region: CopyValue::new(region),
         player,
@@ -239,11 +263,45 @@ pub(super) fn leave_clip() {
     }
 }
 
+/// For what opens over the page.
+pub(crate) fn use_clip_ends_below() {
+    use_effect(leave_clip);
+}
+
 impl PlayerContext {
     /// Another device wants silence here. Music that waits for the end of a clip does not go on.
     pub fn stay_silent(&self) {
         if let Some(host) = *HOST.peek() {
             host.cut();
+        }
+    }
+
+    /// What a member pressed goes for the music that they saw last. `apply` never passes it on to
+    /// another device.
+    pub fn take_member_command(&self, command: MemberCommand, apply: impl FnOnce(PlayerCommand)) {
+        let (action, is_late_pause) = {
+            let state = self.state.peek();
+            let is_same = state.song_to_move() == Some(command.song_id.as_str())
+                && state.queue_index.is_some_and(|index| index as u64 == command.queue_index);
+            let is_late_pause = is_same && command.action == MemberAction::Pause;
+            let (position, duration) = (*self.position_secs.peek(), *self.duration_secs.peek());
+            (local_member_action(&state, position, duration, command), is_late_pause)
+        };
+        match action {
+            Some(action @ PlayerCommand::SetVolume(_)) => apply(action),
+            Some(action @ PlayerCommand::Seek(_)) => {
+                apply(action);
+                if let Some(host) = *HOST.peek() {
+                    host.allow_seek();
+                }
+            }
+            Some(action) => {
+                self.stay_silent();
+                apply(action);
+            }
+            // The music began to wait for a clip while the pause was on its way.
+            None if is_late_pause => self.stay_silent(),
+            None => {}
         }
     }
 

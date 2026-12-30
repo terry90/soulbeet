@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 
 use shared::clips::{CLIP_BUSY_MS, CLIP_DEADLINE_MS};
+use shared::member_remote::{MemberAction, MemberCommand};
 
 use super::*;
 use crate::components::simple::testing::settle;
@@ -122,6 +123,12 @@ impl App {
 
     fn state(&self) -> PlayerState {
         self.dom.in_scope(ScopeId::APP, || self.parts.player.state_signal().peek().clone())
+    }
+
+    /// A member presses on what they saw last of `b`.
+    fn member(&mut self, playing: bool, action: MemberAction) -> String {
+        let command = MemberCommand { song_id: "b".into(), queue_index: 1, playing, action };
+        self.told(|on| on.player.take_member_command(command, |action| on.player.dispatch(action)))
     }
 
     /// Taps, and the clip is heard.
@@ -372,4 +379,54 @@ async fn a_client_that_ends_stops_its_clip() {
     TOLD.take();
     drop(app);
     assert_eq!(TOLD.take(), ["stop 1"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_member_decides_about_the_music_and_never_hears_it_over_a_clip() {
+    let mut app = App::with_music();
+    app.hear("x", 1);
+    TOLD.take();
+    assert_eq!(app.member(false, MemberAction::Play), "stop 1, music");
+    assert_eq!(app.state().status, PlaybackStatus::Playing);
+
+    // Each of these was on its way when the music began to wait.
+    for (action, told, after) in [
+        (MemberAction::Pause, "stop 2", PlaybackStatus::Paused),
+        (MemberAction::Next, "", PlaybackStatus::Playing),
+    ] {
+        let mut app = App::with_music();
+        app.hear("w", 1);
+        app.tap("w");
+        app.hear("x", 2);
+        TOLD.take();
+        assert_eq!(app.member(true, action), told);
+        app.wait(60_000).await;
+        assert_eq!(app.state().status, after, "{action:?}");
+    }
+
+    for action in [MemberAction::Pause, MemberAction::Next, MemberAction::Previous] {
+        let mut app = App::with_music();
+        app.tap("x");
+        assert!(app.member(true, action).starts_with("stop 1, "), "it loads still");
+        assert_eq!(app.report(1, ClipReport::Ready), "stop 1", "and never comes");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn music_that_waits_goes_on_where_a_member_chose() {
+    let mut app = App::with_music();
+    app.hear("x", 1);
+    TOLD.take();
+    assert_eq!(app.member(false, MemberAction::Seek { position_ms: 90_000 }), "Seek");
+    assert_eq!(app.phase("x"), ClipPhase::Playing);
+    assert_eq!(app.report(1, ClipReport::Ended), "stop 1, music");
+    app.dom.in_scope(ScopeId::APP, || {
+        assert_eq!(*app.parts.player.position_signal().peek(), 90.0);
+    });
+
+    // The listener still has the last word.
+    app.hear("x", 2);
+    app.member(false, MemberAction::Seek { position_ms: 30_000 });
+    assert_eq!(app.told(|on| on.player.seek(5.0)), "Seek, stop 2");
+    assert_eq!(app.member(false, MemberAction::Volume { volume: 0.4 }), "", "only while it plays");
 }
