@@ -348,6 +348,18 @@ struct CatalogStoreTests {
         #expect(titles(page) == ["Tide", "Night", "Morning"] && page.late.isEmpty)
     }
 
+    @Test func anAlbumThatAnotherCatalogShowsByAnotherEditionIsNotOfferedAgain() {
+        func stage(_ id: String) -> FfiRemoteArtistDetail {
+            var stage = artist("Morning")
+            stage.albums[0].id = id
+            stage.albums[0].releaseGroupMbid = "group"
+            return stage
+        }
+        var page = ArtistPage(stage("cd"))
+        page.hasSeenAlbums = true
+        #expect(ArtistPage.after(page, stage("vinyl")).late.isEmpty)
+    }
+
     @Test func anArtistWithoutAnIDIsSearchedByName() async throws {
         core.answers.catalog["Harbor"] = .fake("Harbor", artists: ["Harbor"])
         let store = makeStore()

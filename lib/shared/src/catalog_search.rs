@@ -317,7 +317,13 @@ impl ArtistPage {
             }
         };
         shown.pending = stage.pending;
-        let is_new = |album: &CatalogAlbum| shown.albums.iter().all(|row| row.id != album.id);
+        let is_new = |album: &CatalogAlbum| {
+            let group = album.release_group_mbid.as_ref();
+            let is_it = |row: &CatalogAlbum| {
+                row.id == album.id || group.is_some() && row.release_group_mbid.as_ref() == group
+            };
+            !shown.albums.iter().any(is_it)
+        };
         self.late = stage.albums.into_iter().filter(is_new).collect();
     }
 
@@ -1155,6 +1161,20 @@ mod tests {
         page.show_late();
         assert_eq!(shown(&page), "1997 2026 1994 2001");
         assert!(page.late().is_empty());
+    }
+
+    #[test]
+    fn an_album_that_another_catalog_shows_by_another_edition_is_not_offered_again() {
+        let of_group = |stage, id: &str| {
+            let mut page = artist_page(stage, &[], &[id]);
+            page.albums[0].release_group_mbid = Some("group".into());
+            page
+        };
+        let mut page = ArtistPage::default();
+        page.take(of_group(1, "cd"));
+        page.see_albums();
+        page.take(of_group(2, "vinyl"));
+        assert_eq!(page.late(), []);
     }
 
     #[test]

@@ -11,11 +11,14 @@ struct ArtistPage: Sendable {
 
     static func after(_ shown: ArtistPage?, _ stage: FfiRemoteArtistDetail) -> ArtistPage {
         guard var page = shown, page.hasSeenAlbums else { return ArtistPage(stage) }
-        let known = Set(page.detail.albums.map(\.id))
-        page.late = stage.albums.filter { !known.contains($0.id) }
+        let known = Set(page.detail.albums.flatMap(ids))
+        page.late = stage.albums.filter { known.isDisjoint(with: ids($0)) }
         page.detail.albumsPending = stage.albumsPending
         return page
     }
+
+    /// Another catalog may show the same album by another edition.
+    private static func ids(_ album: FfiOnlineAlbumMatch) -> [String] { [album.id, album.releaseGroupMbid].compactMap { $0 } }
 
     mutating func showLate() {
         detail.albums = late + detail.albums

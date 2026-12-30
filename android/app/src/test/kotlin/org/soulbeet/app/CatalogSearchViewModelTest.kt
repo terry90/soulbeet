@@ -159,6 +159,16 @@ class CatalogSearchViewModelTest {
     }
 
     @Test
+    fun anAlbumThatAnotherCatalogShowsByAnotherEditionIsNotOfferedAgain() {
+        val artist = catalogArtist("Static Harbor")
+        fun stage(id: String) = FfiRemoteArtistDetail(
+            artist, "musicbrainz", emptyList(), emptyList(), listOf(album.copy(id = id, releaseGroupMbid = "group")),
+        )
+        val seen = RemoteArtistDetailUi(artist, hasSeenAlbums = true).taking(stage("cd"))
+        assertEquals(emptyList<FfiOnlineAlbumMatch>(), seen.taking(stage("vinyl")).late)
+    }
+
+    @Test
     fun fullStorageDoesNotStopASearchOrRetryTheHistoryWrite() = runTest(main) {
         val app = ApplicationProvider.getApplicationContext<Application>()
         var writes = 0

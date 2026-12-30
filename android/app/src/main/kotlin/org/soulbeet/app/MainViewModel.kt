@@ -481,10 +481,10 @@ data class RemoteArtistDetailUi(
     internal fun taking(stage: FfiRemoteArtistDetail): RemoteArtistDetailUi {
         val page = copy(artist = stage.artist, detail = stage, isLoading = false, miss = null)
         val shown = detail?.takeIf { hasSeenAlbums } ?: return page
-        val known = shown.albums.mapTo(HashSet()) { it.id }
+        val known = shown.albums.flatMapTo(HashSet()) { listOfNotNull(it.id, it.releaseGroupMbid) }
         return page.copy(
             detail = shown.copy(albumsPending = stage.albumsPending),
-            late = stage.albums.filterNot { it.id in known },
+            late = stage.albums.filterNot { it.id in known || it.releaseGroupMbid in known },
         )
     }
 
