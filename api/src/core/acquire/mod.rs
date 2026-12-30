@@ -37,6 +37,7 @@ use shared::download::{
     EnqueueStatus, JobSlot, QueuedDownload,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+use shared::metadata::Track;
 use soulbeet::matching::score::MIN_SCORE_THRESHOLD;
 use soulbeet::matching::text::{title_scores, CleanedText};
 use soulbeet::{BackendError, DownloadBackend, ImportMode, VerifyPolicy};
@@ -167,30 +168,20 @@ fn item_file_stem(id: &str) -> &str {
     }
 }
 
-/// Maps each picked slot `(slot, item)` to its catalog track's duration in seconds from `query`,
-/// when known. Catalog durations take precedence over peer-reported `item.duration` during
-/// post-download truncation verification.
-pub(crate) fn catalog_expected_durations(
+/// The catalog track of `query` that each picked slot `(slot, item)` is a file of, when known.
+pub(crate) fn catalog_tracks<'q>(
     picked: &[(u32, DownloadableItem)],
-    query: &DownloadQuery,
-) -> HashMap<u32, u32> {
-    let mut durations = HashMap::new();
-    if query.tracks.is_empty() || picked.is_empty() {
-        return durations;
-    }
-    if query.tracks.len() == 1 {
-        if let Some(secs) = query.tracks[0].duration_secs() {
-            for (slot, _) in picked {
-                durations.insert(*slot, secs);
-            }
-        }
-        return durations;
+    query: &'q DownloadQuery,
+) -> HashMap<u32, &'q Track> {
+    if let [only] = query.tracks.as_slice() {
+        return picked.iter().map(|(slot, _)| (*slot, only)).collect();
     }
     let expected_cleaned: Vec<CleanedText> = query
         .tracks
         .iter()
         .map(|t| CleanedText::new(&t.title))
         .collect();
+    let mut tracks = HashMap::new();
     for (slot, item) in picked {
         let title_trim = item.title.trim();
         let exact = if !title_trim.is_empty() {
@@ -224,11 +215,23 @@ pub(crate) fn catalog_expected_durations(
             consider(item_file_stem(&item.id));
             best.map(|(idx, _)| idx)
         });
-        if let Some(secs) = matched_idx.and_then(|idx| query.tracks[idx].duration_secs()) {
-            durations.insert(*slot, secs);
+        if let Some(idx) = matched_idx {
+            tracks.insert(*slot, &query.tracks[idx]);
         }
     }
-    durations
+    tracks
+}
+
+/// Maps each picked slot `(slot, item)` to its catalog track's duration in seconds from `query`,
+/// when known. Catalog durations take precedence over peer-reported `item.duration` during
+/// post-download truncation verification.
+pub(crate) fn catalog_expected_durations(
+    picked: &[(u32, DownloadableItem)],
+    query: &DownloadQuery,
+) -> HashMap<u32, u32> {
+    (catalog_tracks(picked, query).into_iter())
+        .filter_map(|(slot, track)| Some((slot, track.duration_secs()?)))
+        .collect()
 }
 
 /// Creates `folder`'s directory, and returns its path as the import target.

@@ -19,8 +19,8 @@ use crate::models::library_import::{
     cancel_batch_cas_in, create_batch_with_items_in, get_active_batch_for_user_in, get_batch_in,
     get_latest_batch_for_user_in, list_batches_for_user_in, list_items_for_batch_in,
     mark_items_importing_in, next_pending_items_in, pending_audio_files_in, recover_interrupted_in,
-    reset_importing_items_for_batch_in, reset_items_to_pending_in, transition_batch_status_in,
-    update_item_result_in, NewLibraryImportBatch, NewLibraryImportItem,
+    reset_importing_items_for_batch_in, reset_items_to_pending_in, reset_refused_lookups_in,
+    transition_batch_status_in, update_item_result_in, NewLibraryImportBatch, NewLibraryImportItem,
 };
 use shared::download::{DownloadEvent, MatchChoices, MatchKind};
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
@@ -50,6 +50,9 @@ pub(crate) use annotations::{record_import_result_in, restore_navidrome_annotati
 /// Maximum number of contiguous same-kind units batched into one `register_in_place_batch` call.
 const REGISTER_CHUNK_SIZE: usize = 20;
 
+/// How often a batch that waits looks whether it was paused or cancelled.
+const CONTROL_LOOK: Duration = Duration::from_millis(500);
+
 /// Maximum wait for an already-running Navidrome scan before snapshotting annotations.
 const ANNOTATION_IDLE_SCAN_WAIT_MAX: Duration = Duration::from_secs(30);
 
@@ -65,6 +68,20 @@ struct BatchControl {
     cancelled: AtomicBool,
 }
 
+impl BatchControl {
+    /// Waits for `time`, or until the batch is paused or cancelled.
+    async fn wait(&self, time: Duration) {
+        let until = tokio::time::Instant::now() + time;
+        while tokio::time::Instant::now() < until
+            && !self.cancelled.load(Ordering::SeqCst)
+            && !self.paused.load(Ordering::SeqCst)
+        {
+            let look = (tokio::time::Instant::now() + CONTROL_LOOK).min(until);
+            tokio::time::sleep_until(look).await;
+        }
+    }
+}
+
 #[derive(Default)]
 struct ActiveState {
     by_batch: HashMap<String, Arc<BatchControl>>,
@@ -78,10 +95,22 @@ enum UnpauseOutcome {
 }
 
 /// Coordinates active library import workers and enforces at most one active batch per user.
-#[derive(Default)]
 pub struct LibraryImportCoordinator {
     active: Mutex<ActiveState>,
     resolving_items: Mutex<HashSet<String>>,
+    /// How long a batch waits, once all its items had their turn, before each new turn of those
+    /// nobody could look up. A listener has one batch at a time, so it does not wait for hours.
+    lookup_waits: Vec<Duration>,
+}
+
+impl Default for LibraryImportCoordinator {
+    fn default() -> Self {
+        Self {
+            active: Mutex::default(),
+            resolving_items: Mutex::default(),
+            lookup_waits: [1, 5].map(|minutes| Duration::from_secs(60 * minutes)).into(),
+        }
+    }
 }
 
 pub static COORDINATOR: LazyLock<Arc<LibraryImportCoordinator>> =
@@ -948,6 +977,7 @@ async fn run_batch_worker(
     };
     let mut pending_restores: Vec<PendingAnnotationRestore> = Vec::new();
     let mut imported_in_run = false;
+    let mut lookup_waits = coordinator.lookup_waits.iter();
 
     loop {
         if control.cancelled.load(Ordering::SeqCst) {
@@ -1020,6 +1050,17 @@ async fn run_batch_worker(
         let Some(first) = pending.first() else {
             if control.cancelled.load(Ordering::SeqCst) || control.paused.load(Ordering::SeqCst) {
                 continue;
+            }
+            if let Some(wait) = lookup_waits.next() {
+                match reset_refused_lookups_in(&db, &batch_id).await {
+                    Ok(Some(batch)) => {
+                        emit_batch_event(&batch, None).await;
+                        control.wait(*wait).await;
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(e) => warn!("Library import batch {batch_id} could not try again: {e}"),
+                }
             }
             break;
         };
@@ -1101,7 +1142,7 @@ async fn run_batch_worker(
                         choices: None,
                         duplicates: Duplicates::Skip,
                         last_run: None,
-                        lock_retries: 0,
+                        automatic_runs: Default::default(),
                         placement,
                     })
                     .await
@@ -2714,6 +2755,107 @@ mod tests {
         assert!(!mark_items_importing_in(&db, &[items[1].id.clone()])
             .await
             .unwrap());
+    }
+
+    #[tokio::test]
+    async fn songs_nobody_could_look_up_have_two_more_turns_before_a_person_is_asked() {
+        use crate::core::jobs::test_support::lookup_refused;
+        let short = Duration::from_millis(5);
+        // The answers of the service, how often it was asked, and how the song and its batch end.
+        let cases = [
+            (1, 2, LibraryImportItemStatus::Imported, None),
+            (
+                3,
+                3,
+                LibraryImportItemStatus::Failed,
+                Some(FailureCode::ImportLookupFailed),
+            ),
+        ];
+        for (refusals, asked, status, code) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            let root = dir.path().canonicalize().unwrap();
+            let (db, lib, _) = setup_db_and_folder(&root).await;
+            std::fs::write(lib.join("song.flac"), b"audio").unwrap();
+            let stub = Arc::new(StubImporter::new());
+            for _ in 0..refusals {
+                stub.script(lookup_refused());
+            }
+            stub.script(imported());
+            let coord = Arc::new(LibraryImportCoordinator {
+                lookup_waits: vec![short, short],
+                ..Default::default()
+            });
+            let batch = start_batch_in(
+                coord.clone(),
+                &db,
+                ImportQueue::new(RecordingDeps::new(stub.clone())),
+                test_navidrome(),
+                &alice_ctx(),
+                None,
+                LibraryImportMode::TagInPlace,
+                LibraryImportOrigin::Ui,
+            )
+            .await
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while coord.has_active_for_user("alice") {
+                    tokio::time::sleep(short).await;
+                }
+            })
+            .await
+            .unwrap();
+            let (items, _) = (list_items_for_batch_in(&db, &batch.id, None, 10, 0).await).unwrap();
+            assert_eq!(stub.calls(), asked);
+            assert_eq!(items[0].status, status);
+            assert_eq!(items[0].failure.as_ref().map(|f| f.code), code);
+            let batch = get_batch_in(&db, &batch.id).await.unwrap().unwrap();
+            assert_eq!(batch.status, LibraryImportBatchStatus::Completed);
+            assert_eq!(batch.completed_units, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_batch_that_waits_for_a_lookup_can_be_cancelled_at_once() {
+        use crate::core::jobs::test_support::lookup_refused;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (db, lib, _) = setup_db_and_folder(&root).await;
+        std::fs::write(lib.join("song.flac"), b"audio").unwrap();
+        let stub = Arc::new(StubImporter::new());
+        stub.script(lookup_refused());
+        let coord = Arc::new(LibraryImportCoordinator::default());
+        let batch = start_batch_in(
+            coord.clone(),
+            &db,
+            ImportQueue::new(RecordingDeps::new(stub.clone())),
+            test_navidrome(),
+            &alice_ctx(),
+            None,
+            LibraryImportMode::TagInPlace,
+            LibraryImportOrigin::Ui,
+        )
+        .await
+        .unwrap();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let (items, _) =
+                    (list_items_for_batch_in(&db, &batch.id, None, 10, 0).await).unwrap();
+                if stub.calls() == 1 && items[0].status == LibraryImportItemStatus::Pending {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let control = coord.control_for(&batch.id).unwrap();
+            control.cancelled.store(true, Ordering::SeqCst);
+            while coord.has_active_for_user("alice") {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("nobody waits for the lookup any more");
+        let batch = get_batch_in(&db, &batch.id).await.unwrap().unwrap();
+        assert_eq!(batch.status, LibraryImportBatchStatus::Cancelled);
+        assert_eq!(stub.calls(), 1);
     }
 
     #[tokio::test]

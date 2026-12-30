@@ -1114,6 +1114,7 @@
     <string name="downloads_label_file">Файл</string>
     <string name="downloads_label_kept_in">Сохранено в</string>
     <string name="downloads_label_last_check">Последняя проверка</string>
+    <string name="downloads_label_next_try">Следующая попытка</string>
     <string name="downloads_label_result">Результат</string>
     <string name="downloads_label_service">Сервис</string>
     <string name="downloads_label_size">Размер</string>
@@ -1216,6 +1217,7 @@
     <string name="downloads_state_waiting_ahead">Ожидание медиатеки (%1$s впереди)</string>
     <string name="downloads_still_downloading">Еще загружается: %1$d</string>
     <string name="downloads_still_not_listed">Проверили снова. Пока нет.</string>
+    <string name="downloads_tries_again">Повторится автоматически в %1$s</string>
     <string name="downloads_try_again">Повторить</string>
     <string name="downloads_try_again_in">Повторить через %1$s с</string>
     <string name="downloads_waiting_for_list">Ждем свежий список загрузок.</string>

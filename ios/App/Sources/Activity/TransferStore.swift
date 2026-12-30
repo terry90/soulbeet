@@ -222,6 +222,9 @@ private func text(_ note: FfiTransferNote) -> String {
     case .imported: "Imported"
     case .checkNeedsUpdate: "Update Soulbeet on your server to check again."
     case .checkGone: "Soulbeet can’t check this song any more. Look for it in your library."
+    case .triesAgain(let at):
+        "Tries again by itself at "
+            + Date(timeIntervalSince1970: TimeInterval(at)).formatted(date: .omitted, time: .shortened)
     }
 }
 

@@ -342,6 +342,10 @@ MCP source searches require [Soulseek](configuration.md#soulseek). When it is di
 - `dismiss_job`: closes a job that will not be pursued, deleting the download kept for an import decision (never a library file).
 - `download_source`: downloads one chosen candidate, for a job or as a new job.
 
+#### Imports that wait
+
+An import whose lookup was refused, or whose beets library was locked, is run again by Soulbeet itself, after 1, 5, 15 and 30 minutes and then every hour for a day (a locked library: after 1, 5 and 15 minutes). Its job stays `importing`, `tries_again_at` says when the next try is, and `retry_after_seconds` in the `next` call how long that takes. No decision is needed, and none is offered in `next`. When the tries run out, the job is `needs_decision`. `resolve_import` still works in between for a listener who does not want to wait.
+
 ### Import decisions
 
 - `get_import_choices`: shows what a job waiting for an import decision kept: the files, beets' output and the matches beets weighed.
@@ -584,7 +588,7 @@ The ones you are most likely to see:
 | `import_no_match` | `import` | beets found no close enough match. | The assistant reads `get_import_choices` and decides with `resolve_import`, or you decide in the web page. |
 | `import_already_in_library` | `import`, `index` | The library already holds this recording; the facts give its song ids. | Nothing. To replace it, preview with reason `replaced` and pass `replace_existing`. |
 | `import_nothing_to_import` | `import` | beets found nothing to import in the downloaded files. | Another source. |
-| `import_lookup_failed` | `import` | beets could not look the files up. | Try again later. |
+| `import_lookup_failed` | `import`, `retag` | beets could not look the files up, for example because MusicBrainz was busy. Soulbeet tries a job's import again by itself for a day ([Imports that wait](#imports-that-wait)). | Wait for the next try. Do not import the files as they are to have them sooner: they would stay without their tags. A re-match changed nothing: call `retag_tracks` again later. |
 | `import_beets_failed` | `import` | beets failed; `cause` holds the end of its output. | Try again later; read beets' output. |
 | `import_target_unwritable` | `import` | beets cannot write into the library folder. | Fix the folder's permissions. |
 | `import_disk_full` | `import` | The disk beets writes to is full. User action `free_disk_space`. | Free disk space, then retry. |

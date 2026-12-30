@@ -492,13 +492,7 @@ impl BeetsImporter {
             report_file.0.clone().into(),
             dup_arg.into(),
         ];
-        match choice {
-            DriverChoice::Auto => args.push("auto".into()),
-            DriverChoice::AsIs => args.push("asis".into()),
-            DriverChoice::Pick { data_source, id } => {
-                args.extend(["pick".into(), data_source.into(), id.into()])
-            }
-        }
+        args.extend(choice_args(choice));
         args.push("--placement=in-place".into());
         // A whole-folder rematch is still supported. Individual audio
         // paths must never be expanded into directories on the Python side.
@@ -613,6 +607,20 @@ fn musicbrainz_arg(settings: &BeetsSettings) -> Option<OsString> {
     Some(format!("--musicbrainz={address}").into())
 }
 
+/// CHOICE as import.py takes it.
+fn choice_args(choice: &DriverChoice) -> Vec<OsString> {
+    match choice {
+        DriverChoice::Auto => vec!["auto".into()],
+        DriverChoice::AutoFor { mbid } => {
+            vec!["auto".into(), format!("--asked-for={mbid}").into()]
+        }
+        DriverChoice::AsIs => vec!["asis".into()],
+        DriverChoice::Pick { data_source, id } => {
+            vec!["pick".into(), data_source.into(), id.into()]
+        }
+    }
+}
+
 /// Runs import.py, which runs beets' own CLI with `beet_args`.
 fn driver_args(
     settings: &BeetsSettings,
@@ -629,13 +637,7 @@ fn driver_args(
         DuplicateRun::Skip => "skip".into(),
         DuplicateRun::Replace => "replace".into(),
     });
-    match choice {
-        DriverChoice::Auto => args.push("auto".into()),
-        DriverChoice::AsIs => args.push("asis".into()),
-        DriverChoice::Pick { data_source, id } => {
-            args.extend(["pick".into(), data_source.into(), id.into()])
-        }
-    }
+    args.extend(choice_args(choice));
     match placement {
         ImportPlacement::Default => {}
         ImportPlacement::CopyOnly => args.push("--placement=copy".into()),
@@ -1274,6 +1276,12 @@ mod tests {
 
         for (choice, words) in [
             (DriverChoice::Auto, vec!["auto"]),
+            (
+                DriverChoice::AutoFor {
+                    mbid: "dfeb96a7-f78a-4b04-93ce-c39e28c9a173".into(),
+                },
+                vec!["auto", "--asked-for=dfeb96a7-f78a-4b04-93ce-c39e28c9a173"],
+            ),
             (DriverChoice::AsIs, vec!["asis"]),
             (
                 pick,

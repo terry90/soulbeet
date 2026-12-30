@@ -2791,6 +2791,10 @@ pub enum FfiTransferNote {
     CheckNeedsUpdate,
     /// The server does not know the songs that miss any more.
     CheckGone,
+    /// Nobody has to do anything: the import runs again by itself then, in seconds since 1970.
+    TriesAgain {
+        at: i64,
+    },
 }
 
 impl From<TransferNote> for FfiTransferNote {
@@ -2822,6 +2826,7 @@ impl From<TransferNote> for FfiTransferNote {
             TransferNote::Imported => Self::Imported,
             TransferNote::CheckNeedsUpdate => Self::CheckNeedsUpdate,
             TransferNote::CheckGone => Self::CheckGone,
+            TransferNote::TriesAgain { at } => Self::TriesAgain { at },
         }
     }
 }
@@ -2978,6 +2983,9 @@ pub struct FfiTransferDetails {
     pub output: Option<String>,
     /// What the server recorded is asked for by it.
     pub job_id: Option<String>,
+    /// When its import runs again by itself, in seconds since 1970.
+    #[uniffi(default = None)]
+    pub tries_again_at: Option<i64>,
 }
 
 impl FfiTransferDetails {
@@ -3022,6 +3030,7 @@ impl FfiTransferDetails {
             kept_in: known.kept_in,
             output: known.output,
             job_id: known.job_id,
+            tries_again_at: known.tries_again_at,
         }
     }
 }
@@ -3118,6 +3127,7 @@ impl FfiTransferGroup {
                 kept_in: None,
                 output: None,
                 job_id: Some(v.job_id.clone()),
+                tries_again_at: None,
             },
             removable: Vec::new(),
             waiting: Some(FfiWaiting {

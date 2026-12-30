@@ -11,7 +11,7 @@ use shared::waiting::{WAITING_MAIN, WAITING_MENU, WAITING_SECTION};
 use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::Translator;
 
-use super::details::RowDetails;
+use super::details::{tries_again_text, RowDetails};
 
 /// The end of a row, next to its actions.
 #[derive(Debug, Clone, PartialEq)]
@@ -241,6 +241,7 @@ fn note_text(t: Translator, note: TransferNote) -> String {
         TransferNote::Imported => t.downloads_state_imported().to_string(),
         TransferNote::CheckNeedsUpdate => t.downloads_check_needs_update().to_string(),
         TransferNote::CheckGone => t.downloads_check_gone().to_string(),
+        TransferNote::TriesAgain { at } => tries_again_text(t, at).unwrap_or_default(),
     }
 }
 

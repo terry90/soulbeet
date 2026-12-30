@@ -235,10 +235,20 @@ pub enum ImportPlacement {
 pub enum DriverChoice {
     /// As a quiet import does: apply a strong match, skip the rest.
     Auto,
+    /// The same, but the recording or release the files were asked for as is looked up before
+    /// anything is searched for. Made for a run, never stored: an older server cannot read it.
+    AutoFor { mbid: String },
     /// No lookup; the files keep their own tags.
     AsIs,
     /// Apply what `data_source` returns for `id`, however close it is.
     Pick { data_source: String, id: String },
+}
+
+impl DriverChoice {
+    /// Whether the importer decides, and not a person.
+    pub fn is_automatic(&self) -> bool {
+        matches!(self, Self::Auto | Self::AutoFor { .. })
+    }
 }
 
 /// How a run handles the duplicates beets finds in the library: as beets' config says, with a

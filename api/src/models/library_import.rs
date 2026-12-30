@@ -3,7 +3,7 @@
 use crate::core::delete_guard::unlink::FileId;
 use crate::db::DB;
 use shared::download::MatchChoices;
-use shared::failure::Failure;
+use shared::failure::{Failure, FailureCode};
 use shared::library_import::{
     LibraryImportBatch, LibraryImportBatchStatus, LibraryImportItem, LibraryImportItemStatus,
     LibraryImportMode, LibraryImportOrigin,
@@ -674,6 +674,39 @@ pub async fn reset_items_to_pending_in(
     }
     tx.commit().await.map_err(|e| e.to_string())?;
     Ok(updated)
+}
+
+/// Lets the items of a running batch that nobody could look up wait once more. None when it has
+/// none.
+pub async fn reset_refused_lookups_in(
+    db: &SqlitePool,
+    batch_id: &str,
+) -> Result<Option<LibraryImportBatch>, String> {
+    let mut tx = db.begin().await.map_err(|e| e.to_string())?;
+    let res = sqlx::query(
+        "UPDATE library_import_items \
+         SET status = 'pending', failure_json = NULL, updated_at = datetime('now') \
+         WHERE batch_id = ? AND status = 'failed' \
+           AND json_extract(failure_json, '$.code') = ? \
+           AND EXISTS (SELECT 1 FROM library_import_batches b \
+                       WHERE b.id = library_import_items.batch_id AND b.status = 'running')",
+    )
+    .bind(batch_id)
+    .bind(FailureCode::ImportLookupFailed.as_str())
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| e.to_string())?;
+    if res.rows_affected() == 0 {
+        return Ok(None);
+    }
+    recalc_batch_counters_tx(&mut tx, batch_id).await?;
+    let batch = sqlx::query_as::<_, BatchRow>(&format!("{BATCH_SELECT} WHERE id = ?"))
+        .bind(batch_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| e.to_string())?;
+    tx.commit().await.map_err(|e| e.to_string())?;
+    LibraryImportBatch::try_from(batch).map(Some)
 }
 
 pub async fn reset_importing_items_for_batch_in(

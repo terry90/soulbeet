@@ -2,6 +2,8 @@
 //! import through here, so a row waiting for another job's import says so
 //! instead of reading "Importing".
 
+mod again;
+mod asked;
 mod choice;
 mod prune;
 mod reaper;
@@ -11,6 +13,7 @@ mod rows;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+pub use again::AutomaticRuns;
 pub(crate) use choice::{musicbrainz_id, nothing_to_retry, validate_tag_overrides_for_mode};
 pub use prune::start_library_prune;
 pub use reaper::{reap_orphaned_downloads_in, start_orphan_reaper, ReapReport};
@@ -53,6 +56,7 @@ use std::time::Duration;
 use tokio::sync::{oneshot, watch};
 use tracing::{info, warn};
 
+use again::Waits;
 use replace::{Removals, Settled};
 use retry::{keeps_retry, skipped_duplicate, Recorded, RetryStore};
 use rows::{row_with_state, rows_for_done, rows_with_state};
@@ -92,9 +96,9 @@ pub struct ImportJob {
     pub duplicates: Duplicates,
     /// What the last run of these files knew; None before the importer first ran them.
     pub last_run: Option<Arc<KeptRun>>,
-    /// The runs the queue already made of these files by itself after one found their library
-    /// database locked (`LOCK_RETRY_WAITS`); a person's retry starts again from none.
-    pub lock_retries: usize,
+    /// The runs the queue already made of these files by itself; a person's retry starts again
+    /// from none.
+    pub automatic_runs: AutomaticRuns,
     /// Explicit copy/move placement policy for this import run.
     pub placement: ImportPlacement,
 }
@@ -114,16 +118,6 @@ pub struct KeptRun {
 /// How many files of a run a kept import keeps: their tags are a peer's text, stored with the
 /// import, and an album folder rarely holds more.
 const KEPT_FILES_MAX: usize = 200;
-
-/// How long the queue waits before each run it makes by itself of a kept import whose library
-/// database was locked. Another program lets its lock go, so a few runs spread over some minutes
-/// import what a person's retry would; a lock that stays (a network share SQLite cannot lock)
-/// ends as a failure the person retries.
-const LOCK_RETRY_WAITS: [Duration; 3] = [
-    Duration::from_secs(60),
-    Duration::from_secs(5 * 60),
-    Duration::from_secs(15 * 60),
-];
 
 /// How an import treats the library's earlier copy of what it imports.
 #[derive(Debug, Clone)]
@@ -226,6 +220,7 @@ impl ImportJob {
                 Duplicates::Guarded { .. } | Duplicates::AsConfigured => DuplicateRule::Guarded,
             },
             last_run: self.last_run.as_deref().cloned(),
+            automatic_runs: self.automatic_runs,
         })
     }
 
@@ -256,8 +251,7 @@ impl ImportJob {
             choice: stored.choice,
             choices: stored.choices.map(Arc::new),
             last_run: stored.last_run.map(Arc::new),
-            // A restart starts the automatic runs over (`ImportQueue::restore`).
-            lock_retries: 0,
+            automatic_runs: stored.automatic_runs,
             placement: ImportPlacement::CopyOnly,
         }
     }
@@ -329,8 +323,7 @@ pub struct JobOutcome {
     replaced: Vec<Replacement>,
     /// A replacing run's previewed songs whose copy it did not delete (replace::Settled).
     not_replaced: Vec<String>,
-    /// When the queue runs these files again by itself, after their library database was
-    /// locked (`lock_retry_wait`).
+    /// When the queue runs these files again by itself.
     retry_in: Option<Duration>,
 }
 
@@ -395,6 +388,10 @@ pub trait QueueDeps: Send + Sync {
     /// Best-effort trigger for a Navidrome library scan when a partial import
     /// imported some items while keeping its ledger slots in `NeedsDecision`.
     fn trigger_scan(&self, _user: &UserId) {}
+    /// The recording or release that `job` was asked for by id, when it is known.
+    async fn asked_for(&self, _job: &ImportJob) -> Option<String> {
+        None
+    }
     /// The guard that decides the removals beets wants.
     fn guard(&self) -> Guard<'_>;
 }
@@ -527,6 +524,26 @@ impl Work {
     }
 }
 
+/// Where `item` goes in the line of its library. An import of files as they are asks nobody, so it
+/// goes before those that may wait for an answer. One the queue makes again by itself comes after
+/// all that a person or an app waits for. Everything else runs in the order it came.
+fn place_in_line(line: &VecDeque<Work>, item: &Work) -> usize {
+    let import = |work: &Work, is: fn(&ImportJob) -> bool| match work {
+        Work::Import(waiting) => is(&waiting.job),
+        _ => false,
+    };
+    let runs_again = |work: &Work| import(work, |job| !job.automatic_runs.is_none());
+    let asks_nobody = |work: &Work| import(work, |job| job.choice == DriverChoice::AsIs);
+    if runs_again(item) {
+        return line.len();
+    }
+    let passes = |ahead: &&Work| {
+        let may_wait = matches!(ahead, Work::Import(_)) && !asks_nobody(ahead);
+        runs_again(ahead) || (asks_nobody(item) && may_wait)
+    };
+    line.len() - line.iter().rev().take_while(passes).count()
+}
+
 /// A target's worker and the work waiting for it. The entry exists exactly
 /// as long as its worker runs.
 struct TargetEntry {
@@ -544,7 +561,7 @@ type UserRows = Vec<(UserId, Vec<DownloadProgress>)>;
 struct Shared {
     targets: Mutex<HashMap<PathBuf, TargetEntry>>,
     next_generation: AtomicU64,
-    /// Staged paths of ownerless jobs currently sleeping on a delayed `LibraryLocked` retry,
+    /// Staged paths of ownerless jobs sleeping until the queue runs them again,
     /// keyed by a unique token so `active_staging_paths()` keeps protecting them from the
     /// orphan reaper without blocking the per-library worker.
     delayed_ownerless_paths: Mutex<HashMap<u64, Vec<PathBuf>>>,
@@ -554,8 +571,7 @@ struct Shared {
     /// at that moment, so a late event can never show an older state.
     emit_lock: tokio::sync::Mutex<()>,
     retries: RetryStore,
-    /// `LOCK_RETRY_WAITS`, shorter in tests.
-    lock_waits: Vec<Duration>,
+    waits: Waits,
     /// Per-folder `RwLock` barrier coordinating CoW + in-place mutators (write)
     /// with hardlink creators like `share_tracks` and `migrate_legacy` (read).
     folder_locks: FolderMutationLocks,
@@ -587,7 +603,7 @@ pub struct ImportQueue {
 
 impl ImportQueue {
     pub fn new(deps: Arc<dyn QueueDeps>) -> Self {
-        Self::with_lock_waits(deps, LOCK_RETRY_WAITS.to_vec())
+        Self::with_waits(deps, Waits::default())
     }
 
     /// Per-folder `RwLock` barrier shared by queue mutators, in-place tag
@@ -608,9 +624,7 @@ impl ImportQueue {
             .any(|entry| entry.running || !entry.queue.is_empty())
     }
 
-    /// A queue that runs a kept import whose library database was locked again by itself after
-    /// each of `lock_waits` in turn.
-    fn with_lock_waits(deps: Arc<dyn QueueDeps>, lock_waits: Vec<Duration>) -> Self {
+    fn with_waits(deps: Arc<dyn QueueDeps>, waits: Waits) -> Self {
         ImportQueue {
             shared: Arc::new(Shared {
                 targets: Mutex::new(HashMap::new()),
@@ -620,7 +634,7 @@ impl ImportQueue {
                 deps,
                 emit_lock: tokio::sync::Mutex::new(()),
                 retries: RetryStore::default(),
-                lock_waits,
+                waits,
                 folder_locks: FolderMutationLocks::new(),
             }),
         }
@@ -954,8 +968,9 @@ impl ImportQueue {
                 in_flight_paths: Vec::new(),
                 queue: VecDeque::new(),
             });
+            let place = place_in_line(&entry.queue, &item);
             if let Work::Import(waiting) = &item {
-                let position = u32::from(entry.running) + entry.queue.len() as u32;
+                let position = u32::from(entry.running) + place as u32;
                 waiting.state.send_replace(JobState::Queued { position });
                 // Under the targets lock, so it reaches the ledger before anything
                 // the worker records for this job.
@@ -968,7 +983,7 @@ impl ImportQueue {
                         .record(JobEvent::ImportQueued(Box::new(import)));
                 }
             }
-            entry.queue.push_back(item);
+            entry.queue.insert(place, item);
             spawn.then_some(entry.generation)
         };
         if let Some(generation) = new_worker {
@@ -1039,25 +1054,17 @@ async fn work(shared: Arc<Shared>, key: PathBuf, generation: u64) {
                         JobOutcome::of(ImportResult::failed(FailKind::Beets, WORKER_STOPPED.into()))
                     });
                 // Ownerless imports (Discovery staging, background promotes) have no UI Retry
-                // store, so reschedule bounded beets SQLite lock errors asynchronously instead
-                // of sleeping inline and starving other queued jobs for this library.
-                if job.owner.is_none()
-                    && matches!(
-                        outcome.result.outcome,
-                        ImportOutcome::Failed {
-                            kind: FailKind::LibraryLocked,
-                            ..
-                        }
-                    )
-                {
-                    if let Some(wait) = shared.lock_waits.get(job.lock_retries).copied() {
-                        job.lock_retries += 1;
+                // store, so they are rescheduled here instead of sleeping inline and starving
+                // other queued jobs for this library.
+                if job.owner.is_none() {
+                    let again = (shared.waits)
+                        .next_unwatched(&outcome.result.outcome, job.automatic_runs);
+                    if let Some((wait, runs)) = again {
+                        job.automatic_runs = runs;
                         warn!(
-                            "Ownerless import into {} hit locked library DB; retrying in {:?} ({}/{})",
+                            "Ownerless import into {} runs again in {wait:?}: {}",
                             key.display(),
-                            wait,
-                            job.lock_retries,
-                            shared.lock_waits.len()
+                            outcome.result
                         );
                         let delayed_paths: Vec<PathBuf> = job
                             .sources
@@ -1581,12 +1588,19 @@ impl Shared {
                 Err(failure) => return JobOutcome::of(failure),
             }
         };
+        let choice = match &job.choice {
+            DriverChoice::Auto => match self.deps.asked_for(job).await {
+                Some(mbid) => DriverChoice::AutoFor { mbid },
+                None => DriverChoice::Auto,
+            },
+            chosen => chosen.clone(),
+        };
         let result = importer
             .import_with_placement(
                 &sources,
                 target,
                 job.mode,
-                &job.choice,
+                &choice,
                 duplicates,
                 job.placement,
             )
@@ -1719,7 +1733,7 @@ impl Shared {
     /// Ends `job`, imported into `library` (its canonical target): settles the
     /// ledger and emits row updates, keeps skipped/failed (or partial-import
     /// remaining) jobs for retry, deletes `CopyOnly` staged files only after
-    /// `ImportDone` commits, and schedules lock retries when needed.
+    /// `ImportDone` commits, and schedules the run the queue makes by itself.
     async fn finish(
         self: &Arc<Self>,
         library: &Path,
@@ -1745,7 +1759,11 @@ impl Shared {
         }
         let partial = partial_files(job, &outcome.result);
         let keep = !outcome.input_changed && keeps_retry(&outcome.result.outcome, &job.duplicates);
-        outcome.retry_in = lock_retry_wait(job, &outcome.result, keep, &self.lock_waits);
+        // Only a kept job with rows is run again from the retry store.
+        let again = (keep && job.owner.is_some())
+            .then(|| (self.waits).next(&outcome.result.outcome, job.automatic_runs))
+            .flatten();
+        outcome.retry_in = again.map(|(wait, _)| wait);
         // An automatic run of the importer finds what can be picked. A chosen
         // run keeps it, so a pick that failed still offers the others, and so
         // does a run the importer never got (broken, unavailable, panicked).
@@ -1996,6 +2014,7 @@ impl Shared {
         let job = Arc::new(ImportJob {
             choices,
             last_run,
+            automatic_runs: again.map_or(job.automatic_runs, |(_, runs)| runs),
             ..job.clone()
         });
         let copy_only_imported = job.cleanup_root.is_some()
@@ -2342,28 +2361,6 @@ fn sources_for_remaining(
     job.sources.clone()
 }
 
-/// How long until the queue runs `job` again by itself after a run that ended with `result`:
-/// when that run found the library database locked, the job is kept for a retry (`keep`) and has
-/// an owner, whose rows the retry store keeps, and `waits` has a wait left for it.
-fn lock_retry_wait(
-    job: &ImportJob,
-    result: &ImportResult,
-    keep: bool,
-    waits: &[Duration],
-) -> Option<Duration> {
-    let locked = matches!(
-        result.outcome,
-        ImportOutcome::Failed {
-            kind: FailKind::LibraryLocked,
-            ..
-        }
-    );
-    match locked && keep && job.owner.is_some() {
-        true => waits.get(job.lock_retries).copied(),
-        false => None,
-    }
-}
-
 /// What a run of `job` that ended with `result` knew: its tasks and output, and the files an
 /// automatic run read, which a chosen run (beets reads no files for it) keeps from before.
 fn last_run(job: &ImportJob, result: &ImportResult) -> KeptRun {
@@ -2569,7 +2566,7 @@ pub async fn import_to_library(
             choices: None,
             duplicates,
             last_run: None,
-            lock_retries: 0,
+            automatic_runs: Default::default(),
             placement: ImportPlacement::Default,
         })
         .await
@@ -2623,6 +2620,10 @@ impl QueueDeps for LiveDeps {
             Arc::new(crate::core::index::ServerNavidrome),
             user.clone(),
         );
+    }
+
+    async fn asked_for(&self, job: &ImportJob) -> Option<String> {
+        asked::asked_for(&crate::db::DB, job).await
     }
 
     fn guard(&self) -> Guard<'_> {
@@ -2680,7 +2681,7 @@ mod tests {
             choices: None,
             duplicates: Duplicates::AsConfigured,
             last_run: None,
-            lock_retries: 0,
+            automatic_runs: Default::default(),
             placement: ImportPlacement::Default,
         }
     }
@@ -4721,7 +4722,11 @@ mod tests {
             "sqlite3.OperationalError: database is locked".into(),
         ));
         let deps = RecordingDeps::new(stub.clone());
-        let queue = ImportQueue::with_lock_waits(deps, vec![Duration::from_millis(300)]);
+        let waits = Waits {
+            locked: vec![Duration::from_millis(300)],
+            lookup: vec![],
+        };
+        let queue = ImportQueue::with_waits(deps, waits);
 
         let h1 = queue.submit(job(src1.clone(), &lib)).await;
         let h2 = queue.submit(job(src2.clone(), &lib)).await;

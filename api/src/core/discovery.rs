@@ -2093,6 +2093,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_promote_nobody_could_look_up_leaves_the_song_where_it_can_be_added_later() {
+        let lib = Library::new().await;
+        let staged = staged_file(&lib);
+        lib.pending_track("t1", "alice-music", "Explore", &staged, None)
+            .await;
+        let refused = Failure::new(
+            FailureCode::ImportLookupFailed,
+            Stage::Import,
+            RetryAdvice::SameSourceLater,
+            "Lookup failed in MusicBrainz: too many 503 error responses",
+        );
+        let test = TestDiscovery::default();
+        test.fail_imports(refused.clone());
+        let failing: Arc<dyn DiscoveryEffects> = Arc::new(test);
+        let answers: Arc<dyn DiscoveryEffects> = Arc::new(TestDiscovery::default());
+        let (queue, stub) = stub_queue();
+        let add = |effects| {
+            let ui = Replace::Guarded(Origin::Ui);
+            let (db, queue, alice) = (&lib.db, &queue, lib.alice());
+            async move { promote(db, effects, queue, &alice, "t1", ui).await }
+        };
+        assert_eq!(add(&failing).await.unwrap_err(), NotDone::Claimed(refused));
+        assert_eq!(lib.track_status("t1").await, "Pending");
+        assert!(staged.exists() && stub.forgets().is_empty());
+        assert_eq!(add(&answers).await.unwrap().id, "t1");
+        assert_eq!(lib.track_status("t1").await, "Promoted");
+    }
+
+    #[tokio::test]
     async fn a_promote_whose_file_is_gone_leaves_the_track_pending() {
         let lib = Library::new().await;
         lib.pending_track(

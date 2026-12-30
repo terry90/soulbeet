@@ -741,6 +741,7 @@ fn import_of(job: &str, title: &str, source: &Path) -> StoredImport {
         rows: vec![(slot_0(job), row)],
         duplicates: DuplicateRule::Skip,
         last_run: None,
+        automatic_runs: Default::default(),
     }
 }
 
@@ -829,6 +830,18 @@ pub(crate) fn no_match_with_files(candidates: u16) -> ImportResult {
         choices: Some(track_choices(weighed)),
         files: vec![read],
         ..no_match(candidates.into())
+    }
+}
+
+/// A run nobody answered what its files are.
+pub(crate) fn lookup_refused() -> ImportResult {
+    ImportResult {
+        outcome: ImportOutcome::LookupFailed {
+            source: "MusicBrainz".into(),
+            message: "too many 503 error responses".into(),
+        },
+        choices: None,
+        ..no_match(0)
     }
 }
 
@@ -1010,6 +1023,7 @@ fn import_of_rows(rows: &[DownloadProgress], album: bool) -> StoredImport {
             .collect(),
         duplicates: DuplicateRule::Skip,
         last_run: None,
+        automatic_runs: Default::default(),
     }
 }
 
@@ -1170,6 +1184,7 @@ pub(crate) async fn kept_album_job(
             rows: vec![(slot, row)],
             duplicates: DuplicateRule::Skip,
             last_run: None,
+            automatic_runs: Default::default(),
         };
         acq.ledger
             .record(JobEvent::ImportQueued(Box::new(import.clone())));

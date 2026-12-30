@@ -21,6 +21,9 @@
 #   asis            import with the files' own tags (-A); refused when one lacks them
 #   pick SOURCE ID  apply what SOURCE returns for ID (-S ID), whatever its distance
 #
+# auto takes --asked-for=ID, the recording or release the files were downloaded
+# for (look_up_first).
+#
 # --musicbrainz=HOST:PORT names the service of Soulbeet that answers for
 # musicbrainz.org. It is not asked when the beets config sets musicbrainz.host.
 #
@@ -39,6 +42,7 @@
 # (KnownTags).
 import json
 import os
+import re
 import shutil
 import stat
 import sys
@@ -110,7 +114,7 @@ USAGE = (
     f"usage: import.py REPORT ({' | '.join(DUPLICATES)})"
     " (auto | asis | register | pick SOURCE ID)"
     f" [--placement=({' | '.join(PLACEMENTS)})] [--dry-run] [--files-only]"
-    " [--musicbrainz=HOST:PORT] -- BEET_ARGS"
+    " [--asked-for=ID] [--musicbrainz=HOST:PORT] -- BEET_ARGS"
 )
 
 report = {
@@ -991,6 +995,50 @@ class Reporting(Session):
         super().tag_log(status, paths)
 
 
+def versions(title):
+    """What a title says in brackets or after a dash, such as "live". A guest
+    and a remaster make no other recording."""
+    parts = re.findall(r"[(\[]([^)\]]*)[)\]]|\s-\s(.+)$", (title or "").casefold())
+    words = {" ".join(re.findall(r"\w+", "".join(part))) for part in parts}
+    return {w for w in words if not re.match(r"(feat|ft|featuring|with)\b|.*remaster|$", w)}
+
+
+def is_same_version(match):
+    """Whether each file names the version of the song it is matched with.
+    beets hardly counts a word in brackets, so a live take is close to the
+    studio one."""
+    if isinstance(match, AlbumMatch):
+        pairs = match.mapping.items()
+    else:
+        pairs = [(match.item, match.info)]
+    return all(versions(item.title) == versions(info.title) for item, info in pairs)
+
+
+def look_up_first(cls, asked_for):
+    """Makes each task of `cls` look up the id `asked_for` before it searches.
+    The answer is taken only when beets itself recommends it strongly, or a
+    wrong file would get the tags of what was asked for. Else the search
+    decides alone, and the answer is one more candidate to pick by hand."""
+    look_up = cls.lookup_candidates
+
+    def lookup_candidates(self, search_ids):
+        look_up(self, [asked_for])
+        if self.rec == Recommendation.strong and is_same_version(self.candidates[0]):
+            return
+        asked = self.candidates
+        look_up(self, search_ids)
+        # A strong match is applied as the first candidate.
+        if self.rec == Recommendation.strong:
+            return
+        found = {match.info.identifier for match in self.candidates}
+        missing = [m for m in asked if m.info.identifier not in found]
+        self.candidates = sorted(
+            [*self.candidates, *missing], key=lambda match: match.distance
+        )
+
+    cls.lookup_candidates = lookup_candidates
+
+
 class AutoSession(Reporting):
     def choose_match(self, task):
         choice = super().choose_match(task)
@@ -1154,6 +1202,7 @@ def parse(argv):
         sys.exit(USAGE)
     placement = "default"
     dry_run = False
+    asked_for = None
     choice = []
     for token in raw_choice:
         if token.startswith("--placement="):
@@ -1165,6 +1214,8 @@ def parse(argv):
             dry_run = True
         elif token == "--files-only":
             Reporting.files_only = True
+        elif token.startswith("--asked-for="):
+            asked_for = token.split("=", 1)[1]
         elif token.startswith("--musicbrainz="):
             Reporting.musicbrainz = token.split("=", 1)[1]
         else:
@@ -1173,6 +1224,9 @@ def parse(argv):
     Reporting.placement = placement
     Reporting.dry_run = dry_run
     if choice == ["auto"]:
+        if asked_for:
+            look_up_first(ImportTask, asked_for)
+            look_up_first(SingletonImportTask, asked_for)
         return report_path, AutoSession, beet_args
     if choice == ["asis"]:
         return report_path, AsIsSession, [*beet_args, "-A"]

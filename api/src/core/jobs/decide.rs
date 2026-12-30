@@ -105,6 +105,8 @@ pub(crate) enum Decision {
 pub(crate) struct WaitingImport<'a> {
     /// Its slots waiting for the decision, in order.
     pub slots: Vec<u32>,
+    /// Whether it runs again by itself, so that nobody has to decide.
+    pub tries_again: bool,
     /// The row item the import queue keeps it under.
     item: &'a str,
 }
@@ -126,6 +128,7 @@ pub(crate) fn kept_imports(view: &JobView) -> Vec<WaitingImport<'_>> {
                 sources,
                 WaitingImport {
                     slots: vec![slot.slot],
+                    tries_again: slot.state.tries_again_at(Some(row)).is_some(),
                     item: &row.item,
                 },
             )),
