@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,8 +15,6 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
-import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.setMain
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -30,6 +27,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
+import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -208,6 +206,10 @@ class FirstSongsTest {
     }
 
     private val store = ViewModelStore()
+    private val dispatcher = StandardTestDispatcher()
+
+    @get:Rule
+    val models = MainViewModelRule(dispatcher)
 
     @Before
     fun setUp() = SoulbeetCoreProvider.clear()
@@ -216,13 +218,10 @@ class FirstSongsTest {
     fun tearDown() {
         store.clear()
         SoulbeetCoreProvider.clear()
-        Dispatchers.resetMain()
     }
 
     @Test
     fun aLibraryOnItsWayIsCalledUnreadOnlyAfterTheReadFailed() {
-        val dispatcher = StandardTestDispatcher()
-        Dispatchers.setMain(dispatcher)
         runTest(dispatcher) {
             val answers = Channel<Boolean>()
             val server = object : CoreClient by core {
@@ -232,10 +231,10 @@ class FirstSongsTest {
                 }
             }
             val app = ApplicationProvider.getApplicationContext<Application>()
-            val vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java]
+            val vm = models.own(ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java])
             vm.ioDispatcher = dispatcher
             vm.coreClientProvider = { server }
-            vm.uiState.first { !it.isBooting }
+            models.started(vm)
             SoulbeetCoreProvider.install(server)
             core.stats = stats(whole = false)
             vm.updateUiStateForTest { opened.copy(libraryStats = stats(whole = false)) }
@@ -260,14 +259,12 @@ class FirstSongsTest {
 
     @Test
     fun aRefreshCountsTheSongsAndSigningOutForgetsWhatWasTyped() {
-        val dispatcher = StandardTestDispatcher()
-        Dispatchers.setMain(dispatcher)
         runTest(dispatcher) {
             val app = ApplicationProvider.getApplicationContext<Application>()
-            val vm = ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java]
+            val vm = models.own(ViewModelProvider(store, ViewModelProvider.AndroidViewModelFactory(app))[MainViewModel::class.java])
             vm.ioDispatcher = dispatcher
             vm.coreClientProvider = { core }
-            vm.uiState.first { !it.isBooting }
+            models.started(vm)
             core.stats = stats(songs = 12uL)
             vm.refreshLibrarySnapshot()
             assertEquals(LibrarySongs.SOME, vm.uiState.value.librarySongs)
