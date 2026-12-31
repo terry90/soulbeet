@@ -25,6 +25,9 @@ import androidx.test.platform.app.InstrumentationRegistry
 import java.lang.reflect.Proxy
 import java.time.Duration
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -97,7 +100,7 @@ class QueueTurnedPhoneTest(private val letters: Float) {
     @After
     fun tearDown() {
         ReflectionHelpers.setStaticField(windows, "sWindowManagerService", null)
-        runBlocking { AppPreferencesStore(app).clearSession() }
+        store("the sign-out") { clearSession() }
         SoulbeetMediaRepository.shared.setPendingDropTrackIds(emptySet())
         SoulbeetCoreProvider.clear()
     }
@@ -114,6 +117,13 @@ class QueueTurnedPhoneTest(private val letters: Float) {
             Thread.sleep(10)
         }
         compose.waitForIdle()
+    }
+
+    /** Blocking this thread would wait for ever when the app is in the middle of a write, which ends here. */
+    private fun store(what: String, write: suspend AppPreferencesStore.() -> Unit) {
+        val written = CoroutineScope(Dispatchers.IO).async { AppPreferencesStore(app).write() }
+        waitUntil(what) { written.isCompleted }
+        runBlocking { written.await() }
     }
 
     private fun pass(seconds: Long) {
@@ -156,7 +166,7 @@ class QueueTurnedPhoneTest(private val letters: Float) {
             waitUntil("the start") { !vm.uiState.value.isBooting }
             // The stored settings arrive later and would replace the account.
             val mark = System.nanoTime()
-            runBlocking { AppPreferencesStore(app).setCacheMaxAudioBytes(mark) }
+            store("the mark") { setCacheMaxAudioBytes(mark) }
             waitUntil("the settings") { vm.uiState.value.config.cacheMaxAudioBytes == mark }
             showQueue(titles)
             compose.focusSheet()
