@@ -1684,6 +1684,8 @@ mod tests {
         std::fs::create_dir_all(fake_pkgs.join("beets/ui/commands/import_")).unwrap();
         std::fs::create_dir_all(fake_pkgs.join("mediafile")).unwrap();
 
+        std::fs::write(fake_pkgs.join("requests.py"), "").unwrap();
+
         // Minimal stub `beets` + `mediafile` packages that record plugin listeners
         // and fire `write` / `import_task_files` events from beets.ui.main().
         std::fs::write(
