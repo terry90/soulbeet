@@ -103,6 +103,10 @@ fn client_over(http: reqwest::ClientBuilder, host: Option<&str>) -> MusicBrainzC
         .expect("a client with a user agent and timeouts builds");
     let mut client = MusicBrainzClient::new_with_reqwest_client(reqwest_client);
     client.rate_limit = Some(crate::http::mb_limiter());
+    client.max_retries = match request::is_official(host) {
+        true => crate::http::MB_LONG_TRIES,
+        false => crate::http::MB_TRIES,
+    };
     client.musicbrainz_domain = host.to_string();
     client
 }
@@ -185,8 +189,7 @@ impl From<musicbrainz_rs::Error> for MetadataError {
                     serde_json::to_string(&body).expect("two strings serialize")
                 )),
             },
-            // musicbrainz_rs retries MusicBrainz's 503 rate-limit answer
-            // (`src/config.rs:9`, `src/fetching.rs:33-59`) until it gives up.
+            // `request::get_json` gives it when MusicBrainz refused (503) every try.
             Error::MaxRetriesExceeded => MetadataError::RateLimited {
                 service,
                 status: None,
@@ -2185,7 +2188,7 @@ async fn genre_names(client: &MusicBrainzClient) -> Result<Vec<String>, Metadata
         status: None,
         raw: cut_chars(raw, RAW_MAX_CHARS),
     };
-    let response = request::send(client, ApiRequest::new(url))
+    let response = request::send_until_let_in(client, ApiRequest::new(url))
         .await
         .map_err(|e| unavailable(e.without_url().to_string()))?;
     let status = response.status();
@@ -2502,6 +2505,7 @@ mod tests {
                 200,
                 "<!DOCTYPE html><html><body>Checking your browser</body></html>",
             ),
+            reply(503, ""),
             reply(200, include_str!("fixtures/musicbrainz/genres.txt")),
         ]);
         let client = stub_client(&base);

@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::Value;
 use shared::playlist_import::{ExternalPlaylist, ExternalTrack, PlaylistPlatform};
 
-use crate::http::{mb_limiter, mb_turns};
+use crate::http::{ask_musicbrainz, mb_limiter, mb_turns, MB_TRIES};
 use crate::listenbrainz::client::ListenBrainzClient;
 use crate::polite::{Pace, RemoteError, USER_AGENT};
 use crate::release_rules::{is_audio_recording, is_non_audio_medium_format};
@@ -85,11 +85,10 @@ async fn musicbrainz_get_json(
     let url = format!("{}{path}", base_url.trim_end_matches('/'));
     let turns = mb_turns();
     let _asking = turns.ask();
-    mb_limiter().until_ready().await;
-    let resp = client
-        .get(&url)
-        .header("Accept", "application/json")
-        .send()
+    let limiter = mb_limiter();
+    let turn = || limiter.until_ready();
+    let send = || client.get(&url).header("Accept", "application/json").send();
+    let resp = ask_musicbrainz(enforce_mb_host, MB_TRIES, turn, send)
         .await
         .map_err(|e| PlaylistImportError::Upstream(format!("Could not reach MusicBrainz: {e}")))?;
     let status = resp.status();
@@ -322,17 +321,18 @@ mod tests {
     #[tokio::test]
     async fn a_musicbrainz_link_is_looked_up_in_the_pace_of_the_whole_server() {
         let song = r#"{"title": "Night Ferry", "artist-credit": [{"name": "Marrow Choir"}]}"#;
-        let answer = || Reply {
-            status: 200,
+        let answer = |status| Reply {
+            status,
             body: song.into(),
         };
-        let (base, _) = serve(vec![answer(), answer()]);
+        // The second link is refused at first, which is a pause of its own.
+        let (base, _) = serve(vec![answer(200), answer(503), answer(200)]);
         let started = std::time::Instant::now();
         for _ in 0..2 {
             let platform = PlaylistPlatform::MusicBrainz;
             fetch_recording_from(&base, "a", platform, "b", false).await.unwrap();
         }
-        assert!(started.elapsed() >= Duration::from_secs(1));
+        assert!(started.elapsed() >= Duration::from_secs(2));
     }
 
     #[tokio::test]

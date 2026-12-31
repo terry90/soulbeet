@@ -6,7 +6,6 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use musicbrainz_rs::{ApiRequest, MusicBrainzClient};
-use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::redirect::Policy;
 use reqwest::StatusCode;
 use tokio::time::{sleep_until, Instant};
@@ -14,7 +13,7 @@ use tracing::{debug, warn};
 
 use super::super::{client_over, request};
 use super::Answer;
-use crate::http::MbTurns;
+use crate::http::{asked_pause, MbSteps, MbTurns};
 
 /// The largest answer that is read. A release of hundreds of songs has a few MB.
 const MOST_BYTES: usize = 32 * 1024 * 1024;
@@ -52,6 +51,7 @@ struct Refusal {
 
 struct Weather {
     refused_in_a_row: u32,
+    steps: MbSteps,
     next: Instant,
     has_given_up: bool,
 }
@@ -89,6 +89,7 @@ impl Patient {
             patience,
             weather: Mutex::new(Weather {
                 refused_in_a_row: 0,
+                steps: MbSteps::default(),
                 next: Instant::now(),
                 has_given_up: false,
             }),
@@ -104,10 +105,12 @@ impl Patient {
         let mut first_refused = None;
         loop {
             self.turn().await;
+            let sent = Instant::now();
             let refusal = match self.send(target).await {
                 Ok(answer) => {
                     let mut weather = self.weather();
                     weather.refused_in_a_row = 0;
+                    weather.steps = MbSteps::default();
                     weather.has_given_up = false;
                     return Ok(answer);
                 }
@@ -118,7 +121,11 @@ impl Patient {
             let mut weather = self.weather();
             weather.refused_in_a_row += 1;
             let pause = self.patience.pause * weather.refused_in_a_row.min(3);
-            weather.next = Instant::now() + refusal.pause.max(pause).min(LONGEST_PAUSE);
+            let over = Instant::now() + refusal.pause.max(pause).min(LONGEST_PAUSE);
+            weather.next = match request::is_official(&self.client.musicbrainz_domain) {
+                true => weather.steps.next(sent, over),
+                false => over,
+            };
             let patience = if weather.has_given_up {
                 self.patience.given_up
             } else {
@@ -180,10 +187,4 @@ impl Patient {
         let body = Bytes::from(body);
         Ok(Answer { status, body })
     }
-}
-
-fn asked_pause(headers: &HeaderMap) -> Duration {
-    let seconds = headers.get(RETRY_AFTER).and_then(|v| v.to_str().ok());
-    let seconds = seconds.and_then(|v| v.trim().parse().ok());
-    Duration::from_secs(seconds.unwrap_or(0))
 }

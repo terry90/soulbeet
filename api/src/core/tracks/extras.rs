@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use shared::client::{TrackLyricLine, TrackLyrics};
 use shared::failure::{cut_json, Failure, FailureCode, RetryAdvice, Stage, TEXT_MAX_CHARS};
 use shared::recommendation::normalize_for_matching;
-use soulbeet::http::mb_turns;
+use soulbeet::http::{ask_musicbrainz, mb_turns, MB_TRIES};
 use soulbeet::navidrome::models::NativeSong;
 use tracing::info;
 
@@ -78,6 +78,17 @@ fn caa_redirect_policy() -> reqwest::redirect::Policy {
             ))
         }
     })
+}
+
+/// Lets others go first, as nobody looks at the lookup of a cover.
+async fn send_to_musicbrainz(
+    request: reqwest::RequestBuilder,
+) -> Result<reqwest::Response, reqwest::Error> {
+    let is_official = true;
+    let turns = mb_turns();
+    let turn = || turns.after_others();
+    let send = || request.try_clone().expect("it has no body").send();
+    ask_musicbrainz(is_official, MB_TRIES, turn, send).await
 }
 
 async fn read_capped_json<T: serde::de::DeserializeOwned>(
@@ -485,12 +496,8 @@ impl LiveExtrasFetcher {
         if mbid.is_empty() || mbid.contains(['/', '\\', '?', '#']) {
             return Ok(None);
         }
-        mb_turns().after_others().await;
         let url = format!("{}/ws/2/recording/{mbid}?inc=releases&fmt=json", self.mb_base);
-        let resp = self
-            .client
-            .get(&url)
-            .send()
+        let resp = send_to_musicbrainz(self.client.get(&url))
             .await
             .map_err(|e| format!("MusicBrainz recording lookup failed: {e}"))?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
@@ -515,18 +522,14 @@ impl LiveExtrasFetcher {
         if artist.trim().is_empty() || album.trim().is_empty() {
             return Ok(vec![]);
         }
-        mb_turns().after_others().await;
         let query = format!(
             "artist:\"{}\" AND release:\"{}\"",
             escape_lucene(artist.trim()),
             escape_lucene(album.trim())
         );
         let url = format!("{}/ws/2/release/", self.mb_base);
-        let resp = self
-            .client
-            .get(&url)
-            .query(&[("query", query.as_str()), ("fmt", "json"), ("limit", "3")])
-            .send()
+        let params = [("query", query.as_str()), ("fmt", "json"), ("limit", "3")];
+        let resp = send_to_musicbrainz(self.client.get(&url).query(&params))
             .await
             .map_err(|e| format!("MusicBrainz release search failed: {e}"))?;
         if resp.status() == reqwest::StatusCode::NOT_FOUND {
@@ -2486,6 +2489,29 @@ mod tests {
         assert!(early.is_err());
         drop(asking);
         assert!(cover.await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_cover_is_looked_up_again_when_musicbrainz_refused() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use axum::{http::StatusCode, routing::get, Json, Router};
+        use serde_json::json;
+
+        static IS_OPEN: AtomicBool = AtomicBool::new(false);
+        let answer = || async {
+            match IS_OPEN.swap(true, Ordering::SeqCst) {
+                true => Ok(Json(json!({"releases": [{"id": "night-ferry"}]}))),
+                false => Err(StatusCode::SERVICE_UNAVAILABLE),
+            }
+        };
+        let app = Router::new().route("/ws/2/release/", get(answer));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let fetcher = LiveExtrasFetcher::with_bases(base.clone(), base.clone(), base);
+        let found = fetcher.search_release_mbids("Marrow Choir", "Night Ferry");
+        assert_eq!(found.await.unwrap(), ["night-ferry"]);
     }
 
     #[tokio::test]
