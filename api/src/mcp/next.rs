@@ -38,15 +38,7 @@ pub(crate) fn next_calls(
     let mcp = job.origin.uses_job_runner();
     let mut next = Vec::new();
     if !view.stranded && job.told_state().moves_on_its_own() {
-        let follow = NextCall::new(
-            "get_jobs",
-            json!({"job_ids": [id], "detail": "full", "wait_seconds": 30,
-                "wait_for": "any_change"}),
-        );
-        next.push(match job.tries_again_at {
-            Some(at) => follow.with("retry_after_seconds", json!(seconds_until(at))),
-            None => follow,
-        });
+        next.push(next_change(id, job.tries_again_at));
     }
     // The search's query holds an album's tracklist.
     let wanted = view.search.as_ref().map_or(&job.wanted, |s| &s.query);
@@ -64,7 +56,7 @@ pub(crate) fn next_calls(
     }
     if job.state == NeedsDecision {
         let kept = kept_imports(view);
-        for import in kept.iter().filter(|import| !import.tries_again) {
+        for import in kept.iter().filter(|import| import.tries_again_at.is_none()) {
             let mut args = json!({"job_id": id});
             if kept.len() > 1 {
                 args["slot"] = json!(import.slots[0]);
@@ -101,6 +93,19 @@ pub(crate) fn next_calls(
         next.push(job_call("cancel_job"));
     }
     next
+}
+
+/// A wait for the next change of the job `id`, with how long it takes when only the next run of
+/// its import can change it.
+pub(super) fn next_change(id: &str, tries_again_at: Option<i64>) -> NextCall {
+    let follow = NextCall::new(
+        "get_jobs",
+        json!({"job_ids": [id], "detail": "full", "wait_seconds": 30, "wait_for": "any_change"}),
+    );
+    match tries_again_at {
+        Some(at) => follow.with("retry_after_seconds", json!(seconds_until(at))),
+        None => follow,
+    }
 }
 
 /// The seconds left until `at`, in Unix seconds.

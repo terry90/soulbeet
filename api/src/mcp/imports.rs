@@ -11,7 +11,7 @@ use super::args::Args;
 use super::contract::{failed, invalid_value, success, upstream_error, NextCall, ToolError};
 use super::jobs::JobTool;
 use super::keys::{keyed, request_key, Keyed};
-use super::next::next_calls;
+use super::next::{next_calls, next_change};
 use super::paging::{fit_whole_after, leave_out, length, Keep};
 use super::refs::request_key_schema;
 use super::server::{common_codes, ToolSpec};
@@ -49,7 +49,7 @@ pub(crate) const GET_IMPORT_CHOICES: ToolSpec = ToolSpec {
     title: "Show import choices",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Shows what a job waiting for an import decision (needs_decision) kept for it: kept_folder, the folder of the downloaded files relative to Soulbeet's download folder; files, each file relative to kept_folder with the tags beets read (artist, title, album, track, length_s), files_omitted counting those left out to stay under 60,000 characters and those past the first 200, which Soulbeet does not keep; tasks, how many of beets' tasks imported of how many, and output_tail, the end of beets' output, from its last run; candidates, the matches beets weighed and found too far (data_source, id, artist, title, album, year, country, disambiguation, distance from 0 for an exact match to 1, the fields that differ, and for an album how the files fit its tracks; past 30,000 characters the farthest are left out, candidates_omitted counting them); and allowed_choices, the choices resolve_import takes for it. With tries_again_at Soulbeet imports the files again by itself at that time, and nothing has to be decided. A job of an album the web page imported track by track can keep several imports: slot then names one, any slot waiting for it. Failure codes: {common}, unknown_handle (no job of this user has this id, or another decision already took the kept import), wrong_job_state (the job is not waiting for an import decision), import_files_gone (the kept files were deleted; resolve_import or dismiss_job ends the job).")
+        format!("Shows what a job waiting for an import decision (needs_decision) kept for it: kept_folder, the folder of the downloaded files relative to Soulbeet's download folder; files, each file relative to kept_folder with the tags beets read (artist, title, album, track, length_s), files_omitted counting those left out to stay under 60,000 characters and those past the first 200, which Soulbeet does not keep; tasks, how many of beets' tasks imported of how many, and output_tail, the end of beets' output, from its last run; candidates, the matches beets weighed and found too far (data_source, id, artist, title, album, year, country, disambiguation, distance from 0 for an exact match to 1, the fields that differ, and for an album how the files fit its tracks; past 30,000 characters the farthest are left out, candidates_omitted counting them); and allowed_choices, the choices resolve_import takes for it. With tries_again_at Soulbeet imports the files again by itself at that time, and nothing has to be decided: wait, as next says. allowed_choices then leaves out as_is, which would only leave the files without the tags they are about to get. A job of an album the web page imported track by track can keep several imports: slot then names one, any slot waiting for it. Failure codes: {common}, unknown_handle (no job of this user has this id, or another decision already took the kept import), wrong_job_state (the job is not waiting for an import decision), import_files_gone (the kept files were deleted; resolve_import or dismiss_job ends the job).")
     },
     input_schema: r#"{"type": "object", "additionalProperties": false, "required": ["job_id"], "properties": {"job_id": {"type": "string", "minLength": 1}, "slot": {"type": "integer", "minimum": 0}}}"#,
     read_only: true,
@@ -64,7 +64,7 @@ pub(crate) const RESOLVE_IMPORT: ToolSpec = ToolSpec {
     title: "Decide an import",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Decides the import a job waiting for an import decision (needs_decision) kept. A job with tries_again_at imports by itself and needs no decision. choice is one of: retry (beets matches again on its own), as_is (the files are imported with their own tags and without a match, for a user who wants them as they are; optional tag_overrides with required artist and title and optional album stamps tags onto the file before importing as-is, supported for single-track imports only), candidate (one of get_import_choices' candidates, by its data_source and id), musicbrainz (the MusicBrainz recording, for a track job, or release, for an album job, given as an MBID or a musicbrainz.org link), or discard (deletes the downloaded copy Soulbeet kept, never a library file, and dismisses the job's slots waiting for it; a file it could not delete stays on disk, listed in files_left as dismiss_job lists it, and the slots are dismissed all the same). musicbrainz and as_is work without candidates, so a recording found with search_music can always be applied. An import the web page started that would replace an earlier library copy of the music replaces it only with deletion switched on for this app, as this app's deletion (counted in the {DAILY_APP_DELETIONS} tracks a day connected apps may delete and named in the deletion history); without the switch the copy stays and the job ends import_already_in_library. slot as get_import_choices takes it. Answers the job's full document, as get_jobs gives it; the import then runs, so follow it with get_jobs. Failure codes: {common}, unknown_handle (no job of this user has this id, or another decision already took the kept import), wrong_job_state (the job is not waiting for an import decision), import_files_gone (the kept files were deleted; the job's slots fail), import_choice_invalid (a candidate beets did not find, a MusicBrainz link to the wrong entity), already_running (a call with this request_key still runs).")
+        format!("Decides the import a job waiting for an import decision (needs_decision) kept. A job with tries_again_at imports by itself and needs no decision. choice is one of: retry (beets matches again on its own), as_is (the files are imported with their own tags and without a match, for a user who wants them as they are, and with tries_again_at only when the user asked for that instead of waiting; optional tag_overrides with required artist and title and optional album stamps tags onto the file before importing as-is, supported for single-track imports only), candidate (one of get_import_choices' candidates, by its data_source and id), musicbrainz (the MusicBrainz recording, for a track job, or release, for an album job, given as an MBID or a musicbrainz.org link), or discard (deletes the downloaded copy Soulbeet kept, never a library file, and dismisses the job's slots waiting for it; a file it could not delete stays on disk, listed in files_left as dismiss_job lists it, and the slots are dismissed all the same). musicbrainz and as_is work without candidates, so a recording found with search_music can always be applied. An import the web page started that would replace an earlier library copy of the music replaces it only with deletion switched on for this app, as this app's deletion (counted in the {DAILY_APP_DELETIONS} tracks a day connected apps may delete and named in the deletion history); without the switch the copy stays and the job ends import_already_in_library. slot as get_import_choices takes it. Answers the job's full document, as get_jobs gives it; the import then runs, so follow it with get_jobs. Failure codes: {common}, unknown_handle (no job of this user has this id, or another decision already took the kept import), wrong_job_state (the job is not waiting for an import decision), import_files_gone (the kept files were deleted; the job's slots fail), import_choice_invalid (a candidate beets did not find, a MusicBrainz link to the wrong entity), already_running (a call with this request_key still runs).")
     },
     input_schema: concat!(
         r#"{"type": "object", "additionalProperties": false, "required": ["job_id", "choice"], "properties": {"job_id": {"type": "string", "minLength": 1}, "slot": {"type": "integer", "minimum": 0}, "choice": {"enum": ["retry", "as_is", "candidate", "musicbrainz", "discard"]}, "data_source": {"type": "string", "minLength": 1}, "id": {"type": "string", "minLength": 1}, "musicbrainz": {"type": "string", "minLength": 1}, "tag_overrides": {"type": "object", "additionalProperties": false, "required": ["artist", "title"], "properties": {"artist": {"type": "string", "minLength": 1}, "title": {"type": "string", "minLength": 1}, "album": {"type": "string"}}}, "#,
@@ -174,10 +174,12 @@ fn choices_document(choices: ImportChoices) -> Map<String, Value> {
         .map(candidate_document)
         .collect();
     let mut fields = Map::new();
-    let job = &choices.job.job;
-    fields.insert("job_id".into(), json!(job.id));
-    let tries_again_at = job.tries_again_at.map(time::unix);
-    fields.insert("tries_again_at".into(), json!(tries_again_at));
+    let (job_id, tries_again_at) = (&choices.job.job.id, choices.tries_again_at);
+    fields.insert("job_id".into(), json!(job_id));
+    fields.insert("tries_again_at".into(), json!(tries_again_at.map(time::unix)));
+    if tries_again_at.is_some() {
+        fields.insert("next".into(), json!([next_change(job_id, tries_again_at)]));
+    }
     let folder = choices.kept_folder.display().to_string();
     fields.insert("kept_folder".into(), json!(cut(&folder)));
     fields.insert("tasks".into(), json!(choices.tasks));
@@ -532,8 +534,12 @@ mod tests {
         assert_eq!(offered(&doc), ["get_batch"]);
         assert!(soon(&doc["next"][0]["retry_after_seconds"]));
 
+        // Waiting is what is offered, and not to have the song without its tags.
         let doc = read("get_import_choices", json!({"job_id": job})).await;
         assert_eq!(doc["tries_again_at"], song["tries_again_at"]);
+        assert_eq!(doc["allowed_choices"], json!(["retry", "musicbrainz", "discard"]));
+        assert_eq!(offered(&doc), ["get_jobs"]);
+        assert!(soon(&doc["next"][0]["retry_after_seconds"]));
 
         // Someone who wants the files as they are has them at once.
         let choice = json!({"job_id": job, "choice": "as_is"});

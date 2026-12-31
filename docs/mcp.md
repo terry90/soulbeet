@@ -344,7 +344,7 @@ MCP source searches require [Soulseek](configuration.md#soulseek). When it is di
 
 #### Imports that wait
 
-An import whose lookup was refused, or whose beets library was locked, is run again by Soulbeet itself, after 1, 5, 15 and 30 minutes and then every hour for a day (a locked library: after 1, 5 and 15 minutes). Its job stays `importing`, `tries_again_at` says when the next try is, and `retry_after_seconds` in the `next` call how long that takes. No decision is needed, and none is offered in `next`. When the tries run out, the job is `needs_decision`. `resolve_import` still works in between for a listener who does not want to wait.
+An import whose lookup was refused, or whose beets library was locked, is run again by Soulbeet itself, after 1, 5, 15 and 30 minutes and then every hour for a day (a locked library: after 1, 5 and 15 minutes). Its job stays `importing`, `tries_again_at` says when the next try is, and `retry_after_seconds` in the `next` call how long that takes. No decision is needed, and none is offered in `next`. When the tries run out, the job is `needs_decision`. `resolve_import` still works in between for a listener who does not want to wait. `get_import_choices` leaves `as_is` out of `allowed_choices` meanwhile, as it would import the song without its tags. An assistant uses it then only when you ask for it.
 
 ### Import decisions
 
