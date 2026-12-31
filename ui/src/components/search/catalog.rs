@@ -11,8 +11,7 @@ use crate::components::song_rows::SONG_ROW;
 use crate::components::track_row::{TrackIndex, ROW_BUTTON};
 use crate::{
     use_freshness, use_press_place, IconActivity, IconChevronLeft, IconChevronRight, IconCloudPlay,
-    IconDownload, IconLoader, IconPlay, IconRefreshCw, IconSlidersHorizontal,
-    StudioMenuButton,
+    IconDownload, IconLoader, IconRefreshCw, IconSlidersHorizontal, PlayDisc, StudioMenuButton,
 };
 
 /// The name of a part of the results, with what belongs to it in small letters.
@@ -202,7 +201,8 @@ fn CatalogSlotButton(
             title: "{label}",
             aria_disabled: waits,
             aria_busy: getting,
-            class: "shrink-0 w-[44px] h-[44px] rounded-[8px] inline-flex items-center justify-center hover:bg-beet-surface-high transition-colors cursor-pointer aria-disabled:cursor-default aria-disabled:hover:bg-transparent {tone}",
+            class: "shrink-0 w-[44px] h-[44px] rounded-[8px] inline-flex items-center justify-center transition-colors cursor-pointer aria-disabled:cursor-default {tone}",
+            class: if slot == CatalogSlot::Ready { "group/play" } else { "hover:bg-beet-surface-high aria-disabled:hover:bg-transparent" },
             class: if waits && !getting { "opacity-40" },
             onclick: move |_| {
                 // Play may come under the finger that pressed the cloud a second time.
@@ -220,7 +220,7 @@ fn CatalogSlotButton(
                 CatalogSlot::Choose => rsx! { IconSlidersHorizontal { size: 22 } },
                 CatalogSlot::Failed => rsx! { IconRefreshCw { size: 22 } },
                 CatalogSlot::InTransfers { .. } => rsx! { IconActivity { size: 22 } },
-                CatalogSlot::Ready => rsx! { IconPlay { size: 22, filled: true } },
+                CatalogSlot::Ready => rsx! { PlayDisc {} },
             }
         }
     }
@@ -573,6 +573,7 @@ mod tests {
     use super::*;
     use crate::components::downloads::list_that_is::{becomes, use_list_that_is};
     use crate::components::simple::{click, Buttons};
+    use crate::components::track_row::TrackRow;
     use std::cell::RefCell;
 
     thread_local! {
@@ -686,6 +687,28 @@ mod tests {
         let ready = html(CatalogKind::Song, CatalogSlot::Ready);
         assert!(!ready.contains(cloud) && ready.contains("aria-label=\"Play Tidal Memory\""));
         assert!(ready.contains("Static Harbor"), "the artist is back: {ready}");
+    }
+
+    #[test]
+    fn what_the_library_has_plays_from_one_look_all_over_search() {
+        let drawn = |app: fn() -> Element| {
+            let mut dom = VirtualDom::new(app);
+            dom.rebuild_in_place();
+            dioxus_ssr::render(&dom)
+        };
+        let disc = drawn(|| rsx! { PlayDisc {} });
+        let own = drawn(|| {
+            rsx! {
+                TrackRow { title: "Tidal Memory", artist: "Static Harbor", play_slot: true, on_play: |_| {} }
+            }
+        });
+        let song = html(CatalogKind::Song, CatalogSlot::Ready);
+        let album = html(CatalogKind::Album, CatalogSlot::Ready);
+        for row in [&own, &song, &album] {
+            assert_eq!(row.matches(&disc).count(), 1, "{row}");
+            assert_eq!(row.matches("group/play ").count() + row.matches("group/play\"").count(), 1, "{row}");
+        }
+        assert!(!html(CatalogKind::Song, CatalogSlot::Get).contains(&disc));
     }
 
     #[test]

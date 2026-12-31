@@ -5403,6 +5403,14 @@
   :is(:where(.group\/place):active .group-active\/place\:text-beet-crimson-text) {
     color: var(--color-beet-crimson-text);
   }
+  @media (hover: hover) {
+    :is(:where(.group\/play):hover :is(:where(.group\/play):enabled .group-enabled\/play\:group-hover\/play\:bg-beet-leaf-solid)) {
+      background-color: var(--color-beet-leaf-solid);
+    }
+    :is(:where(.group\/play):hover :is(:where(.group\/play):enabled .group-enabled\/play\:group-hover\/play\:text-beet-leaf-ink)) {
+      color: var(--color-beet-leaf-ink);
+    }
+  }
   :is(:where(.group\/item):disabled .group-disabled\/item\:opacity-50) {
     opacity: 50%;
   }
