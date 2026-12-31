@@ -117,6 +117,10 @@ impl From<reqwest::Error> for SoulseekError {
 }
 
 impl SoulseekError {
+    pub(crate) fn requires_login(&self) -> bool {
+        matches!(self, Self::Api { status: 500, message } if says_not_logged_in(message))
+    }
+
     /// Whether this error is worth retrying. Returns false for definitive
     /// failures like user offline where retrying would be wasteful.
     pub fn is_retryable(&self) -> bool {
@@ -194,10 +198,7 @@ impl SoulseekError {
             }
             // slskd is not logged in to Soulseek: every peer fails the same
             // way until it logs back in.
-            SoulseekError::Api {
-                status: 500,
-                message,
-            } if says_not_logged_in(message) => (BackendUnreachable, SameSourceLater),
+            e if e.requires_login() => (BackendUnreachable, SameSourceLater),
             // slskd could not reach the peer.
             SoulseekError::Api { status: 500, .. } if stage == Stage::Enqueue => {
                 (EnqueueFailed, OtherSource)

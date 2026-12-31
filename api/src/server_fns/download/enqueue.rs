@@ -176,17 +176,34 @@ pub async fn enqueue_claimed(
     batch: &BatchRef,
     request: &str,
 ) -> BackendResult<Vec<QueuedDownload>> {
+    enqueue_with_job(backend, items, batch, request, None).await
+}
+
+async fn enqueue_with_job(
+    backend: &Arc<dyn DownloadBackend>,
+    items: Vec<DownloadableItem>,
+    batch: &BatchRef,
+    request: &str,
+    job: Option<&str>,
+) -> BackendResult<Vec<QueuedDownload>> {
     let registry = TransferRegistry::global();
     let keys: Vec<TransferKey> = items.iter().map(|i| item_key(backend.id(), i)).collect();
-    let answered = match backend
-        .download(
-            items,
-            &batch.destination,
-            request,
-            batch.owner.user_id.as_str(),
-        )
-        .await
-    {
+    let owner = batch.owner.user_id.as_str();
+    let result = match job {
+        Some(job) => {
+            backend
+                .download_for_job(items, &batch.destination, request, owner, &|| {
+                    registry.job_cancelled(job)
+                })
+                .await
+        }
+        None => {
+            backend
+                .download(items, &batch.destination, request, owner)
+                .await
+        }
+    };
+    let answered = match result {
         Ok(queued) => queued,
         Err(e) => {
             for key in &keys {
@@ -298,6 +315,7 @@ impl ClaimedRequest {
         self,
         backend: &Arc<dyn DownloadBackend>,
         request: &str,
+        job: &str,
     ) -> RequestEnqueue {
         let ClaimedRequest {
             batch,
@@ -308,7 +326,7 @@ impl ClaimedRequest {
         } = self;
         let mut error = None;
         if !to_enqueue.is_empty() {
-            match enqueue_claimed(backend, to_enqueue, &batch, request).await {
+            match enqueue_with_job(backend, to_enqueue, &batch, request, Some(job)).await {
                 Ok(queued) => results.extend(queued),
                 Err(e) => error = Some(e),
             }
@@ -506,7 +524,7 @@ mod tests {
         fresh: BatchRef,
     ) -> RequestEnqueue {
         claim_request(backend, items, fresh)
-            .enqueue(backend, &backend.new_request())
+            .enqueue(backend, &backend.new_request(), "test-job")
             .await
     }
 

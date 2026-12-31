@@ -412,6 +412,8 @@ pub struct SoulseekClient {
     /// slskd's search inactivity timeout in milliseconds (`5_000..=45_000`, default `15_000`).
     search_inactivity_ms: u32,
     circuit_breaker: Arc<CircuitBreaker>,
+    /// Concurrent enqueues share one check for a login after a disconnect.
+    last_login: Mutex<Option<TokioInstant>>,
     /// slskd's download retry limit, read on the first listing.
     retry_limit: tokio::sync::OnceCell<u32>,
 }
@@ -507,6 +509,7 @@ impl SoulseekClientBuilder {
             download_config: self.download_config.unwrap_or_default(),
             search_inactivity_ms,
             circuit_breaker: Arc::new(CircuitBreaker::default()),
+            last_login: Mutex::new(None),
             retry_limit: tokio::sync::OnceCell::new(),
         })
     }
@@ -1389,6 +1392,16 @@ impl SoulseekClient {
         destination: &str,
         request: &str,
     ) -> Result<Vec<DownloadResponse>> {
+        self.download_tracks(req, destination, request, None).await
+    }
+
+    async fn download_tracks(
+        &self,
+        req: Vec<TrackResult>,
+        destination: &str,
+        request: &str,
+        cancelled: Option<&(dyn Fn() -> bool + Sync)>,
+    ) -> Result<Vec<DownloadResponse>> {
         info!(
             "Attempting to download: {} files into {:?}",
             req.len(),
@@ -1408,18 +1421,43 @@ impl SoulseekClient {
             })
             .collect();
 
+        let mut login = cancelled.map(|cancelled| LoginWait {
+            client: self,
+            cancelled,
+            remaining: StdDuration::from_secs(60),
+        });
+        let cancelled = cancelled.unwrap_or(&|| false);
         let mut results = Vec::new();
-        for batch in plan_batches(wanted, destination, config.batch_size, request) {
-            if batch.index > 0 {
-                debug!("Waiting {}ms before next batch", config.batch_delay_ms);
-                tokio::time::sleep(tokio::time::Duration::from_millis(config.batch_delay_ms)).await;
+        let mut batches = plan_batches(wanted, destination, config.batch_size, request).into_iter();
+        while let Some(batch) = batches.next() {
+            if cancelled() {
+                break;
             }
-            results.extend(retry_batch(config, &batch, |b| self.send_download_batch(b)).await);
+            if batch.index > 0 {
+                tokio::time::sleep(StdDuration::from_millis(config.batch_delay_ms)).await;
+            }
+            let send = |b| self.send_download_batch(b, cancelled);
+            match retry_batch(config, &batch, login.as_mut(), send).await {
+                Ok(rows) => results.extend(rows),
+                Err(disconnected) => {
+                    warn!("Soulseek login did not recover, leaving the remaining files for retry");
+                    let failure = disconnected
+                        .failure(Stage::Enqueue, "slskd could not reconnect to Soulseek");
+                    for pending in std::iter::once(batch).chain(batches) {
+                        results.extend(pending.responses(EnqueueStatus::Failed(failure.clone())));
+                    }
+                    break;
+                }
+            }
         }
         Ok(results)
     }
 
-    async fn send_download_batch(&self, batch: &PendingBatch) -> Result<Vec<DownloadResponse>> {
+    async fn send_download_batch(
+        &self,
+        batch: &PendingBatch,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> Result<Vec<DownloadResponse>> {
         const MAX_429_RETRIES: u32 = 3;
         const MAX_RETRY_AFTER_SECS: u64 = 60;
 
@@ -1436,6 +1474,9 @@ impl SoulseekClient {
         let response = {
             let mut attempt = 0;
             loop {
+                if cancelled() {
+                    return Ok(Vec::new());
+                }
                 match self
                     .send_raw_once(
                         Method::POST,
@@ -1460,7 +1501,10 @@ impl SoulseekClient {
                                 attempt + 1,
                                 MAX_429_RETRIES
                             );
-                            tokio::time::sleep(StdDuration::from_secs(sleep_secs)).await;
+                            tokio::select! {
+                                _ = wait_for_cancel(cancelled) => return Ok(Vec::new()),
+                                _ = tokio::time::sleep(StdDuration::from_secs(sleep_secs)) => (),
+                            }
                             attempt += 1;
                             continue;
                         }
@@ -1805,13 +1849,19 @@ impl SoulseekClient {
     }
 }
 
+fn server_login(server: &serde_json::Value) -> Option<(bool, bool)> {
+    Some((
+        server["isConnected"].as_bool()?,
+        server["isLoggedIn"].as_bool()?,
+    ))
+}
+
 /// Why `server`, the `server` member of slskd's `GET application`
 /// (`isConnected`, `isLoggedIn`), keeps slskd from searching; None when it
 /// is connected and logged in, or when the member cannot be read (older
 /// slskd versions are given the benefit of the doubt).
 fn server_state_failure(server: &serde_json::Value) -> Option<Failure> {
-    let flag = |name: &str| server.get(name).and_then(serde_json::Value::as_bool);
-    let (connected, logged_in) = (flag("isConnected")?, flag("isLoggedIn")?);
+    let (connected, logged_in) = server_login(server)?;
     let failure = |retry, message: &str| {
         Failure::new(
             FailureCode::BackendUnreachable,
@@ -2092,13 +2142,70 @@ fn plan_batches(
         .collect()
 }
 
+// Interrupt long waits, never an in-flight batch POST whose answer we need.
+async fn wait_for_cancel(cancelled: &(dyn Fn() -> bool + Sync)) {
+    while !cancelled() {
+        tokio::time::sleep(StdDuration::from_secs(1)).await;
+    }
+}
+
+/// One waiting budget for the whole request. Normal transfers and batch pacing
+/// do not use it. A dropped future releases the login lock without a background task.
+struct LoginWait<'a> {
+    client: &'a SoulseekClient,
+    cancelled: &'a (dyn Fn() -> bool + Sync),
+    remaining: StdDuration,
+}
+
+impl LoginWait<'_> {
+    async fn resume(&mut self, delay: StdDuration) -> bool {
+        let since = TokioInstant::now();
+        let wait = async {
+            let mut last_login = self.client.last_login.lock().await;
+            if last_login.is_some_and(|at| at > since) {
+                return;
+            }
+            let mut delay = delay.max(StdDuration::from_millis(1));
+            loop {
+                tokio::time::sleep(delay).await;
+                let state = self
+                    .client
+                    .make_request::<serde_json::Value, ()>(Method::GET, "application", None)
+                    .await;
+                match state {
+                    Ok(state) => match server_login(&state["server"]) {
+                        Some((true, true)) => {
+                            *last_login = Some(TokioInstant::now());
+                            return;
+                        }
+                        Some(_) => (),
+                        // Without state reporting, try the same id on the ordinary retry budget.
+                        None => return,
+                    },
+                    Err(SoulseekError::InvalidResponse(_)) => return,
+                    Err(e) if !e.is_retryable() => return,
+                    Err(_) => (),
+                }
+                delay = (delay * 2).min(StdDuration::from_secs(5));
+            }
+        };
+        let resumed = tokio::select! {
+            _ = wait_for_cancel(self.cancelled) => false,
+            result = tokio::time::timeout(self.remaining, wait) => result.is_ok(),
+        };
+        self.remaining = self.remaining.saturating_sub(since.elapsed());
+        resumed
+    }
+}
+
 /// Send `batch` through `send`, retrying retryable errors with exponential
-/// backoff. Every attempt sends the same batch, so the same client id.
+/// backoff. A disconnected session pauses the whole request in the caller.
 async fn retry_batch<'b, F, Fut>(
     config: &DownloadConfig,
     batch: &'b PendingBatch,
+    mut login: Option<&mut LoginWait<'_>>,
     mut send: F,
-) -> Vec<DownloadResponse>
+) -> Result<Vec<DownloadResponse>>
 where
     F: FnMut(&'b PendingBatch) -> Fut,
     Fut: std::future::Future<Output = Result<Vec<DownloadResponse>>>,
@@ -2108,39 +2215,42 @@ where
 
     let mut attempt = 0;
     let last_error = loop {
-        if attempt > 0 {
-            let delay = std::cmp::min(
-                config.retry_base_delay_ms * (1 << (attempt - 1)),
-                MAX_BACKOFF_MS,
-            );
-            warn!(
-                "Retrying batch {} for '{}' (attempt {}/{}), waiting {}ms",
-                batch.index, batch.username, attempt, config.max_retries, delay
-            );
-            tokio::time::sleep(tokio::time::Duration::from_millis(delay)).await;
-        }
-
         let e = match send(batch).await {
-            Ok(responses) => return responses,
+            Ok(responses) => return Ok(responses),
             Err(e) => e,
         };
         warn!(
             "Batch {} for '{}' attempt {} failed: {}",
             batch.index, batch.username, attempt, e
         );
-        // Stop retrying for non-retryable errors (e.g. user offline)
         if !e.is_retryable() {
-            warn!(
-                "Batch {} for '{}': error is non-retryable, stopping",
-                batch.index, batch.username
-            );
             let failure = e.failure(Stage::Enqueue, e.to_string());
-            return batch.responses(EnqueueStatus::Failed(failure));
+            return Ok(batch.responses(EnqueueStatus::Failed(failure)));
         }
         if attempt == config.max_retries {
+            if e.requires_login() && login.is_some() {
+                return Err(e);
+            }
             break e;
         }
+        let delay = StdDuration::from_millis(
+            (config.retry_base_delay_ms * (1 << attempt)).min(MAX_BACKOFF_MS),
+        );
         attempt += 1;
+        if let Some(wait) = login.as_deref_mut().filter(|_| e.requires_login()) {
+            info!(
+                "Waiting for slskd to log back in to Soulseek before retrying batch {}",
+                batch.index
+            );
+            if !wait.resume(delay).await {
+                if (wait.cancelled)() {
+                    return Ok(Vec::new());
+                }
+                return Err(e);
+            }
+        } else {
+            tokio::time::sleep(delay).await;
+        }
     };
 
     let error_msg = format!(
@@ -2153,9 +2263,9 @@ where
         batch.index, batch.username, error_msg
     );
 
-    batch.responses(EnqueueStatus::Failed(
+    Ok(batch.responses(EnqueueStatus::Failed(
         last_error.failure(Stage::Enqueue, error_msg),
-    ))
+    )))
 }
 
 /// Answers for a batch slskd already holds (409 on a retried POST): its own
@@ -2297,6 +2407,25 @@ impl crate::DownloadBackend for SoulseekClient {
             .collect();
 
         let responses = self.download(tracks, destination, request).await?;
+        Ok(responses.into_iter().map(Into::into).collect())
+    }
+
+    async fn download_for_job(
+        &self,
+        items: Vec<shared::download::DownloadableItem>,
+        destination: &str,
+        request: &str,
+        _owner: &str,
+        cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> BackendResult<Vec<shared::download::QueuedDownload>> {
+        let tracks: Vec<TrackResult> = items
+            .into_iter()
+            .filter_map(|item| item.to_slskd_track())
+            .collect();
+
+        let responses = self
+            .download_tracks(tracks, destination, request, Some(cancelled))
+            .await?;
         Ok(responses.into_iter().map(Into::into).collect())
     }
 
@@ -2558,6 +2687,7 @@ impl<'a> SearchRequest<'a> {
 mod tests {
     use super::*;
     use crate::test_http::{serve, Reply, Seen};
+    use crate::DownloadBackend;
     use shared::download::EnqueueStatus;
     use std::sync::Mutex as StdMutex;
 
@@ -2610,7 +2740,6 @@ mod tests {
 
     #[test]
     fn the_client_goes_by_its_backend_meta() {
-        use crate::DownloadBackend;
         let client = client_at("http://127.0.0.1:1");
         let meta = shared::backends::meta("slskd").unwrap();
         assert_eq!((client.id(), client.name()), (meta.id, meta.name));
@@ -2626,7 +2755,10 @@ mod tests {
             size: 27_213_250,
         };
         let batches = plan_batches(vec![("carol_shares".into(), file)], "Come Over", 50, "r1");
-        let e = (client_at(url).send_download_batch(&batches[0]).await).unwrap_err();
+        let e = (client_at(url)
+            .send_download_batch(&batches[0], &|| false)
+            .await)
+            .unwrap_err();
         let text = e.to_string();
         assert!(
             !text.contains("127.0.0.1") && !text.contains(" for url "),
@@ -3190,6 +3322,200 @@ mod tests {
         }
     }
 
+    fn album_files(count: usize) -> Vec<shared::download::DownloadableItem> {
+        (1..=count)
+            .map(|n| {
+                serde_json::from_value::<shared::slskd::TrackResult>(serde_json::json!({
+                    "username": "peer", "filename": format!("{n:02}.flac"), "size": 1,
+                    "hasFreeUploadSlot": true, "uploadSpeed": 1, "queueLength": 0,
+                    "artist": "Artist", "title": format!("Song {n}"), "album": "Album", "match_score": 1.0
+                })).unwrap().into()
+            })
+            .collect()
+    }
+
+    fn disconnected() -> Reply {
+        Reply {
+            status: 500,
+            body: r#""The server connection must be connected and logged in to fetch user endpoint (currently: Disconnected)""#.into(),
+        }
+    }
+
+    fn enqueue_ok(req: &Seen) -> Reply {
+        let request: serde_json::Value = serde_json::from_str(&req.body).unwrap();
+        let files = request["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|file| {
+                let name = file["filename"].as_str().unwrap();
+                (name, name.strip_suffix(".flac").unwrap())
+            })
+            .collect::<Vec<_>>();
+        Reply {
+            status: 201,
+            body: body(&files, &[]),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn login_wait_includes_time_behind_another_request_and_stops_on_cancel() {
+        let client = client_at("http://127.0.0.1:1");
+        let _held = client.last_login.lock().await;
+        let start = TokioInstant::now();
+        let mut wait = LoginWait {
+            client: &client,
+            cancelled: &|| start.elapsed() >= StdDuration::from_secs(2),
+            remaining: StdDuration::from_secs(60),
+        };
+        assert!(!wait.resume(StdDuration::from_secs(1)).await);
+        assert!(start.elapsed() < StdDuration::from_secs(4));
+
+        let mut wait = LoginWait {
+            client: &client,
+            cancelled: &|| false,
+            remaining: StdDuration::from_secs(60),
+        };
+        let start = TokioInstant::now();
+        assert!(!wait.resume(StdDuration::from_secs(1)).await);
+        assert!(wait.remaining.is_zero());
+        assert!(!wait.resume(StdDuration::from_secs(1)).await);
+        assert_eq!(start.elapsed().as_secs(), 60);
+    }
+
+    #[tokio::test]
+    async fn concurrent_jobs_share_a_login_check_but_a_new_disconnect_checks_again() {
+        let ready = application("Connected, LoggedIn", true, true);
+        let (url, seen) = serve(vec![ok(&ready), ok(&ready)]);
+        let client = client_at(&url);
+        let wait = || LoginWait {
+            client: &client,
+            cancelled: &|| false,
+            remaining: StdDuration::from_secs(3),
+        };
+        let (mut first, mut second) = (wait(), wait());
+        let delay = StdDuration::from_millis(5);
+        assert_eq!(
+            tokio::join!(first.resume(delay), second.resume(delay)),
+            (true, true)
+        );
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(first.resume(delay).await);
+        assert_eq!(seen.lock().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn cancellation_at_login_keeps_accepted_transfers_without_sending_more() {
+        let cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop = cancelled.clone();
+        let (url, seen) = crate::test_http::serve_fn(move |req| {
+            if req.method == "GET" {
+                stop.store(true, Ordering::SeqCst);
+                ok(&application("Connected, LoggedIn", true, true))
+            } else if req.body.contains("01.flac") {
+                enqueue_ok(req)
+            } else {
+                disconnected()
+            }
+        });
+        let mut client = client_at(&url);
+        client.download_config.batch_delay_ms = 1;
+        client.download_config.retry_base_delay_ms = 5;
+        let results = client
+            .download_for_job(album_files(9), "Album", REQUEST, "owner", &|| {
+                cancelled.load(Ordering::SeqCst)
+            })
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 3);
+        assert!(results.iter().all(|q| q.status == EnqueueStatus::Enqueued));
+        assert_eq!(seen.lock().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn an_album_resumes_the_interrupted_batch_only_after_login() {
+        let probes = AtomicUsize::new(0);
+        let (url, seen) = crate::test_http::serve_fn(move |req| {
+            if req.target == "/api/v0/application" {
+                let n = probes.fetch_add(1, Ordering::SeqCst);
+                return ok(&match n {
+                    0..=2 => application("Disconnected", false, false),
+                    3 => application("Connected, LoggingIn", true, false),
+                    _ => application("Connected, LoggedIn", true, true),
+                });
+            }
+            if !req.body.contains("01.flac") && probes.load(Ordering::SeqCst) < 5 {
+                return disconnected();
+            }
+            enqueue_ok(req)
+        });
+        let mut client = client_at(&url);
+        client.download_config.batch_delay_ms = 1;
+        client.download_config.retry_base_delay_ms = 5;
+        let results = client
+            .download_for_job(album_files(15), "Album", REQUEST, "owner", &|| false)
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 15);
+        for (n, song) in results.iter().enumerate() {
+            assert_eq!(song.status, EnqueueStatus::Enqueued);
+            assert_eq!(song.id, format!("{:02}", n + 1));
+            assert_eq!(song.item, format!("{}.flac", song.id));
+        }
+        let seen = seen.lock().unwrap();
+        let posts: Vec<_> = seen.iter().filter(|r| r.method == "POST").collect();
+        assert_eq!(posts.len(), 6);
+        assert_eq!(posts[1].body, posts[2].body);
+        assert_eq!(seen.len(), 11);
+    }
+
+    #[tokio::test]
+    async fn an_unreadable_login_status_falls_back_to_the_normal_retry() {
+        let (url, seen) = serve(vec![
+            disconnected(),
+            ok("<html>Proxy page</html>"),
+            ok(&body(&[("01.flac", "t1")], &[])),
+        ]);
+        let mut client = client_at(&url);
+        client.download_config.retry_base_delay_ms = 5;
+        let results = tokio::time::timeout(
+            StdDuration::from_secs(2),
+            client.download_for_job(album_files(1), "Album", REQUEST, "owner", &|| false),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(results[0].id, "t1");
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 3);
+        assert_eq!(seen[0].body, seen[2].body);
+    }
+
+    #[tokio::test]
+    async fn a_stale_login_report_cannot_restart_the_retry_budget() {
+        let (url, seen) = crate::test_http::serve_fn(|req| {
+            if req.method == "GET" {
+                ok(&application("Connected, LoggedIn", true, true))
+            } else {
+                disconnected()
+            }
+        });
+        let mut client = client_at(&url);
+        client.download_config.retry_base_delay_ms = 5;
+        let results = tokio::time::timeout(
+            StdDuration::from_secs(3),
+            client.download_for_job(album_files(9), "Album", REQUEST, "owner", &|| false),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert_eq!(results.len(), 9);
+        assert!(results.iter().all(|r| matches!(&r.status, EnqueueStatus::Failed(f)
+            if f.code == FailureCode::BackendUnreachable && f.retry == RetryAdvice::SameSourceLater)));
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.iter().filter(|r| r.method == "POST").count(), 4);
+    }
+
     #[tokio::test]
     async fn a_retried_batch_reuses_its_client_id() {
         let batches = plan_batches(
@@ -3206,7 +3532,7 @@ mod tests {
         };
         let mut sent: Vec<serde_json::Value> = Vec::new();
 
-        let results = retry_batch(&config, &batches[0], |b| {
+        let results = retry_batch(&config, &batches[0], None, |b| {
             sent.push(serde_json::to_value(b.request()).unwrap());
             let first = sent.len() == 1;
             async move {
@@ -3220,7 +3546,8 @@ mod tests {
                 }
             }
         })
-        .await;
+        .await
+        .unwrap();
 
         assert!(results.is_empty());
         assert_eq!(sent.len(), 2, "the transport error was retried");
@@ -3243,7 +3570,7 @@ mod tests {
             retry_base_delay_ms: 0,
         };
         let mut sent = 0;
-        let results = retry_batch(&config, &batches[0], |_| {
+        let results = retry_batch(&config, &batches[0], None, |_| {
             sent += 1;
             async {
                 Err(SoulseekError::UserOffline {
@@ -3253,7 +3580,8 @@ mod tests {
                 })
             }
         })
-        .await;
+        .await
+        .unwrap();
         assert_eq!(sent, 1);
         assert!(failed_with(
             &results[0].status,
@@ -4763,7 +5091,7 @@ mod tests {
             retry_base_delay_ms: 0,
         };
         let mut sent = 0;
-        let results = retry_batch(&config, &batches[0], |_| {
+        let results = retry_batch(&config, &batches[0], None, |_| {
             sent += 1;
             async {
                 Err(SoulseekError::Api {
@@ -4772,7 +5100,7 @@ mod tests {
                 })
             }
         })
-        .await;
+        .await.unwrap();
         assert_eq!(sent, 3);
         assert!(failed_with(
             &results[0].status,
@@ -5088,23 +5416,55 @@ mod tests {
         ]);
         let client = client_at(&url);
 
-        let err1 = client.send_download_batch(&batches[0]).await.unwrap_err();
+        let err1 = client
+            .send_download_batch(&batches[0], &|| false)
+            .await
+            .unwrap_err();
         assert!(
             matches!(err1, SoulseekError::UserOffline { status: 404, .. }),
             "expected UserOffline, got {err1:?}"
         );
 
-        let err2 = client.send_download_batch(&batches[0]).await.unwrap_err();
+        let err2 = client
+            .send_download_batch(&batches[0], &|| false)
+            .await
+            .unwrap_err();
         assert!(
             matches!(err2, SoulseekError::Api { status: 404, .. }),
             "expected Api(404), got {err2:?}"
         );
 
-        let err3 = client.send_download_batch(&batches[0]).await.unwrap_err();
+        let err3 = client
+            .send_download_batch(&batches[0], &|| false)
+            .await
+            .unwrap_err();
         assert!(
             matches!(err3, SoulseekError::SlskdTooOld { .. }),
             "expected SlskdTooOld on empty 404, got {err3:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_rate_limited_batch_stops_its_next_post() {
+        let (url, seen) = crate::test_http::serve_with_headers(vec![
+            (
+                Reply {
+                    status: 429,
+                    body: "busy".into(),
+                },
+                vec![("Retry-After", "0".into())],
+            ),
+            (ok(&body(&[("01.flac", "t1")], &[])), vec![]),
+        ]);
+        let client = client_at(&url);
+        // The job is cancelled once the first POST reaches slskd.
+        let stop = || !seen.lock().unwrap().is_empty();
+        let results = client
+            .download_for_job(album_files(1), "Album", REQUEST, "owner", &stop)
+            .await
+            .unwrap();
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert!(results.is_empty());
     }
 
     #[tokio::test]
@@ -5130,7 +5490,10 @@ mod tests {
             ),
         ]);
         let client = client_at(&url);
-        let res = client.send_download_batch(&batches[0]).await.unwrap();
+        let res = client
+            .send_download_batch(&batches[0], &|| false)
+            .await
+            .unwrap();
         assert_eq!(res.len(), 1);
         assert_eq!(res[0].status, EnqueueStatus::Enqueued);
         assert_eq!(seen.lock().unwrap().len(), 2);
@@ -5269,17 +5632,26 @@ mod tests {
         ]);
         let client = client_at(&url);
 
-        let replayed = client.send_download_batch(&batches[0]).await.unwrap();
+        let replayed = client
+            .send_download_batch(&batches[0], &|| false)
+            .await
+            .unwrap();
         assert_eq!(replayed.len(), 1);
         assert_eq!(replayed[0].transfer_id.as_deref(), Some("dl-1"));
 
-        let err_502 = client.send_download_batch(&batches[0]).await.unwrap_err();
+        let err_502 = client
+            .send_download_batch(&batches[0], &|| false)
+            .await
+            .unwrap_err();
         assert!(
             matches!(err_502, SoulseekError::Api { status: 502, .. }),
             "expected Api(502), got {err_502:?}"
         );
 
-        let err_404 = client.send_download_batch(&batches[0]).await.unwrap_err();
+        let err_404 = client
+            .send_download_batch(&batches[0], &|| false)
+            .await
+            .unwrap_err();
         assert!(
             matches!(err_404, SoulseekError::Api { status: 404, .. }),
             "expected Api(404), got {err_404:?}"
