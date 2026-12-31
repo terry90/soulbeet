@@ -12,6 +12,7 @@ use super::{
 use crate::auth::UserId;
 use crate::core::acquire::discardable;
 use crate::core::discovery::Replace;
+use crate::core::folders::no_library_folder;
 use crate::ledger::{self, JobEvent};
 use sha2::{Digest, Sha256};
 use shared::download::{
@@ -54,15 +55,17 @@ pub(super) fn skipped_duplicate(outcome: &ImportOutcome, duplicates: &Duplicates
         )
 }
 
-/// Whether `rows` tell their person the queue runs their import again by itself after its
-/// library database was locked (`rows::retried_in`).
-fn promises_lock_retry(rows: &[DownloadProgress]) -> bool {
-    rows.iter().any(|row| {
-        row.failure.as_ref().is_some_and(|failure| {
+/// When `rows` tell their person the queue runs their import again by itself, in Unix seconds.
+fn promised_at(rows: &[DownloadProgress]) -> Option<i64> {
+    // An older version promised it for a locked library only, without the time.
+    let promised_before = |row: &DownloadProgress| {
+        (row.failure.as_ref()).is_some_and(|failure| {
             failure.code == FailureCode::ImportLibraryLocked
                 && failure.retry_after_seconds.is_some()
         })
-    })
+    };
+    let told = rows.iter().find_map(|row| row.tries_again_at);
+    told.or_else(|| rows.iter().any(promised_before).then_some(0))
 }
 
 /// A kept import discarded: its rows' items, and its files that were not deleted.
@@ -468,29 +471,30 @@ impl ImportQueue {
         let Err(refusal) = job.check_kept_input().await else {
             return Ok(());
         };
-        if let Some(owner) = &job.owner {
-            let rows: Vec<_> = owner
-                .rows
-                .iter()
-                .map(|row| {
-                    DownloadProgress {
-                        retryable: false,
-                        local_path: None,
-                        ..row.clone()
-                    }
-                    .failed_with(refusal.failure.clone())
-                })
-                .collect();
-            self.shared.deps.record(JobEvent::Slots {
-                state: ledger::JobState::Failed,
-                rows: rows.clone(),
-            });
-            self.shared
-                .deps
-                .emit(&owner.user_id, DownloadEvent::Progress(rows))
-                .await;
-        }
+        self.end_taken(job, refusal.failure.clone()).await;
         Err(refusal)
+    }
+
+    /// Tells the rows of `job`, which the store no longer has, that nothing is left to import.
+    async fn end_taken(&self, job: &ImportJob, failure: Failure) {
+        let Some(owner) = &job.owner else {
+            return;
+        };
+        let rows = owner.rows.iter().map(|row| {
+            DownloadProgress {
+                retryable: false,
+                local_path: None,
+                ..row.clone()
+            }
+            .failed_with(failure.clone())
+        });
+        let rows: Vec<_> = rows.collect();
+        self.shared.deps.record(JobEvent::Slots {
+            state: ledger::JobState::Failed,
+            rows: rows.clone(),
+        });
+        let told = DownloadEvent::Progress(rows);
+        self.shared.deps.emit(&owner.user_id, told).await;
     }
 
     pub async fn retry(
@@ -575,7 +579,7 @@ impl ImportQueue {
                             choice: driver_choice,
                             duplicates: rule(kept.duplicates.clone()),
                             // A person's retry gets every automatic run again.
-                            lock_retries: 0,
+                            automatic_runs: Default::default(),
                             ..kept.clone()
                         },
                         validated,
@@ -644,7 +648,7 @@ impl ImportQueue {
                         choices: None,
                         duplicates: duplicates.clone(),
                         last_run: None,
-                        lock_retries: 0,
+                        automatic_runs: Default::default(),
                         placement: kept_original.placement,
                     })
                     .collect::<Vec<_>>()
@@ -669,7 +673,7 @@ impl ImportQueue {
                 choices: None,
                 duplicates,
                 last_run: None,
-                lock_retries: 0,
+                automatic_runs: Default::default(),
                 ..(*kept_original).clone()
             };
             let _ = self.submit_captured(single_job).await;
@@ -677,16 +681,15 @@ impl ImportQueue {
         Ok(())
     }
 
-    /// Starts `retry_locked` of `job` after `wait`. Not async, as `enqueue` is not: the run's
+    /// Starts `run_again` of `job` after `wait`. Not async, as `enqueue` is not: the run's
     /// future awaits a finish, so the check that it is `Send` cannot sit in a finish.
     pub(super) fn retry_later(self, job: Arc<ImportJob>, wait: Duration) {
-        tokio::spawn(self.retry_locked(job, wait));
+        tokio::spawn(self.run_again(job, wait));
     }
 
-    /// Runs `job`, kept for its rows' Retry after a run found its library database locked,
-    /// again after `wait`, as a retry would, unless a person retried, discarded or replaced it
-    /// meanwhile.
-    async fn retry_locked(self, job: Arc<ImportJob>, wait: Duration) {
+    /// Runs `job`, kept for its rows' Retry, again after `wait`, as a retry would, unless a
+    /// person retried, discarded or replaced it meanwhile. It goes where its folder is by then.
+    async fn run_again(self, job: Arc<ImportJob>, wait: Duration) {
         tokio::time::sleep(wait).await;
         let Some(owner) = &job.owner else {
             return;
@@ -694,42 +697,37 @@ impl ImportQueue {
         let Some(row) = owner.rows.first() else {
             return;
         };
-        let retried = self
-            .resubmit(&owner.user_id, &row.item, |kept| {
-                match std::ptr::eq(kept, Arc::as_ptr(&job)) {
-                    true => Ok(ImportJob {
-                        lock_retries: kept.lock_retries + 1,
-                        ..kept.clone()
-                    }),
-                    false => Err(nothing_to_retry()),
-                }
-            })
-            .await;
+        let library = self.shared.deps.library_of(&job).await;
+        let taken = {
+            // A finish recording what it kept cannot be split by the take.
+            let _emit = self.shared.emit_lock.lock().await;
+            let is_it = |kept: &ImportJob| match std::ptr::eq(kept, Arc::as_ptr(&job)) {
+                true => Ok(()),
+                false => Err(nothing_to_retry()),
+            };
+            let taken = (self.shared.retries).take(&owner.user_id, RetryKey::Item(&row.item), is_it);
+            taken.map(|(.., dropped)| self.shared.dismiss(dropped))
+        };
+        let retried = match (taken, library) {
+            (Ok(()), Some(target)) => {
+                let next = ImportJob {
+                    target,
+                    ..(*job).clone()
+                };
+                self.submit_taken(&owner.user_id, job.clone(), next, None).await
+            }
+            (Ok(()), None) => {
+                self.end_taken(&job, no_library_folder()).await;
+                Ok(())
+            }
+            (Err(refusal), _) => Err(refusal),
+        };
         if let Err(refusal) = retried {
             info!(
-                "No automatic run of {:?} after its library database was locked: {}",
+                "No automatic run of {:?}: {}",
                 job.sources, refusal.failure.message
             );
         }
-    }
-
-    /// Takes the kept job of `item` once `next` builds the job to submit from it, and submits
-    /// that one. A job `next` refuses stays kept.
-    async fn resubmit(
-        &self,
-        user: &UserId,
-        item: &str,
-        next: impl FnOnce(&ImportJob) -> Result<ImportJob, ImportRefusal>,
-    ) -> Result<(), ImportRefusal> {
-        let (kept_original, job) = {
-            // A finish recording what it kept cannot be split by the take.
-            let _emit = self.shared.emit_lock.lock().await;
-            let (original, job, dropped) =
-                self.shared.retries.take(user, RetryKey::Item(item), next)?;
-            self.shared.dismiss(dropped);
-            (original, job)
-        };
-        self.submit_taken(user, kept_original, job, None).await
     }
 
     async fn submit_taken(
@@ -747,14 +745,22 @@ impl ImportQueue {
             if let Err(err_msg) =
                 stamp_tags_on_job(&mut job, overrides, Some(fallback_root.as_path())).await
             {
-                // Earlier tracks in an album may already have been retagged.
                 let mut kept_original = kept_original;
-                Arc::make_mut(&mut kept_original).stamps = job.stamps;
+                // Earlier tracks in an album may already have been retagged.
+                let is_changed = kept_original.stamps != job.stamps;
+                if is_changed {
+                    Arc::make_mut(&mut kept_original).stamps = job.stamps;
+                }
                 let evicted = {
                     let _emit = self.shared.emit_lock.lock().await;
                     self.shared.keep(&kept_original, true).await
                 };
                 self.shared.cleanup_evicted(evicted).await;
+                // Its run that waits looks for the job as it was before.
+                if is_changed && !kept_original.automatic_runs.is_none() {
+                    let soon = self.shared.waits.after_restart(0, 0);
+                    self.clone().retry_later(kept_original, soon);
+                }
                 return Err(ImportRefusal {
                     failure: Failure::new(
                         FailureCode::ImportChoiceInvalid,
@@ -775,9 +781,8 @@ impl ImportQueue {
 
     /// Keeps `job` for its rows' Retry as a finished automatic run would have
     /// (a kept import read back after a restart), only while the original
-    /// files are still present and unchanged. When `shown`, the rows
-    /// its last run left, say the queue runs it again by itself after its
-    /// library database was locked, the queue does, from its first wait.
+    /// files are still present and unchanged. When `shown`, the rows its last
+    /// run left, say the queue runs it again by itself, the queue does.
     pub async fn restore(
         &self,
         job: ImportJob,
@@ -788,9 +793,10 @@ impl ImportQueue {
         let evicted = {
             let _emit = self.shared.emit_lock.lock().await;
             let evicted = self.shared.keep(&job, true).await;
-            let wait = self.shared.lock_waits.get(job.lock_retries).copied();
-            if let Some(wait) = wait.filter(|_| promises_lock_retry(shown)) {
-                // The Arc the store keeps, which `retry_locked` looks for.
+            if let Some(at) = promised_at(shown) {
+                let now = chrono::Utc::now().timestamp();
+                let wait = self.shared.waits.after_restart(at, now);
+                // The Arc the store keeps, which `run_again` looks for.
                 self.clone().retry_later(job, wait);
             }
             evicted
@@ -1473,14 +1479,14 @@ mod tests {
         alice, bob, broken, candidate, no_match, ready, track_choices, RecordingDeps, StubImporter,
     };
     use crate::import_queue::tests::{file, finish, job, owned, queue};
-    use crate::import_queue::{ImportJob, ImportMode, ImportQueue};
+    use crate::import_queue::{AutomaticRuns, ImportJob, ImportMode, ImportQueue, Waits};
     use crate::ledger::{JobEvent, JobState as LedgerState};
     use shared::download::{
         AsIsTagOverrides, DiscardOutcome, DiscardReport, DownloadProgress, DownloadState,
         ImportChoice, JobSlot, KeptImport, MatchChoices, MatchKind,
     };
     use shared::failure::FailureCode;
-    use soulbeet::{DriverChoice, FailKind, ImportResult};
+    use soulbeet::{DriverChoice, FailKind, ImportOutcome, ImportResult};
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
     use std::time::Duration;
@@ -1741,22 +1747,177 @@ mod tests {
         )
     }
 
-    /// A queue whose runs after a locked library db wait `waits`.
-    fn locking_queue(waits: Vec<Duration>) -> (ImportQueue, Arc<StubImporter>, Arc<RecordingDeps>) {
+    fn refused() -> ImportResult {
+        ImportResult {
+            outcome: ImportOutcome::LookupFailed {
+                source: "MusicBrainz".into(),
+                message: "too many 503 error responses".into(),
+            },
+            ..locked()
+        }
+    }
+
+    /// A queue whose runs after a locked library db, and after a refused lookup, wait `waits`.
+    fn waiting_queue(waits: Vec<Duration>) -> (ImportQueue, Arc<StubImporter>, Arc<RecordingDeps>) {
         let stub = Arc::new(StubImporter::new());
         let deps = RecordingDeps::new(stub.clone());
-        (
-            ImportQueue::with_lock_waits(deps.clone(), waits),
-            stub,
-            deps,
-        )
+        let waits = Waits {
+            locked: waits.clone(),
+            lookup: waits,
+        };
+        (ImportQueue::with_waits(deps.clone(), waits), stub, deps)
+    }
+
+    #[tokio::test]
+    async fn a_refused_lookup_is_asked_again_by_the_queue_until_it_is_answered() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wait = Duration::from_millis(20);
+        let (queue, stub, deps) = waiting_queue(vec![wait, wait]);
+        stub.script(refused());
+        stub.script(refused());
+        let source = file(tmp.path(), "dl/a.flac");
+        let import = owned(job(source, &tmp.path().join("lib")), &alice(), &["a"]);
+        finish(queue.submit(import).await).await;
+
+        until_imported(&deps, "a").await;
+        assert_eq!(stub.calls(), 3);
+        for runs in [1, 2] {
+            let row = done_row(&deps, "a", runs).await;
+            assert!(row.tries_again_at.is_some() && row.retryable);
+            let failure = row.failure.unwrap();
+            assert_eq!(failure.code, FailureCode::ImportLookupFailed);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_lookup_refused_to_the_end_is_left_for_a_person() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wait = Duration::from_millis(20);
+        let (queue, stub, deps) = waiting_queue(vec![wait]);
+        stub.script(refused());
+        stub.script(refused());
+        let source = file(tmp.path(), "dl/a.flac");
+        let import = owned(job(source, &tmp.path().join("lib")), &alice(), &["a"]);
+        finish(queue.submit(import).await).await;
+
+        let last = done_row(&deps, "a", 2).await;
+        assert_eq!(last.tries_again_at, None);
+        assert_eq!(last.state, DownloadState::Failed(refused().to_string()));
+        assert!(last.retryable);
+        tokio::time::sleep(wait * 5).await;
+        assert_eq!(stub.calls(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_choice_made_while_a_lookup_waits_is_the_last_word() {
+        let tmp = tempfile::tempdir().unwrap();
+        let wait = Duration::from_millis(100);
+        let (queue, stub, deps) = waiting_queue(vec![wait]);
+        stub.script(refused());
+        let source = file(tmp.path(), "dl/a.flac");
+        let import = owned(job(source, &tmp.path().join("lib")), &alice(), &["a"]);
+        finish(queue.submit(import).await).await;
+
+        assert_eq!(queue.retry(&alice(), "a", ImportChoice::AsIs).await, Ok(()));
+        until_imported(&deps, "a").await;
+        tokio::time::sleep(wait * 3).await;
+        assert_eq!(stub.choices(), vec![DriverChoice::Auto, DriverChoice::AsIs]);
+    }
+
+    /// A file no tag can be written to, and an album whose first song was tagged before.
+    #[tokio::test]
+    async fn a_waiting_import_whose_tags_could_not_be_written_is_still_run_again() {
+        for tagged_before in [false, true] {
+            let tmp = tempfile::tempdir().unwrap();
+            let (queue, stub, deps) = waiting_queue(vec![Duration::from_millis(300)]);
+            stub.script(refused());
+            let source = file(tmp.path(), "dl/a.flac");
+            let mut import = owned(job(source, &tmp.path().join("lib")), &alice(), &["a"]);
+            import.cleanup_root = Some(tmp.path().join("dl"));
+            if tagged_before {
+                let good = tmp.path().join("dl/0.flac");
+                std::fs::write(&good, minimal_flac()).unwrap();
+                import.files.insert(0, good);
+                import.mode = ImportMode::Album;
+            }
+            finish(queue.submit(import).await).await;
+
+            let tags = AsIsTagOverrides {
+                artist: "Burial".into(),
+                title: "Unreleased Edit".into(),
+                album: Some("White Label".into()),
+                album_artist: None,
+                year: None,
+            };
+            let tag = ImportChoice::AsIsWithTags(tags);
+            let failed = queue.retry(&alice(), "a", tag).await.unwrap_err();
+            assert_eq!(failed.failure.code, FailureCode::ImportChoiceInvalid);
+            until_imported(&deps, "a").await;
+            assert_eq!(stub.choices(), vec![DriverChoice::Auto; 2]);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_import_that_nobody_watches_answers_a_refused_lookup_at_once() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (queue, stub, _) = waiting_queue(vec![Duration::from_secs(3600)]);
+        stub.script(refused());
+        let import = job(file(tmp.path(), "dl/a.flac"), &tmp.path().join("lib"));
+        let outcome = finish(queue.submit(import).await).await;
+        assert_eq!(outcome.result, refused());
+        assert_eq!(stub.calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn songs_waiting_for_a_lookup_never_hold_up_the_others() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (queue, stub, _) = queue(StubImporter::new().held());
+        let lib = tmp.path().join("lib");
+        let named = |name: &str| {
+            let source = file(tmp.path(), &format!("dl/{name}.flac"));
+            owned(job(source, &lib), &alice(), &[name])
+        };
+        let again = |name: &str| ImportJob {
+            automatic_runs: AutomaticRuns {
+                locked: 0,
+                lookup: 1,
+            },
+            ..named(name)
+        };
+        let mut handles = vec![queue.submit(named("running")).await];
+        while stub.calls() == 0 {
+            tokio::task::yield_now().await;
+        }
+        for import in [
+            again("again-1"),
+            named("new"),
+            again("again-2"),
+            ImportJob {
+                choice: DriverChoice::AsIs,
+                ..named("as-is")
+            },
+            named("newest"),
+        ] {
+            handles.push(queue.submit(import).await);
+        }
+        stub.release(handles.len());
+        for handle in handles {
+            finish(handle).await;
+        }
+        let order: Vec<String> = (stub.seen().into_iter())
+            .map(|(sources, _)| sources[0].file_stem().unwrap().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            order,
+            ["running", "as-is", "new", "newest", "again-1", "again-2"]
+        );
     }
 
     #[tokio::test]
     async fn a_locked_library_is_imported_again_by_the_queue_after_each_wait() {
         let tmp = tempfile::tempdir().unwrap();
         let wait = Duration::from_millis(20);
-        let (queue, stub, deps) = locking_queue(vec![wait, wait]);
+        let (queue, stub, deps) = waiting_queue(vec![wait, wait]);
         stub.script(locked());
         stub.script(locked());
         let locking = owned(
@@ -1787,7 +1948,7 @@ mod tests {
     async fn a_lock_that_outlasts_the_waits_is_left_for_a_person_to_retry() {
         let tmp = tempfile::tempdir().unwrap();
         let wait = Duration::from_millis(20);
-        let (queue, stub, deps) = locking_queue(vec![wait]);
+        let (queue, stub, deps) = waiting_queue(vec![wait]);
         stub.script(locked());
         stub.script(locked());
         let locking = owned(
@@ -1814,7 +1975,7 @@ mod tests {
     async fn a_retry_during_the_wait_leaves_the_queue_nothing_to_run() {
         let tmp = tempfile::tempdir().unwrap();
         let wait = Duration::from_millis(100);
-        let (queue, stub, deps) = locking_queue(vec![wait]);
+        let (queue, stub, deps) = waiting_queue(vec![wait]);
         stub.script(locked());
         let locking = owned(
             job(file(tmp.path(), "dl/a.flac"), &tmp.path().join("lib")),
@@ -1836,7 +1997,7 @@ mod tests {
     async fn a_locked_import_without_rows_retries_inline_within_bounds() {
         let tmp = tempfile::tempdir().unwrap();
         let wait = Duration::from_millis(10);
-        let (queue, stub, _) = locking_queue(vec![wait]);
+        let (queue, stub, _) = waiting_queue(vec![wait]);
         stub.script(locked());
         let outcome = finish(
             queue
@@ -1851,7 +2012,7 @@ mod tests {
         assert_eq!(stub.calls(), 2);
 
         // When the library stays locked past all configured waits, stops cleanly at 1 + waits.len().
-        let (queue2, stub2, _) = locking_queue(vec![wait, wait]);
+        let (queue2, stub2, _) = waiting_queue(vec![wait, wait]);
         stub2.script(locked());
         stub2.script(locked());
         stub2.script(locked());
@@ -1865,25 +2026,28 @@ mod tests {
         assert_eq!(stub2.calls(), 3);
     }
 
-    /// A locked import kept by a queue that waits `waits`, with the row its run left.
-    async fn locked_before_a_restart(
+    /// An import kept after `result` by a queue that waits `waits`, as the ledger gives it back,
+    /// with the row its run left.
+    async fn kept_before_a_restart(
         tmp: &std::path::Path,
+        result: ImportResult,
         waits: Vec<Duration>,
     ) -> (ImportJob, DownloadProgress) {
-        let (queue, stub, deps) = locking_queue(waits);
-        stub.script(locked());
-        let mut locking = owned(
+        let (queue, stub, deps) = waiting_queue(waits);
+        stub.script(result);
+        let mut import = owned(
             job(file(tmp, "dl/a.flac"), &tmp.join("lib")),
             &alice(),
             &["a"],
         );
-        locking.placement = soulbeet::ImportPlacement::CopyOnly;
-        finish(queue.submit(locking).await).await;
+        import.placement = soulbeet::ImportPlacement::CopyOnly;
+        finish(queue.submit(import).await).await;
         let Some(JobEvent::ImportDone(done)) = deps.ledger_events().pop() else {
-            panic!("missing locked import");
+            panic!("missing kept import");
         };
         assert!(done.import.stamps.is_some());
-        let restored = ImportJob::from_stored(done.import, alice());
+        let stored = serde_json::to_string(&done.import).unwrap();
+        let restored = ImportJob::from_stored(serde_json::from_str(&stored).unwrap(), alice());
         (restored, done_row(&deps, "a", 1).await)
     }
 
@@ -1891,15 +2055,15 @@ mod tests {
     async fn a_lock_retry_never_adopts_a_replacement_after_restore() {
         let tmp = tempfile::tempdir().unwrap();
         let delay = Duration::from_secs(3600);
-        let (restored, shown) = locked_before_a_restart(tmp.path(), vec![delay]).await;
+        let (restored, shown) = kept_before_a_restart(tmp.path(), locked(), vec![delay]).await;
         let path = restored.files[0].clone();
-        let (queue, stub, deps) = locking_queue(vec![delay]);
+        let (queue, stub, deps) = waiting_queue(vec![delay]);
         queue.restore(restored, &[shown]).await.unwrap();
         let kept = queue.kept(&alice(), "a").unwrap();
         std::fs::rename(&path, tmp.path().join("original.flac")).unwrap();
         std::fs::write(&path, b"").unwrap();
 
-        queue.clone().retry_locked(kept, Duration::ZERO).await;
+        queue.clone().run_again(kept, Duration::ZERO).await;
         let row = done_row(&deps, "a", 1).await;
         assert_eq!(row.failure.unwrap().code, FailureCode::SourceFileChanged);
         assert!(!row.retryable);
@@ -1963,15 +2127,53 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_locked_import_restored_after_a_restart_is_imported_again_by_the_queue() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (restored, shown) =
-            locked_before_a_restart(tmp.path(), vec![Duration::from_secs(3600)]).await;
-        let promised = shown.failure.as_ref().and_then(|f| f.retry_after_seconds);
-        assert_eq!(promised, Some(3600));
+    async fn a_waiting_import_goes_on_where_it_was_after_a_restart() {
+        for result in [locked(), refused()] {
+            let tmp = tempfile::tempdir().unwrap();
+            let hour = Duration::from_secs(3600);
+            let (restored, shown) =
+                kept_before_a_restart(tmp.path(), result.clone(), vec![hour]).await;
+            let runs = restored.automatic_runs;
+            assert_eq!(runs.locked + runs.lookup, 1);
+            let overdue = DownloadProgress {
+                tries_again_at: shown.tries_again_at.map(|at| at - 2 * 3600),
+                ..shown.clone()
+            };
 
-        let (queue, stub, deps) = locking_queue(vec![Duration::from_millis(20)]);
-        assert_eq!(queue.restore(restored, &[shown]).await, Ok(()));
+            // Its time has not come: it only waits.
+            let (queue, stub, _) = waiting_queue(vec![Duration::from_millis(20)]);
+            assert_eq!(queue.restore(restored.clone(), &[shown]).await, Ok(()));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            assert_eq!(stub.calls(), 0);
+
+            // The runs of before count: nothing is left once this one is refused.
+            let (queue, stub, deps) = waiting_queue(vec![Duration::from_millis(20)]);
+            stub.script(result.clone());
+            assert_eq!(queue.restore(restored.clone(), &[overdue]).await, Ok(()));
+            let last = done_row(&deps, "a", 1).await;
+            assert_eq!(last.state, DownloadState::Failed(result.to_string()));
+            assert_eq!(last.tries_again_at, None);
+            assert_eq!(stub.calls(), 1);
+        }
+    }
+
+    /// An older version told how long a locked library waits, not until when.
+    #[tokio::test]
+    async fn a_locked_import_an_older_version_kept_is_imported_again_by_the_queue() {
+        let tmp = tempfile::tempdir().unwrap();
+        let hour = Duration::from_secs(3600);
+        let (kept, shown) = kept_before_a_restart(tmp.path(), locked(), vec![hour]).await;
+        let mut stored = serde_json::to_value(kept.stored().unwrap()).unwrap();
+        stored.as_object_mut().unwrap().remove("automatic_runs").unwrap();
+        let old = ImportJob::from_stored(serde_json::from_value(stored).unwrap(), alice());
+        assert!(old.automatic_runs.is_none());
+        let shown = DownloadProgress {
+            tries_again_at: None,
+            ..shown
+        };
+
+        let (queue, stub, deps) = waiting_queue(vec![Duration::from_millis(20)]);
+        assert_eq!(queue.restore(old, &[shown]).await, Ok(()));
         until_imported(&deps, "a").await;
         assert_eq!(stub.calls(), 1);
         assert_eq!(queue.import_choices(&alice(), "a"), Err(nothing_to_retry()));
@@ -1980,11 +2182,11 @@ mod tests {
     #[tokio::test]
     async fn a_locked_import_out_of_tries_is_only_kept_after_a_restart() {
         let tmp = tempfile::tempdir().unwrap();
-        let (restored, shown) = locked_before_a_restart(tmp.path(), vec![]).await;
+        let (restored, shown) = kept_before_a_restart(tmp.path(), locked(), vec![]).await;
         assert_eq!(shown.failure.as_ref().unwrap().retry_after_seconds, None);
 
         let wait = Duration::from_millis(20);
-        let (queue, stub, _) = locking_queue(vec![wait]);
+        let (queue, stub, _) = waiting_queue(vec![wait]);
         assert_eq!(queue.restore(restored, &[shown]).await, Ok(()));
         tokio::time::sleep(wait * 5).await;
         assert_eq!(stub.calls(), 0);
@@ -2155,7 +2357,7 @@ mod tests {
             choices: None,
             duplicates: crate::import_queue::Duplicates::AsConfigured,
             last_run: None,
-            lock_retries: 0,
+            automatic_runs: Default::default(),
             placement: soulbeet::ImportPlacement::Default,
         })
     }
@@ -2301,7 +2503,7 @@ mod tests {
             choices: None,
             duplicates: crate::import_queue::Duplicates::AsConfigured,
             last_run: None,
-            lock_retries: 0,
+            automatic_runs: Default::default(),
             placement: soulbeet::ImportPlacement::CopyOnly,
         });
         assert!(store.record(&album_job, true).dropped.is_empty());

@@ -1,6 +1,7 @@
 #[cfg(feature = "server")]
 use std::{
     collections::HashMap,
+    net::SocketAddr,
     path::{Path, PathBuf},
     sync::{Arc, LazyLock, PoisonError},
 };
@@ -19,6 +20,7 @@ use soulbeet::{
     archive::{ArchiveBackend, EngineCell, EngineSettings},
     beets::{BeetsImporter, BeetsSettings},
     gdstudio::GdStudioBackend,
+    musicbrainz::lookups,
     slskd::{DownloadConfig, SoulseekClientBuilder},
     ytdlp::YtDlpBackend,
     BackendError, DownloadBackend, MusicImporter, NavidromeClient,
@@ -650,6 +652,15 @@ impl<'a> BackendCache<'a> {
     }
 }
 
+/// Starts what imports ask in place of MusicBrainz. Without it beets asks MusicBrainz itself.
+#[cfg(feature = "server")]
+fn answer_imports() -> Option<SocketAddr> {
+    let started = lookups::start(Box::new(|| local_catalog().map(|held| held as _)));
+    started
+        .inspect_err(|e| tracing::warn!("Imports ask MusicBrainz themselves: {e}"))
+        .ok()
+}
+
 #[cfg(feature = "server")]
 fn init_importer(id: &str) -> Result<Arc<dyn MusicImporter>, String> {
     match id {
@@ -663,6 +674,7 @@ fn init_importer(id: &str) -> Result<Arc<dyn MusicImporter>, String> {
                 python: config.beets_python().map(Path::to_path_buf),
                 libraries: beets_libraries(config.database_url())?,
                 limits: Default::default(),
+                musicbrainz: answer_imports(),
             })))
         }
         _ => Err(format!("Unknown importer: {}", id)),

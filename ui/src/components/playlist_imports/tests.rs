@@ -18,6 +18,7 @@ fn job(id: &str, state: &str) -> ImportJobSummary {
         state: state.to_string(),
         error: None,
         failure: None,
+        tries_again_at: None,
         candidates: vec![],
     }
 }
@@ -29,6 +30,18 @@ fn not_found() -> Failure {
         RetryAdvice::SameSourceLater,
         "raw words of a service",
     )
+}
+
+#[test]
+fn a_playlist_import_that_runs_again_by_itself_says_when() {
+    let t = Translator(Locale::En);
+    let mut waits = job("j1", "needs_decision");
+    let quiet = import_job_row(t, &waits, false);
+    waits.tries_again_at = Some(1_766_320_320);
+    let row = import_job_row(t, &waits, false);
+    assert!(row.note[0].starts_with("Tries again by itself at "), "{:?}", row.note);
+    assert_eq!((row.section, row.main, row.menu), (quiet.section, quiet.main, quiet.menu));
+    assert!(import_details(t, &waits).next_try.is_some());
 }
 
 #[test]

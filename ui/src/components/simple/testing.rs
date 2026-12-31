@@ -1,6 +1,7 @@
 //! Drives rendered components in tests: events, and what they render.
 
-use std::{any::Any, rc::Rc};
+use std::sync::mpsc::{channel, RecvTimeoutError};
+use std::{any::Any, rc::Rc, time::Duration};
 
 use dioxus::core::{
     AttributeValue, DynamicNode, ElementId, Mutation, TemplateAttribute, TemplateNode, VNode,
@@ -78,6 +79,28 @@ pub(crate) fn settle(dom: &mut VirtualDom) {
             break;
         }
     }
+}
+
+/// Fails when `run` never comes back. It has a thread of its own, where timers go on while it is busy.
+pub(crate) fn comes_back(run: impl FnOnce() + Send + 'static) {
+    let (tell, over) = channel();
+    let app = std::thread::spawn(move || {
+        let mut timers = tokio::runtime::Builder::new_multi_thread();
+        let timers = timers.worker_threads(1).enable_time().build().unwrap();
+        let _entered = timers.enter();
+        run();
+        let _ = tell.send(());
+    });
+    let waited = over.recv_timeout(Duration::from_secs(20));
+    assert_ne!(waited, Err(RecvTimeoutError::Timeout), "the app hangs");
+    if let Err(panic) = app.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// Runs `act` before the effects of every component that has some to run.
+pub(crate) fn before_effects(dom: &VirtualDom, act: impl FnOnce() + 'static) {
+    dom.in_scope(ScopeId::ROOT, || dioxus::core::queue_effect(act));
 }
 
 /// Fires `name` with `data` at `target`, runs what that starts, and tells

@@ -191,7 +191,7 @@ pub fn import_job(
         choices: None,
         duplicates: Duplicates::of(duplicates, user),
         last_run: None,
-        lock_retries: 0,
+        automatic_runs: Default::default(),
         placement: soulbeet::ImportPlacement::CopyOnly,
     }
 }

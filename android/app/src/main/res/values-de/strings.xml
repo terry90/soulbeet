@@ -1042,6 +1042,7 @@
     <string name="downloads_label_file">Datei</string>
     <string name="downloads_label_kept_in">Gespeichert in</string>
     <string name="downloads_label_last_check">Letzte Prüfung</string>
+    <string name="downloads_label_next_try">Nächster Versuch</string>
     <string name="downloads_label_result">Ergebnis</string>
     <string name="downloads_label_service">Dienst</string>
     <string name="downloads_label_size">Größe</string>
@@ -1138,6 +1139,7 @@
     <string name="downloads_state_waiting_ahead">Wartet auf Mediathek (%1$s davor)</string>
     <string name="downloads_still_downloading">Noch %1$d im Download</string>
     <string name="downloads_still_not_listed">Erneut geprüft. Noch nicht da.</string>
+    <string name="downloads_tries_again">Neuer Versuch automatisch um %1$s</string>
     <string name="downloads_try_again">Erneut versuchen</string>
     <string name="downloads_try_again_in">Erneut in %1$s s</string>
     <string name="downloads_waiting_for_list">Warte auf die aktuelle Liste.</string>

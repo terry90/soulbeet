@@ -1,12 +1,11 @@
 //! Synced karaoke lyrics parsing, active-line binary lookup, and reactive [`LyricsPanel`].
 
-use dioxus::core::Task;
 use dioxus::prelude::*;
 use shared::client::{TrackLyricWord, TrackLyrics};
 use soulbeet_i18n::use_i18n;
 
 use super::lyrics_fill::{line_fill, playback_jumped, LitLine, SungLine};
-use crate::{sleep_ms, use_player, IconLoader, IconMic2, IconRefreshCw, PlayerState};
+use crate::{sleep_ms, use_one_task, use_player, IconLoader, IconMic2, IconRefreshCw, PlayerState};
 
 /// Normalized lyric line ready for synced or plain display.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -358,7 +357,7 @@ pub fn LyricsPanel(
             None
         }
     });
-    let mut line_timer = use_signal(|| None::<Task>);
+    let line_timer = use_one_task();
     let mut timed_line = use_signal(|| None::<TimedLine>);
     // Track, seek count and position at the last tick, to start the fill again after a jump.
     let last_tick =
@@ -372,9 +371,7 @@ pub fn LyricsPanel(
         let norm = normalized.read();
         let (is_synced, lines) = &*norm;
 
-        if let Some(task) = line_timer.take() {
-            task.cancel();
-        }
+        line_timer.stop();
         let held = timed_line
             .take()
             .filter(|line| line.still_playing(&current, pos_ms));
@@ -409,7 +406,7 @@ pub fn LyricsPanel(
             lit.set(next_lit);
         }
         if let Some((idx, wait_ms, elapsed_ms)) = next.filter(|_| current.playing) {
-            line_timer.set(Some(spawn(async move {
+            line_timer.run(async move {
                 sleep_ms(u32::try_from(wait_ms).unwrap_or(u32::MAX)).await;
                 if LyricPlayback::from_state(&player.state_signal().peek()) != current {
                     return;
@@ -421,7 +418,7 @@ pub fn LyricsPanel(
                 }));
                 let shown = *lit.peek();
                 lit.set(LitLine::light(shown, Some(idx), elapsed_ms, false));
-            })));
+            });
         }
     });
 
@@ -1046,6 +1043,65 @@ mod tests {
         assert!(html.contains("duration-[280ms]"), "{html}");
         assert!(!html.contains("transform:"), "{html}");
         assert!(!html.contains("transition:"), "{html}");
+    }
+
+    #[test]
+    fn a_pause_in_the_moment_of_the_next_line_does_not_hang_the_app() {
+        use std::{cell::Cell, thread::sleep, time::Duration};
+
+        use crate::components::simple::testing;
+        use crate::{PlaybackStatus, PlayerCommand, PlayerProvider, PlayerTrack};
+
+        thread_local! {
+            static STATE: Cell<Option<Signal<PlayerState>>> = const { Cell::new(None) };
+        }
+
+        fn app() -> Element {
+            let state = use_signal(|| {
+                let mut state = PlayerState::default();
+                state.hydrate_restored_session(
+                    vec![PlayerTrack::default()],
+                    0,
+                    PlaybackStatus::Playing,
+                );
+                state
+            });
+            use_hook(|| STATE.set(Some(state)));
+            let line = |start_ms| TrackLyricLine {
+                start_ms: Some(start_ms),
+                text: "Line".into(),
+                words: Vec::new(),
+            };
+            let lyrics = vec![TrackLyrics {
+                display_artist: None,
+                display_title: None,
+                lang: "en".into(),
+                synced: true,
+                offset_ms: None,
+                lines: vec![line(0), line(LYRIC_LEAD_MS + 300)],
+            }];
+            rsx! {
+                PlayerProvider {
+                    state,
+                    position_secs: use_signal(|| 0.0),
+                    duration_secs: use_signal(|| 30.0),
+                    on_command: |_: PlayerCommand| {},
+                    LyricsPanel { lyrics, has_track: true, fetched: true }
+                }
+            }
+        }
+
+        testing::comes_back(|| {
+            let mut dom = VirtualDom::new(app);
+            dom.rebuild_in_place();
+            testing::settle(&mut dom);
+            let mut state = STATE.get().unwrap();
+            dom.in_scope(ScopeId::ROOT, || {
+                state.write().status = PlaybackStatus::Paused
+            });
+            testing::before_effects(&dom, || sleep(Duration::from_millis(400)));
+            testing::settle(&mut dom);
+        });
     }
 
     #[test]

@@ -6,7 +6,7 @@
 use crate::auth::UserId;
 use crate::core::delete_guard::{PreviewedFile, ReplaceSet};
 use crate::core::library::SongFacts;
-use crate::import_queue::KeptRun;
+use crate::import_queue::{AutomaticRuns, KeptRun};
 use crate::transfer_registry::TransferRegistry;
 use serde::{Deserialize, Serialize};
 use shared::backends::Delivery;
@@ -110,6 +110,15 @@ impl JobState {
             Searching | Queued | Downloading | Importing | Indexing
         )
     }
+
+    /// When the import that a slot in this state keeps runs again by itself, as its last `row`
+    /// says.
+    pub fn tries_again_at(self, row: Option<&DownloadProgress>) -> Option<i64> {
+        match self {
+            JobState::NeedsDecision => row?.tries_again_at,
+            _ => None,
+        }
+    }
 }
 
 /// The state of a job whose slots are in `slots` (D6). `slots` is never empty.
@@ -161,6 +170,10 @@ pub struct StoredImport {
     /// runs were kept.
     #[serde(default)]
     pub last_run: Option<KeptRun>,
+    /// The runs the queue made of it by itself. A row stored before they were counted reads as
+    /// none.
+    #[serde(default, skip_serializing_if = "AutomaticRuns::is_none")]
+    pub automatic_runs: AutomaticRuns,
 }
 
 /// One archival upgrade can replace only this particular copy of the recording.
@@ -1970,6 +1983,7 @@ mod tests {
             choice: DriverChoice::Auto,
             duplicates: DuplicateRule::Guarded,
             last_run: None,
+            automatic_runs: Default::default(),
             rows: vec![(
                 slot.clone(),
                 row_of("j1", 0, "01.flac", DownloadState::ImportQueued(1), 100),
@@ -2188,6 +2202,7 @@ mod tests {
             choice: DriverChoice::Auto,
             duplicates: DuplicateRule::Skip,
             last_run: None,
+            automatic_runs: Default::default(),
             rows: vec![(
                 slot.clone(),
                 row_of("j1", 0, "01.flac", DownloadState::ImportQueued(1), 100),
@@ -2263,6 +2278,7 @@ mod tests {
             choice: DriverChoice::Auto,
             duplicates: DuplicateRule::Guarded,
             last_run: None,
+            automatic_runs: Default::default(),
             rows: vec![(
                 JobSlot {
                     job: "j1".into(),
@@ -3763,6 +3779,7 @@ mod tests {
                 choice: DriverChoice::Auto,
                 duplicates: DuplicateRule::Guarded,
                 last_run: None,
+                automatic_runs: Default::default(),
                 rows: vec![(slot.clone(), imported.clone())],
             },
             rows: vec![imported.clone()],
@@ -3858,6 +3875,7 @@ mod tests {
                     choice: DriverChoice::Auto,
                     duplicates: DuplicateRule::Guarded,
                     last_run: None,
+                    automatic_runs: Default::default(),
                     rows: vec![(row.job.clone().unwrap(), row.clone())],
                 },
                 results: vec![(

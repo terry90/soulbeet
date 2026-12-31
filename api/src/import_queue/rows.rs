@@ -159,6 +159,10 @@ pub fn rows_for_done(
         Some(wait) => retried_in(failure, wait),
         None => failure,
     });
+    let tries_again_at = (done.retry_in).map(|wait| {
+        let secs = i64::try_from(wait.as_secs()).unwrap_or(i64::MAX);
+        chrono::Utc::now().timestamp().saturating_add(secs)
+    });
     rows.iter()
         .enumerate()
         .map(|(i, row)| {
@@ -168,6 +172,7 @@ pub fn rows_for_done(
                 error: error.clone(),
                 failure: after.clone(),
                 skip,
+                tries_again_at,
                 retryable,
                 index: waits.then_some(IndexState::Waiting),
                 library_check: (state == DownloadState::Imported && !waits)
@@ -186,8 +191,8 @@ pub fn rows_for_done(
 /// `failure`, of a run the queue makes again by itself after `wait`, saying so.
 fn retried_in(failure: Failure, wait: Duration) -> Failure {
     let secs = wait.as_secs();
-    let when = match secs >= 60 && secs.is_multiple_of(60) {
-        true => format!("{} min", secs / 60),
+    let when = match secs >= 60 {
+        true => format!("{} min", secs.div_ceil(60)),
         false => format!("{secs} s"),
     };
     let message = format!("{}; Soulbeet tries again in {when}", failure.message);
@@ -280,7 +285,7 @@ mod tests {
             choices: None,
             duplicates: crate::import_queue::Duplicates::AsConfigured,
             last_run: None,
-            lock_retries: 0,
+            automatic_runs: Default::default(),
             placement: soulbeet::ImportPlacement::Default,
         }
     }
@@ -644,6 +649,39 @@ mod tests {
             (&rows[0].failure, rows[0].skip, &rows[0].error),
             (&None, None, &None)
         );
+    }
+
+    #[test]
+    fn a_refused_lookup_row_carries_the_time_of_the_next_run() {
+        let refused = ImportResult {
+            outcome: ImportOutcome::LookupFailed {
+                source: "MusicBrainz".into(),
+                message: "too many 503 error responses".into(),
+            },
+            ..imported()
+        };
+        let now = chrono::Utc::now().timestamp();
+        let run = |retry_in| {
+            let done = JobOutcome {
+                retry_in,
+                ..done(refused.clone())
+            };
+            let job = job("/dl/a.flac", ImportMode::Singleton);
+            rows_for_done(&[row("a")], &job, &done).remove(0)
+        };
+
+        let waiting = run(Some(Duration::from_secs(3_700)));
+        let at = waiting.tries_again_at.unwrap();
+        assert!((now + 3_700..now + 3_760).contains(&at));
+        let failure = waiting.failure.clone().unwrap();
+        assert_eq!(failure.code, FailureCode::ImportLookupFailed);
+        assert_eq!(failure.retry_after_seconds, Some(3_700));
+        assert!(failure.message.ends_with("; Soulbeet tries again in 62 min"));
+        assert!(waiting.retryable);
+        let importing = row_with_state(waiting, DownloadState::Importing);
+        assert_eq!(importing.tries_again_at, None);
+
+        assert_eq!(run(None).tries_again_at, None);
     }
 
     /// The row of a run the queue makes again by itself says when, and the

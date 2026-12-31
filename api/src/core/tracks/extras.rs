@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use shared::client::{TrackLyricLine, TrackLyrics};
 use shared::failure::{cut_json, Failure, FailureCode, RetryAdvice, Stage, TEXT_MAX_CHARS};
 use shared::recommendation::normalize_for_matching;
+use soulbeet::http::mb_turns;
 use soulbeet::navidrome::models::NativeSong;
 use tracing::info;
 
@@ -46,8 +47,6 @@ const MAX_ART_BYTES: usize = 10 * 1024 * 1024;
 const MAX_LYRICS_BYTES: usize = 512 * 1024;
 /// Hard cap on MusicBrainz JSON response body size (1 MiB).
 const MAX_MUSICBRAINZ_BYTES: usize = 1024 * 1024;
-/// Minimum spacing between consecutive MusicBrainz API requests (1.1s obeys their 1 req/sec policy).
-pub(crate) const MUSICBRAINZ_MIN_SPACING: Duration = Duration::from_millis(1100);
 /// Maximum redirect hops followed when downloading cover art from Cover Art Archive.
 const MAX_CAA_REDIRECTS: usize = 5;
 
@@ -154,11 +153,6 @@ pub(crate) trait ExtrasFetcher: Send + Sync {
     ) -> Result<Option<FetchedLyrics>, String>;
 }
 
-/// Process-wide timestamp of the last live MusicBrainz API request so concurrent backfills and
-/// previews across users share the 1 req/sec rate limit cleanly.
-static GLOBAL_MB_LAST_REQUEST: LazyLock<tokio::sync::Mutex<Option<tokio::time::Instant>>> =
-    LazyLock::new(|| tokio::sync::Mutex::new(None));
-
 type LyricsQuery = (String, String, Option<String>, Option<u32>);
 type PendingLyrics = tokio::sync::OnceCell<Result<Option<FetchedLyrics>, String>>;
 
@@ -173,10 +167,6 @@ pub(crate) struct LiveExtrasFetcher {
     mb_base: String,
     lrclib_base: String,
     pending_lyrics: Mutex<HashMap<LyricsQuery, Weak<PendingLyrics>>>,
-    /// Minimum spacing enforced between MusicBrainz API requests.
-    mb_min_spacing: Duration,
-    /// Optional per-instance pacing lock (used in unit tests); `None` shares `GLOBAL_MB_LAST_REQUEST`.
-    mb_last_request: Option<tokio::sync::Mutex<Option<tokio::time::Instant>>>,
 }
 
 impl Default for LiveExtrasFetcher {
@@ -187,37 +177,23 @@ impl Default for LiveExtrasFetcher {
 
 impl LiveExtrasFetcher {
     pub(crate) fn new() -> Self {
-        let mut fetcher = Self::build_client(
+        Self::build_client(
             "https://coverartarchive.org".into(),
             "https://musicbrainz.org".into(),
             "https://lrclib.net".into(),
-            MUSICBRAINZ_MIN_SPACING,
             true,
-        );
-        fetcher.mb_last_request = None;
-        fetcher
+        )
     }
 
     #[cfg(test)]
     pub(crate) fn with_bases(caa_base: String, mb_base: String, lrclib_base: String) -> Self {
-        Self::build_client(caa_base, mb_base, lrclib_base, Duration::ZERO, false)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_bases_and_pace(
-        caa_base: String,
-        mb_base: String,
-        lrclib_base: String,
-        mb_min_spacing: Duration,
-    ) -> Self {
-        Self::build_client(caa_base, mb_base, lrclib_base, mb_min_spacing, true)
+        Self::build_client(caa_base, mb_base, lrclib_base, false)
     }
 
     fn build_client(
         caa_base: String,
         mb_base: String,
         lrclib_base: String,
-        mb_min_spacing: Duration,
         enforce_caa_ssrf: bool,
     ) -> Self {
         let client = reqwest::Client::builder()
@@ -246,27 +222,7 @@ impl LiveExtrasFetcher {
             mb_base,
             lrclib_base,
             pending_lyrics: Mutex::default(),
-            mb_min_spacing,
-            mb_last_request: Some(tokio::sync::Mutex::new(None)),
         }
-    }
-
-    async fn pace_musicbrainz(&self) {
-        if self.mb_min_spacing.is_zero() {
-            return;
-        }
-        let lock = self
-            .mb_last_request
-            .as_ref()
-            .unwrap_or(&GLOBAL_MB_LAST_REQUEST);
-        let mut last = lock.lock().await;
-        if let Some(prev) = *last {
-            let elapsed = prev.elapsed();
-            if let Some(remaining) = self.mb_min_spacing.checked_sub(elapsed) {
-                tokio::time::sleep(remaining).await;
-            }
-        }
-        *last = Some(tokio::time::Instant::now());
     }
 
     async fn lookup_lyrics(
@@ -529,7 +485,7 @@ impl LiveExtrasFetcher {
         if mbid.is_empty() || mbid.contains(['/', '\\', '?', '#']) {
             return Ok(None);
         }
-        self.pace_musicbrainz().await;
+        mb_turns().after_others().await;
         let url = format!("{}/ws/2/recording/{mbid}?inc=releases&fmt=json", self.mb_base);
         let resp = self
             .client
@@ -559,7 +515,7 @@ impl LiveExtrasFetcher {
         if artist.trim().is_empty() || album.trim().is_empty() {
             return Ok(vec![]);
         }
-        self.pace_musicbrainz().await;
+        mb_turns().after_others().await;
         let query = format!(
             "artist:\"{}\" AND release:\"{}\"",
             escape_lucene(artist.trim()),
@@ -2518,28 +2474,28 @@ mod tests {
         assert_eq!(caa_art.ext, "jpg");
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn live_fetcher_enforces_musicbrainz_1100ms_spacing() {
-        let fetcher = LiveExtrasFetcher::with_bases_and_pace(
-            "http://127.0.0.1:9".into(),
-            "http://127.0.0.1:9".into(),
-            "http://127.0.0.1:9".into(),
-            MUSICBRAINZ_MIN_SPACING,
-        );
+    #[tokio::test]
+    async fn covers_are_looked_up_after_what_a_listener_asks() {
+        let nobody = || "http://127.0.0.1:9".to_string();
+        let fetcher = LiveExtrasFetcher::with_bases(nobody(), nobody(), nobody());
+        let turns = mb_turns();
+        let asking = turns.ask();
+        let cover = fetcher.release_mbid_for_recording("a");
+        tokio::pin!(cover);
+        let early = tokio::time::timeout(Duration::from_secs(3), &mut cover).await;
+        assert!(early.is_err());
+        drop(asking);
+        assert!(cover.await.is_err());
+    }
 
-        let t0 = tokio::time::Instant::now();
-        fetcher.pace_musicbrainz().await;
-        let t1 = tokio::time::Instant::now();
-        assert_eq!(t1.duration_since(t0), Duration::ZERO);
-
-        fetcher.pace_musicbrainz().await;
-        let t2 = tokio::time::Instant::now();
-        assert!(
-            t2.duration_since(t1) >= MUSICBRAINZ_MIN_SPACING,
-            "second MusicBrainz request must wait at least {:?}, waited {:?}",
-            MUSICBRAINZ_MIN_SPACING,
-            t2.duration_since(t1)
-        );
+    #[tokio::test]
+    async fn covers_are_looked_up_in_the_pace_of_the_whole_server() {
+        let nobody = || "http://127.0.0.1:9".to_string();
+        let fetcher = LiveExtrasFetcher::with_bases(nobody(), nobody(), nobody());
+        let started = std::time::Instant::now();
+        assert!(fetcher.release_mbid_for_recording("a").await.is_err());
+        assert!(fetcher.search_release_mbids("Marrow Choir", "Night Ferry").await.is_err());
+        assert!(started.elapsed() >= Duration::from_secs(1));
     }
 
     #[tokio::test]

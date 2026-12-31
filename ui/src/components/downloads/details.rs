@@ -24,6 +24,7 @@ pub struct RowDetails {
     pub results: Vec<String>,
     /// When the library was last looked through for it.
     pub last_check: Option<String>,
+    pub next_try: Option<String>,
     /// What only rows of this kind have, under the names of these facts.
     pub facts: Vec<(&'static str, String)>,
     pub service: Option<String>,
@@ -71,8 +72,15 @@ fn results(t: Translator, card: &TransferCard) -> Vec<String> {
         .collect()
 }
 
+/// When an import runs again by itself, as the clock of the listener says it. It is never more
+/// than an hour away.
+pub(crate) fn tries_again_text(t: Translator, at: i64) -> Option<String> {
+    let at = DateTime::from_timestamp(at, 0)?.with_timezone(&Local);
+    Some(t.downloads_tries_again(at.format("%H:%M")))
+}
+
 /// `at`, in seconds, as the clock and the calendar of `now` say it.
-fn clock_time<Z: TimeZone>(t: Translator, at: i64, now: &DateTime<Z>) -> Option<String> {
+pub(crate) fn clock_time<Z: TimeZone>(t: Translator, at: i64, now: &DateTime<Z>) -> Option<String> {
     let at = DateTime::from_timestamp(at, 0)?.with_timezone(&now.timezone());
     let (day, time) = (at.date_naive(), at.time().format("%H:%M"));
     Some(match day == now.date_naive() {
@@ -92,6 +100,7 @@ pub(super) fn transfer_details(
         title: card.title.clone(),
         results: results(t, card),
         last_check: (known.last_check).and_then(|at| clock_time(t, at, &Local::now())),
+        next_try: (known.tries_again_at).and_then(|at| clock_time(t, at, &Local::now())),
         service: known.service.map(|service| service.name.to_string()),
         backend: known.service,
         source: (!known.sources.is_empty()).then(|| known.sources.join(", ")),
@@ -139,6 +148,7 @@ pub fn DetailsDialog(
     let lines: Vec<(&'static str, Vec<String>)> = vec![
         (t.downloads_label_result(), details.results.clone()),
         single(t.downloads_label_last_check(), details.last_check),
+        single(t.downloads_label_next_try(), details.next_try),
         single(t.downloads_label_service(), details.service),
         single(t.downloads_label_source(), details.source),
         single(t.downloads_label_size(), details.size),

@@ -457,7 +457,7 @@ impl Report {
                 .collect();
             let has_explicit_skip = self.tasks.iter().any(|t| t.skipped == Some(true));
             let has_logged_skip = !skipped_paths.is_empty();
-            if *choice == DriverChoice::Auto
+            if choice.is_automatic()
                 && (result.tasks.total > result.tasks.imported
                     || has_explicit_skip
                     || has_logged_skip)
@@ -489,7 +489,7 @@ impl Report {
             return result;
         }
         match choice {
-            DriverChoice::Auto => {
+            DriverChoice::Auto | DriverChoice::AutoFor { .. } => {
                 let task_choices = Self::resolve_task_choices(self.tasks, skipped_paths, true);
                 result.choices = collect_skipped_choices(&task_choices, mode);
             }

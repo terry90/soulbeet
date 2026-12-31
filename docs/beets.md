@@ -68,6 +68,30 @@ Default `beet import` flags used:
 -   `-d [target_path]`: Import to your personal library folder (or the Discovery profile subdirectory for discovery runs).
 -   `--log [file]`: Where beets writes its import log
 
+## MusicBrainz lookups
+
+Beets does not ask `musicbrainz.org` itself. Soulbeet starts a small service for it that listens on `127.0.0.1` only, on a free port, and the import driver sends beets' MusicBrainz requests there. The service answers `GET` requests below `/ws/2/` and asks one host: `musicbrainz.org` over HTTPS, or [`MUSICBRAINZ_HOST`](configuration.md#environment-variables). There is nothing to configure, and no port to publish.
+
+MusicBrainz refuses requests (HTTP 503) from everybody when it is busy. The service copes with that better than one import can:
+
+-   All imports and the rest of the server share one pace of about one request per second. What the server itself asks, such as a search or an album page, goes before imports.
+-   A refused request is sent again for up to three minutes, after the pause MusicBrainz asks for. The import waits and stays alive. When a request was given up, later ones wait only a few seconds until MusicBrainz answers again. One import waits at most 15 minutes in all, then its lookup counts as failed.
+-   Equal requests at the same time are sent once, and answers are kept in memory for 30 minutes (32 MiB at most).
+-   With the [music catalog](configuration.md#music-catalog) installed, a search is answered from it when it holds a song or album with that name and artist. MusicBrainz is searched when none of them fits the files. The chosen recording or release is still read from MusicBrainz.
+-   When MusicBrainz refuses that to the end and the catalog knows the recording or release, the files are tagged from the catalog. Such an import has no label, catalogue number, genres or composer, and its sort names are derived from the names. The server log says `MusicBrainz refused, recording ... is tagged from the music catalog`. Match the files again later to fill in the rest.
+
+The bundled `mbtwopass` plugin also looks up fewer results: most songs need one search and one lookup (see [beets-plugins.md](beets-plugins.md)).
+
+To let beets ask MusicBrainz itself, or a mirror for imports alone, set the host in your beets config or overlay. Then none of the above applies, and beets uses its own retries and rate limit:
+
+```yaml
+musicbrainz:
+  host: musicbrainz.example.org
+  https: yes
+```
+
+`host: musicbrainz.org` does the same with the official server. Beets also asks MusicBrainz itself when the service cannot start, which the server log says.
+
 ## Skipped imports
 
 In quiet mode, beets skips files it cannot match confidently. Soulbeet keeps the download. For a playlist, open **Activity > Imports** and find the track under **Needs a match** in **Playlist Imports**. You can finish the import there even if the list of **Transfers** has not loaded yet. While the page says **Reconnecting…**, the buttons of this list wait. Every other download is under **Needs a match** in **Transfers**.
@@ -154,9 +178,22 @@ If you delete a music folder to start it over, delete its folder under `beets-li
 
 Each Discovery profile folder (`Discovery/Balanced` and the others) has a library of its own too. Soulbeet drops a track from its folder's library when it deletes the file, and from its profile folder's library when a discovery track is removed, expires or is kept. On each start it also drops, from the library of each music folder and of each of its profile folders, the tracks whose file is gone. Only the library entries go: no file is touched. A library some of whose tracks are gone and none of whose tracks has its file there is left as it is, since a share that is not mounted looks the same, and so is a track in a folder Soulbeet cannot read.
 
-### When the library database is locked
+### When an import tries again by itself
 
-A lock can also come from another program that has the database open, such as a `beet` command you started or a backup tool. When an import finds the database locked, it is under **Failed**, and its **Details** say "The beets library database is locked" and when Soulbeet tries again: it imports the files again by itself after 1, 5 and 15 minutes. **Try again** works during that time too. When the last try still finds it locked, close the other program or move the data folder to a local disk, then press **Try again**. A restart starts the tries over, from the 1 minute wait.
+Two problems pass without your help, so Soulbeet imports the files again by itself:
+
+-   **MusicBrainz does not answer.** It turns everybody away when it is busy. Soulbeet tries again after 1, 5, 15 and 30 minutes, then every hour for a day.
+-   **The library database is locked** by another program that has it open, such as a `beet` command you started or a backup tool. Soulbeet tries again after 1, 5 and 15 minutes.
+
+The song is under **Failed** in **Transfers** meanwhile, with "Tries again by itself at" and the time under its name. You can still decide sooner: **Try again**, **Choose match** and **Import with current tags** work at once and replace the next try. Many waiting songs are spread over some minutes, and songs imported with their current tags go ahead of them. The tries go on after a restart where they stopped.
+
+When the last try fails too, the song stays under **Failed** and **Try again** starts over. For a locked database, first close the other program or move the data folder to a local disk.
+
+Some imports have no place in **Transfers** where they could wait. An import of a [folder of music](#reviewing-an-import) tries the songs again that MusicBrainz did not answer for, twice, after 1 and 5 minutes, once all others had their turn. A song you add to your library from Discover stays in Discover, and a song you match again keeps its tags. Try those again later.
+
+### Looking up what was asked for
+
+When you pick a song or an album from the catalog, or a playlist or a connected app asks for one, Soulbeet knows its MusicBrainz ID. beets looks that ID up first and takes it when the files are as close to it as a strong match has to be (`match.strong_rec_thresh`). Otherwise it searches as always, so a wrong file never gets the tags of the song you wanted.
 
 ### Interacting with your library
 

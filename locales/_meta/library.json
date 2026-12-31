@@ -1244,6 +1244,10 @@
     "context": "When the library was last looked through for a song, when that was today. {time} is a clock time, such as 14:32",
     "android": "app"
   },
+  "downloads.label_next_try": {
+    "context": "When a song that could not be added yet is tried again by itself, in front of the time",
+    "android": "app"
+  },
   "downloads.result_waiting_scan": {
     "context": "The result of a song that is being added, in its details",
     "android": "app"
@@ -1379,6 +1383,10 @@
     "android": "app"
   },
   "downloads.problem_not_added": {
+    "android": "app"
+  },
+  "downloads.tries_again": {
+    "context": "Under a song that could not be added yet: nobody has to do anything. {time} is a clock time, such as 14:32",
     "android": "app"
   },
   "downloads.problem_added_with_problem": {

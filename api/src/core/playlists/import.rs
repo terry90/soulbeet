@@ -627,6 +627,7 @@ pub(crate) async fn list_import_jobs(
             state: view.job.state.as_str().to_string(),
             error,
             failure,
+            tries_again_at: view.job.tries_again_at,
             candidates,
         });
     }

@@ -1,9 +1,11 @@
 //! The songs of playlist imports as rows of the shared list.
 
+use chrono::Local;
 use shared::playlist_import::ImportJobSummary;
 use shared::transfers::TransferProblem;
 use soulbeet_i18n::Translator;
 
+use crate::components::downloads::{clock_time, tries_again_text};
 use crate::{
     problem_text, ImportTarget, ListRow, RowDetails, RowEnd, TransferAction, TransferSection,
 };
@@ -23,7 +25,7 @@ pub(super) fn import_job_row(t: Translator, job: &ImportJobSummary, is_asked: bo
         ),
         "needs_decision" => (
             Section::NeedsMatch,
-            None,
+            (job.tries_again_at).and_then(|at| tries_again_text(t, at)),
             Some(Action::ChooseMatch),
             vec![Action::MatchAgain, Action::CurrentTags, Action::Details],
             RowEnd::None,
@@ -109,6 +111,7 @@ pub(super) fn import_details(t: Translator, job: &ImportJobSummary) -> RowDetail
     RowDetails {
         title: job.title.clone(),
         results: problem.into_iter().chain(job.error.clone()).collect(),
+        next_try: (job.tries_again_at).and_then(|at| clock_time(t, at, &Local::now())),
         job_id: Some(job.job_id.clone()),
         ..RowDetails::default()
     }

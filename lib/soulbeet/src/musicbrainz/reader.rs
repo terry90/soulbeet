@@ -520,7 +520,9 @@ impl CatalogReader for MusicBrainzProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::MbTurns;
     use crate::knowledge::MemoryCache;
+    use crate::musicbrainz::lookups::start_over;
     use crate::musicbrainz::tests::stub_client;
     use crate::test_http::{serve, serve_fn, serve_with_headers, Reply, Seen, WebHost};
     use crate::traits::{MetadataProvider, MusicBrainzLookup};
@@ -1017,6 +1019,12 @@ mod tests {
             title: "Night Ferry",
         };
         let (words, by) = ("night ferry", Some("Marrow Choir"));
+        let turns = Arc::new(MbTurns::every(Duration::from_millis(1)));
+        let imports = start_over(web.client(), None, turns, Box::new(|| None)).unwrap();
+        let import_asks = async |target: String| {
+            let answer = reqwest::get(format!("http://{imports}/ws/2/{target}&fmt=json")).await?;
+            answer.error_for_status()
+        };
 
         macro_rules! asks_encrypted {
             ($($lookup:expr => $requests:literal),+ $(,)?) => {$(
@@ -1050,6 +1058,11 @@ mod tests {
             discography_with(&reader.client, "Marrow Choir", None, 5) => 4,
             recording_releases_with(&reader.client, SLACK_TIDE, 0, 5) => 2,
             reader.genre_names() => 1,
+            import_asks("recording?query=recording:(slack+tide)".into()) => 1,
+            import_asks(format!("recording/{SLACK_TIDE}?inc=artists%2Bisrcs")) => 1,
+            import_asks("release?query=release:(night+ferry)".into()) => 1,
+            import_asks(format!("release/{RELEASE}?inc=recordings")) => 1,
+            import_asks(format!("artist/{RELEASE}?inc=genres")) => 1,
         }
     }
 }

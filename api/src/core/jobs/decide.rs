@@ -77,7 +77,10 @@ pub(crate) struct ImportChoices {
     pub output_tail: Option<String>,
     /// What beets weighed and found too far; None when no automatic run left any.
     pub candidates: Option<MatchChoices>,
-    /// The choices resolve_import takes for it.
+    /// When it runs again by itself, in Unix seconds.
+    pub tries_again_at: Option<i64>,
+    /// The choices to offer for it. As long as it runs again by itself, as_is is not among them:
+    /// it would leave the files without their tags. resolve_import takes it all the same.
     pub allowed: Vec<&'static str>,
 }
 
@@ -105,6 +108,8 @@ pub(crate) enum Decision {
 pub(crate) struct WaitingImport<'a> {
     /// Its slots waiting for the decision, in order.
     pub slots: Vec<u32>,
+    /// When it runs again by itself, in Unix seconds, so that nobody has to decide.
+    pub tries_again_at: Option<i64>,
     /// The row item the import queue keeps it under.
     item: &'a str,
 }
@@ -126,6 +131,7 @@ pub(crate) fn kept_imports(view: &JobView) -> Vec<WaitingImport<'_>> {
                 sources,
                 WaitingImport {
                     slots: vec![slot.slot],
+                    tries_again_at: slot.state.tries_again_at(Some(row)),
                     item: &row.item,
                 },
             )),
@@ -166,7 +172,13 @@ pub(crate) async fn import_choices(
         })
         .collect();
     let candidates = kept.choices.as_deref().cloned();
-    let mut allowed = vec!["retry", "as_is"];
+    let tries_again_at = (kept_imports(&view).iter())
+        .find(|import| import.item == item)
+        .and_then(|import| import.tries_again_at);
+    let mut allowed = vec!["retry"];
+    if tries_again_at.is_none() {
+        allowed.push("as_is");
+    }
     if (candidates.as_ref()).is_some_and(|c| !c.candidates.is_empty()) {
         allowed.push("candidate");
     }
@@ -179,6 +191,7 @@ pub(crate) async fn import_choices(
         tasks: last.map(|run| run.tasks),
         output_tail: last.map(|run| run.output_tail.clone()),
         candidates,
+        tries_again_at,
         allowed,
     })
 }
@@ -508,6 +521,27 @@ mod tests {
         assert!(acq.queue.kept(&ctx.id(), "a/07.flac").is_ok());
         // One import is left: no slot is needed now.
         assert!(import_choices(&acq, &ctx, &job, None).await.is_ok());
+    }
+
+    #[tokio::test]
+    async fn only_the_import_that_runs_again_by_itself_is_not_offered_as_is() {
+        let (acq, _) = Acquire::for_alice().await;
+        let dir = tempfile::tempdir().unwrap();
+        let files = ["07.flac", "08.flac"].map(|name| dir.path().join(name));
+        for file in &files {
+            std::fs::write(file, b"flac").unwrap();
+        }
+        let job = kept_album_job(&acq, [&files[0], &files[1]], [true, true]).await;
+        let sql = "UPDATE job_tracks SET last_row = json_set(last_row, '$.tries_again_at', 90)
+                    WHERE job_id = ? AND slot = 1";
+        sqlx::query(sql).bind(&job).execute(&acq.db).await.unwrap();
+        for (slot, tries_again_at) in [(0, None), (1, Some(90))] {
+            let choices = import_choices(&acq, &test_ctx("alice"), &job, Some(slot)).await;
+            let choices = choices.unwrap();
+            assert_eq!(choices.tries_again_at, tries_again_at);
+            let is_offered = choices.allowed.contains(&"as_is");
+            assert_eq!(is_offered, tries_again_at.is_none());
+        }
     }
 
     #[tokio::test]

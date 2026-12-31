@@ -682,6 +682,7 @@ impl FileEntry {
             import_output: None,
             retryable: false,
             failure: None,
+            tries_again_at: None,
             skip: None,
             queued_at_source,
             attempts: self.attempts,

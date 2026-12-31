@@ -5,6 +5,7 @@ use std::time::Duration;
 use serde_json::Value;
 use shared::playlist_import::{ExternalPlaylist, ExternalTrack, PlaylistPlatform};
 
+use crate::http::{mb_limiter, mb_turns};
 use crate::listenbrainz::client::ListenBrainzClient;
 use crate::polite::{Pace, RemoteError, USER_AGENT};
 use crate::release_rules::{is_audio_recording, is_non_audio_medium_format};
@@ -82,6 +83,9 @@ async fn musicbrainz_get_json(
         .map_err(|e| PlaylistImportError::Upstream(format!("HTTP client error: {e}")))?;
 
     let url = format!("{}{path}", base_url.trim_end_matches('/'));
+    let turns = mb_turns();
+    let _asking = turns.ask();
+    mb_limiter().until_ready().await;
     let resp = client
         .get(&url)
         .header("Accept", "application/json")
@@ -314,6 +318,22 @@ async fn fetch_playlist_from_inner(
 mod tests {
     use super::*;
     use crate::test_http::{serve, Reply};
+
+    #[tokio::test]
+    async fn a_musicbrainz_link_is_looked_up_in_the_pace_of_the_whole_server() {
+        let song = r#"{"title": "Night Ferry", "artist-credit": [{"name": "Marrow Choir"}]}"#;
+        let answer = || Reply {
+            status: 200,
+            body: song.into(),
+        };
+        let (base, _) = serve(vec![answer(), answer()]);
+        let started = std::time::Instant::now();
+        for _ in 0..2 {
+            let platform = PlaylistPlatform::MusicBrainz;
+            fetch_recording_from(&base, "a", platform, "b", false).await.unwrap();
+        }
+        assert!(started.elapsed() >= Duration::from_secs(1));
+    }
 
     #[tokio::test]
     async fn resolves_listenbrainz_playlist_preserving_mbids_album_and_duration() {
