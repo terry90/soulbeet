@@ -598,8 +598,8 @@ struct ScreenPictures {
     func speakers(look: Look, size: DynamicTypeSize) async throws {
         let stage = try await Stage(look: look)
         let (services, channel) = (stage.services, stage.speaker)
-        func page(_ name: String, _ view: some View = DevicesScreen()) async throws {
-            try await stage.show(view, size: size, most: 8)
+        func page(_ name: String, _ view: some View = DevicesScreen(), most: Int = 8) async throws {
+            try await stage.show(view, size: size, most: most)
             #expect(try stage.overflow().width <= 0.5, "\(name)")
             try stage.save("speakers-\(name)-\(look)-\(size)")
         }
@@ -611,8 +611,9 @@ struct ScreenPictures {
         services.cast.finder.show([kitchen, .fake("The Speaker in the Very Large Living Room Upstairs")])
         try await page("list")
         services.cast.move(to: kitchen)
-        try await page("connecting")
-        try await page("connecting-bar", MainScreen(account: stage.account))
+        // These never stand still, and the speaker has ten seconds to answer.
+        try await page("connecting", most: 2)
+        try await page("connecting-bar", MainScreen(account: stage.account), most: 2)
         for _ in 0..<500 where channel.last("LAUNCH") == nil { try await Task.sleep(for: .milliseconds(10)) }
         channel.status(try #require(channel.last("LAUNCH")).request, level: 0.4)
         for _ in 0..<500 where services.cast.state != .on(kitchen) { try await Task.sleep(for: .milliseconds(10)) }
