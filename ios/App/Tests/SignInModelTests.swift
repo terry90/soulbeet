@@ -151,6 +151,47 @@ final class SignInModelTests {
         #expect(model.error != nil && paths(server) == ["options"])
     }
 
+    // MARK: A code with its address, on the first page
+
+    @Test func linksWithATypedAddressAndCode() async {
+        await session.start()
+        let server = soulbeet()
+        await model.link(address: server.host, code: "k7p4 m9x2")
+        #expect(session.state == signedInAs("alice", at: server) && model.error == nil && !model.isWorking)
+        #expect(paths(server).first == "redeem" && server.requests.first?.json["manual_code"] as? String == "K7P4-M9X2")
+    }
+
+    @Test func linkingSendsNothingUntilBothAreUsable() async {
+        await session.start()
+        let server = soulbeet()
+        await model.link(address: server.host, code: "k7p4")
+        #expect(model.error == "A pairing code has 8 letters and numbers, like K7P4-M9X2.")
+        await model.link(address: "ftp://nas", code: "K7P4-M9X2")
+        #expect(model.error == plainText(SignInError.badAddress))
+        #expect(server.requests.isEmpty && model.question == nil && session.state == .signedOut)
+    }
+
+    /// The second page would open behind the sheet if the model kept the server.
+    @Test func aRefusedCodeStaysOnTheFirstPage() async {
+        await session.start()
+        await model.link(address: StubServer(.init(status: 401)).host, code: "K7P4-M9X2")
+        #expect(model.error == plainText(SignInError.codeNotAccepted) && model.server == nil && !model.isWorking)
+        #expect(session.state == .signedOut)
+    }
+
+    @Test func warnsBeforeALinkCanBeRead() async throws {
+        await session.start()
+        let server = soulbeet()
+        await model.link(address: "http://\(server.host)", code: "K7P4-M9X2")
+        let question = try #require(model.question)
+        guard case .exposed(_, .code) = question else { return #expect(Bool(false), "\(question)") }
+        #expect(server.requests.isEmpty)
+        await model.cancel(question)
+        #expect(model.question == nil && server.requests.isEmpty)
+        await model.confirm(question)
+        guard case .signedIn = session.state else { return #expect(Bool(false), "\(session.state)") }
+    }
+
     @Test func closingTheBrowserChangesNothing() async {
         await session.start()
         let server = soulbeet(browser: "Pocket ID")
@@ -252,11 +293,11 @@ final class SignInModelTests {
 
     @Test func namesWhatWouldBeLost() {
         #expect(Loss(unsentChanges: 0, downloads: 0).isNothing && !Loss(unsentChanges: 1, downloads: 0).isNothing)
-        #expect(lossText(Loss(unsentChanges: 1, downloads: 0)) == "This deletes 1 change that was not sent to the server.")
-        #expect(lossText(Loss(unsentChanges: 0, downloads: 12)) == "This deletes 12 downloaded songs from this iPhone.")
+        #expect(lossText(Loss(unsentChanges: 1, downloads: 0)) == "1 change that was not sent to the server will be lost.")
+        #expect(lossText(Loss(unsentChanges: 0, downloads: 12)) == "12 downloaded songs will be deleted from this iPhone.")
         #expect(
             lossText(Loss(unsentChanges: 2, downloads: 1))
-                == "This deletes 2 changes that were not sent to the server and 1 downloaded song from this iPhone.")
+                == "2 changes that were not sent to the server will be lost. 1 downloaded song will be deleted from this iPhone.")
         #expect(lossText(nil) == "This deletes the library on this iPhone. Changes that were not sent to the server may be lost.")
     }
 }

@@ -161,6 +161,34 @@ fn the_same_entry_of_a_menu_reads_the_same_on_every_client() {
 }
 
 #[test]
+fn pairing_uses_the_same_words_for_each_action() {
+    let fr = Translator(Locale::Fr);
+    assert_eq!(fr.android_qr_tab_code(), fr.android_onboarding_enter_code());
+    assert!(fr.android_qr_no_camera().contains(fr.android_qr_tab_code()));
+
+    let de = Translator(Locale::De);
+    assert_eq!(de.android_qr_link_device(), de.settings_link_device_title());
+
+    let es = Translator(Locale::Es);
+    let code = es.android_qr_code_label().to_lowercase();
+    assert!(es.auth_code_unreadable().to_lowercase().contains(&code));
+    assert!(es.setup_pairing_input_aria().to_lowercase().contains(&code));
+}
+
+#[test]
+fn french_pairing_instructions_keep_quotes_attached_to_the_menu_labels() {
+    let fr = Translator(Locale::Fr);
+    let quoted = |label: &str| format!("«\u{a0}{label}\u{a0}»");
+    let link = quoted(fr.settings_link_device_title());
+    assert!(fr.ios_sign_in_where_code().contains(&link));
+    assert!(fr.android_onboarding_link_instructions().contains(&link));
+    assert!(fr.android_tv_link_code().contains(&link));
+    let steps = fr.android_tv_link_steps();
+    assert!(steps.contains(&quoted(fr.settings_title())));
+    assert!(steps.contains(&quoted(fr.settings_tab_account())));
+}
+
+#[test]
 fn french_pluralization_treats_zero_and_one_as_singular() {
     assert_eq!(plural_category(Locale::Fr, 0), PluralCategory::One);
     assert_eq!(plural_category(Locale::Fr, 1), PluralCategory::One);

@@ -21,6 +21,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.widget.SoulbeetGlanceWidget
@@ -134,6 +135,20 @@ class WidgetFailureTest {
     fun aNarrowMiddleKeepsTheCircle() {
         assertNull(draw("ru-failed", load, 250).text("Повторить"))
         assertNotNull(draw("ru-failed", load, 360).text("Повторить"))
+    }
+
+    @Test
+    @Config(qualifiers = "fr-w390dp-h844dp-xhdpi")
+    fun theFrenchSignInHintFitsTheSmallestWidget() {
+        for (scale in listOf(1f, 1.3f)) {
+            RuntimeEnvironment.setFontScale(scale)
+            val widget = drawWidget("fr-signed-out-$scale", WidgetPlaybackSnapshot(), 250)
+            for (id in listOf(R.string.android_widget_sign_in_title, R.string.android_widget_sign_in_sub)) {
+                val words = context.getString(id)
+                val label = checkNotNull(widget.text(words))
+                assertEquals("$scale: $words", 0, label.layout.getEllipsisCount(0))
+            }
+        }
     }
 
     /** The line in place of the artist, whole in the narrowest widget. */

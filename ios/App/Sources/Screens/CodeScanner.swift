@@ -3,7 +3,8 @@ import SwiftUI
 import VisionKit
 
 /// Scans the pairing code on the Soulbeet website.
-struct CodeScannerSheet: View {
+struct CodeScannerPage: View {
+    let enterCode: () -> Void
     let onLink: (PairingLink) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -13,25 +14,26 @@ struct CodeScannerSheet: View {
     private enum Camera { case asking, ready, refused, missing }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                switch camera {
-                case .asking: ProgressView()
-                case .ready: scanner
-                case .refused:
-                    unavailable("Soulbeet may not use the camera. Allow it in Settings, or use the pairing code instead.") {
-                        Button("Open Settings") {
-                            if let settings = URL(string: UIApplication.openSettingsURLString) { openURL(settings) }
-                        }
-                        .buttonStyle(FilledButton())
+        Group {
+            switch camera {
+            case .asking: ProgressView()
+            case .ready: scanner
+            case .refused:
+                unavailable(SignInWord.cameraRefused.text) {
+                    Button(SignInWord.openSettings.text) {
+                        if let settings = URL(string: UIApplication.openSettingsURLString) { openURL(settings) }
                     }
-                case .missing:
-                    unavailable("Scanning does not work on this device. Use the pairing code instead.") {}
+                    .buttonStyle(FilledButton())
+                    Button(SignInWord.enterCodeInstead.text, action: enterCode).buttonStyle(OutlinedButton())
+                }
+            case .missing:
+                unavailable(SignInWord.cameraMissing.text) {
+                    Button(SignInWord.enterCodeInstead.text, action: enterCode).buttonStyle(FilledButton())
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .pageTop("Scan a Code", .sheet) { Button("Cancel") { dismiss() } }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .pageTop(SignInWord.scanCode.text, .sheet) { Button(SignInWord.cancel.text) { dismiss() } }
         .task {
             guard DataScannerViewController.isSupported else { return camera = .missing }
             camera = await AVCaptureDevice.requestAccess(for: .video) ? .ready : .refused
@@ -44,7 +46,7 @@ struct CodeScannerSheet: View {
         }
         .ignoresSafeArea(edges: .bottom)
         .overlay(alignment: .bottom) {
-            Text(isWrongCode ? "This is not a Soulbeet code." : "Point the camera at the code on the Soulbeet website.")
+            Text((isWrongCode ? SignInWord.notACode : .pointTheCamera).text)
                 .multilineTextAlignment(.center)
                 .padding()
                 .card(Palette.surfaceHighest)
@@ -53,9 +55,7 @@ struct CodeScannerSheet: View {
     }
 
     private func unavailable(_ text: String, @ViewBuilder actions: () -> some View) -> some View {
-        Message(
-            title: "No Camera", icon: "camera",
-            text: text + "\n\nEnter your server address first, then tap Use a Pairing Code.", actions: actions)
+        Message(title: SignInWord.noCamera.text, icon: "camera", text: text) { VStack(spacing: 12, content: actions) }
     }
 }
 

@@ -107,6 +107,23 @@ struct FilledButton: ButtonStyle {
     }
 }
 
+/// Beside or below a `FilledButton`, for the other way.
+struct OutlinedButton: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .role(.body, weight: .semibold)
+            .foregroundStyle(isEnabled ? Palette.text : Palette.textMuted)
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 20).padding(.vertical, 12)
+            .frame(minHeight: 48)
+            .overlay { Capsule().strokeBorder(Palette.borderStrong) }
+            .opacity(configuration.isPressed ? 0.8 : 1)
+            .contentShape(.rect)
+    }
+}
+
 extension View {
     func card(_ fill: Color = Palette.surface, corner: CGFloat = Corner.md) -> some View {
         background(fill, in: .rect(cornerRadius: corner))

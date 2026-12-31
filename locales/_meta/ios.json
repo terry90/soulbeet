@@ -1,0 +1,225 @@
+{
+  "ios.sign_in.where_code": {
+    "context": "Where the pairing code is. The names must match the website: Settings > Account > Link a Device",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "ios.sign_in.link_title": {
+    "slot": "page_title",
+    "max_chars": 22,
+    "context": "Title of the page where a pairing code is typed",
+    "protected_terms": [
+      "iPhone"
+    ]
+  },
+  "ios.scan.no_camera": {
+    "slot": "empty_state_title",
+    "max_chars": 24,
+    "context": "Heading when the code scanner cannot use the camera"
+  },
+  "ios.scan.refused": {
+    "context": "iOS does not let Soulbeet use the camera. Settings are the iOS settings",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "ios.scan.missing": {
+    "context": "The device has no camera that can scan"
+  },
+  "ios.scan.point": {
+    "context": "Shown over the camera picture while scanning",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "ios.scan.open_settings": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Button that opens the iOS settings of Soulbeet. Use the name iOS has for its Settings app"
+  },
+  "ios.sign_in.half_code": {
+    "context": "The typed pairing code cannot be right",
+    "protected_terms": [
+      "K7P4-M9X2"
+    ]
+  },
+  "ios.sign_in.exposed_title": {
+    "slot": "dialog_title",
+    "max_chars": 32,
+    "context": "Question before signing in without encryption"
+  },
+  "ios.sign_in.exposed_password": {
+    "context": "Warning before a password is sent without encryption",
+    "protected_terms": [
+      "https"
+    ]
+  },
+  "ios.sign_in.exposed_other": {
+    "context": "Warning before a code or browser sign-in is sent without encryption",
+    "protected_terms": [
+      "https"
+    ]
+  },
+  "ios.sign_in.anyway": {
+    "slot": "button",
+    "max_chars": 24,
+    "context": "Signs in although the connection is not encrypted"
+  },
+  "ios.sign_in.scan_title": {
+    "slot": "dialog_title",
+    "context": "Question after scanning a code. {server} is the server’s address"
+  },
+  "ios.sign_in.scan_message": {
+    "context": "Below the question whether to sign in to the scanned server"
+  },
+  "ios.sign_in.scan_exposed": {
+    "context": "Below the question whether to sign in to a scanned server without encryption"
+  },
+  "ios.sign_in.replace_title": {
+    "slot": "dialog_title",
+    "max_chars": 32,
+    "context": "Question before another account replaces the library on the iPhone"
+  },
+  "ios.sign_in.replace_message": {
+    "context": "Before the sentences that say what is lost"
+  },
+  "ios.sign_out.title": {
+    "slot": "dialog_title",
+    "max_chars": 24,
+    "context": "Question before signing out"
+  },
+  "ios.loss.library": {
+    "context": "What is lost by signing out or changing accounts, when it could not be counted",
+    "protected_terms": [
+      "iPhone"
+    ]
+  },
+  "ios.loss.changes": {
+    "context": "Changes lost by signing out or changing accounts"
+  },
+  "ios.loss.downloads": {
+    "context": "Downloaded songs deleted by signing out or changing accounts",
+    "protected_terms": [
+      "iPhone"
+    ]
+  },
+  "ios.sign_in.wait_seconds": {
+    "context": "Too many attempts to sign in, with the seconds to wait"
+  },
+  "ios.sign_in.wait_minutes": {
+    "context": "Too many attempts to sign in, with the minutes to wait"
+  },
+  "ios.error.no_server": {
+    "context": "No server has the typed address"
+  },
+  "ios.error.no_answer": {
+    "context": "The server does not answer at the typed address"
+  },
+  "ios.error.no_https": {
+    "context": "A secure connection failed. http:// stays as it is typed",
+    "protected_terms": [
+      "https",
+      "http://"
+    ]
+  },
+  "ios.error.certificate": {
+    "context": "iOS rejects the certificate of the server",
+    "protected_terms": [
+      "iPhone"
+    ]
+  },
+  "ios.error.not_connected": {
+    "context": "No connection. iOS says the same when local network access is off. Use the names iOS has for its settings",
+    "protected_terms": [
+      "iPhone",
+      "iOS",
+      "Soulbeet"
+    ]
+  },
+  "ios.error.unreachable": {
+    "context": "No connection to the server. {code} is a number"
+  },
+  "ios.error.unknown": {
+    "context": "Any other problem. {code} is a number and {source} a technical name"
+  },
+  "ios.error.bad_address": {
+    "context": "The typed text is no server address"
+  },
+  "ios.error.wrong_password": {
+    "context": "Sign-in refused"
+  },
+  "ios.error.default_password": {
+    "context": "The account still has its first password",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "ios.error.no_music_server": {
+    "context": "The account cannot play music yet",
+    "protected_terms": [
+      "Navidrome",
+      "Soulbeet"
+    ]
+  },
+  "ios.error.not_soulbeet": {
+    "context": "Another website is at the address",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "ios.error.not_offered": {
+    "context": "The server is too old for this"
+  },
+  "ios.error.session_ended": {
+    "context": "The sign-in is no longer valid"
+  },
+  "ios.error.code_not_accepted": {
+    "context": "The server refused a pairing code",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "ios.error.browser_not_linked": {
+    "context": "Browser sign-in worked, but no Soulbeet account belongs to it",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "ios.error.no_browser_sign_in": {
+    "context": "The server has no browser sign-in"
+  },
+  "ios.error.other_server": {
+    "context": "The address forwards to {server}"
+  },
+  "ios.error.server": {
+    "context": "The server failed. {code} is a number"
+  },
+  "ios.error.navidrome": {
+    "context": "The music server failed. {code} is a number",
+    "protected_terms": [
+      "Navidrome"
+    ]
+  },
+  "ios.error.connection": {
+    "context": "The connection broke off"
+  },
+  "ios.error.database": {
+    "context": "The library on the iPhone cannot be opened"
+  },
+  "ios.error.file": {
+    "context": "A file on the iPhone cannot be used"
+  },
+  "ios.permission.camera": {
+    "context": "iOS shows this when it asks for the camera",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "ios.permission.local_network": {
+    "context": "iOS shows this when it asks for the local network",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  }
+}

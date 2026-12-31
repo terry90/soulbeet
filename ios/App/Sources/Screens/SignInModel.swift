@@ -72,10 +72,22 @@ final class SignInModel {
     func signIn(_ way: Way) async {
         guard let server else { return }
         if case .code(let typed) = way, pairingCode(from: typed) == nil {
-            return error = "A pairing code has 8 letters and numbers, like K7P4-M9X2."
+            return error = SignInWord.halfCode.text
         }
         guard !server.isExposed else { return question = .exposed(server, way) }
         await signIn(way, at: server)
+    }
+
+    /// With a typed code, for a server that was not asked anything yet.
+    func link(address typed: String, code: String) async {
+        guard !isWorking else { return }
+        guard pairingCode(from: code) != nil else { return error = SignInWord.halfCode.text }
+        do {
+            let server = try ServerAddress(typed: typed)
+            error = nil
+            guard !server.isExposed else { return question = .exposed(server, .code(code)) }
+            await signIn(.code(code), at: server)
+        } catch { self.error = connectText(error) }
     }
 
     func scanned(_ link: PairingLink) {
@@ -143,33 +155,24 @@ final class SignInModel {
 func connectText(_ error: any Error) -> String {
     switch (error as? URLError)?.code {
     case .cannotFindHost, .dnsLookupFailed:
-        "No server was found at this address. Check the spelling."
+        SignInWord.noServer.text
     case .timedOut, .cannotConnectToHost, .networkConnectionLost:
-        "The server does not answer. Check the address and its port, and that the server is running."
+        SignInWord.noAnswer.text
     case .secureConnectionFailed:
-        "No secure connection was possible. If your server has no https, start the address with http://."
+        SignInWord.noHttps.text
     case .serverCertificateUntrusted, .serverCertificateHasBadDate, .serverCertificateNotYetValid, .serverCertificateHasUnknownRoot:
-        "Your iPhone does not trust the certificate of this server."
+        SignInWord.certificate.text
     case .notConnectedToInternet:
         // iOS says the same when the local network is not allowed.
-        "Your iPhone could not connect. Check the connection, and in iOS Settings that Soulbeet may use the Local Network."
+        SignInWord.notConnected.text
     default: plainText(error)
     }
 }
 
 func lossText(_ loss: Loss?) -> String {
-    guard let loss else {
-        return "This deletes the library on this iPhone. Changes that were not sent to the server may be lost."
-    }
+    guard let loss else { return SignInWord.lossLibrary.text }
     var parts: [String] = []
-    if loss.unsentChanges > 0 {
-        parts.append(
-            loss.unsentChanges == 1
-                ? "1 change that was not sent to the server"
-                : "\(loss.unsentChanges) changes that were not sent to the server")
-    }
-    if loss.downloads > 0 {
-        parts.append("\(loss.downloads) downloaded \(loss.downloads == 1 ? "song" : "songs") from this iPhone")
-    }
-    return "This deletes \(parts.joined(separator: " and "))."
+    if loss.unsentChanges > 0 { parts.append(SignInWord.lossChanges.text(count: loss.unsentChanges)) }
+    if loss.downloads > 0 { parts.append(SignInWord.lossDownloads.text(count: loss.downloads)) }
+    return parts.joined(separator: " ")
 }

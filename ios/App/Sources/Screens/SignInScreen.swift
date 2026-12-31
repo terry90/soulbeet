@@ -1,54 +1,138 @@
 import AuthenticationServices
 import SwiftUI
 
-/// The first page: which server, or a code that names it.
+/// The first page: a code from another device, or which server.
 struct SignInScreen: View {
     let model: SignInModel
     @State private var address = ""
-    @State private var isScanning = false
+    @State private var linking: LinkSheet.Way?
+    @FocusState private var isInAddress: Bool
 
     var body: some View {
         NavigationStack {
-            CardList {
-                Section {
-                    TextField("music.example.com", text: $address)
-                        .textContentType(.URL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .submitLabel(.continue)
-                        .onSubmit(choose)
-                        .disabled(model.isWorking)
-                        .accessibilityLabel("Server address")
-                } header: {
-                    ListHeading("Server address")
+            SignInPage(error: shownError, isAtItsEnd: isInAddress) {
+                welcome
+                SignInCard(SignInWord.fromAnotherDevice.text) {
+                    Text(SignInWord.whereTheCodeIs.text).role(.small).foregroundStyle(Palette.textSecondary)
+                    Button { link(.scan) } label: { WideLabel(SignInWord.scanCode.text, icon: "qrcode.viewfinder") }
+                        .buttonStyle(FilledButton())
+                    Button { link(.type) } label: { WideLabel(SignInWord.enterCode.text, icon: "keyboard") }
+                        .buttonStyle(OutlinedButton())
                 }
-                WorkButton(title: "Continue", isWorking: model.isWorking, action: choose).disabled(address.isEmpty)
-                if model.server == nil { ErrorSection(model: model) }
-                Section {
-                    Button("Scan a Code", systemImage: "qrcode.viewfinder") { isScanning = true }
-                        .disabled(model.isWorking)
-                } footer: {
-                    ListNote("On the Soulbeet website, open Settings and choose Link a Device.")
+                .disabled(model.isWorking)
+                SignInCard(SignInWord.withAddress.text) {
+                    AddressField(address: $address, isLast: true, submit: choose).focused($isInAddress).disabled(model.isWorking)
+                    WorkButton(title: SignInWord.goOn.text, isWorking: model.isWorking, action: choose).disabled(address.isEmpty)
+                    ErrorNote(error: shownError)
                 }
             }
-            .pageTop("Soulbeet", .first)
+            .page()
+            .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(isPresented: hasServer) { SignInForm(model: model) }
-            .sheet(isPresented: $isScanning) {
-                CodeScannerSheet { link in
-                    isScanning = false
+            .sheet(item: $linking, onDismiss: model.leaveServer) { way in
+                LinkSheet(model: model, address: $address, way: way) { link in
+                    linking = nil
                     model.scanned(link)
                 }
             }
         }
-        .signInQuestions(model)
+        .signInQuestions(model, isInFront: linking == nil)
     }
+
+    private var welcome: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Image(decorative: "Beet").resizable().scaledToFit().frame(width: 64, height: 64).padding(.bottom, 4)
+            Text(SignInWord.welcome.text).role(.display).foregroundStyle(Palette.text).accessibilityAddTraits(.isHeader)
+            Text(SignInWord.aboutServer.text)
+                .role(.small).foregroundStyle(Palette.textSecondary)
+        }
+        .padding(.top, 16).padding(.bottom, 4)
+    }
+
+    /// The other pages show their own.
+    private var shownError: String? { model.server == nil && linking == nil ? model.error : nil }
 
     private var hasServer: Binding<Bool> {
         Binding { model.server != nil } set: { if !$0 { model.leaveServer() } }
     }
 
-    private func choose() { Task { await model.choose(typed: address) } }
+    private func link(_ way: LinkSheet.Way) {
+        // What went wrong here has nothing to do with the code.
+        model.leaveServer()
+        linking = way
+    }
+
+    private func choose() {
+        guard !address.isEmpty else { return }
+        Task { await model.choose(typed: address) }
+    }
+}
+
+/// Signs in with a code from another device: scanned, or typed together with the server address.
+struct LinkSheet: View {
+    enum Way: Identifiable {
+        case scan, type
+        var id: Self { self }
+    }
+
+    let model: SignInModel
+    @Binding var address: String
+    let way: Way
+    let onLink: (PairingLink) -> Void
+    @State private var isTyping = false
+    /// Stays on after going back to the scanner, because a question can still come.
+    @State private var hasTyped = false
+    @State private var code = ""
+    @FocusState private var isInCode: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            switch way {
+            case .scan:
+                CodeScannerPage(enterCode: enterCode, onLink: onLink)
+                    .navigationDestination(isPresented: $isTyping) { typing(.pushed) }
+            case .type: typing(.sheet)
+            }
+        }
+        .interactiveDismissDisabled(model.isWorking)
+        .signInQuestions(model, isInFront: way == .type || hasTyped)
+    }
+
+    private func typing(_ kind: PageKind) -> some View {
+        SignInPage(error: model.error) {
+            SignInCard {
+                Text(SignInWord.whereTheCodeIs.text).role(.small).foregroundStyle(Palette.textSecondary)
+                // The fields say their names themselves.
+                Heading(SignInWord.serverAddress.text).padding(.top, 4).accessibilityHidden(true)
+                AddressField(address: $address, isLast: false) { isInCode = true }
+                Heading(SignInWord.pairingCode.text).padding(.top, 4).accessibilityHidden(true)
+                TextField("", text: $code, prompt: hint("K7P4-M9X2"))
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .focused($isInCode)
+                    .submitLabel(.go)
+                    .onSubmit(link)
+                    .accessibilityLabel(SignInWord.pairingCode.text)
+                    .fieldBox()
+                WorkButton(title: SignInWord.linkDevice.text, isWorking: model.isWorking, action: link)
+                    .disabled(address.isEmpty || code.isEmpty)
+                ErrorNote(error: model.error)
+            }
+            .disabled(model.isWorking)
+        }
+        .pageTop(SignInWord.linkThisIPhone.text, kind) { Button(SignInWord.cancel.text) { dismiss() }.disabled(model.isWorking) }
+    }
+
+    private func enterCode() {
+        hasTyped = true
+        isTyping = true
+    }
+
+    private func link() {
+        guard !address.isEmpty, !code.isEmpty else { return }
+        Task { await model.link(address: address, code: code) }
+    }
 }
 
 /// The second page: who.
@@ -63,51 +147,50 @@ struct SignInForm: View {
     @FocusState private var isInPassword: Bool
 
     var body: some View {
-        CardList {
+        SignInPage(error: model.error) {
             if let name = model.browserName {
-                Section {
-                    Button("Continue with \(name)", systemImage: "person.badge.key") { signIn(.browser) }
-                        .disabled(model.isWorking)
-                }
+                Button { signIn(.browser) } label: { WideLabel(SignInWord.goOnWith.text(["provider": name]), icon: "person.badge.key") }
+                    .buttonStyle(OutlinedButton())
+                    .disabled(model.isWorking)
             }
-            Section {
-                TextField("Username", text: $model.username)
+            // Otherwise the first page has it.
+            if cancel != nil {
+                Button {
+                    code = ""
+                    isTypingCode = true
+                } label: {
+                    WideLabel(SignInWord.enterCode.text, icon: "keyboard")
+                }
+                .buttonStyle(OutlinedButton())
+                .disabled(model.isWorking)
+            }
+            SignInCard(SignInWord.withPassword.text) {
+                TextField("", text: $model.username, prompt: hint(SignInWord.username.text))
                     .textContentType(.username)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.next)
                     .onSubmit { isInPassword = true }
-                    .accessibilityLabel("Username")
-                SecureField("Password", text: $password)
-                    .textContentType(.password)
-                    .focused($isInPassword)
-                    .submitLabel(.go)
-                    .onSubmit(signInWithPassword)
-                    .accessibilityLabel("Password")
-            }
-            WorkButton(title: "Sign In", isWorking: model.isWorking, action: signInWithPassword)
-                .disabled(model.username.isEmpty || password.isEmpty)
-            ErrorSection(model: model)
-            Section {
-                Button("Use a Pairing Code", systemImage: "number") {
-                    code = ""
-                    isTypingCode = true
-                }
-                .disabled(model.isWorking)
+                    .accessibilityLabel(SignInWord.username.text)
+                    .fieldBox()
+                PasswordField(password: $password, isFocused: $isInPassword, submit: signInWithPassword)
+                WorkButton(title: SignInWord.signIn.text, isWorking: model.isWorking, action: signInWithPassword)
+                    .disabled(model.username.isEmpty || password.isEmpty)
+                ErrorNote(error: model.error)
             }
         }
-        .pageTop(model.server?.url.host() ?? "Sign In", cancel == nil ? .pushed : .sheet) {
-            if let cancel { Button("Cancel", action: cancel) }
+        .pageTop(model.server?.url.host() ?? SignInWord.signIn.text, cancel == nil ? .pushed : .sheet) {
+            if let cancel { Button(SignInWord.cancel.text, action: cancel) }
         }
-        .question("Pairing Code", isPresented: $isTypingCode) {
+        .question(SignInWord.pairingCode.text, isPresented: $isTypingCode) {
             TextField("K7P4-M9X2", text: $code)
                 .textInputAutocapitalization(.characters)
                 .autocorrectionDisabled()
         } actions: {
-            Button("Cancel", role: .cancel) {}
-            Button("Sign In") { signIn(.code(code)) }
+            Button(SignInWord.cancel.text, role: .cancel) {}
+            Button(SignInWord.signIn.text) { signIn(.code(code)) }
         } message: {
-            Text("On the Soulbeet website, open Settings and choose Link a Device.")
+            Text(SignInWord.whereTheCodeIs.text)
         }
     }
 
@@ -139,16 +222,161 @@ struct SignInAgainSheet: View {
     }
 }
 
-private struct ErrorSection: View {
-    let model: SignInModel
+// MARK: Parts
+
+/// Cards below each other. An error stands at the end, so nothing moves, and the page scrolls there.
+private struct SignInPage<Content: View>: View {
+    private static var end: String { "end" }
+    let error: String?
+    /// Typing in the last card: its button stays above the keyboard too.
+    var isAtItsEnd = false
+    @ViewBuilder let content: Content
 
     var body: some View {
-        if let error = model.error {
-            Section {
-                Label(error, systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(Palette.red)
+        ScrollViewReader { page in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) { content }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(16)
+                    .id(Self.end)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .scrollDismissesKeyboard(.interactively)
+            .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                if isAtItsEnd { withAnimation { page.scrollTo(Self.end, anchor: .bottom) } }
+            }
+            .onChange(of: error) {
+                guard let error else { return }
+                AccessibilityNotification.Announcement(error).post()
+                withAnimation { page.scrollTo(ErrorNote.id, anchor: .bottom) }
             }
         }
+    }
+}
+
+private struct SignInCard<Content: View>: View {
+    let title: String?
+    @ViewBuilder let content: Content
+
+    init(_ title: String? = nil, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let title { Heading(title) }
+            content
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card(corner: Corner.lg)
+    }
+}
+
+private struct ErrorNote: View {
+    static let id = "error"
+    let error: String?
+
+    var body: some View {
+        if let error {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: "exclamationmark.triangle").accessibilityHidden(true)
+                Text(error).fixedSize(horizontal: false, vertical: true)
+            }
+            .role(.small).foregroundStyle(Palette.red)
+            .id(Self.id)
+        }
+    }
+}
+
+/// An icon and a few words in the middle of a button as wide as its card.
+private struct WideLabel: View {
+    let title: String
+    let icon: String
+    @Environment(\.dynamicTypeSize) private var size
+
+    init(_ title: String, icon: String) {
+        self.title = title
+        self.icon = icon
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            // Very large words need the whole width.
+            if !size.isAccessibilitySize { Image(systemName: icon).accessibilityHidden(true) }
+            Text(title)
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct AddressField: View {
+    @Binding var address: String
+    let isLast: Bool
+    let submit: () -> Void
+
+    var body: some View {
+        TextField("", text: $address, prompt: hint("music.example.com"))
+            .textContentType(.URL)
+            .keyboardType(.URL)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .submitLabel(isLast ? .continue : .next)
+            .onSubmit(submit)
+            .accessibilityLabel(SignInWord.serverAddress.text)
+            .fieldBox()
+    }
+}
+
+private struct PasswordField: View {
+    @Binding var password: String
+    let isFocused: FocusState<Bool>.Binding
+    let submit: () -> Void
+    @State private var isShown = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Group {
+                if isShown {
+                    TextField("", text: $password, prompt: hint(SignInWord.password.text))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } else {
+                    SecureField("", text: $password, prompt: hint(SignInWord.password.text))
+                }
+            }
+            .textContentType(.password)
+            .focused(isFocused)
+            .submitLabel(.go)
+            .onSubmit(submit)
+            .accessibilityLabel(SignInWord.password.text)
+            Button((isShown ? SignInWord.hidePassword : .showPassword).text, systemImage: isShown ? "eye.slash" : "eye") {
+                let wasTyping = isFocused.wrappedValue
+                isShown.toggle()
+                // The other field is a new one.
+                if wasTyping { Task { isFocused.wrappedValue = true } }
+            }
+            .labelStyle(.iconOnly)
+            // Larger, it would not fit in the field.
+            .font(.system(size: 17))
+            .buttonStyle(.plain)
+            .foregroundStyle(Palette.textMuted)
+            .frame(width: 44, height: 44)
+            .contentShape(.rect)
+            // As large as a finger, without making the field larger.
+            .padding(.trailing, -10).padding(.vertical, -8)
+        }
+        .fieldBox()
+    }
+}
+
+private func hint(_ text: String) -> Text { Text(text).foregroundStyle(Palette.textMuted) }
+
+extension View {
+    fileprivate func fieldBox() -> some View {
+        role(.body).foregroundStyle(Palette.text)
+            .padding(.horizontal, 14).padding(.vertical, 8).frame(minHeight: 48).card(Palette.surfaceLow)
     }
 }
 
@@ -159,27 +387,24 @@ private struct WorkButton: View {
     let action: () -> Void
 
     var body: some View {
-        Section {
-            Button(action: action) {
-                Text(title).opacity(isWorking ? 0 : 1).frame(maxWidth: .infinity)
-                    .overlay { if isWorking { ProgressView() } }
-            }
-            .buttonStyle(FilledButton())
-            .disabled(isWorking)
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
+        Button(action: action) {
+            Text(title).opacity(isWorking ? 0 : 1).frame(maxWidth: .infinity)
+                .overlay { if isWorking { ProgressView() } }
         }
+        .buttonStyle(FilledButton())
+        .disabled(isWorking)
     }
 }
 
 extension View {
-    fileprivate func signInQuestions(_ model: SignInModel) -> some View {
+    /// Only the page in front can ask.
+    fileprivate func signInQuestions(_ model: SignInModel, isInFront: Bool = true) -> some View {
         question(
             model.question?.title ?? "",
-            isPresented: Binding { model.question != nil } set: { if !$0 { model.question = nil } },
+            isPresented: Binding { isInFront && model.question != nil } set: { if !$0, isInFront { model.question = nil } },
             presenting: model.question
         ) { question in
-            Button("Cancel", role: .cancel) { Task { await model.cancel(question) } }
+            Button(SignInWord.cancel.text, role: .cancel) { Task { await model.cancel(question) } }
             Button(question.answer, role: question.isDestructive ? .destructive : nil) {
                 Task { await model.confirm(question) }
             }
@@ -192,32 +417,30 @@ extension View {
 extension SignInModel.Question {
     fileprivate var title: String {
         switch self {
-        case .exposed: "Not Encrypted"
-        case .scanned(let link): "Sign In to \(link.server.url.host() ?? "This Server")?"
-        case .replace: "Replace the Library?"
+        case .exposed: SignInWord.exposedTitle.text
+        case .scanned(let link): SignInWord.scanTitle.text(["server": link.server.url.host() ?? ""])
+        case .replace: SignInWord.replaceTitle.text
         }
     }
 
     var message: String {
         switch self {
         case .exposed(_, .password):
-            "Others on the network can read your password. Use an https address if you can."
+            SignInWord.exposedPassword.text
         case .exposed:
-            "Others on the network can read your sign-in. Use an https address if you can."
+            SignInWord.exposedOther.text
         case .scanned(let link):
-            link.server.isExposed
-                ? "This server is not encrypted. Others on the network can read what you send."
-                : "The code is for this server."
+            (link.server.isExposed ? SignInWord.scanExposed : .scanMessage).text
         case .replace(let signedIn, let loss):
-            "You are signing in as \(signedIn.account.username), which is another account. \(lossText(loss))"
+            SignInWord.replaceMessage.text(["username": signedIn.account.username]) + " " + lossText(loss)
         }
     }
 
     fileprivate var answer: String {
         switch self {
-        case .exposed: "Sign In Anyway"
-        case .scanned: "Sign In"
-        case .replace: "Replace"
+        case .exposed: SignInWord.signInAnyway.text
+        case .scanned: SignInWord.signIn.text
+        case .replace: SignInWord.replace.text
         }
     }
 
