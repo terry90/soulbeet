@@ -103,7 +103,10 @@ fn client_over(http: reqwest::ClientBuilder, host: Option<&str>) -> MusicBrainzC
         .expect("a client with a user agent and timeouts builds");
     let mut client = MusicBrainzClient::new_with_reqwest_client(reqwest_client);
     client.rate_limit = Some(crate::http::mb_limiter());
-    client.max_retries = crate::http::MB_TRIES;
+    client.max_retries = match request::is_official(host) {
+        true => crate::http::MB_LONG_TRIES,
+        false => crate::http::MB_TRIES,
+    };
     client.musicbrainz_domain = host.to_string();
     client
 }

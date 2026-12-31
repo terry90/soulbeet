@@ -177,6 +177,8 @@ const MIRROR_PAUSE: Duration = Duration::from_secs(1);
 
 /// How often one question is asked while MusicBrainz refuses it.
 pub const MB_TRIES: u32 = 10;
+/// The same for searches and pages, which outlast 20 s in which it lets nobody in.
+pub(crate) const MB_LONG_TRIES: u32 = 15;
 
 /// When to ask again while MusicBrainz refuses: each time at another place of its cycle.
 #[derive(Default)]
@@ -320,6 +322,11 @@ mod tests {
 
         /// Asked for the first time `phase` ms after an open moment began.
         async fn asked_at(&self, phase: u64) -> (bool, Tries) {
+            self.asked_from(phase, MB_TRIES, 0).await
+        }
+
+        /// The same, `limit` times at most, while nobody gets in for the first `closed` ms.
+        async fn asked_from(&self, phase: u64, limit: u32, closed: u128) -> (bool, Tries) {
             let began = tokio::time::Instant::now();
             let tries = std::sync::Mutex::new(Tries::new());
             sleep(Duration::from_millis(phase)).await;
@@ -328,7 +335,8 @@ mod tests {
                 let nth = tries.lock().unwrap().len();
                 sleep(Duration::from_millis(self.takes[nth % self.takes.len()])).await;
                 tries.lock().unwrap().push((sent, began.elapsed()));
-                let is_open = sent.as_millis() % 2000 < self.open.as_millis();
+                let sent_ms = sent.as_millis();
+                let is_open = sent_ms >= closed && sent_ms % 2000 < self.open.as_millis();
                 let mut answer = axum::http::Response::builder().status(match is_open {
                     true => 200,
                     false => 503,
@@ -338,7 +346,7 @@ mod tests {
                 }
                 Ok::<_, ()>(answer.body("").unwrap().into())
             };
-            let answer = ask_musicbrainz(self.is_official, MB_TRIES, || async {}, send).await;
+            let answer = ask_musicbrainz(self.is_official, limit, || async {}, send).await;
             (answer.unwrap().status() == 200, tries.into_inner().unwrap())
         }
     }
@@ -362,6 +370,22 @@ mod tests {
                 }
             }
             assert!(missed.is_empty(), "answers in {takes:?} ms: {missed:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_search_outlasts_twenty_seconds_in_which_musicbrainz_lets_nobody_in() {
+        let open_after = Busy {
+            open: MB_CYCLE,
+            ..Busy::answering_in(&[100])
+        };
+        for phase in (0..2000).step_by(100) {
+            let closed = u128::from(phase) + 20_000;
+            let (is_answered, tries) = open_after.asked_from(phase, MB_LONG_TRIES, closed).await;
+            assert!(
+                is_answered && seconds(&tries) < 21.0,
+                "{phase} ms: {tries:?}"
+            );
         }
     }
 
