@@ -709,6 +709,7 @@ mod tests {
             assert_eq!(row.matches("group/play ").count() + row.matches("group/play\"").count(), 1, "{row}");
         }
         assert!(!html(CatalogKind::Song, CatalogSlot::Get).contains(&disc));
+        assert_eq!(own.matches("6 3 20 12 6 21 6 3").count(), 1, "none on the cover: {own}");
     }
 
     #[test]

@@ -25,7 +25,9 @@ pub fn CoverImage(
     src: Option<String>,
     alt: String,
     #[props(default = "w-full h-full object-cover".to_string())] img_class: String,
-    #[props(default = "w-full h-full".to_string())] fallback_class: String,
+    /// Takes the round corners of the box around it, or that box would cut its frame there.
+    #[props(default = "w-full h-full rounded-[inherit]".to_string())]
+    fallback_class: String,
     #[props(default = ArtFallbackKind::Album)] kind: ArtFallbackKind,
     #[props(default = 24)] icon_size: u32,
     #[props(default = false)] rounded_full: bool,
@@ -64,7 +66,7 @@ pub fn CoverImage(
         let icon_cls = "relative text-beet-text-tertiary/70".to_string();
         rsx! {
             div {
-                class: "relative flex items-center justify-center overflow-hidden bg-gradient-to-br from-beet-surface-high via-beet-surface to-beet-surface-low border border-beet-border-subtle {shape_cls} {fallback_class}",
+                class: "relative flex items-center justify-center overflow-hidden bg-origin-border bg-gradient-to-br from-beet-surface-high via-beet-surface to-beet-surface-low border border-beet-border-subtle {shape_cls} {fallback_class}",
                 "aria-hidden": "true",
                 match kind {
                     ArtFallbackKind::Album => rsx! { IconDisc3 { size: icon_size, class: icon_cls } },
