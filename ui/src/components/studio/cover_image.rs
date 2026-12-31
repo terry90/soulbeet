@@ -25,7 +25,9 @@ pub fn CoverImage(
     src: Option<String>,
     alt: String,
     #[props(default = "w-full h-full object-cover".to_string())] img_class: String,
-    #[props(default = "w-full h-full".to_string())] fallback_class: String,
+    /// Takes the round corners of the box around it, or that box would cut its frame there.
+    #[props(default = "w-full h-full rounded-[inherit]".to_string())]
+    fallback_class: String,
     #[props(default = ArtFallbackKind::Album)] kind: ArtFallbackKind,
     #[props(default = 24)] icon_size: u32,
     #[props(default = false)] rounded_full: bool,

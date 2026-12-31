@@ -2873,6 +2873,9 @@
   .rounded-\[22px\] {
     border-radius: 22px;
   }
+  .rounded-\[inherit\] {
+    border-radius: inherit;
+  }
   .rounded-full {
     border-radius: calc(infinity * 1px);
   }
