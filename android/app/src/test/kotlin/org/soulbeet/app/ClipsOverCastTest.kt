@@ -492,6 +492,28 @@ class ClipsOverCastTest {
     }
 
     @Test
+    fun whoPressesPlayAndPauseOnTheSpeakerItselfDecides() = onASpeaker {
+        sounds()
+        speaker.says("PAUSED", 34_000)
+        settle()
+        speaker.says("PLAYING", 34_000)
+        moment()
+        assertNull("the preview makes room", vm.clips.ui.value.live)
+        assertTrue(music.isPlaying)
+        speaker.says("PAUSED", 36_000)
+        assertStaysPaused("pause")
+    }
+
+    @Test
+    fun aPauseOnTheSpeakerItselfWhileAPreviewLoadsStands() = onASpeaker {
+        tap()
+        speaker.says("PAUSED", 34_000)
+        moment()
+        assertFalse("the preview is over", clip.says(1, READY))
+        assertStaysPaused()
+    }
+
+    @Test
     fun aPreviewOverPausedMusicLeavesItPaused() = onASpeaker {
         settle()
         speaker.says("PAUSED", 34_000)
