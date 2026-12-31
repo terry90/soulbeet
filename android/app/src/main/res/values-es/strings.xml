@@ -864,7 +864,7 @@
     <string name="auth_browser_stopped">El acceso en el navegador se interrumpió o tardó demasiado. Vuelve a empezar.</string>
     <string name="auth_code_incomplete">Introduce los 8 caracteres del código.</string>
     <string name="auth_code_refused">Este código ya no funciona. Genera uno nuevo e inténtalo de nuevo.</string>
-    <string name="auth_code_unreadable">No es un código de enlace de Soulbeet.</string>
+    <string name="auth_code_unreadable">No es un código de vinculación de Soulbeet.</string>
     <string name="auth_key_refused">Soulbeet no acepta esta clave. Compruébala e inténtalo de nuevo.</string>
     <string name="auth_loading_options">Cargando opciones...</string>
     <string name="auth_needs_https">Abre Soulbeet con https:// en la dirección e inicia sesión allí.</string>
@@ -1963,7 +1963,7 @@
     <string name="settings_tab_library">Mi biblioteca</string>
     <string name="settings_tab_system">Sistema</string>
     <string name="setup_default_password_error">Cambia la contraseña predeterminada en Soulbeet Web y vuelve aquí.</string>
-    <string name="setup_default_password_pair_error">Cambia la contraseña predeterminada en Soulbeet Web y vuelve a enlazar.</string>
+    <string name="setup_default_password_pair_error">Cambia la contraseña predeterminada en Soulbeet Web y repite la vinculación.</string>
     <plurals name="share_added_n_queue">
         <item quantity="one">%1$d canción añadida a la cola</item>
         <item quantity="other">%1$d canciones añadidas a la cola</item>

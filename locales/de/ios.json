@@ -1,6 +1,6 @@
 {
   "ios.sign_in.where_code": "Öffne auf der Soulbeet-Website Einstellungen > Konto und wähle „Gerät verknüpfen“.",
-  "ios.sign_in.link_title": "iPhone verbinden",
+  "ios.sign_in.link_title": "iPhone verknüpfen",
   "ios.scan.no_camera": "Keine Kamera",
   "ios.scan.refused": "Soulbeet darf die Kamera nicht verwenden. Erlaube es in den Einstellungen oder gib den Kopplungscode ein.",
   "ios.scan.missing": "Auf diesem Gerät lassen sich keine Codes scannen. Gib stattdessen den Kopplungscode ein.",

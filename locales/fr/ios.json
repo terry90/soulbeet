@@ -44,7 +44,7 @@
   "ios.error.bad_address": "Cette adresse de serveur n’est pas valide.",
   "ios.error.wrong_password": "Le nom d’utilisateur ou le mot de passe est incorrect.",
   "ios.error.default_password": "Changez d’abord le mot de passe par défaut sur le site Soulbeet.",
-  "ios.error.no_music_server": "Aucun Navidrome n’est associé à ce compte. Associez-le d’abord sur le site Soulbeet.",
+  "ios.error.no_music_server": "Aucun serveur Navidrome n’est associé à ce compte. Associez-le d’abord sur le site Soulbeet.",
   "ios.error.not_soulbeet": "L’adresse répond, mais pas comme un serveur Soulbeet.",
   "ios.error.not_offered": "Votre serveur ne propose pas encore cette fonction.",
   "ios.error.session_ended": "Votre session a expiré. Reconnectez-vous.",

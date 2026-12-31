@@ -19,7 +19,7 @@
 "android_onboarding_sign_in" = "Iniciar sesión";
 "settings.session.sign_out_btn" = "Cerrar sesión";
 "care.replace" = "Reemplazar";
-"auth.code_unreadable" = "No es un código de enlace de Soulbeet.";
+"auth.code_unreadable" = "No es un código de vinculación de Soulbeet.";
 "auth.wait_a_while" = "Demasiados intentos. Espera unos minutos e inténtalo de nuevo.";
 "auth.sso_denied" = "El inicio de sesión se canceló o el proveedor lo rechazó.";
 "auth.browser_stopped" = "El acceso en el navegador se interrumpió o tardó demasiado. Vuelve a empezar.";

@@ -1,13 +1,13 @@
 "android_onboarding_welcome" = "Willkommen bei Soulbeet";
 "android_onboarding_subtitle" = "Verbinde dich mit deinem Musikserver, um deine Musik zu hören und Favoriten offline zu speichern.";
-"android_onboarding_link_computer" = "Von einem anderen Gerät verbinden";
+"android_onboarding_link_computer" = "Über ein anderes Gerät verknüpfen";
 "android_onboarding_scan_qr" = "QR-Code scannen";
 "android_onboarding_enter_code" = "Kopplungscode eingeben";
 "android_qr_enter_code_instead" = "Stattdessen Code eingeben";
 "android_onboarding_sign_in_address" = "Mit Serveradresse anmelden";
 "android_onboarding_server_address" = "Serveradresse";
 "android_qr_code_label" = "Kopplungscode";
-"android_qr_link_device" = "Gerät verbinden";
+"android_qr_link_device" = "Gerät verknüpfen";
 "android_tv_continue" = "Weiter";
 "android_onboarding_continue_sso" = "Weiter mit {provider}";
 "android_common_cancel" = "Abbrechen";
@@ -24,7 +24,7 @@
 "auth.sso_denied" = "Die Anmeldung wurde abgebrochen oder vom Anbieter abgelehnt.";
 "auth.browser_stopped" = "Die Anmeldung im Browser brach ab oder dauerte zu lange. Starte sie neu.";
 "ios.sign_in.where_code" = "Öffne auf der Soulbeet-Website Einstellungen > Konto und wähle „Gerät verknüpfen“.";
-"ios.sign_in.link_title" = "iPhone verbinden";
+"ios.sign_in.link_title" = "iPhone verknüpfen";
 "ios.scan.no_camera" = "Keine Kamera";
 "ios.scan.refused" = "Soulbeet darf die Kamera nicht verwenden. Erlaube es in den Einstellungen oder gib den Kopplungscode ein.";
 "ios.scan.missing" = "Auf diesem Gerät lassen sich keine Codes scannen. Gib stattdessen den Kopplungscode ein.";

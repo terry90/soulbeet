@@ -1,10 +1,10 @@
 "android_onboarding_welcome" = "Bienvenue dans Soulbeet";
-"android_onboarding_subtitle" = "Connectez votre serveur musical pour écouter vos titres et garder vos favoris hors ligne.";
+"android_onboarding_subtitle" = "Connectez-vous à votre serveur musical pour écouter vos titres et garder vos favoris hors ligne.";
 "android_onboarding_link_computer" = "Associer depuis un autre appareil";
 "android_onboarding_scan_qr" = "Scanner le code QR";
 "android_onboarding_enter_code" = "Saisir le code";
 "android_qr_enter_code_instead" = "Saisir le code à la place";
-"android_onboarding_sign_in_address" = "Connexion par adresse du serveur";
+"android_onboarding_sign_in_address" = "Utiliser l’adresse du serveur";
 "android_onboarding_server_address" = "Adresse du serveur";
 "android_qr_code_label" = "Code d'association";
 "android_qr_link_device" = "Associer l’appareil";
@@ -52,7 +52,7 @@
 "ios.error.bad_address" = "Cette adresse de serveur n’est pas valide.";
 "ios.error.wrong_password" = "Le nom d’utilisateur ou le mot de passe est incorrect.";
 "ios.error.default_password" = "Changez d’abord le mot de passe par défaut sur le site Soulbeet.";
-"ios.error.no_music_server" = "Aucun Navidrome n’est associé à ce compte. Associez-le d’abord sur le site Soulbeet.";
+"ios.error.no_music_server" = "Aucun serveur Navidrome n’est associé à ce compte. Associez-le d’abord sur le site Soulbeet.";
 "ios.error.not_soulbeet" = "L’adresse répond, mais pas comme un serveur Soulbeet.";
 "ios.error.not_offered" = "Votre serveur ne propose pas encore cette fonction.";
 "ios.error.session_ended" = "Votre session a expiré. Reconnectez-vous.";
