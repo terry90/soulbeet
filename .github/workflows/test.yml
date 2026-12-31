@@ -371,9 +371,15 @@ jobs:
 
       - name: Run Android unit tests
         working-directory: android
+        timeout-minutes: 35
         env:
           SOULBEET_SCREENSHOT_DIR: ${{ runner.temp }}/android-ui
-        run: ./gradlew :android-media:testDebugUnitTest :app:testDebugUnitTest --rerun --no-daemon --continue
+        run: |
+          # A test that waits for ever prints nothing. Show where it stands before the time is up.
+          (sleep 1800 && pgrep -f 'Gradle Test Executor' | xargs -rn1 jstack -l) &
+          watch=$!
+          trap 'pkill -P $watch || true' EXIT
+          ./gradlew :android-media:testDebugUnitTest :app:testDebugUnitTest --rerun --no-daemon --continue
 
       - name: Check release obfuscation and Android entry points
         working-directory: android
