@@ -50,6 +50,8 @@ fn step(slot: &RefCell<Slot>, cx: &mut Context) -> Poll<()> {
 impl OneTask {
     /// Stops what ran before.
     pub fn run(self, work: impl Future<Output = ()> + 'static) {
+        // What goes may call `stop`, which is not meant for this work.
+        self.stop();
         self.put(Some(Box::pin(work)));
         self.task.wake();
     }
@@ -187,17 +189,25 @@ mod tests {
         assert_eq!(told(), ["begins", "goes on"]);
     }
 
+    struct Stops(OneTask);
+
+    impl Drop for Stops {
+        fn drop(&mut self) {
+            self.0.stop();
+            tell("dropped");
+        }
+    }
+
+    #[test]
+    fn work_that_stops_itself_as_it_goes_does_not_stop_the_next_one() {
+        let (mut dom, Parts { one, .. }) = page();
+        begin(&mut dom, one, Stops(one));
+        begin(&mut dom, one, ());
+        assert_eq!(told(), ["begins", "dropped", "begins"]);
+    }
+
     #[test]
     fn work_goes_with_its_component_and_may_stop_itself_as_it_goes() {
-        struct Stops(OneTask);
-
-        impl Drop for Stops {
-            fn drop(&mut self) {
-                self.0.stop();
-                tell("dropped");
-            }
-        }
-
         let (mut dom, Parts { one, mut shown, .. }) = page();
         begin(&mut dom, one, Stops(one));
         dom.in_scope(ScopeId::APP, || one.stop());
