@@ -369,10 +369,11 @@ class SignInViewModelTest {
         val model = model(bootstrap = null)
         model.coreClientProvider = { core }
         val access = session(1)
+        // Discover renews on its own as soon as the account is there.
+        refused[REFRESH] = 503
         store.saveSession(SERVER, StoredAuthKind.COOKIE, access, "mara")
         model.uiState.first { it.config.isConfigured }
         model.updateUiStateForTest { it.copy(playback = MediaPlaybackUiState(currentTrackId = "song")) }
-        refused[REFRESH] = 503
         repeat(2) {
             model.fetchCurrentTrackLyrics()
             val state = model.uiState.first { it.lyricsFetched && !it.isFetchingLyrics }
@@ -404,14 +405,15 @@ class SignInViewModelTest {
     @Test
     fun aRefusedRenewalDoesNotTurnEverySongIntoAnotherLoginAttempt() = runTest(dispatcher) {
         val model = model(bootstrap = null)
+        // Discover renews on its own as soon as the account is there.
+        refused[REFRESH] = 401
+        refused[LYRICS] = 401
         store.saveSession(SERVER, StoredAuthKind.COOKIE, session(-1), "mara")
         val initial = store.getSnapshot()
         assertTrue(store.renewSession(initial, initial.copy(renewalToken = "revoked")))
         model.uiState.first { it.config.renewalToken != null }
         model.coreClientProvider = { core }
         model.updateUiStateForTest { it.copy(playback = MediaPlaybackUiState(currentTrackId = "song")) }
-        refused[REFRESH] = 401
-        refused[LYRICS] = 401
         model.setShowLyricsPanel(true)
         assertTrue(model.uiState.first { it.lyricsFetched && !it.isFetchingLyrics }.needsSignIn)
         model.fetchCurrentTrackLyrics()

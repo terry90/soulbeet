@@ -2,10 +2,10 @@
 //! (download progress, library imports, discovery progress, and reactive domain invalidation).
 
 use std::collections::HashMap;
+#[cfg(feature = "web")]
+use std::future::Future;
 use std::rc::Rc;
 
-#[cfg(feature = "web")]
-use dioxus::core::Task;
 #[cfg(any(feature = "web", test))]
 use dioxus::fullstack::RequestError;
 #[cfg(any(feature = "web", test))]
@@ -35,7 +35,7 @@ use ui::i18n::active_translator;
 use ui::{problem_text, Translator};
 use ui::{AcquireRefusal, AcquireStageBadge};
 #[cfg(feature = "web")]
-use ui::{Auth, PlayerContext};
+use ui::{use_one_task, Auth, PlayerContext};
 
 #[cfg(feature = "web")]
 use crate::navidrome_web::{fetch_playlists, fetch_recent_albums};
@@ -331,15 +331,19 @@ pub(super) fn is_answered(recorded: &Result<JobDiagnostics, ServerFnError>) -> b
     }
 }
 
-/// Asks for each request whose end came while the connection was gone. The task ends with the
+/// Asks for each request whose end came while the connection was gone. This ends with the
 /// connection, whose next list asks anew.
 #[cfg(feature = "web")]
-fn ask_for_missed_ends(auth: Auth, studio: WebStudioContext, player: PlayerContext) -> Task {
+fn ask_for_missed_ends(
+    auth: Auth,
+    studio: WebStudioContext,
+    player: PlayerContext,
+) -> impl Future<Output = ()> {
     let missed = missed_requests(&studio.acquire_states.peek(), &studio.downloads.peek());
-    spawn(async move {
+    async move {
         let asked = missed.into_iter();
         join_all(asked.map(|missed| ask_for_missed_end(auth, studio, player, missed))).await;
-    })
+    }
 }
 
 #[cfg(feature = "web")]
@@ -456,12 +460,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
     let list_freshness = studio.list_freshness;
     let mut outdated_sig = outdated;
     let mut ws_conn_sig = ws_connected;
-    let mut questions = use_signal(|| None::<Task>);
-    let mut stop_questions = move || {
-        if let Some(asked) = questions.write().take() {
-            asked.cancel();
-        }
-    };
+    let questions = use_one_task();
     studio.library_imports.follow(ws_connected.into());
     let settings_ctx = try_use_context::<ui::Settings>();
     use_effect(move || {
@@ -734,8 +733,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
                 DownloadEvent::Snapshot(rows) => {
                     shared::download::apply_snapshot(&mut dl_sig.write(), rows);
                     list_freshness.listed();
-                    stop_questions();
-                    questions.set(Some(ask_for_missed_ends(auth, studio, player_ctx)));
+                    questions.run(ask_for_missed_ends(auth, studio, player_ctx));
                 }
                 DownloadEvent::Replaced {
                     previous_item,
@@ -916,7 +914,7 @@ pub(super) fn use_downloads_and_state_sync_ws(
             }
             let is_open = state == SocketState::Open;
             if !is_open {
-                stop_questions();
+                questions.stop();
                 if let Some(settings) = settings_ctx {
                     settings.line_closed();
                 }

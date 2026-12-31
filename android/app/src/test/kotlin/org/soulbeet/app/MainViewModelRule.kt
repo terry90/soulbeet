@@ -27,13 +27,10 @@ import java.util.UUID
 @OptIn(ExperimentalCoroutinesApi::class)
 class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResource() {
     private val models = mutableListOf<MainViewModel>()
-    private var signedInStore: AppPreferencesStore? = null
 
     /** Authenticated requests consult DataStore even when the screen already has an account. */
     suspend fun signIn(model: MainViewModel, config: PersistedAppConfig) {
-        val store = testPreferences()
-        signedInStore = store
-        store.saveSession(config.serverUrl, config.authKind, config.authToken, config.username)
+        testPreferences().saveSession(config.serverUrl, config.authKind, config.authToken, config.username)
         model.uiState.first { it.config.sameSession(config) }
     }
 
@@ -63,7 +60,8 @@ class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResour
                     it.viewModelScope.end()
                 }
                 (ApplicationProvider.getApplicationContext<Application>() as? SoulbeetApplication)?.appScope?.end()
-                signedInStore?.clearTestSession()
+                // Not in an @After, which comes first: work of the test may still hold the settings then.
+                testPreferences().clearTestSession()
             }
         } finally {
             SoulbeetApplication.setForegroundForTesting(false)

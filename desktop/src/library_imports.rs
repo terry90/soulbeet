@@ -5,15 +5,14 @@ use std::future::Future;
 use std::pin::Pin;
 
 use client_core::{ImportRequestRefused, LibraryImportsClient};
-use dioxus::core::Task;
 use dioxus::prelude::*;
 use shared::download::ImportChoice;
 use shared::import_card::{ImportControl, ImportRefusal, OpenKind};
 use shared::import_list::ImportsView;
 use shared::library_import::{LibraryImportBatch, LibraryImportMode, LibraryScanPreview};
 use ui::{
-    friendly_failure_message, import_refusal_text, use_held_ms, use_player, ImportHandlers,
-    ImportWindowRequests, Translator,
+    friendly_failure_message, import_refusal_text, use_held_ms, use_one_task, use_player,
+    ImportHandlers, ImportWindowRequests, Translator,
 };
 
 use crate::desktop_state::use_desktop_studio;
@@ -36,12 +35,10 @@ pub fn use_library_imports_provider() -> DesktopImports {
     let player = use_player();
     let mut client = use_signal(|| None);
     let mut view = use_signal(ImportsView::default);
-    let mut follower = use_signal(|| None::<Task>);
+    let follower = use_one_task();
     use_effect(move || {
         let imports = (studio.core.read().as_ref()).map(|core| core.library_imports().clone());
-        if let Some(task) = follower.take() {
-            task.cancel();
-        }
+        follower.stop();
         view.set(
             imports
                 .as_ref()
@@ -53,12 +50,12 @@ pub fn use_library_imports_provider() -> DesktopImports {
         let Some(mut views) = views else {
             return;
         };
-        follower.set(Some(spawn(async move {
+        follower.run(async move {
             while views.changed().await.is_ok() {
                 let now = views.borrow_and_update().clone();
                 view.set(now);
             }
-        })));
+        });
     });
     let is_listed = use_memo(move || studio.has_soulbeet_server() && !player.offline_only());
     let open_songs = use_memo(move || match is_listed() {

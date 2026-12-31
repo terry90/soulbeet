@@ -296,23 +296,21 @@ pub fn use_supervised_websocket<T, C, Fut, M, I, S, R, Checked>(
     Checked: Future<Output = bool> + 'static,
 {
     let socket = use_hook(|| Rc::new(RefCell::new(socket)));
-    let running = use_hook(|| Rc::new(RefCell::new(None::<dioxus::core::Task>)));
+    let running = ui::use_one_task();
     use_effect(move || {
         let account = account();
-        if let Some(before) = running.borrow_mut().take() {
-            before.cancel();
-        }
+        running.stop();
         redial.is_over();
         if account.is_none() {
             (socket.borrow_mut().on_state)(SocketState::Off);
             return;
         }
         (socket.borrow_mut().on_state)(SocketState::Asking);
-        *running.borrow_mut() = Some(spawn(supervise(
+        running.run(supervise(
             Rc::clone(&socket),
             redial.clone(),
             config.clone(),
-        )));
+        ));
     });
 }
 
