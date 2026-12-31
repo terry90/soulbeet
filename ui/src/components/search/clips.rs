@@ -3,14 +3,14 @@
 
 use std::pin::pin;
 
-use dioxus::core::{current_scope_id, Task};
+use dioxus::core::current_scope_id;
 use dioxus::prelude::*;
 use futures::future::{select, Either};
 use shared::clips::{Clip, ClipNext, ClipPhase, ClipRows, RowClip, CLIP_WAIT_SECS};
 use shared::freshness::Freshness;
 use soulbeet_i18n::use_i18n;
 
-use crate::{monotonic_ms, sleep_ms, use_freshness, ClipHost, IconPlay, FOCUS_RING};
+use crate::{monotonic_ms, sleep_ms, use_alarm, use_freshness, ClipHost, IconPlay, FOCUS_RING};
 
 /// The clips of the rows on one page.
 #[derive(Clone, Copy)]
@@ -123,15 +123,13 @@ pub(super) fn use_clips(is_settled: bool, words: Option<String>) {
         }
     });
     let mut answers = use_signal(|| 0u64);
-    let mut waiting = use_hook(|| CopyValue::new(None::<Task>));
+    let alarm = use_alarm();
     let mut again = use_hook(|| CopyValue::new(None::<Callback<()>>));
     let drive = use_callback(move |()| {
         let Some(host) = host else {
             return;
         };
-        if let Some(task) = waiting.take() {
-            task.cancel();
-        }
+        alarm.stop();
         let next = rows.write().next(monotonic_ms());
         let go_on = move || {
             if let Some(drive) = *again.peek() {
@@ -140,12 +138,7 @@ pub(super) fn use_clips(is_settled: bool, words: Option<String>) {
         };
         match next {
             ClipNext::Rest => {}
-            ClipNext::Wait { ms } => waiting.set(Some(spawn(async move {
-                sleep_ms(ms as u32).await;
-                // It is this task that the next call would cancel.
-                waiting.set(None);
-                go_on();
-            }))),
+            ClipNext::Wait { ms } => alarm.set(ms as u32, go_on),
             ClipNext::Ask { number, ask } => {
                 spawn(async move {
                     let late = pin!(sleep_ms(CLIP_WAIT_SECS as u32 * 1_000));

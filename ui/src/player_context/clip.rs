@@ -1,7 +1,6 @@
 //! Short clips of songs that the listener does not own. They sound beside the queue: nothing here
 //! is a song of the player, and the music only waits while a clip is heard.
 
-use dioxus::core::Task;
 use dioxus::prelude::*;
 use shared::clips::{
     Clip, ClipAddress, ClipAnswer, ClipAsk, ClipAttempts, ClipPhase, ClipReport, ClipRows, ClipStep,
@@ -12,7 +11,7 @@ use super::{
     local_member_action, music_choices, peek_music_choices, PlaybackStatus, PlayerCommand, PlayerContext,
 };
 use crate::components::search::Pending;
-use crate::{monotonic_ms, sleep_ms};
+use crate::{monotonic_ms, use_alarm};
 
 /// What a client plays clips with. It tells how an attempt goes through [`ClipHost::report`].
 /// None of these waits, and `start` runs inside the tap, as a browser asks for.
@@ -144,7 +143,7 @@ pub fn use_clip_host(
     // A clip was heard, so music that plays now came from elsewhere.
     let mut sounded = use_hook(|| CopyValue::new(false));
     let mut pressed = use_signal(|| None::<(String, Clip)>);
-    let mut sleeper = use_hook(|| CopyValue::new(None::<Task>));
+    let alarm = use_alarm();
 
     let run = move |step: ClipStep| match step {
         ClipStep::Start { attempt } => {
@@ -203,23 +202,18 @@ pub fn use_clip_host(
         steps.into_iter().for_each(run);
         let wake = attempts.peek().wake_in(at);
         mark.set(wake.map(|_| player.clip_mark()));
-        if let Some(sleeper) = sleeper.take() {
-            sleeper.cancel();
-        }
         let Some(wake) = wake else {
+            alarm.stop();
             held.set(None);
             sounded.set(false);
             pressed.set(None);
             return;
         };
-        sleeper.set(Some(spawn(async move {
-            sleep_ms(wake as u32).await;
-            // It is this task that the next turn would cancel.
-            sleeper.set(None);
+        alarm.set(wake as u32, move || {
             if let Some(turn) = *again.peek() {
                 turn.call(Turn::Time);
             }
-        })));
+        });
     });
     use_hook(|| again.set(Some(turn)));
 

@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use shared::clips::{CLIP_BUSY_MS, CLIP_DEADLINE_MS};
 use shared::member_remote::{MemberAction, MemberCommand};
@@ -11,6 +11,8 @@ thread_local! {
     /// What the player for clips and the one for music were told, in its order.
     static TOLD: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static PARTS: RefCell<Option<Parts>> = const { RefCell::new(None) };
+    /// The player reports a failure in the same moment as it is started.
+    static FAILS_AT_ONCE: Cell<bool> = const { Cell::new(false) };
 }
 
 fn tell(what: impl Into<String>) {
@@ -44,6 +46,9 @@ fn app() -> Element {
     let backend = ClipPlayer {
         start: use_callback(|(attempt, address): (u64, ClipAddress)| {
             tell(format!("start {attempt} {}", address.reveal()));
+            if FAILS_AT_ONCE.get() {
+                spawn(async move { HOST.peek().unwrap().report(attempt, ClipReport::Failed) });
+            }
         }),
         sound: use_callback(|attempt| tell(format!("sound {attempt}"))),
         stop: use_callback(|attempt| tell(format!("stop {attempt}"))),
@@ -174,6 +179,21 @@ async fn a_clip_that_does_not_come_never_touches_the_music() {
     assert_eq!(app.report(2, ClipReport::Ready), "stop 2", "too late to be heard");
     assert_eq!(app.wait(60_000).await, "", "nobody tries again");
     assert_eq!(app.state().status, PlaybackStatus::Playing);
+}
+
+#[test]
+fn a_report_together_with_the_timer_of_the_clip_does_not_hang_the_app() {
+    let (done, phase) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        FAILS_AT_ONCE.set(true);
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        runtime.enable_time().start_paused(true).build().unwrap().block_on(async {
+            let mut app = App::quiet();
+            assert_eq!(app.tap("x"), "start 1 it, stop 1");
+            done.send(app.phase("x")).unwrap();
+        });
+    });
+    assert_eq!(phase.recv_timeout(std::time::Duration::from_secs(20)), Ok(ClipPhase::Idle));
 }
 
 #[tokio::test(start_paused = true)]
