@@ -1895,3 +1895,24 @@ async fn library_settings_keep_word_timing_separate_from_sharing() {
     app.until("sharing disabled", |app| checked(app, shares) == Some(false)).await;
     assert_eq!(checked(&app, label), None);
 }
+
+/// On a thread of its own, because an app that hangs never comes back.
+#[test]
+fn a_library_that_closes_as_its_imports_change_does_not_hang_the_app() {
+    let (tell, over) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let mut app = App::new(Library::default()).await;
+            app.rest().await;
+            let imports = app.core.library_imports().clone();
+            app.dom.in_scope(ScopeId::ROOT, || dioxus::core::queue_effect(move || imports.refresh()));
+            app.on_page(|mut studio| {
+                studio.config.set(DesktopConfig::default());
+                studio.core.set(None);
+            });
+            app.rest().await;
+            let _ = tell.send(());
+        });
+    });
+    assert_eq!(over.recv_timeout(Duration::from_secs(30)), Ok(()));
+}

@@ -30,6 +30,9 @@ pub mod resume;
 mod decisions;
 pub use decisions::*;
 
+mod one_task;
+pub use one_task::*;
+
 mod queue_undo;
 pub use queue_undo::*;
 mod undo;

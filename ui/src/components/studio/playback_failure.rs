@@ -333,6 +333,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc, time::Duration};
 
     use super::*;
+    use crate::components::simple::testing;
     use crate::{
         click, opening_tag, PlayerCommand, PlayerContext, PlayerState, PlayerTrack, StudioPlayerBar,
     };
@@ -467,6 +468,27 @@ mod tests {
             assert_eq!((result.0, result.1), (first.0.clone(), first.1));
         }
         first
+    }
+
+    #[test]
+    fn a_second_failure_in_the_moment_the_tools_come_back_does_not_hang_the_app() {
+        testing::comes_back(|| {
+            let failed = || PlaybackStatus::Error(PlaybackFailure::Load);
+            let (mut dom, probe, _) = bar(state(failed()), false);
+            testing::settle(&mut dom);
+            let mut state = probe.player.borrow().unwrap().state_signal();
+            let mut becomes = |dom: &VirtualDom, status| {
+                dom.in_scope(ScopeId::ROOT, || state.write().status = status);
+            };
+            becomes(&dom, PlaybackStatus::Playing);
+            testing::settle(&mut dom);
+            let left_ms = 200;
+            std::thread::sleep(Duration::from_millis(DOUBLE_CLICK_MS as u64 - left_ms));
+            becomes(&dom, failed());
+            let busy = Duration::from_millis(left_ms * 2);
+            testing::before_effects(&dom, move || std::thread::sleep(busy));
+            testing::settle(&mut dom);
+        });
     }
 
     /// The phone bar, the wide bar in both its forms and Now Playing.

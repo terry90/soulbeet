@@ -3,7 +3,6 @@
 use std::future::Future;
 use std::pin::pin;
 
-use dioxus::core::Task;
 use dioxus::prelude::*;
 use futures::future::{select, Either};
 use shared::catalog_search::{
@@ -13,7 +12,7 @@ use shared::catalog_search::{
 use shared::metadata::CatalogProvider;
 
 use super::Pending;
-use crate::sleep_ms;
+use crate::{sleep_ms, use_one_task, OneTask};
 
 type AskCatalog<A> = Callback<CatalogAsk, Pending<Result<A, CatalogMiss>>>;
 
@@ -41,8 +40,7 @@ pub async fn catalog_page<A>(
 pub struct CatalogSearcher<A: 'static> {
     state: Signal<CatalogSearch<A>>,
     ask: AskCatalog<A>,
-    run: Callback<Pending<()>, Task>,
-    task: Signal<Option<Task>>,
+    question: OneTask,
 }
 
 impl<A> Clone for CatalogSearcher<A> {
@@ -58,8 +56,7 @@ pub fn use_catalog_search<A: 'static>(ask: AskCatalog<A>) -> CatalogSearcher<A> 
     CatalogSearcher {
         state: use_signal(CatalogSearch::default),
         ask,
-        run: use_callback(|work: Pending<()>| spawn(work)),
-        task: use_signal(|| None),
+        question: use_one_task(),
     }
 }
 
@@ -97,12 +94,12 @@ impl<A: 'static> CatalogSearcher<A> {
 
     pub fn clear(mut self) {
         self.state.write().clear();
-        self.put(None);
+        self.question.stop();
     }
 
     fn send(self, round: u64, ask: CatalogAsk, wait_ms: u32) {
         let mut state = self.state;
-        let task = self.run.call(Box::pin(async move {
+        self.question.run(async move {
             if wait_ms > 0 {
                 sleep_ms(wait_ms).await;
             }
@@ -110,15 +107,7 @@ impl<A: 'static> CatalogSearcher<A> {
             if state.peek().waits_for(round) {
                 state.write().settle(round, result);
             }
-        }));
-        self.put(Some(task));
-    }
-
-    fn put(self, task: Option<Task>) {
-        let mut current = self.task;
-        if let Some(old) = current.replace(task) {
-            old.cancel();
-        }
+        });
     }
 }
 
@@ -127,9 +116,11 @@ mod tests {
     use std::cell::RefCell;
     use std::time::Duration;
 
+    use dioxus::core::queue_effect;
     use futures::channel::oneshot;
 
     use super::*;
+    use crate::components::simple::testing;
     use crate::settle;
 
     type Answer = Result<&'static str, CatalogMiss>;
@@ -264,6 +255,20 @@ mod tests {
         page.dom.in_scope(ScopeId::ROOT, || shown.set(false));
         settle(&mut page.dom);
         assert!(!page.answer(2, Ok("four")), "the page is gone");
+    }
+
+    #[test]
+    fn an_answer_in_the_moment_of_a_clear_does_not_hang_the_app() {
+        testing::comes_back(|| {
+            let mut page = Driven::new();
+            page.act(|search| search.search("one", None, 0));
+            let answer = WAITING.with(|waiting| waiting.borrow_mut()[0].take());
+            testing::before_effects(&page.dom, move || {
+                answer.unwrap().send(Ok("one")).unwrap();
+            });
+            page.act(|search| queue_effect(move || search.clear()));
+            assert_eq!(page.shows(), (None, None, false));
+        });
     }
 
     #[tokio::test(start_paused = true)]
