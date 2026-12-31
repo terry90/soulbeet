@@ -64,7 +64,7 @@ pub fn CoverImage(
         let icon_cls = "relative text-beet-text-tertiary/70".to_string();
         rsx! {
             div {
-                class: "relative flex items-center justify-center overflow-hidden bg-gradient-to-br from-beet-surface-high via-beet-surface to-beet-surface-low border border-beet-border-subtle {shape_cls} {fallback_class}",
+                class: "relative flex items-center justify-center overflow-hidden bg-origin-border bg-gradient-to-br from-beet-surface-high via-beet-surface to-beet-surface-low border border-beet-border-subtle {shape_cls} {fallback_class}",
                 "aria-hidden": "true",
                 match kind {
                     ArtFallbackKind::Album => rsx! { IconDisc3 { size: icon_size, class: icon_cls } },

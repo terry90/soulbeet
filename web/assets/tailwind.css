@@ -1357,6 +1357,9 @@
   .h-\[28px\] {
     height: 28px;
   }
+  .h-\[30px\] {
+    height: 30px;
+  }
   .h-\[32px\] {
     height: 32px;
   }
@@ -1761,6 +1764,9 @@
   }
   .w-\[28px\] {
     width: 28px;
+  }
+  .w-\[30px\] {
+    width: 30px;
   }
   .w-\[32px\] {
     width: 32px;
@@ -3582,6 +3588,9 @@
   }
   .bg-no-repeat {
     background-repeat: no-repeat;
+  }
+  .bg-origin-border {
+    background-origin: border-box;
   }
   .stroke-beet-accent-text {
     stroke: var(--color-beet-accent-text);
