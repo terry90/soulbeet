@@ -44,12 +44,21 @@ struct SlotButton: View {
         case .choose: icon("slider.horizontal.3", Palette.gold)
         case .failed: icon("arrow.clockwise", Palette.gold)
         case .inTransfers: icon("icloud.and.arrow.down", Palette.gold)
-        case .ready: icon("play.fill", Palette.green)
+        case .ready: PlayDisc()
         }
     }
 
     private func icon(_ name: String, _ color: Color) -> some View {
         Image(systemName: name).font(.system(size: 20, weight: .medium)).foregroundStyle(color)
+    }
+}
+
+/// Plays what the library has: full where a preview is a ring of the same size.
+struct PlayDisc: View {
+    var body: some View {
+        // A triangle looks off when it stands in the exact middle.
+        Image(systemName: "play.fill").font(.system(size: 12)).foregroundStyle(Palette.green).offset(x: 1)
+            .frame(width: 28, height: 28).background(Palette.surfaceHighest, in: .circle)
     }
 }
 

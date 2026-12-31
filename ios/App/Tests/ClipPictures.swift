@@ -126,6 +126,29 @@ struct ClipPictures {
         #expect(after.sides == before.sides && after.middle == before.middle)
     }
 
+    @Test(arguments: Look.allCases)
+    func aSongOfTheLibraryPlaysWhereTheOthersDownload(look: Look) async throws {
+        let tracks = (1...3).map { index in
+            var song = FfiOnlineTrackMatch.fake("Song \(index)")
+            (song.key, song.disc, song.position) = ("mb:track:r1:song\(index)", 1, UInt32(index))
+            return song
+        }
+        let server = try await ClipServer()
+        let stage = try await Stage(look: look) {
+            $0.bootstrap = .success(.with(navidrome: .fake, clips: true))
+            $0.remoteAlbums["r1"] = FfiRemoteAlbumDetail(album: .fake("Morning Light", id: "r1"), tracks: tracks)
+            ($0.songs, $0.listsSongs, $0.clips) = ([.fake("2")], true, server)
+        }
+        await stage.services.catalog.refreshOwned()
+        #expect(tracks.map { stage.services.requests.slot(of: $0) } == [.get, .ready, .get])
+        try await eventually { stage.services.clips.isOffered }
+        try await stage.show(OnlineAlbumScreen(album: .fake("Morning Light", id: "r1")), most: 8)
+        try await eventually { !asked(stage).isEmpty }
+        try await Task.sleep(for: .milliseconds(500))
+        try await stage.settle(most: 8)
+        try stage.save("clips-owned-\(look)")
+    }
+
     @Test func thereIsNoButtonAndNoQuestionWithoutTheServer() async throws {
         var song = FfiOnlineTrackMatch.fake("Song")
         song.key = Self.keys[0]
