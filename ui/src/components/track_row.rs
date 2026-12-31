@@ -675,7 +675,8 @@ pub fn TrackRow(
                     IconMusic { size: 18, class: "text-beet-text-disabled".to_string() }
                 }
 
-                if can_primary_click || is_playing {
+                // One play sign is enough where the row has its own button.
+                if can_primary_click && !play_slot || is_playing {
                     span {
                         class: if is_playing {
                             "absolute inset-0 bg-beet-canvas/60 flex items-center justify-center"
