@@ -9,7 +9,7 @@ use crate::{
     use_close_menu, use_decision_off, AlbumFacts, DecisionOff, DecisionSize, DecisionSong,
     DiscoveryDecision, IconChevronDown, IconChevronUp, IconClock, IconCloudOff, IconDisc3,
     IconHeart, IconInfo, IconListMusic, IconListPlus, IconMusic, IconPlay, IconShare2, IconStar,
-    IconTrash2, IconUser, MenuTone, PlayerTrack, SongDecision, StarStrip, StarStripSize,
+    IconTrash2, IconUser, MenuTone, PlayDisc, PlayerTrack, SongDecision, StarStrip, StarStripSize,
     StudioMenuButton, StudioMenuDivider, StudioMenuItem, WaitingSongs,
 };
 
@@ -345,7 +345,7 @@ pub fn TrackRow(
     /// The song of the player, also while it is paused. Shown on the page of an album.
     #[props(default)]
     is_current: bool,
-    /// A play triangle where the rows of the catalog have their cloud. On a phone it takes the place
+    /// Play where the rows of the catalog have their cloud. On a phone it takes the place
     /// of the heart, which is in the menu then.
     #[props(default)]
     play_slot: bool,
@@ -884,9 +884,9 @@ pub fn TrackRow(
                             aria_label: "{play_aria_label}",
                             title: "{play_aria_label}",
                             disabled: !can_primary_click,
-                            class: "w-[44px] h-[44px] md:ml-[4px] rounded-[8px] inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors duration-150 cursor-pointer disabled:opacity-40 disabled:cursor-default",
+                            class: "group/play w-[44px] h-[44px] md:ml-[4px] rounded-[8px] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-default",
                             onclick: move |_| trigger_primary(),
-                            IconPlay { size: 22, filled: true }
+                            PlayDisc {}
                         }
                     }
                     {menu}
