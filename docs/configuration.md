@@ -108,7 +108,7 @@ On the web, search Settings or open one of five sections. You can bookmark a sec
 
 In General and in Advanced, **This browser** and **Your account** stand above the playback choices they belong to. The desktop app and Android say **This device** instead. Without a Soulbeet server, the desktop app and Android keep the queue choices on the device too.
 
-Administrators also have **Users & Libraries** for accounts and folders, **Connections** for download sources and the Navidrome service account, and **System** for service status, the [music catalog](#music-catalog), audio analysis, storage, security and remote access. Under **Household users**, **Add user** makes an account, and **Manage** next to a person changes the role, sets a new password, unlinks single sign-on or deletes the account. A new password and unlinking sign the person out everywhere. Deleting an account asks first and keeps the music in its folders. You cannot delete the account you are signed in with, and one admin always remains.
+Administrators also have **Users & Libraries** for accounts and folders, **Connections** for download sources and the Navidrome service account, and **System** for service status, the [music catalog](#music-catalog) and [song previews](#song-previews), audio analysis, storage, security and remote access. Under **Household users**, **Add user** makes an account, and **Manage** next to a person changes the role, sets a new password, unlinks single sign-on or deletes the account. A new password and unlinking sign the person out everywhere. Deleting an account asks first and keeps the music in its folders. You cannot delete the account you are signed in with, and one admin always remains.
 
 **New accounts** accept shared music and start with [Discovery](discovery.md#soulbeet-configuration) and [automatic quality upgrades](discovery.md#automatic-quality-upgrades) on. Both can download files in the background. Ratings from other apps, one-star deletion and preview history start off. Upgrading keeps existing choices.
 
@@ -137,6 +137,21 @@ Change **Keep playing when the queue ends** and **Music variety** in **General**
 ### Music catalog
 
 A server can keep its own copy of the music listings, so that searches for new music are quicker and work while online services are down. An administrator installs, updates and removes it in **Settings > System > Music catalog**. See [Music catalog](music-catalog.md) for the disk space and download it takes, and for hosting your own.
+
+#### Song previews
+
+With a music catalog installed, listeners can hear 30 seconds of a song before adding it. This is on from the moment a catalog is installed. An administrator can turn off **Song previews** below the catalog in **Settings > System**, and then nothing is sent to Apple.
+
+To find a preview, the server sends Apple the barcode of a release, the artist and title of a song or release, or the words typed in Search. The listener's device then streams the preview straight from Apple, which sees the address of that device. See the [privacy policy](../PRIVACY.md#third-party-services).
+
+**Country for previews** is the store that is asked. By default it is the region each listener's device is set to. Songs that Apple does not sell there have no preview.
+
+A song only gets a preview when its artist, title, version, place on the release and length agree with what Apple sells. If that edition of the album has none, the preview comes from another edition with the same recording, such as a deluxe one, and the listener is told which. When two of Apple's songs fit and could be different recordings, neither is used. A song found in Search is looked up on the release shown with it, and has no preview when it is on that release twice. The server asks Apple at most 15 times a minute for everybody together, and keeps the answers in memory for 10 minutes. While Apple asks it to slow down, new previews take longer to appear.
+
+| Setting (`app_config`) | Description | Default |
+| --- | --- | --- |
+| `clips_enabled` | Song previews are on | `true` |
+| `clips_region` | Two-letter country code of the store, empty for the region of each device | empty |
 
 ### Audio Analysis admin controls (`:full` image)
 

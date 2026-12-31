@@ -115,6 +115,7 @@ import org.soulbeet.app.DeviceMove
 import org.soulbeet.app.LibraryCategory
 import org.soulbeet.app.LibraryTracksQueue
 import org.soulbeet.app.LocalSongDecisions
+import org.soulbeet.app.MUSIC_RESULTS
 import org.soulbeet.app.MainViewModel
 import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
@@ -144,6 +145,7 @@ import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.CatalogNoticeActions
 import org.soulbeet.app.ui.components.CompactStarBadge
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
+import org.soulbeet.app.ui.components.LocalClips
 import org.soulbeet.app.ui.components.LocalPageEnd
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
 import org.soulbeet.app.ui.components.MiniPlayerMint
@@ -168,6 +170,7 @@ import org.soulbeet.app.ui.components.playControl
 import org.soulbeet.app.ui.components.switchedOff
 import org.soulbeet.app.ui.components.forPlaylist
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
+import org.soulbeet.app.ui.screens.findActivity
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
 import org.soulbeet.app.ui.screens.AlbumEditionsSheet
 import org.soulbeet.app.ui.screens.CatalogActions
@@ -320,7 +323,10 @@ fun SoulbeetApp(
             }
 
             else -> {
-                CompositionLocalProvider(LocalOpenOneStarDeletion provides viewModel::openOneStarSetting) {
+                CompositionLocalProvider(
+                    LocalOpenOneStarDeletion provides viewModel::openOneStarSetting,
+                    LocalClips provides viewModel.clips.takeIf { state.offersClips && !state.isRemoteControlling },
+                ) {
                     WithCovers(state.keepsCovers == true, state.config.offlineOnly) {
                         MainStudioShell(
                             state = state,
@@ -444,6 +450,27 @@ private fun rememberFirstSongsActions(viewModel: MainViewModel): FirstSongsActio
     }
 }
 
+/** Tells the previews which rows are in front. What covers them or takes them away ends a preview. */
+@Composable
+private fun ShowsClips(state: AppUiState, overlays: List<Boolean>, isDirect: Boolean, viewModel: MainViewModel) {
+    val capture by viewModel.shareCaptureState.collectAsStateWithLifecycle()
+    val page = state.catalogPages.lastOrNull()?.turn
+    // What was open when the page came lies below it.
+    val below = remember(page) { overlays }
+    val isCovered = capture.isOpen || overlays.indices.any { overlays[it] && (page == null || !below[it]) }
+    val view = when {
+        LocalClips.current == null || isCovered -> null
+        page != null -> page
+        state.selectedTab == AppTab.SEARCH && !isDirect -> MUSIC_RESULTS
+        else -> null
+    }
+    LaunchedEffect(view) { viewModel.clips.show(view) }
+    val activity = LocalContext.current.findActivity()
+    DisposableEffect(viewModel) {
+        onDispose { if (activity?.isChangingConfigurations != true) viewModel.clips.show(null) }
+    }
+}
+
 @Composable
 private fun MainStudioShell(
     state: AppUiState,
@@ -500,28 +527,31 @@ private fun MainStudioShell(
         )
     }
 
-    val hasOpenOverlay = vibeStudioState.hasOpenModal ||
-        sourcePick != null ||
-        state.sharedBatch.isOpen ||
-        shareInbox.isOpen ||
-        state.shareHistory.isOpen ||
-        state.shareSheet != null ||
-        state.albumDeletion != null ||
-        state.albumEditions != null ||
-        state.songRemoval != null ||
-        state.catalogPages.isNotEmpty() ||
-        state.addToPlaylist != null ||
-        state.selectedContainer != null ||
-        state.selectedMixDetail != null ||
-        state.showChangePasswordDialog ||
-        state.showSettingsSheet ||
-        state.showTransfersSheet ||
-        state.showConnectSheet ||
-        state.showQueueSheet ||
-        state.showNowPlayingSheet ||
-        state.showAllMomentsSheet ||
-        state.showTimeCapsulesSheet ||
-        state.showCultureEditor
+    val otherOverlays = listOf(
+        vibeStudioState.hasOpenModal,
+        sourcePick != null,
+        state.sharedBatch.isOpen,
+        shareInbox.isOpen,
+        state.shareHistory.isOpen,
+        state.shareSheet != null,
+        state.albumDeletion != null,
+        state.albumEditions != null,
+        state.songRemoval != null,
+        state.addToPlaylist != null,
+        state.selectedContainer != null,
+        state.selectedMixDetail != null,
+        state.showChangePasswordDialog,
+        state.showSettingsSheet,
+        state.showTransfersSheet,
+        state.showConnectSheet,
+        state.showQueueSheet,
+        state.showNowPlayingSheet,
+        state.showAllMomentsSheet,
+        state.showTimeCapsulesSheet,
+        state.showCultureEditor,
+    )
+    val hasOpenOverlay = state.catalogPages.isNotEmpty() || otherOverlays.any { it }
+    ShowsClips(state, otherOverlays, isDirect, viewModel)
 
     BackHandler(enabled = hasOpenOverlay) {
         when {

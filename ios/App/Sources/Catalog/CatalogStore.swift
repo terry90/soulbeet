@@ -303,6 +303,9 @@ final class CatalogStore {
 
     // MARK: What the page shows
 
+    /// The words that the rows were found for. Nil while others are on their way.
+    var settledWords: String? { found != nil && ask?.words == trimmed ? ask?.words : nil }
+
     /// Under All, only the first of each kind.
     var inLibrary: Rows<FfiTrack, FfiAlbum, FfiArtist> {
         guard let library else { return Rows() }

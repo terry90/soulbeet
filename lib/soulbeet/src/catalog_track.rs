@@ -10,6 +10,8 @@ pub struct CreditedArtist {
     pub mbid: String,
     /// As credited, which can differ from the name of the artist.
     pub name: String,
+    /// The name of the artist, however this credit writes it.
+    pub own_name: String,
     /// What follows the name, like " feat. ".
     pub join_phrase: String,
 }
@@ -24,6 +26,8 @@ pub struct TrackOccurrence {
     pub release_group_mbid: Option<String>,
     pub title: String,
     pub recording_title: String,
+    /// What tells this recording from others of that title, like "single version".
+    pub recording_note: Option<String>,
     pub credits: Vec<CreditedArtist>,
     pub release_title: String,
     pub release_credits: Vec<CreditedArtist>,

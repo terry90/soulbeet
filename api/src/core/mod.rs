@@ -13,6 +13,7 @@ pub mod browse;
 pub(crate) mod catalog;
 pub mod catalog_covers;
 pub mod catalog_readers;
+pub mod clips;
 pub mod connect;
 pub mod contextual;
 pub mod curation;

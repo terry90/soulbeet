@@ -8,6 +8,7 @@ import android.net.NetworkCapabilities
 import android.os.Looper
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
+import androidx.media3.common.Player
 import androidx.media3.session.MediaLibraryService
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
@@ -24,12 +25,21 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowNetworkCapabilities
 import org.soulbeet.core.FfiAudioQualityProfile
+import org.soulbeet.core.FfiClipAsk
+import org.soulbeet.core.FfiClipReport
+import org.soulbeet.core.FfiConnectDevice
+import org.soulbeet.core.FfiConnectEvent
+import org.soulbeet.core.FfiConnectRepeatMode
+import org.soulbeet.core.FfiConnectState
+import org.soulbeet.core.FfiDevicePlatform
 import org.soulbeet.core.FfiDownloadOutcome
 import org.soulbeet.core.FfiException
 import org.soulbeet.core.FfiMemberAction
+import org.soulbeet.core.FfiMemberCommand
 import org.soulbeet.core.FfiPersistedPlaybackSession
-import org.soulbeet.core.FfiConnectRepeatMode
+import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.core.FfiPlaybackSource
+import org.soulbeet.core.FfiRowClip
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.FailureAction
@@ -60,6 +70,9 @@ class PlaybackRecoveryViewModelTest {
     private var source: suspend (String) -> FfiPlaybackSource = { throw FfiException.Subsonic(0L, "no") }
     private var saved = emptyList<FfiDownloadOutcome>()
     private var beforeSavedSongs: () -> Unit = {}
+    private lateinit var stub: ConnectRemoteControlTest.StubCoreClient
+    /** What this phone tells the others of its music, and whether it lets members at it. */
+    private val told = Collections.synchronizedList(mutableListOf<Pair<FfiPlaybackSnapshot, Boolean?>>())
 
     @get:Rule
     val folder = TemporaryFolder()
@@ -74,8 +87,12 @@ class PlaybackRecoveryViewModelTest {
     }
 
     private fun core(ids: List<String>): CoreClient {
-        val stub = ConnectRemoteControlTest.StubCoreClient(ids.associateWith { sampleTrack(it, it, "Artist") })
+        stub = ConnectRemoteControlTest.StubCoreClient(ids.associateWith { sampleTrack(it, it, "Artist") })
         return object : CoreClient by stub {
+            override suspend fun findClips(ask: FfiClipAsk) = clipAnswer(ask.keys)
+            override suspend fun connectUpdateStateForMember(snapshot: FfiPlaybackSnapshot, volume: Boolean?) {
+                told += snapshot to volume
+            }
             override suspend fun loadPlaybackSession() = FfiPersistedPlaybackSession(ids, 0u, 0uL, false, null, 1L)
             override suspend fun listOfflineTracks(): List<FfiDownloadOutcome> {
                 beforeSavedSongs()
@@ -298,6 +315,130 @@ class PlaybackRecoveryViewModelTest {
         vm.removeQueueItemAt(0)
         waitFor("the next song") { repository.playbackState.value.run { isPlaying && currentTrackId == "second" } }
         assertNull(notice)
+    }
+
+    /** The results have a preview for the song `a`. */
+    private fun MainViewModel.phoneWithPreview(): FakeClipPhone {
+        val phone = FakeClipPhone()
+        clipSound = { phone }
+        clips.show(MUSIC_RESULTS)
+        clips.list(MUSIC_RESULTS, "tidal", true, setOf("a"))
+        clips.see(MUSIC_RESULTS, listOf("a"))
+        waitFor("the answer") { clips.ui.value.rows[MUSIC_RESULTS]?.get("a")?.state == FfiRowClip.READY }
+        return phone
+    }
+
+    private fun music() = repository.playbackState.value
+    private fun plays() = music().run { isPlaying && !isBuffering }
+
+    /** This phone is the player of its account, and a member may control it. What it gives is what the member presses. */
+    private fun MainViewModel.sharedWithMember(): (FfiMemberAction) -> Unit {
+        val here = remoteSnapshot(listOf("first"), pending = false)
+        val phone = FfiConnectDevice("phone", "Phone", FfiDevicePlatform.ANDROID, true, 1L, here)
+        updateUiStateForTest { it.copy(config = it.config.copy(deviceId = "phone")) }
+        connectController.launchConnectWsDial(checkNotNull(SoulbeetCoreProvider.getOrNull()), uiState.value.config)
+        val room = checkNotNull(stub.capturedEventListener)
+        room.onConnectStateChanged(FfiConnectState(true, listOf(phone), "phone", mapOf("phone" to here)))
+        // The player of the test runs through a song in no time.
+        waitFor("the same song over and over") {
+            (uiState.value.repeatMode == Player.REPEAT_MODE_ONE).also { if (!it) cycleRepeatMode() }
+        }
+        return { action ->
+            room.onConnectEvent(FfiConnectEvent.MemberCommand(FfiMemberCommand("first", 0uL, music().isPlaying, action)))
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+    }
+
+    @Test
+    fun aPauseOfAMemberStaysWhenAPreviewIsOnItsWay() = withPausedSong { vm ->
+        val song = savedFile("first", wav(300))
+        source = { song }
+        vm.phoneWithPreview()
+        val press = vm.sharedWithMember()
+        vm.togglePlayPause()
+        waitForPlayer("the pause", stepMs = 5, mostMs = 30_000) {
+            if (plays()) {
+                if (vm.clips.ui.value.live == null) vm.clips.tap(MUSIC_RESULTS, "a")
+                press(FfiMemberAction.Pause)
+            }
+            !music().playWhenReady
+        }
+        assertNull(vm.clips.ui.value.live)
+        settle()
+        assertFalse(music().playWhenReady)
+    }
+
+    @Test
+    fun aMemberNeverPlaysTheMusicOverAPreview() = withPausedSong { vm ->
+        val song = savedFile("first", wav(300))
+        source = { song }
+        val phone = vm.phoneWithPreview()
+        val press = vm.sharedWithMember()
+        vm.togglePlayPause()
+        waitForPlayer("music", stepMs = 5, mostMs = 30_000, done = ::plays)
+        vm.clips.tap(MUSIC_RESULTS, "a")
+        told.clear()
+        phone.says(1, FfiClipReport.READY, FfiClipReport.SOUNDING)
+        waitForPlayer("silence, and what the others hear of it", stepMs = 5, mostMs = 30_000) { told.lastOrNull()?.first?.isPlaying == false && !music().isBuffering }
+        assertEquals("the preview is nobody else's business", setOf("first"), told.map { it.first.songId }.toSet())
+        assertEquals("the music waits for the preview alone", setOf(null), told.map { it.second }.toSet())
+        press(FfiMemberAction.Play)
+        press(FfiMemberAction.Seek(5_000uL))
+        settle()
+        assertFalse(music().playWhenReady)
+        assertEquals("a", vm.clips.ui.value.live?.key)
+        phone.says(1, FfiClipReport.ENDED)
+        waitFor("the music goes on") { music().playWhenReady }
+    }
+
+    @Test
+    fun aPreviewPausesTheMusicWhereItIsAndNothingElseOfItChanges() = withPausedSong { vm ->
+        val song = savedFile("first", wav(300))
+        source = { song }
+        val phone = vm.phoneWithPreview()
+        fun sounds(attempt: Int) {
+            vm.clips.tap(MUSIC_RESULTS, "a")
+            assertTrue("the music goes on until the preview is ready", music().playWhenReady)
+            phone.says(attempt, FfiClipReport.READY, FfiClipReport.SOUNDING)
+            waitFor("silence") { !music().isPlaying && !music().playWhenReady }
+        }
+        vm.togglePlayPause()
+        waitFor("music") { music().isPlaying && vm.playbackPositionMs.value > 1_000L }
+        val queue = music().queueTrackIds
+
+        sounds(1)
+        val place = vm.playbackPositionMs.value
+        val web = remoteSnapshot(listOf("pc"), pending = false)
+        val other = FfiConnectDevice("web", "PC", FfiDevicePlatform.WEB, true, 1L, web)
+        val online = FfiConnectState(true, listOf(other), other.deviceId, mapOf(other.deviceId to web))
+        vm.updateUiStateForTest { it.copy(config = it.config.copy(deviceId = "phone", followPlayingDevice = true)) }
+        vm.onConnectStateUpdated(online)
+        assertNull("a pause for a preview hands the music to nobody", vm.uiState.value.controlledDeviceId)
+        vm.onConnectStateUpdated(FfiConnectState(true, emptyList(), null, emptyMap()))
+        phone.says(1, FfiClipReport.ENDED)
+        assertTrue("from the same place", vm.playbackPositionMs.value - place in 0L..1_000L)
+        waitFor("the music again") { music().isPlaying }
+        assertEquals("first" to queue, music().currentTrackId to music().queueTrackIds)
+
+        sounds(2)
+        vm.seekTo(200_000L)
+        waitFor("another place") { vm.playbackPositionMs.value == 200_000L }
+        assertEquals("stop 2", phone.told.last())
+        assertNull(vm.clips.ui.value.live)
+        settle()
+        assertFalse("somebody moved it meanwhile", music().playWhenReady)
+
+        vm.togglePlayPause()
+        waitFor("music") { music().isPlaying }
+        sounds(3)
+        vm.togglePlayPause()
+        waitFor("the listener's own play") { music().isPlaying }
+        assertEquals("stop 3", phone.told.last())
+        assertEquals("first" to queue, music().currentTrackId to music().queueTrackIds)
+        vm.togglePlayPause()
+        waitFor("the listener's own pause") { !music().playWhenReady }
+        vm.onConnectStateUpdated(online)
+        assertEquals("a pause of the listener does", "web", vm.uiState.value.controlledDeviceId)
     }
 
     /** Like the original file of a music server: ranges work, a time in the address does not. */

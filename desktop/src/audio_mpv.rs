@@ -201,6 +201,8 @@ pub enum MpvCommand {
     SetVolume(f32),
     SetMute(bool),
     SetReplayGain(ReplayGainMode),
+    /// Tells from now on when an output comes or goes.
+    WatchOutputs,
     Stop,
     Shutdown,
 }
@@ -215,6 +217,9 @@ pub enum MpvEvent {
     },
     Telemetry(AudioTelemetry),
     StateChanged(MpvPlaybackState, u64),
+    /// Decoder and output are ready, so sound comes at once, also of a source that was loaded paused.
+    Ready(u64),
+    OutputsChanged,
     /// Emitted when a track naturally reaches EOF or gaplessly advances to the prefetched next item.
     TrackEnded {
         load_gen: u64,
@@ -409,6 +414,7 @@ const PROP_AUDIO_CODEC: u64 = 7;
 const PROP_SAMPLE_RATE: u64 = 8;
 const PROP_SAMPLE_FMT: u64 = 9;
 const PROP_BITRATE: u64 = 10;
+const PROP_OUTPUTS: u64 = 11;
 
 /// Maximum duration to suppress stale pre-seek `time-pos` ticks while an async HTTP Range seek
 /// settles in `libmpv`.
@@ -463,6 +469,8 @@ struct WorkerTrackState {
     last_state: MpvPlaybackState,
     last_progress_emit: Instant,
     telemetry: AudioTelemetry,
+    /// The outputs mpv sees, once somebody asked for changes.
+    outputs: Option<String>,
 }
 
 impl WorkerTrackState {
@@ -488,6 +496,7 @@ impl WorkerTrackState {
                 replaygain_mode: replaygain,
                 ..Default::default()
             },
+            outputs: None,
         }
     }
 
@@ -840,6 +849,9 @@ fn handle_command(
                 let _ = event_tx.send(MpvEvent::Telemetry(st.telemetry.clone()));
             }
         }
+        MpvCommand::WatchOutputs => {
+            let _ = mpv.observe_property("audio-device-list", Format::String, PROP_OUTPUTS);
+        }
         MpvCommand::Stop => {
             st.has_active_track = false;
             st.loading = false;
@@ -935,6 +947,7 @@ fn handle_mpv_event(
             query_telemetry_snapshot(mpv, st);
             let _ = event_tx.send(MpvEvent::Telemetry(st.telemetry.clone()));
             st.emit_state_if_changed(event_tx);
+            let _ = event_tx.send(MpvEvent::Ready(st.load_gen));
         }
         Event::EndFile(reason) => {
             st.pending_seek = None;
@@ -1010,6 +1023,12 @@ fn handle_mpv_event(
                     let _ = event_tx.send(MpvEvent::Telemetry(st.telemetry.clone()));
                 }
             }
+            (PROP_OUTPUTS, PropertyData::Str(outputs)) => {
+                // The first list is the one that is there already.
+                if st.outputs.replace(outputs.to_string()).is_some_and(|before| before != outputs) {
+                    let _ = event_tx.send(MpvEvent::OutputsChanged);
+                }
+            }
             (PROP_AUDIO_CODEC, PropertyData::Str(codec)) => {
                 if !codec.trim().is_empty() && st.telemetry.codec_name.as_deref() != Some(codec) {
                     st.telemetry.codec_name = Some(codec.to_string());
@@ -1046,12 +1065,12 @@ fn handle_mpv_event(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::io::Write;
 
     /// Generates a valid uncompressed PCM 16-bit 44.1kHz stereo WAV file of silence.
-    fn write_silent_wav(path: &std::path::Path, duration_secs: u32) {
+    pub(crate) fn write_silent_wav(path: &std::path::Path, duration_secs: u32) {
         let sample_rate: u32 = 44_100;
         let channels: u16 = 2;
         let bits_per_sample: u16 = 16;
@@ -1076,6 +1095,23 @@ mod tests {
         file.write_all(&data_size.to_le_bytes()).unwrap();
         file.write_all(&vec![0u8; data_size as usize]).unwrap();
         file.flush().unwrap();
+    }
+
+    #[test]
+    fn an_output_that_comes_or_goes_is_told_after_the_first_list() {
+        let options = MpvInitOptions { audio_output: Some("null".into()), ..Default::default() };
+        let mpv = init_mpv_handle(&options).expect("init headless mpv");
+        let mut st = WorkerTrackState::new(ReplayGainMode::Off);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        for (outputs, told) in [("[a]", false), ("[a]", false), ("[a,b]", true), ("[a]", true)] {
+            let change = Event::PropertyChange {
+                name: "audio-device-list",
+                change: PropertyData::Str(outputs),
+                reply_userdata: PROP_OUTPUTS,
+            };
+            handle_mpv_event(&mpv, change, &mut st, &tx);
+            assert_eq!(rx.try_recv().ok(), told.then_some(MpvEvent::OutputsChanged), "{outputs}");
+        }
     }
 
     #[test]

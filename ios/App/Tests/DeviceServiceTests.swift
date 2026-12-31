@@ -323,6 +323,79 @@ struct DeviceServiceTests {
         try await bench.eventually { player.state == .playing && core.answers.memberVolume == false }
     }
 
+    /// With what the app connects.
+    private func previews() -> (clips: Clips, output: FakeClipOutput) {
+        let (output, session) = (FakeClipOutput(), bench.session)
+        let clips = Clips(player: player, connection: bench.connection, output: output, offers: { true }) { session.core }
+        devices.isPreviewHeard = { [weak clips] in clips?.isHeard ?? false }
+        return (clips, output)
+    }
+
+    private func hear(_ previews: (clips: Clips, output: FakeClipOutput), attempt: UInt64 = 1) {
+        previews.clips.press("x", FakeClip())
+        previews.output.onReport(attempt, .ready)
+        previews.output.onReport(attempt, .sounding)
+    }
+
+    @Test func noMemberTouchesTheMusicWhileItWaitsForAPreview() async throws {
+        try await startSharedPlayback()
+        let previews = previews()
+        hear(previews)
+        try await bench.eventually { core.answers.memberVolume == nil }
+        #expect(core.answers.reports.last?.isPlaying == false && core.answers.reports.last?.songId == "a")
+        member(.play, playing: false)
+        member(.next)
+        member(.seek(positionMs: 42_000), playing: false)
+        try await quiet()
+        #expect(player.isHeld && player.position == 0 && player.currentSong?.id == "a" && previews.clips.live != nil)
+        previews.output.onReport(1, .ended)
+        try await bench.eventually { player.state == .playing && core.answers.memberVolume == false }
+        #expect(core.answers.reports.compactMap(\.songId).allSatisfy { $0 == "a" })
+        member(.pause)
+        try await bench.eventually { player.state == .paused }
+    }
+
+    @Test func aMemberCanPauseTheMusicBeforeThePreviewIsHeard() async throws {
+        try await startSharedPlayback()
+        let previews = previews()
+        previews.clips.press("x", FakeClip())
+        member(.pause)
+        try await bench.eventually { player.state == .paused }
+        #expect(previews.clips.live == nil && previews.output.told.contains("stop 1"))
+        member(.play, playing: false)
+        try await bench.eventually { player.state == .playing }
+    }
+
+    @Test func aMemberCannotEndAPreviewWithMusicThatWasPausedBefore() async throws {
+        try await startSharedPlayback()
+        player.pause()
+        try await bench.eventually { core.answers.reports.last?.isPlaying == false && core.answers.memberVolume == false }
+        let previews = previews()
+        hear(previews)
+        member(.play, playing: false)
+        member(.seek(positionMs: 42_000), playing: false)
+        try await quiet()
+        #expect(player.state == .paused && player.position == 0 && previews.clips.isHeard)
+        previews.output.onReport(1, .ended)
+        member(.play, playing: false)
+        try await bench.eventually { player.state == .playing }
+    }
+
+    @Test func musicThatAnotherDeviceStopsDuringAPreviewStaysSilent() async throws {
+        try await startSharedPlayback()
+        let previews = previews()
+        hear(previews)
+        core.hear(.pause)
+        try await bench.eventually { previews.clips.live == nil }
+        try await quiet()
+        #expect(player.state == .paused && !bench.engine.isPlaying)
+        // The listener's own devices may let it go on, and then the preview is silent first.
+        hear(previews, attempt: 2)
+        core.hear(.play)
+        try await bench.eventually { player.state == .playing }
+        #expect(previews.clips.live == nil && previews.output.told.contains("stop 2"))
+    }
+
     @Test func noMemberPlaybackForAnIncomingQueueOrAfterTheLastSong() async throws {
         try await startSharedPlayback()
         let arriving = ArrivingMusic(devices: devices, player: player, reporter: bench.reporter) { core }

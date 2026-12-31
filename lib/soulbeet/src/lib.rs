@@ -4,6 +4,7 @@ pub mod audio;
 pub mod backend_error;
 pub mod beets;
 pub mod catalog_track;
+pub mod clips;
 pub mod deezer;
 mod edition_words;
 pub mod engine;

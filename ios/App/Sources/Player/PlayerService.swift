@@ -35,6 +35,10 @@ final class PlayerService {
     var isActive: Bool { state == .playing || state == .loading }
     /// Stopped by iOS, for example for a call. False as soon as the listener decides something.
     private(set) var wasStoppedBySystem = false
+    /// Paused for a preview, which lets it go on. False as soon as anybody else decides something.
+    @ObservationIgnored private(set) var isHeld = false
+    /// Somebody decides something about the music here, even when that changes nothing.
+    @ObservationIgnored var onTouched: () -> Void = {}
     /// Only a deliberate pause of this play lets another member resume it.
     private var pausedByChoice: UUID?
     private(set) var position = 0.0
@@ -171,6 +175,7 @@ final class PlayerService {
         _ new: [FfiTrack], at index: Int, shuffled: Bool, source: PlaylistSource? = nil, from seconds: Double = 0
     ) async {
         guard !new.isEmpty else { return }
+        touched()
         generation += 1
         songs = Dictionary(new.map { ($0.id, $0) }) { first, _ in first }
         let repeatMode = queue.repeatMode
@@ -200,6 +205,7 @@ final class PlayerService {
     /// Music from another device. It takes the place of whatever is in the queue.
     func load(_ new: PlayQueue, songs: [FfiTrack], position: Double, isPlaying: Bool) {
         guard new.current != nil else { return }
+        touched()
         generation += 1
         stopPlaying()
         wasStoppedBySystem = false
@@ -221,13 +227,47 @@ final class PlayerService {
         if isActive { pause() } else { resume() }
     }
 
+    private func touched() {
+        isHeld = false
+        onTouched()
+    }
+
     func pause() {
+        let wasHeld = isHeld
+        touched()
         wasStoppedBySystem = false
-        guard isActive else { return }
-        pausedByChoice = state == .playing ? current?.id : nil
+        guard isActive || wasHeld else { return }
+        pausedByChoice = wasHeld || state == .playing ? current?.id : nil
+        if isActive { fallSilent() } else { notify(.state) }
+    }
+
+    private func fallSilent() {
         wantsToPlay = false
         engine.pause()
         state = .paused
+    }
+
+    /// Pauses for a preview.
+    func hold() {
+        guard isActive, !isElsewhere else { return }
+        isHeld = true
+        pausedByChoice = nil
+        fallSilent()
+    }
+
+    /// The preview is over.
+    func letGo() {
+        guard isHeld else { return }
+        goOn()
+        isHeld = false
+    }
+
+    /// iOS ended the preview, for example for a call. Without it, that would have paused the music.
+    func holdInterrupted() {
+        guard isHeld else { return }
+        isHeld = false
+        wasStoppedBySystem = true
+        notify(.state)
     }
 
     func pauseForSystem() {
@@ -236,6 +276,11 @@ final class PlayerService {
     }
 
     func resume() {
+        touched()
+        goOn()
+    }
+
+    private func goOn() {
         guard state == .paused, let song = queue.current?.songID, !library.hidden.contains(song) else { return }
         wasStoppedBySystem = false
         wantsToPlay = true
@@ -252,6 +297,7 @@ final class PlayerService {
 
     func next() {
         guard queue.current != nil else { return }
+        touched()
         guard let entry = queue.advance(isAutomatic: false, where: canPlay) else { return runOut(isAutomatic: false) }
         play(entry)
     }
@@ -259,6 +305,7 @@ final class PlayerService {
     /// Restarts the song first, as most players do.
     func previous() {
         guard queue.current != nil else { return }
+        touched()
         if position <= 3, let entry = queue.goBack(where: canPlay) { return play(entry) }
         seek(to: 0)
         resume()
@@ -275,6 +322,7 @@ final class PlayerService {
         guard id != queue.current?.id, let entry = queue.entries.first(where: { $0.id == id }) else { return }
         guard !library.hidden.contains(entry.songID) else { return }
         guard canPlay(entry.songID) else { return tell("This song is not on your iPhone.") }
+        touched()
         queue.jump(to: id)
         wantsToPlay = true
         startSoon()
@@ -282,6 +330,7 @@ final class PlayerService {
 
     func seek(to seconds: Double) {
         guard queue.current != nil else { return }
+        touched()
         position = max(0, duration > 0 ? min(seconds, duration) : seconds)
         if current != nil { engine.seek(to: position) }
         notify(.seeked)
@@ -370,6 +419,7 @@ final class PlayerService {
 
     func remove(_ id: UUID) {
         let isCurrent = id == queue.current?.id
+        if isCurrent { touched() }
         queue.remove(id)
         if queue.current == nil {
             close()
@@ -442,6 +492,7 @@ final class PlayerService {
 
     /// Stops and forgets everything.
     func close() {
+        touched()
         generation += 1
         turn += 1
         upcomingTurn += 1
@@ -475,6 +526,7 @@ final class PlayerService {
     /// The music goes on there at the same place, or stays paused. It is still the same play.
     func setEngine(_ new: any AudioEngine, isElsewhere: Bool) {
         guard new !== engine else { return }
+        touched()
         let place = exactPosition
         turn += 1
         upcomingTurn += 1
@@ -505,6 +557,7 @@ final class PlayerService {
             entries.indices.contains(found.place) && isIt(found.place)
             ? found.place : entries.indices[now...].first(where: isIt) ?? entries.indices.first(where: isIt)
         guard let place, let track = songs[found.song] else { return nil }
+        touched()
         turn += 1
         upcomingTurn += 1
         engine.onEvent = nil
@@ -822,6 +875,8 @@ final class PlayerService {
     /// Nothing follows, but more songs may be on their way.
     private func runOut(isAutomatic: Bool) {
         guard let more = askForMore() else { return end(isAutomatic: isAutomatic) }
+        // What is found plays at once.
+        if isHeld { touched() }
         turn += 1
         upcomingTurn += 1
         let turn = turn
@@ -842,6 +897,7 @@ final class PlayerService {
 
     /// Back to the first song, paused. When only the connection is missing, it waits at the next one.
     private func end(isAutomatic: Bool) {
+        isHeld = false
         let isShown = { [library] (id: String) in !library.hidden.contains(id) }
         if needsFiles, queue.advance(isAutomatic: isAutomatic, where: isShown) != nil {
             newPlay()

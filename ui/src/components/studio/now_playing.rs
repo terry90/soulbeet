@@ -5,6 +5,7 @@ use dioxus::prelude::*;
 use shared::client::DevicePlatform;
 use soulbeet_i18n::{use_i18n, Translator};
 
+use crate::player_context::use_clip_ends_below;
 use crate::{
     use_player, DecisionSong, FailureAction, IconChevronDown, IconDisc3, IconDiscover, IconInfo,
     IconLaptop, IconListMusic, IconListPlus, IconMic2, IconMusic, IconRepeat, IconRepeatOne,
@@ -101,6 +102,8 @@ pub(super) fn NowPlayingSheet(
         }
         picked.is_some()
     };
+
+    use_clip_ends_below();
 
     let song_ids = song.as_ref().map(|song| song.ids.clone());
     use_effect(use_reactive((&song_ids,), move |_| {

@@ -470,6 +470,7 @@ export function createAudioEngineHarness(opts = {}) {
     connection: opts.connection || { saveData: false },
     mediaSession,
     audioSession,
+    mediaDevices: new FakeEventTarget(),
   };
 
   class FakeMediaMetadata {

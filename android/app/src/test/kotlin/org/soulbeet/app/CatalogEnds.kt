@@ -42,7 +42,7 @@ internal fun catalogRows(
     albums: List<FfiOnlineAlbumMatch> = emptyList(),
     artists: List<FfiOnlineArtistMatch> = emptyList(),
     tabs: FfiCatalogTabs = catalogTabs(),
-) = FfiRemoteCatalogResults("static harbor", "deezer", false, tracks, albums, artists, tabs)
+) = FfiRemoteCatalogResults("static harbor", MUSICBRAINZ, false, tracks, albums, artists, tabs)
 
 /** The whole answer, for tests that look only at how it ended. */
 internal fun CatalogSearch.answered(tabs: FfiCatalogTabs) = answered(catalogRows(tabs = tabs))

@@ -62,6 +62,20 @@ protocol AudioEngine: AnyObject {
     func setVolume(_ volume: Float, of id: UUID)
 }
 
+#if targetEnvironment(simulator)
+    let loudest: Float = 0.1
+#else
+    let loudest: Float = 1
+#endif
+
+extension AVAudioSession {
+    /// Tells iOS that this is music, for AirPlay.
+    func openForMusic() throws {
+        try setCategory(.playback, mode: .default, policy: .longFormAudio)
+        try setActive(true)
+    }
+}
+
 @MainActor
 final class QueueEngine: AudioEngine {
     private struct Song {
@@ -81,11 +95,6 @@ final class QueueEngine: AudioEngine {
     private var notifications: [any NSObjectProtocol] = []
     private let storage: DownloadStorage
     let ahead = 1
-    #if targetEnvironment(simulator)
-        private let loudest: Float = 0.1
-    #else
-        private let loudest: Float = 1
-    #endif
     /// Of the song that plays, up to 1.
     var volume: Float { player.volume / loudest }
 
@@ -157,11 +166,8 @@ final class QueueEngine: AudioEngine {
     private func applyVolume() { if let current { player.volume = current.volume * loudest } }
 
     func play() {
-        let audio = AVAudioSession.sharedInstance()
         do {
-            // Tells iOS that this is music, for AirPlay.
-            try audio.setCategory(.playback, mode: .default, policy: .longFormAudio)
-            try audio.setActive(true)
+            try AVAudioSession.sharedInstance().openForMusic()
         } catch {
             // For example during a phone call.
             DispatchQueue.main.async { [weak self] in self?.onEvent?(.paused) }

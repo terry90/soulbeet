@@ -85,6 +85,7 @@ import org.soulbeet.app.ui.components.VinylCover
 import org.soulbeet.app.ui.components.WidePage
 import org.soulbeet.app.ui.components.canRetry
 import org.soulbeet.app.ui.components.reachesOver
+import org.soulbeet.app.ui.components.rememberClipView
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.sheetSection
 import org.soulbeet.app.ui.editionFacts
@@ -150,6 +151,10 @@ private fun rememberPagePlace(): PagePlace {
     return remember(list) { PagePlace(list, returnedTo) { openedBy = it } }
 }
 
+private fun albumRow(at: Int, song: FfiOnlineTrackMatch) = "rad_${at}_${acquireTrackKey(song)}"
+
+private fun topSongRow(at: Int, song: FfiOnlineTrackMatch) = "att_${at}_${acquireTrackKey(song)}"
+
 /** An album of the catalog. Opening it only shows it. */
 @Composable
 internal fun RemoteAlbumDetailSheet(
@@ -172,6 +177,8 @@ internal fun RemoteAlbumDetailSheet(
     val tryAgain = rememberTryAgain(detail.miss, detail.isLoading, title, onRetry)
     val artistId = album.artistId?.takeIf { it.isNotBlank() }
         ?: detail.tracks.firstNotNullOfOrNull { song -> song.artistId?.takeIf { it.isNotBlank() } }
+    val songs = remember(detail.tracks, states) { states.clipKeys(detail.tracks.withIndex().toList(), ::albumRow) }
+    val clips = rememberClipView(detail.turn, words = null, isSettled = !detail.isLoading && detail.miss == null, songs, place.list)
     CatalogSheet(onDismiss, state.notice, onDismissNotice, pickNotice, place.list) { wide ->
         sheetSection(spacing = 8.dp) {
             below?.let { BackTo(it, onDismiss) }
@@ -208,7 +215,7 @@ internal fun RemoteAlbumDetailSheet(
                             CatalogSubheading(stringResource(R.string.search_disc_number, disc.toString()))
                         }
                     }
-                    itemsIndexed(songs, key = { _, (at, song) -> "rad_${at}_${acquireTrackKey(song)}" }) { nth, (_, song) ->
+                    itemsIndexed(songs, key = { _, (at, song) -> albumRow(at, song) }) { nth, (_, song) ->
                         val own = states.of(song)
                         CatalogSong(
                             song = song,
@@ -219,6 +226,7 @@ internal fun RemoteAlbumDetailSheet(
                             wide = wide,
                             number = song.position?.toInt() ?: (nth + 1),
                             listed = states.isListed(song),
+                            clips = clips,
                         )
                     }
                 }
@@ -253,6 +261,8 @@ internal fun RemoteArtistDetailSheet(
     val states = rememberCatalogStates(state)
     val title = remember { FocusRequester() }
     val tryAgain = rememberTryAgain(detail.miss, detail.isLoading, title, onRetry)
+    val songs = remember(loaded, states) { states.clipKeys(loaded?.topTracks.orEmpty().withIndex().toList(), ::topSongRow) }
+    val clips = rememberClipView(detail.turn, words = null, isSettled = !detail.isLoading && detail.miss == null, songs, place.list)
     CatalogSheet(onDismiss, state.notice, onDismissNotice, pickNotice, place.list) { wide ->
         sheetSection {
             below?.let { BackTo(it, onDismiss) }
@@ -304,7 +314,7 @@ internal fun RemoteArtistDetailSheet(
                     item(key = "songs") {
                         CatalogSubheading(stringResource(R.string.android_search_top_tracks)) { CatalogLegend(state.folder, actions) }
                     }
-                    itemsIndexed(loaded.topTracks, key = { at, song -> "att_${at}_${acquireTrackKey(song)}" }) { at, song ->
+                    itemsIndexed(loaded.topTracks, key = ::topSongRow) { at, song ->
                         val row = "att_$at"
                         CatalogSong(
                             song = song,
@@ -314,6 +324,7 @@ internal fun RemoteArtistDetailSheet(
                             wide = wide,
                             listed = states.isListed(song),
                             returned = place.returnedTo == row,
+                            clips = clips,
                         )
                     }
                 }

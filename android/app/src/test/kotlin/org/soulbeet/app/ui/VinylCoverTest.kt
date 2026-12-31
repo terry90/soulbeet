@@ -131,8 +131,8 @@ class VinylCoverTest {
         assertEquals("an older server has none", url, song.cover(keepsCovers = false))
         assertEquals(url, song.copy(releaseMbid = null).cover(keepsCovers = true))
         val album = catalogAlbum("Driftwood Codes").copy(id = "r-2")
-        assertEquals(null, album.cover(keepsCovers = true))
-        assertEquals(CatalogCover("r-2", null), album.copy(provider = "musicbrainz").cover(keepsCovers = true))
+        assertEquals(CatalogCover("r-2", null), album.cover(keepsCovers = true))
+        assertEquals("another catalog has other ids", null, album.copy(provider = "deezer").cover(keepsCovers = true))
     }
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()

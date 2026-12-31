@@ -4,6 +4,9 @@ const held = [...(panel?.querySelectorAll("[role=listitem], .grid > button") ?? 
   .filter(([, top]) => top >= 64 && top < innerHeight);
 if (held.length) {
   const list = held[0][0].parentElement;
+  // The listener is at this one.
+  const chosen = held.findIndex(([row]) => row.matches(":focus-within, :has(.beet-clip-ring)"));
+  if (chosen > 0) held.unshift(...held.splice(chosen, 1));
   held.push([list, list.getBoundingClientRect().top]);
   const box = list.closest("main");
   const moves = ["scroll", "touchstart"];

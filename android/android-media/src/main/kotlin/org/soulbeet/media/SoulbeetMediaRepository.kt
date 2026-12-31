@@ -144,6 +144,15 @@ data class MediaPlaybackUiState(
     }
 }
 
+/** What a preview of a song outside the library does to the music of this phone. */
+enum class ClipOverMusic {
+    NONE,
+    /** It sounds, and the music was silent before. */
+    SOUNDS,
+    /** The music waits for its end. */
+    HOLDS,
+}
+
 /**
  * Shared state holder injected into both [SoulbeetMediaLibraryService] and the Compose `:app`
  * so Android phone UI and Android Auto observe and mutate one unified playback session.
@@ -169,6 +178,9 @@ class SoulbeetMediaRepository {
     /** A shared phone stops offering its controls while a car is using its player. */
     internal val carConnected = MutableStateFlow(false)
     val inCar = carConnected.asStateFlow()
+
+    /** Told by the screen that has the preview. */
+    val clip = MutableStateFlow(ClipOverMusic.NONE)
 
     private val _queueCuts = MutableStateFlow<Set<String>>(emptySet())
 
@@ -671,6 +683,7 @@ class SoulbeetMediaRepository {
         _pendingDropTrackIds.value = emptySet()
         _goneSongIds.value = emptySet()
         _queueCuts.value = emptySet()
+        clip.value = ClipOverMusic.NONE
     }
 
     companion object {

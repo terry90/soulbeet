@@ -829,6 +829,7 @@ impl LocalCatalog {
                 release_group_mbid: Some(mbid_text(&row.release_group)),
                 title: row.title.unwrap_or_else(|| row.recording_title.clone()),
                 recording_title: row.recording_title,
+                recording_note: row.recording_note,
                 credits: credits.artists(row.credit),
                 release_title: row.release_title,
                 release_credits: credits.artists(row.release_credit),

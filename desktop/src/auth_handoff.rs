@@ -832,6 +832,7 @@ mod tests {
                 active_seasonal_packs: Vec::new(),
                 locale: None,
                 account_key: None,
+                clips: false,
             },
         };
         let mock_body = serde_json::to_string(&mock_resp).unwrap();

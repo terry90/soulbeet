@@ -57,6 +57,7 @@ async fn activate(snapshot: Option<Arc<Snapshot>>) {
         None => None,
     };
     services::set_local_catalog(opened);
+    super::clips::forget();
 }
 
 /// Without its additions when only those do not open.

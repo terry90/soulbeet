@@ -315,6 +315,7 @@
     let deliveringEvent = false;
     function emit(payload) {
       if (destroyed || typeof onEvent !== "function") return;
+      if (payload.type === "mediaAction") endClip("interrupted");
       // A MediaSession action can synchronously switch songs inside the WASM callback.
       if (deliveringEvent) {
         const saved = JSON.stringify(payload);
@@ -348,6 +349,43 @@
       el.style.cssText =
         "display:none;position:fixed;width:0;height:0;pointer-events:none;opacity:0;";
       return el;
+    }
+
+    // A clip of a song that is not in the library sounds on an element of its own, beside the decks.
+    // The queue, scrobbles and MediaSession never learn of it.
+    let clip = null; // null | { attempt, el, untilMs, stallMs, stall, isReady, sounds }
+
+    function reportClip(attempt, state) {
+      // The caller can be Rust, which must not be called back in the middle of that.
+      scheduleMicrotask(() => emit({ type: "clip", attempt, state }));
+    }
+
+    // Without a state whoever ends it knows already.
+    function endClip(state) {
+      if (!clip) return;
+      const { attempt, el, stall } = clip;
+      clip = null;
+      clearTimeout(stall);
+      el.pause();
+      el.removeAttribute("src");
+      el.load();
+      if (state) reportClip(attempt, state);
+    }
+
+    // Starts over with every bit that is heard.
+    function watchClip() {
+      clearTimeout(clip.stall);
+      clip.stall = setTimeout(() => endClip("failed"), clip.stallMs);
+    }
+
+    function applyClipVolume() {
+      if (!clip) return;
+      clip.el.volume = perceptualVolumeToGain(userVolume);
+      clip.el.muted = userMuted || !clip.sounds;
+    }
+
+    function onDeviceChange() {
+      endClip("interrupted");
     }
 
     const deckA = createAudioElement("soulbeet-audio-engine");
@@ -1441,6 +1479,7 @@
         !destroyed && !remoteControlled && deck === activeDeck &&
         expectedGen === internalGen && attempt === mediaAttemptSeq && request === playRequestSeq;
       const promotedFromStandby = Boolean(playOpts && playOpts.promotedFromStandby);
+      if (clip && clip.sounds) endClip("interrupted");
       ensureAudioSession();
       resumeDesktopAudioContext();
       let promise;
@@ -2013,7 +2052,10 @@
 
     function onVisibilityChange() {
       if (destroyed || typeof document === "undefined") return;
-      if (document.visibilityState !== "visible") return;
+      if (document.visibilityState !== "visible") {
+        endClip("left");
+        return;
+      }
       if (!currentTrack || remoteControlled) return;
 
       resumeDesktopAudioContext();
@@ -2055,6 +2097,7 @@
 
     function onPageHide() {
       if (destroyed) return;
+      endClip("left");
       // Flush accrued playtime without nulling the scrobble clock so cancelled
       // navigations or iOS backgrounded playback continue scrobbling normally.
       flushScrobbleClock(0);
@@ -2070,7 +2113,9 @@
     }
 
     function onAudioSessionStateChange() {
-      if (destroyed || remoteControlled || !navigator.audioSession) return;
+      if (destroyed || !navigator.audioSession) return;
+      if (navigator.audioSession.state === "interrupted") endClip("interrupted");
+      if (remoteControlled) return;
       if (navigator.audioSession.state === "interrupted") {
         pauseScrobbleClock(0);
       } else if (
@@ -2121,6 +2166,11 @@
       typeof navigator.audioSession.addEventListener === "function"
     ) {
       navigator.audioSession.addEventListener("statechange", onAudioSessionStateChange);
+    }
+    // Only a page with a certificate has mediaDevices.
+    const mediaDevices = typeof navigator !== "undefined" ? navigator.mediaDevices : null;
+    if (mediaDevices && typeof mediaDevices.addEventListener === "function") {
+      mediaDevices.addEventListener("devicechange", onDeviceChange);
     }
 
     // =========================================================================
@@ -2389,6 +2439,63 @@
           replayGainActive = spec.replayGainActive;
         }
         applyGainToNodes(Boolean(spec.allowGainGraph), false);
+        applyClipVolume();
+      },
+
+      // Runs inside the tap, or the browser refuses to play. It stays muted until `soundClip`, so
+      // that one that comes too late is never heard.
+      startClip(attempt, url, deadlineMs, stallMs) {
+        if (destroyed) return;
+        endClip();
+        const el = document.createElement("audio");
+        const mine = {
+          attempt, el, untilMs: perfNow() + deadlineMs, stallMs, stall: null, isReady: false, sounds: false,
+        };
+        let heardSecs = 0;
+        const isMine = () => clip === mine;
+        const fail = () => {
+          if (isMine()) endClip("failed");
+        };
+        clip = mine;
+        el.setAttribute("playsinline", "");
+        el.preload = "auto";
+        applyClipVolume();
+        el.addEventListener("playing", () => {
+          if (!isMine() || mine.isReady) return;
+          mine.isReady = true;
+          reportClip(attempt, "ready");
+        });
+        el.addEventListener("timeupdate", () => {
+          if (!isMine() || !mine.sounds || el.currentTime <= heardSecs) return;
+          heardSecs = el.currentTime;
+          watchClip();
+        });
+        el.addEventListener("pause", () => {
+          if (isMine() && !el.ended) endClip("interrupted");
+        });
+        el.addEventListener("ended", () => {
+          if (isMine()) endClip("ended");
+        });
+        el.addEventListener("error", fail);
+        el.src = url;
+        try {
+          const started = el.play();
+          if (started && typeof started.catch === "function") started.catch(fail);
+        } catch (_) {
+          fail();
+        }
+      },
+
+      soundClip(attempt) {
+        if (!clip || clip.attempt !== attempt || clip.sounds || perfNow() > clip.untilMs) return;
+        clip.sounds = true;
+        applyClipVolume();
+        watchClip();
+        reportClip(attempt, "sounding");
+      },
+
+      stopClip(attempt) {
+        if (clip && clip.attempt === attempt) endClip();
       },
 
       syncMediaSession(spec) {
@@ -2491,6 +2598,7 @@
 
       clear() {
         if (destroyed) return internalGen;
+        endClip("interrupted");
         pauseScrobbleClock(0);
         internalGen += 1;
         mediaAttemptSeq += 1;
@@ -2613,6 +2721,7 @@
 
       destroy() {
         if (destroyed) return;
+        endClip();
         destroyed = true;
         pauseScrobbleClock(0);
         abortIosWarmup();
@@ -2633,6 +2742,9 @@
           typeof navigator.audioSession.removeEventListener === "function"
         ) {
           navigator.audioSession.removeEventListener("statechange", onAudioSessionStateChange);
+        }
+        if (mediaDevices && typeof mediaDevices.removeEventListener === "function") {
+          mediaDevices.removeEventListener("devicechange", onDeviceChange);
         }
         for (let i = 0; i < allDecks.length; i += 1) {
           const deck = allDecks[i];

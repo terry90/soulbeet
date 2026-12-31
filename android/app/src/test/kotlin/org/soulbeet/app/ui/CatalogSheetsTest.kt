@@ -36,6 +36,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.CatalogPage
+import org.soulbeet.app.MUSICBRAINZ
 import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.RemoteArtistDetailUi
 import org.soulbeet.app.catalogAlbum
@@ -50,6 +51,7 @@ import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
 import org.soulbeet.app.ui.screens.RemoteArtistDetailSheet
 import org.soulbeet.app.ui.screens.RemoteSongSheet
 import org.soulbeet.core.FfiCatalogWhy
+import org.soulbeet.core.FfiOnlineArtistMatch
 import org.soulbeet.core.FfiRemoteArtistDetail
 
 /** The pages of the catalog only show something until one of the named buttons is pressed. */
@@ -92,14 +94,13 @@ class CatalogSheetsTest {
 
     private var complete = true
 
-    private fun showArtist() = show {
-        val artist = catalogArtist("Static Harbor")
+    private fun showArtist(artist: FfiOnlineArtistMatch = catalogArtist("Static Harbor")) = show {
         RemoteArtistDetailSheet(
             detail = RemoteArtistDetailUi(
                 artist = artist,
                 detail = FfiRemoteArtistDetail(
                     artist = artist,
-                    provider = "deezer",
+                    provider = MUSICBRAINZ,
                     others = listOf(artist.copy(id = "other", disambiguation = "Brass band")),
                     topTracks = listOf("Tidal Memory", "Rust and Salt").map { catalogSong(it) },
                     albums = listOf("Driftwood Codes" to "Album", "Night Ferry Timetable" to "Single").map { (title, kind) ->
@@ -185,7 +186,6 @@ class CatalogSheetsTest {
     fun anArtistShowsSongsAndAlbumsAsRowsThatOpen() {
         showArtist()
         compose.saveScreen("artist")
-        compose.onNodeWithText("42.5K fans", substring = true).assertExists()
         compose.onNodeWithText("Tidal Memory").performClick()
         compose.onNodeWithText("Night Ferry Timetable").performClick()
         compose.onNodeWithText("Static Harbor (Brass band)").performClick()
@@ -194,6 +194,12 @@ class CatalogSheetsTest {
         button("Download and play Tidal Memory").performClick()
         button("Download Night Ferry Timetable").performClick()
         assertEquals(listOf("press Tidal Memory", "press Night Ferry Timetable"), asked)
+    }
+
+    @Test
+    fun anAnswerFromAnOlderServerStillSaysHowManyFansThereAre() {
+        showArtist(catalogArtist("Static Harbor").copy(fanCount = 42_500uL, provider = "deezer"))
+        compose.onNodeWithText("42.5K fans", substring = true).assertExists()
     }
 
     @Test
@@ -236,7 +242,7 @@ class CatalogSheetsTest {
         val albums = List(20) { catalogAlbum("Album $it").copy(id = "$it") }
         val page = RemoteArtistDetailUi(
             artist = artist,
-            detail = FfiRemoteArtistDetail(artist = artist, provider = "deezer", others = emptyList(), topTracks = emptyList(), albums = albums),
+            detail = FfiRemoteArtistDetail(artist = artist, provider = MUSICBRAINZ, others = emptyList(), topTracks = emptyList(), albums = albums),
             isLoading = false,
             turn = 1L,
         )
@@ -262,7 +268,7 @@ class CatalogSheetsTest {
     private fun artistWith(vararg titles: String, songs: Int = 1, pending: Boolean = false): FfiRemoteArtistDetail {
         val albums = titles.map { catalogAlbum(it).copy(id = it, releaseTypes = listOf("Album")) }
         return FfiRemoteArtistDetail(
-            artist = catalogArtist("Static Harbor"), provider = "musicbrainz", others = emptyList(),
+            artist = catalogArtist("Static Harbor"), provider = MUSICBRAINZ, others = emptyList(),
             topTracks = List(songs) { catalogSong("Song $it") }, albums = albums, albumsPending = pending,
         )
     }
