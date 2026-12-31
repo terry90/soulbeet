@@ -640,6 +640,31 @@ for (const viewport of [{ width: 390, height: 844 }, { width: 1280, height: 800 
       expect(askedTwice(server)).toEqual([]);
     });
 
+    test('a library that answers late takes away a row above, and the button stays under the finger', async ({ context, page }) => {
+      const server = await serve(page);
+      await answerInParts(page, server, [[{ tracks: waves(20) }]]);
+      const late = gate();
+      const owned = { id: 'own', title: 'Wave 2', artist: 'Static Harbor', album: 'Driftwood Codes', duration: 245 };
+      await page.route('http://navidrome.invalid/rest/search3*', async (route) => {
+        await late.opened;
+        await route.fulfill({
+          headers: { 'access-control-allow-origin': '*' },
+          json: { 'subsonic-response': { status: 'ok', version: '1.16.1', searchResult3: { song: [owned] } } },
+        });
+      });
+      await results(context, page, 'Wave 1');
+      await allAnswered(page);
+      await clip(page, 'Wave 4').click();
+      await expect.poll(() => audible(page)).toEqual(['clip']);
+      const at = await boxOf(stop(page, 'Wave 4'));
+      late.open();
+      await expect(clip(page, 'Wave 2')).toHaveCount(0);
+      await expect(page.getByRole('main').getByRole('button', { name: /^Play Wave 2/ }).first()).toBeAttached();
+      expect(await boxOf(stop(page, 'Wave 4'))).toEqual(at);
+      expect(await audible(page)).toEqual(['clip']);
+      await allAnswered(page);
+    });
+
     test('the way back from an album leads to the same buttons, and nothing is asked twice', async ({ context, page }) => {
       const server = await serve(page);
       await answerInParts(page, server, [[{ tracks: waves(30) }]]);
