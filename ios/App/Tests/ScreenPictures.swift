@@ -1658,6 +1658,14 @@ struct SheetPictures {
         }
     }
 
+    /// SwiftUI tells the names of its buttons only while a service like VoiceOver is on. This is the one for tests.
+    private func nameButtons(_ isOn: Bool) throws {
+        let (path, root) = ("/usr/lib/libAccessibility.dylib", ProcessInfo.processInfo.environment["IPHONE_SIMULATOR_ROOT"] ?? "")
+        let library = try #require(dlopen(path, RTLD_NOW) ?? dlopen(root + path, RTLD_NOW))
+        let set = try #require(dlsym(library, "_AXSSetAutomationEnabled"))
+        unsafeBitCast(set, to: (@convention(c) (Int32) -> Void).self)(isOn ? 1 : 0)
+    }
+
     /// The simulator has no camera, so the scanner offers to type the code.
     @Test(arguments: Look.allCases)
     func typingTheCodeSlidesIn(look: Look) async throws {
@@ -1671,9 +1679,12 @@ struct SheetPictures {
             let inside = (element.accessibilityElements as? [NSObject] ?? []) + ((element as? UIView)?.subviews ?? [])
             return inside.lazy.compactMap(button).first
         }
+        try nameButtons(true)
+        defer { try? nameButtons(false) }
         let window = try #require(stage.window)
         let scanner = try #require(stack(in: window.rootViewController))
         #expect(scanner.viewControllers.count == 1)
+        for _ in 0..<400 where button(in: window) == nil { try await Task.sleep(for: .milliseconds(5)) }
         let enterCode = try #require(button(in: window))
         #expect(enterCode.accessibilityActivate())
         for _ in 0..<100 where scanner.transitionCoordinator == nil { try await Task.sleep(for: .milliseconds(5)) }
