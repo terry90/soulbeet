@@ -125,7 +125,7 @@ class ClipsAppTest {
     fun tearDown() {
         // A write left halfway blocks every test after this one.
         vm.clearRecentSearches()
-        settleUntil { vm.uiState.value.config.recentSearches.isEmpty() }
+        settleUntil { vm.uiState.value.config.recentSearches.isEmpty() && vm.disconnectSessionJob?.isCompleted != false }
         SoulbeetMediaRepository.shared.reset()
         Dispatchers.resetMain()
     }
