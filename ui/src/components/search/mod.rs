@@ -27,6 +27,10 @@ pub use catalog_view::{
     SearchTabs, ServerKeepsCovers,
 };
 
+mod clips;
+pub use clips::use_search_clips;
+use clips::{use_clip_notice, use_clips, ClipPlace};
+
 pub mod context;
 pub use context::{AutoDownloadSignal, SearchPrefill, SearchReset};
 

@@ -122,6 +122,8 @@ final class FakeCore: SessionCore {
         /// Used up one by one.
         var albumErrors: [FfiError] = []
         var holdsAlbums = false
+        /// Answers questions about previews. Without it, there is no answer.
+        var clips: ClipServer?
         /// By title.
         var listed: [String: FfiTransferState] = [:]
         var directServices: Result<[FfiDirectService], FfiError> = .success([])
@@ -788,6 +790,12 @@ extension FfiPickSong {
 }
 
 extension FakeCore {
+    func findClips(ask: FfiClipAsk) async throws -> FfiClipAnswer {
+        journal.add("clips \(ask.keys.joined(separator: " "))")
+        guard let clips = answers.clips else { throw FfiError.Offline(detail: "") }
+        return try await clips.findClips(ask: ask)
+    }
+
     func searchRemote(
         query: String, provider: String?, limit: UInt32, more: any CatalogSearchListener
     ) async throws -> FfiRemoteCatalogResults {
@@ -947,11 +955,11 @@ extension FfiNavidromeCredentials {
 }
 
 extension FfiClientBootstrap {
-    static func with(navidrome: FfiNavidromeCredentials?, covers: Bool = false) -> FfiClientBootstrap {
+    static func with(navidrome: FfiNavidromeCredentials?, covers: Bool = false, clips: Bool = false) -> FfiClientBootstrap {
         FfiClientBootstrap(
             userId: "u1", username: "alice", isAdmin: false, navidrome: navidrome, promoteThreshold: 4,
             autoDeleteEnabled: nil, discoveryEnabled: true, locale: nil, scrobbleDiscoveryPreviews: nil,
-            scrobbleDiscoveryGeneration: nil, catalogCovers: covers)
+            scrobbleDiscoveryGeneration: nil, catalogCovers: covers, clips: clips)
     }
 }
 

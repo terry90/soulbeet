@@ -44,8 +44,7 @@ private struct ProgressRing: View {
         ZStack {
             Circle().stroke(Palette.borderStrong, lineWidth: 3)
             // Never quite empty, so that it looks busy from the start.
-            Circle().trim(from: 0, to: max(part, 0.04)).stroke(.tint, style: .init(lineWidth: 3, lineCap: .round))
-                .rotationEffect(.degrees(-90))
+            Arc(part: max(part, 0.04), width: 3)
         }
         .frame(width: side, height: side)
         .animation(.default, value: part)

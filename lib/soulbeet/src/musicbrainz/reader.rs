@@ -196,6 +196,7 @@ fn credits(credit: &Option<Vec<ArtistCredit>>) -> Vec<CreditedArtist> {
         .map(|c| CreditedArtist {
             mbid: c.artist.id.clone(),
             name: c.name.clone(),
+            own_name: c.artist.name.clone(),
             join_phrase: c.joinphrase.clone().unwrap_or_default(),
         })
         .collect()
@@ -222,6 +223,7 @@ fn occurrences(release: &Release, wanted: impl Fn(&Placed) -> bool) -> Vec<Track
                 release_group_mbid: group.and_then(|g| given(Some(g.id.clone()))),
                 title: title.to_string(),
                 recording_title: placed.recording.title.clone(),
+                recording_note: trimmed(placed.recording.disambiguation.clone()),
                 credits: credits(credit),
                 release_title: release.title.clone(),
                 release_credits: credits(&release.artist_credit),

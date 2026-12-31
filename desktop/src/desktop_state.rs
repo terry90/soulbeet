@@ -10242,6 +10242,8 @@ fn apply_connect_command(
         } else if player.state_signal().peek().status.is_active() {
             player.music_chosen();
             studio.apply_local_player_command(player, PlayerCommand::TogglePlayPause);
+        } else {
+            player.stay_silent();
         }
         return;
     }
@@ -11047,6 +11049,7 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
         on_command,
     )
     .with_queue_notices(notices, controlled_device_id);
+    let clips = crate::clips::use_clips(studio, player_ctx);
     ui::use_queue_undo_host(player_ctx, studio.undo);
     use_effect(move || {
         let _ = offline_only();
@@ -11218,6 +11221,9 @@ pub fn DesktopStudioProvider(children: Element) -> Element {
                     MediaKeyAction::Play | MediaKeyAction::Pause | MediaKeyAction::Toggle => {
                         if recovery::media_key_toggles(&action, &player_state.peek().status) {
                             p_ctx.dispatch(PlayerCommand::TogglePlayPause);
+                        } else {
+                            // Pause while the music waits for a clip.
+                            clips.cut();
                         }
                     }
                     MediaKeyAction::Other(OsMediaCommand::Player(cmd)) => {

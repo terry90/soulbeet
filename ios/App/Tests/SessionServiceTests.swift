@@ -123,6 +123,16 @@ final class SessionServiceTests {
         #expect(service.servesCovers == nil)
     }
 
+    @Test func offersPreviewsOnlyWhenTheServerDoes() async throws {
+        await service.start()
+        #expect(!service.offersClips)
+        core.answers.bootstrap = .success(.with(navidrome: .fake, clips: true))
+        try await service.finish(SignedIn(account: account(), token: "new"))
+        #expect(service.offersClips)
+        try await service.signOut()
+        #expect(!service.offersClips)
+    }
+
     @Test func leavesNothingBehindWhenSigningInFails() async throws {
         await service.start()
         for bootstrap in [FfiClientBootstrap.with(navidrome: nil), nil] {

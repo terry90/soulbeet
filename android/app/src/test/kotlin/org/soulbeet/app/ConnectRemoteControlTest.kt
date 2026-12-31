@@ -40,6 +40,8 @@ import org.soulbeet.core.FfiAutoBrowseNode
 import org.soulbeet.core.FfiCachePolicy
 import org.soulbeet.core.FfiCacheStats
 import org.soulbeet.core.FfiClientBootstrap
+import org.soulbeet.core.FfiClipAnswer
+import org.soulbeet.core.FfiClipAsk
 import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectEvent
@@ -2108,6 +2110,7 @@ class ConnectRemoteControlTest {
         override suspend fun searchLocal(query: String, limit: UInt): FfiSearchResults = throw UnsupportedOperationException()
         override suspend fun searchRemote(query: String, provider: String?, limit: UInt, more: CatalogSearchListener): FfiRemoteCatalogResults = throw UnsupportedOperationException()
         override suspend fun catalogCover(releaseMbid: String, releaseGroupMbid: String?): ByteArray? = null
+        override suspend fun findClips(ask: FfiClipAsk): FfiClipAnswer = error("nobody has clips")
         override suspend fun setAcceptShares(acceptShares: Boolean): Boolean = acceptShares
         override fun oneStarDeletion(): Boolean? = oneStarKnown.takeIf { it == true || oneStarLine }
         override fun oneStarDeletionRead(): Boolean? = oneStarKnown

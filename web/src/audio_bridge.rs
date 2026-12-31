@@ -296,6 +296,21 @@ pub enum AudioEngineEvent {
         current_time: f64,
         duration: f64,
     },
+    /// Of a song that is not in the library, apart from everything above.
+    Clip { attempt: u64, state: ClipSaid },
+}
+
+/// What the engine tells of a clip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ClipSaid {
+    Ready,
+    Sounding,
+    Ended,
+    Failed,
+    Interrupted,
+    /// The page is out of sight.
+    Left,
 }
 
 pub fn resolve_absolute_url(raw: &str, origin: Option<&str>) -> Option<String> {
@@ -590,23 +605,13 @@ impl JsAudioBridge {
     }
 
     fn call_method_json<T: Serialize>(&self, method: &str, payload: &T) -> Option<wasm_bindgen::JsValue> {
-        use wasm_bindgen::{JsCast, JsValue};
         let json = serde_json::to_string(payload).ok()?;
         let js_arg = js_sys::JSON::parse(&json).ok()?;
-        let func = js_sys::Reflect::get(&self.engine, &JsValue::from_str(method))
-            .ok()?
-            .dyn_into::<js_sys::Function>()
-            .ok()?;
-        func.call1(&self.engine, &js_arg).ok()
+        self.method(method)?.call1(&self.engine, &js_arg).ok()
     }
 
     fn call_method_no_args(&self, method: &str) -> Option<wasm_bindgen::JsValue> {
-        use wasm_bindgen::{JsCast, JsValue};
-        let func = js_sys::Reflect::get(&self.engine, &JsValue::from_str(method))
-            .ok()?
-            .dyn_into::<js_sys::Function>()
-            .ok()?;
-        func.call0(&self.engine).ok()
+        self.method(method)?.call0(&self.engine).ok()
     }
 
     fn call_method_one_arg(
@@ -614,12 +619,7 @@ impl JsAudioBridge {
         method: &str,
         arg: &wasm_bindgen::JsValue,
     ) -> Option<wasm_bindgen::JsValue> {
-        use wasm_bindgen::{JsCast, JsValue};
-        let func = js_sys::Reflect::get(&self.engine, &JsValue::from_str(method))
-            .ok()?
-            .dyn_into::<js_sys::Function>()
-            .ok()?;
-        func.call1(&self.engine, arg).ok()
+        self.method(method)?.call1(&self.engine, arg).ok()
     }
 
     pub fn load_track(&self, spec: &BridgeLoadTrackSpec) -> u64 {
@@ -678,6 +678,41 @@ impl JsAudioBridge {
             .and_then(|v| v.as_f64())
             .map(|n| n.max(0.0) as u64)
             .unwrap_or(0)
+    }
+
+    pub fn start_clip(&self, attempt: u64, url: &str) {
+        use shared::clips::{CLIP_DEADLINE_MS, CLIP_STALL_MS};
+        use wasm_bindgen::JsValue;
+        let args = js_sys::Array::of4(
+            &JsValue::from_f64(attempt as f64),
+            &JsValue::from_str(url),
+            &JsValue::from_f64(CLIP_DEADLINE_MS as f64),
+            &JsValue::from_f64(CLIP_STALL_MS as f64),
+        );
+        if let Some(start) = self.method("startClip") {
+            let _ = start.apply(&self.engine, &args);
+        }
+    }
+
+    pub fn sound_clip(&self, attempt: u64) {
+        let _ = self.call_method_one_arg("soundClip", &wasm_bindgen::JsValue::from_f64(attempt as f64));
+    }
+
+    pub fn stop_clip(&self, attempt: u64) {
+        let _ = self.call_method_one_arg("stopClip", &wasm_bindgen::JsValue::from_f64(attempt as f64));
+    }
+
+    /// An older engine from the cache of the browser cannot.
+    pub fn plays_clips(&self) -> bool {
+        self.method("startClip").is_some()
+    }
+
+    fn method(&self, name: &str) -> Option<js_sys::Function> {
+        use wasm_bindgen::JsCast;
+        js_sys::Reflect::get(&self.engine, &wasm_bindgen::JsValue::from_str(name))
+            .ok()?
+            .dyn_into()
+            .ok()
     }
 
     pub fn set_history_context(
@@ -967,6 +1002,11 @@ mod tests {
             r#"{"type":"discoveryPlay","play":{"song_id":"p","play_id":"event","discovery_track_id":"row","generation":2,"expected_user_id":"a","expected_server":"https://music.test","started_at_ms":10000,"listened_ms":60000,"is_preview":true,"submitted":true}}"#,
         )
         .expect("discoveryPlay");
+        for (said, state) in [("ready", ClipSaid::Ready), ("left", ClipSaid::Left)] {
+            let clip = format!(r#"{{"type":"clip","attempt":3,"state":"{said}"}}"#);
+            let clip: AudioEngineEvent = serde_json::from_str(&clip).expect("clip");
+            assert_eq!(clip, AudioEngineEvent::Clip { attempt: 3, state });
+        }
         assert!(matches!(
             discovery,
             AudioEngineEvent::DiscoveryPlay { play }

@@ -10,6 +10,7 @@ mod assets;
 mod audio_mpv;
 mod auth_handoff;
 mod catalog_covers;
+mod clips;
 mod desktop_state;
 mod library_imports;
 mod local_album;

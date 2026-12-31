@@ -516,6 +516,62 @@ final class PlayerServiceTests {
         try await eventually { engine.next?.name == "c/original" }
     }
 
+    // MARK: A pause for a preview
+
+    @Test func onlyAPauseOfTheListenerIsSharedDuringAPreview() async throws {
+        await player.play(songs, at: 0, shuffled: false)
+        #expect(player.canShareSong)
+        player.hold()
+        #expect(player.state == .paused && player.isHeld && !player.canShareSong)
+        player.letGo()
+        #expect(player.state == .playing && !player.isHeld && player.canShareSong)
+        player.hold()
+        player.pause()
+        #expect(player.state == .paused && !player.isHeld && player.canShareSong)
+        player.letGo()
+        #expect(player.state == .paused)
+        player.resume()
+        player.hold()
+        player.pauseForSystem()
+        #expect(player.state == .paused && !player.isHeld && !player.canShareSong)
+        // A pause from before the preview counts no more once the music went on.
+        player.resume()
+        player.pause()
+        player.hold()
+        #expect(!player.isHeld && player.canShareSong)
+    }
+
+    @Test func aSongThatStillLoadsWaitsForThePreviewToo() async throws {
+        engine.playsAtOnce = false
+        await player.play(songs, at: 0, shuffled: false)
+        #expect(player.state == .loading)
+        player.hold()
+        engine.onEvent?(.playing)
+        #expect(player.state == .paused && !engine.isPlaying)
+        engine.playsAtOnce = true
+        player.letGo()
+        #expect(player.state == .playing && engine.isPlaying)
+    }
+
+    @Test func aSongThatIsDroppedDuringAPreviewLetsTheNextOnePlayAfterIt() async throws {
+        await player.play(songs, at: 1, shuffled: false)
+        player.hold()
+        library.hidden = ["b"]
+        try await eventually { engine.loaded.last == "c/original" }
+        #expect(player.state == .paused && player.isHeld && player.position == 0)
+        player.letGo()
+        #expect(player.state == .playing && player.currentSong?.id == "c")
+    }
+
+    @Test func aQueueThatEndsDuringAPreviewDoesNotStartAgain() async throws {
+        await player.play(songs, at: 4, shuffled: false)
+        player.hold()
+        library.hidden = ["e"]
+        try await eventually { player.currentSong?.id == "a" }
+        player.letGo()
+        #expect(player.state == .paused)
+    }
+
     @Test func pausingWhileLoadingStaysPaused() async throws {
         core.answers.delays = ["a": 100]
         let start = Task { await player.play(songs, at: 0, shuffled: false) }

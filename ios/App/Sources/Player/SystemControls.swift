@@ -104,7 +104,7 @@ final class SystemControls {
         switch interruptionAction(info, wasPlaying: wasPlaying) {
         case .pause:
             // The player itself can notice the call first.
-            wasPlaying = player.isActive || player.wasStoppedBySystem
+            wasPlaying = player.isActive || player.isHeld || player.wasStoppedBySystem
             player.pauseForSystem()
         case .resume:
             wasPlaying = false

@@ -111,14 +111,6 @@ impl DesktopStudio {
         if !self.member_player_ready(player) {
             return;
         }
-        let action = ui::local_member_action(
-            &player.state_signal().peek(),
-            *player.position_signal().peek(),
-            *player.duration_signal().peek(),
-            command,
-        );
-        if let Some(action) = action {
-            self.apply_local_player_command(player, action);
-        }
+        player.take_member_command(command, |action| self.apply_local_player_command(player, action));
     }
 }

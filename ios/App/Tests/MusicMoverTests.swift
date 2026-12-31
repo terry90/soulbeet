@@ -242,6 +242,30 @@ struct MusicMoverTests {
         #expect(player.state == .playing)
     }
 
+    @Test func aDeviceThatReturnsDuringAPreviewIsPausedToo() async throws {
+        try await takesMusicFromADeviceThatIsAway()
+        player.hold()
+        let there = FfiPlaybackSnapshot.fake(["d"], seconds: 50, isPlaying: true)
+        core.hear(.pause)
+        all.hear([.fake("kitchen", music: there)], active: "kitchen")
+        core.hear(there)
+        try await all.eventually { all.count("to kitchen pause") >= 1 }
+        #expect(player.isHeld)
+        player.letGo()
+        #expect(player.state == .playing)
+    }
+
+    @Test func musicThatIsPausedDuringAPreviewMayPlayThereAgain() async throws {
+        try await takesMusicFromADeviceThatIsAway()
+        player.hold()
+        player.pause()
+        let there = FfiPlaybackSnapshot.fake(["d"], seconds: 50, isPlaying: true)
+        all.hear([.fake("kitchen", music: there)], active: "kitchen")
+        core.hear(there)
+        try await all.quiet()
+        #expect(all.count("to kitchen pause") == 0 && player.state == .paused)
+    }
+
     @Test func aDeviceThatReturnsWithOtherMusicWins() async throws {
         try await takesMusicFromADeviceThatIsAway()
         core.hear(.pause)

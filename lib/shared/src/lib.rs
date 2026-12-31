@@ -8,6 +8,7 @@ pub mod catalog_key;
 pub mod catalog_search;
 pub mod changelog;
 pub mod client;
+pub mod clips;
 pub mod device_move;
 pub mod download;
 pub mod endless;

@@ -4,6 +4,7 @@ import java.io.IOException
 import org.soulbeet.core.CatalogArtistListener
 import org.soulbeet.core.CatalogSearchListener
 import org.soulbeet.core.FfiAudioQualityProfile
+import org.soulbeet.core.FfiClipAsk
 import org.soulbeet.core.FfiDiscoveryHistory
 import org.soulbeet.core.FfiDiscoveryMixSettings
 import org.soulbeet.core.FfiEndlessRequest
@@ -91,6 +92,7 @@ internal class SessionCoreClient(
         read { delegate.searchRemote(query, provider, limit, more) }
     override suspend fun catalogCover(releaseMbid: String, releaseGroupMbid: String?) =
         read { delegate.catalogCover(releaseMbid, releaseGroupMbid) }
+    override suspend fun findClips(ask: FfiClipAsk) = read { delegate.findClips(ask) }
 
     override suspend fun directSearchServices() = read { delegate.directSearchServices() }
     override suspend fun getRemoteAlbum(albumId: String, title: String) =

@@ -267,7 +267,7 @@ final class MusicMover {
             taken?.hasPlayed = true
             // Somebody pressed Play here. The answer comes too late.
             if open != nil { forget() }
-        } else if taken?.hasPlayed == true {
+        } else if taken?.hasPlayed == true, !player.isHeld {
             taken = nil
         }
     }
@@ -276,7 +276,7 @@ final class MusicMover {
 
     /// The server pauses whoever played before a device that comes back playing. But its music is here now.
     private func refusesPause(from id: String) -> Bool {
-        guard taken?.device == id, player.isActive else { return false }
+        guard taken?.device == id, player.isActive || player.isHeld else { return false }
         taken?.isPauseWaiting = true
         if let music = devices.devices.first(where: { $0.deviceId == id })?.snapshot { checkTaken(id, music) }
         return taken != nil

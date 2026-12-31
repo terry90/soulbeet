@@ -225,6 +225,8 @@ import org.soulbeet.core.FfiTransferState
 import org.soulbeet.core.FfiUserNotification
 import org.soulbeet.core.FfiWaiting
 import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.media.ClipPlayer
+import org.soulbeet.media.ClipSound
 import org.soulbeet.media.SessionSignInRequired
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.AutoBrowseTree
@@ -823,6 +825,8 @@ data class AppUiState(
     val liveWeatherLocationEnabled: Boolean = false,
     /** The server keeps the covers of the catalog. Null while it did not say. */
     val keepsCovers: Boolean? = null,
+    /** The server finds previews of songs that are not in the library. */
+    val offersClips: Boolean = false,
     /** The button whose sign-in is being set up. */
     val connecting: SignInPlace? = null,
     val failedSignIn: FailedSignIn? = null,
@@ -1421,8 +1425,29 @@ class MainViewModel @JvmOverloads constructor(
         sync = { triggerManualSync(aboveTracks = true) },
     )
 
+    internal var clipClock: () -> Long = SystemClock::elapsedRealtime
+    internal var clipMusic: ClipMusic = mediaBridge.clipMusic
+    internal var clipSound: () -> ClipSound = lazy { ClipPlayer(appContext) }::value
+    internal val clips = Clips(
+        scope = viewModelScope,
+        dispatcher = { ioDispatcher },
+        core = { coreClientProvider() },
+        sound = { clipSound() },
+        music = { clipMusic },
+        region = { phoneRegion(appContext) },
+        clock = { clipClock() },
+    )
+    private val hasNoNetwork = MutableStateFlow(false)
+    private val networkWatch = NetworkWatch(appContext, { hasNoNetwork.value = false }, onLost = { hasNoNetwork.value = true })
+
+    /** What the listener does to the music, wherever it came from, ends a preview. */
+    private fun cutClip() {
+        viewModelScope.launch { clips.cut() }
+    }
+
     /** Every start and every change of the queue passes here, on this phone or on a device it controls. */
     private val musicChosen: () -> Unit = {
+        cutClip()
         if (_controlledDeviceId.value != null) deviceMusic.chosenFromHere(System.currentTimeMillis())
         closeMoveQuestion()
         otherMusicPlays()
@@ -1758,6 +1783,7 @@ class MainViewModel @JvmOverloads constructor(
             }
         }
         mediaBridge.onMusicChosen = musicChosen
+        mediaBridge.onTouched = ::cutClip
         SoulbeetMediaRepository.shared.onMusicChosen = musicChosen
         mediaBridge.connect()
         viewModelScope.launch {
@@ -2161,8 +2187,33 @@ class MainViewModel @JvmOverloads constructor(
         }
         viewModelScope.launch {
             _uiState.map { it.isRemoteControlling }.distinctUntilChanged().collect { remote ->
-                if (remote) undoHost.withdrawGroup(UNDO_QUEUE)
+                if (!remote) return@collect
+                undoHost.withdrawGroup(UNDO_QUEUE)
+                clips.cut()
             }
+        }
+        viewModelScope.launch {
+            // Music that waits moves to the speaker that was chosen for it. Without its speaker it waits for Play.
+            SoulbeetMediaRepository.shared.playbackState.map { it.castName != null }.distinctUntilChanged()
+                .collect { onSpeaker -> if (onSpeaker) clips.leave() else clips.cut() }
+        }
+        viewModelScope.launch {
+            // A speaker can be told to play or to pause without this app.
+            SoulbeetMediaRepository.shared.playbackState.map { it.playWhenReady }.distinctUntilChanged()
+                .collect { plays -> if (plays == clips.holdsMusic) clips.cut() }
+        }
+        viewModelScope.launch {
+            // The timer wants silence, also after a preview.
+            var wasOn = false
+            SoulbeetMediaRepository.shared.playbackState.map { it.sleepTimer.isActive }.distinctUntilChanged().collect { on ->
+                if (wasOn && !on) clips.cut()
+                wasOn = on
+            }
+        }
+        networkWatch.start()
+        viewModelScope.launch {
+            combine(_uiState.map { it.config.offlineOnly }, hasNoNetwork) { chosen, forced -> chosen || forced }
+                .distinctUntilChanged().collect(clips::setOffline)
         }
     }
 
@@ -2312,10 +2363,15 @@ class MainViewModel @JvmOverloads constructor(
         remotePositionTickerJob = null
         sourcePicks.clear()
         direct.clear()
+        clips.clear()
+        networkWatch.stop()
         leaveRemovals(_uiState.value.config)
         linkDeviceController.close()
         connectController.goOnWithoutScreen()
-        if (mediaBridge.onMusicChosen === musicChosen) mediaBridge.onMusicChosen = null
+        if (mediaBridge.onMusicChosen === musicChosen) {
+            mediaBridge.onMusicChosen = null
+            mediaBridge.onTouched = null
+        }
         if (SoulbeetMediaRepository.shared.onMusicChosen === musicChosen) {
             SoulbeetMediaRepository.shared.onMusicChosen = null
         }
@@ -2646,6 +2702,7 @@ class MainViewModel @JvmOverloads constructor(
 
     /** First whatever could still bring music, then the music. A decision that is being written down goes on. */
     private fun leaveAccount() {
+        clips.clear()
         interruptedRefresh = null
         memberRemote.close()
         sessionGen.incrementAndGet()
@@ -2823,6 +2880,7 @@ class MainViewModel @JvmOverloads constructor(
     fun setOfflineOnly(on: Boolean, inPlace: Boolean = false): Job = offlineMode.set(on, inPlace)
 
     private suspend fun followOfflineOnly(next: Boolean) {
+        clips.leave()
         musicChosen()
         if (next) {
             remoteSearchJob?.cancel()
@@ -3032,7 +3090,7 @@ class MainViewModel @JvmOverloads constructor(
             runCatching { core.fetchBootstrap() }.getOrNull()
         } ?: return null
         if (coreClientProvider() !== core) return null
-        _uiState.update { it.copy(keepsCovers = boot.catalogCovers) }
+        _uiState.update { it.copy(keepsCovers = boot.catalogCovers, offersClips = boot.clips) }
         val linked = withContext(ioDispatcher) { runCatching { core.hasMusicServer() }.getOrNull() }
         if (linked != null) _uiState.update { it.copy(favorites = it.favorites.copy(linked = linked)) }
         if (backfillRole) {
@@ -4491,6 +4549,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun onAppForegrounded() {
+        clips.comeBack()
         if (_uiState.value.selectedTab == AppTab.HOME) refreshResume()
         checkFolder()
         mediaBridge.connect()
@@ -8348,11 +8407,13 @@ class MainViewModel @JvmOverloads constructor(
     /** Back to what the page on top was opened from. */
     fun closeCatalogPage() {
         val closed = _uiState.value.catalogPages.lastOrNull() ?: return
+        clips.forget(closed.turn)
         catalogPageJobs.remove(closed.turn)?.cancel()
         _uiState.update { state -> state.copy(catalogPages = state.catalogPages.filterNot { it.turn == closed.turn }) }
     }
 
     fun closeCatalogPages() {
+        _uiState.value.catalogPages.forEach { clips.forget(it.turn) }
         catalogPageJobs.values.forEach { it.cancel() }
         catalogPageJobs.clear()
         _uiState.update { it.copy(catalogPages = emptyList()) }
@@ -10605,7 +10666,7 @@ class MainViewModel @JvmOverloads constructor(
                 currentControlledId = prevControlled ?: goesOnWith,
                 localPlayback = SoulbeetMediaRepository.shared.playbackState.value.takeIf {
                     phoneQueueChecked && !it.offlineOnly && !musicMover.hasPendingMove
-                },
+                }?.let { if (clips.holdsMusic) it.copy(isPlaying = true) else it },
                 dismissedDeviceId = state?.activeDeviceId?.takeIf { it in leftDevices },
                 automaticRemote = automaticRemote,
                 followPlayingDevice = config.followPlayingDevice,

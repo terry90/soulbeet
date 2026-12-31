@@ -80,6 +80,25 @@ struct SystemControlsTests {
         #expect(bench.player.state == .paused && !bench.player.canShareSong)
     }
 
+    /// Without the preview, the music would go on too. Either of them can hear of the call first.
+    @MainActor @Test(arguments: [true, false]) func musicThatWaitedForAPreviewGoesOnAfterACall(previewIsFirst: Bool) async throws {
+        let bench = try await PlayerBench()
+        let (output, session) = (FakeClipOutput(), bench.session)
+        let clips = Clips(player: bench.player, connection: bench.connection, output: output, offers: { true }) { session.core }
+        let controls = SystemControls(player: bench.player, artwork: ArtworkStore { nil })
+        await bench.player.play(bench.songs, at: 0, shuffled: false)
+        clips.press("x", FakeClip())
+        output.onReport(1, .ready)
+        output.onReport(1, .sounding)
+        #expect(bench.player.isHeld)
+        if previewIsFirst { output.onReport(1, .interrupted) }
+        controls.interrupted(interruption(.began))
+        output.onReport(1, .interrupted)
+        #expect(bench.player.state == .paused && clips.live == nil && !bench.player.canShareSong)
+        controls.interrupted(interruption(.ended, resume: true))
+        #expect(bench.player.state == .playing)
+    }
+
     // MARK: Music on another device
 
     @MainActor private final class Told {

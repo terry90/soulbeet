@@ -300,6 +300,18 @@ Beside the search field you choose where Search looks. **Music** is your library
 - **Music** stays as you left it: words, tab, results, open page and scroll position. Words you change in **Sources** do not change it.
 - With **Offline only** on, or without a service that can be searched, **Sources** says so and asks nobody.
 
+### Previews of songs you do not have
+
+With [song previews](configuration.md#song-previews) on, every song under **Music** that is not in your library has a round Play button, in every app. It plays up to 30 seconds straight from Apple. The button is dimmed while Soulbeet looks for a preview, when there is none and while there is no connection. Press it again to stop.
+
+Sometimes only another edition of the album has a preview of the song. From the press until it ends, the line below the title then says so and names that edition, in place of the artist. It stays on its line, so a narrow screen cuts off the end. Screen readers read all of it with the button, before you press too.
+
+Music that plays on this device pauses when the preview starts and goes on after it, unless you or another device touched the player in between. Queue, saved position, history and scrobbles stay as they are. While the music waits, your other devices show it as paused. A preview that does not start within a second and a half is dropped, and the music never stops for it. One that gets stuck ends within the same time, and the music goes on. Leaving the page, **Sources**, turning **Offline only** on, putting the app or the window away, a call and a change of the sound output end a preview. So does opening **Now Playing** or **Devices**, and on a phone anything else on top of the page. While you control another player there are none.
+
+While Android plays on a [Google Cast](#google-cast-on-android) speaker, the preview is heard on the phone and the speaker waits for it. Play or Pause on the speaker itself also ends the preview. A speaker that joins or leaves ends the preview: the one you chose goes on with the music, and without one the phone waits until you press Play.
+
+A member who may [control your music](#share-controls-with-another-member) never sees the preview. On the website and the desktop app they see the music as paused. If they press Play or Pause, the preview ends and the music does what they chose. On Android and iPhone their presses do nothing while the preview is heard. If the music waits for it, the phone is missing from their list until the preview is over.
+
 ### 1-Tap Acquire & Play and quality upgrades
 
 **Search** shows your own music under **In your library** and everything you can download under **Catalog**. The button at the end of a row says what a press does:

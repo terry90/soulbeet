@@ -92,6 +92,12 @@ class MainActivity : AppCompatActivity() {
         viewModel.onAppForegrounded()
     }
 
+    override fun onStop() {
+        // Turning the phone is no way out.
+        if (!isChangingConfigurations) viewModel.clips.putAway()
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         viewModel.onActivityResumed()

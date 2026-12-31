@@ -93,6 +93,7 @@ struct OnlineAlbumScreen: View {
         }
         .pageTop("")
         .catalogPage(songs: page?.tracks ?? [])
+        .clips(of: page?.tracks ?? [], isSettled: page != nil)
         .editionSheet($edition)
     }
 
@@ -170,6 +171,7 @@ struct OnlineArtistScreen: View {
         }
         .pageTop("")
         .catalogPage(songs: page?.detail.topTracks ?? [])
+        .clips(of: page?.detail.topTracks ?? [], isSettled: page != nil)
         .editionSheet($edition)
         .onChange(of: page?.late.count ?? 0) { _, late in
             if late > 0 { AccessibilityNotification.Announcement("\(late) more to show").post() }

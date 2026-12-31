@@ -117,6 +117,28 @@ class MediaControllerBridge(
     @Volatile
     var onMusicChosen: (() -> Unit)? = null
 
+    /** Told when somebody moves to another place in the song, or a member controls it. */
+    var onTouched: (() -> Unit)? = null
+
+    /** What a preview does to the music. It is no choice of the listener, so [onMusicChosen] is not told. */
+    internal val clipMusic = object : ClipMusic {
+        override val isUnderWay: Boolean get() = controller?.let(::isPlayingOrStarting) == true
+        override var clip by SoulbeetMediaRepository.shared.clip::value
+        private val isOnSpeaker get() = SoulbeetMediaRepository.shared.playbackState.value.castName != null
+        private var waitsOnSpeaker = false
+
+        override fun hold() {
+            waitsOnSpeaker = isOnSpeaker
+            controller?.pause()
+        }
+
+        override fun goOn() {
+            // Its speaker is gone, and the phone waits for Play.
+            if (waitsOnSpeaker && !isOnSpeaker) return
+            controller?.takeUnless(::isPlayingOrStarting)?.let(::prepareAndPlayFromCurrentState)
+        }
+    }
+
     private fun extractQueueTrackMetas(active: MediaController): List<QueueTrackMeta> {
         val count = active.mediaItemCount
         if (count <= 0) return emptyList()
@@ -435,6 +457,7 @@ class MediaControllerBridge(
             } else {
                 _playbackPositionMs.value = newPosition.positionMs.coerceAtLeast(0L)
             }
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) onTouched?.invoke()
             if (reason == Player.DISCONTINUITY_REASON_SEEK ||
                 reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT
             ) {
@@ -817,12 +840,13 @@ class MediaControllerBridge(
     internal fun controlByMember(pb: MediaPlaybackUiState, action: FfiMemberAction, volume: (Float) -> Unit): Boolean {
         val active = controller ?: return false
         if (released || !active.isConnected || active.playbackState != Player.STATE_READY ||
-            active.deviceInfo.playbackType != DeviceInfo.PLAYBACK_TYPE_LOCAL ||
+            pb.castName == null && active.deviceInfo.playbackType != DeviceInfo.PLAYBACK_TYPE_LOCAL ||
             active.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE ||
             currentTrackIdOf(active) != pb.currentTrackId || active.currentMediaItemIndex != pb.currentIndex ||
             active.isPlaying != pb.isPlaying || active.playWhenReady != pb.isPlaying ||
             pendingSeekTargetMs != null
         ) return false
+        if (action !is FfiMemberAction.Volume) onTouched?.invoke()
         when (action) {
             FfiMemberAction.Play -> active.play()
             FfiMemberAction.Pause -> active.pause()
@@ -901,6 +925,7 @@ class MediaControllerBridge(
     fun seekTo(positionMs: Long) {
         val clamped = positionMs.coerceAtLeast(0L)
         withControllerOrQueue { active ->
+            onTouched?.invoke()
             if (waitsForStart(active)) {
                 keepPlaceForStart(active, clamped)
                 return@withControllerOrQueue

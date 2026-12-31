@@ -40,6 +40,15 @@ func slotNote(_ slot: CatalogSlot) -> String? {
     }
 }
 
+/// What VoiceOver says of the button for a preview.
+func clipLabel(_ state: FfiRowClip, _ phase: FfiClipPhase, title: String) -> String {
+    guard phase == .idle else { return "Stop preview of \(title)" }
+    return state == .none ? "No preview for \(title)" : "Preview \(title)"
+}
+
+/// Stands in the place of the artist while such a preview is heard.
+func clipNotice(_ edition: String) -> String { "Other edition: \(edition)" }
+
 /// Play can come under the finger that pressed a second time.
 func isTooSoonToPress(changedAt: Date, now: Date) -> Bool { now.timeIntervalSince(changedAt) < 0.3 }
 

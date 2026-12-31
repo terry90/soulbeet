@@ -327,5 +327,9 @@
   "player.lyrics_plain_header": "EINFACHER SONGTEXT",
   "player.lyrics_refresh": "Songtexte aktualisieren",
   "player.preview_can_count": "Diese Vorschau kann im Hörverlauf mitzählen.",
-  "player.preview_wont_count": "Diese Vorschau zählt im Hörverlauf nicht mit."
+  "player.preview_wont_count": "Diese Vorschau zählt im Hörverlauf nicht mit.",
+  "clip.play": "Hörprobe von {title}",
+  "clip.stop": "Hörprobe von {title} beenden",
+  "clip.none": "Keine Hörprobe für {title}",
+  "clip.other_edition": "Andere Ausgabe: {edition}"
 }

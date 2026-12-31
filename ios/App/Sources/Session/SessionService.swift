@@ -30,6 +30,8 @@ final class SessionService {
     private(set) var isConnected = false
     /// Whether the server has the covers of its catalog. Nil until it was asked.
     private(set) var servesCovers: Bool?
+    /// Whether the server looks for previews of songs that are not in the library.
+    private(set) var offersClips = false
 
     /// Runs before the library closes for good, for example to stop the music.
     @ObservationIgnored var beforeClosing: (@MainActor () async -> Void)?
@@ -92,6 +94,7 @@ final class SessionService {
             core = nil
             isConnected = false
             servesCovers = nil
+            offersClips = false
             try? await opened.shutdown()
             try? cores.deleteEverything()
             throw error
@@ -111,6 +114,7 @@ final class SessionService {
         let known = try await core.fetchBootstrap()
         guard let music = known?.navidrome else { throw SignInError.noMusicServer }
         servesCovers = known?.catalogCovers
+        offersClips = known?.clips == true
         try await core.setNavidromeCredentials(creds: music)
         isConnected = true
     }
@@ -185,6 +189,7 @@ final class SessionService {
             self.core = nil
             isConnected = false
             servesCovers = nil
+            offersClips = false
             await within(stepLimit) { try await core.drainOutboxLast() }
             let client = client(leaving.account.server)
             let token = leaving.token
