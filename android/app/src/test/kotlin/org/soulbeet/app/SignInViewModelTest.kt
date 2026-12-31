@@ -3,13 +3,16 @@ package org.soulbeet.app
 import kotlinx.coroutines.test.runCurrent
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -241,18 +244,29 @@ class SignInViewModelTest {
 
     @Test
     fun aManualRetryAfterAnOutageCanRenewImmediatelyWithoutLosingEdits() = runTest(dispatcher) {
-        val model = pullBeforeExpiryCheck(true)
         refused[REFRESH] = 503
+        val answer = hold(REFRESH)
+        val model = pullBeforeExpiryCheck(true)
+        fun renewals() = asked.count { it == REFRESH }
+        fun assertPullFailed() {
+            assertTrue(model.uiState.value.librarySyncFailed)
+            assertFalse(model.uiState.value.needsSignIn)
+            assertFalse("drain" in asked || "full" in asked)
+        }
+        // Discover renews on its own once the core is open, at the latest when it tries again.
+        withContext(Dispatchers.IO) { while (REFRESH !in asked) delay(5) }
+        model.triggerManualSync(forceFull = true)
+        model.uiState.first { it.isSyncing }
+        answer.countDown()
+        model.uiState.first { !it.isSyncing }
+        assertEquals("a pull waits for the renewal on its way", 1, renewals())
+        assertPullFailed()
         model.pull()
-        // Discover may have asked before. A pull does not wait after its refusal.
-        val turnedDown = asked.count { it == REFRESH }
-        assertTrue(asked.toString(), turnedDown in 1..2)
-        assertTrue(model.uiState.value.librarySyncFailed)
-        assertFalse(model.uiState.value.needsSignIn)
-        assertFalse("drain" in asked || "full" in asked)
+        assertEquals("a pull does not wait after a refusal", 2, renewals())
+        assertPullFailed()
         refused.remove(REFRESH)
         model.pull()
-        assertEquals(asked.toString(), turnedDown + 1, asked.count { it == REFRESH })
+        assertEquals(asked.toString(), 3, renewals())
         assertEquals(1, asked.count { it == "drain" })
         assertEquals(1, asked.count { it == "full" })
         assertFalse(model.uiState.value.librarySyncFailed)
