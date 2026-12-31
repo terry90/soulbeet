@@ -87,9 +87,9 @@ jobs:
       - name: Check localization, Android resources, release notes and image promotion
         run: bash scripts/check-i18n-hygiene.sh
 
-      # Ensure the browser WASM frontend compiles cleanly without server features.
-      - name: Check web WASM target
-        run: cargo check -p web --target wasm32-unknown-unknown --no-default-features --features web --locked
+      # The browser WASM frontend, without server features. The workspace lint does not see this code.
+      - name: Lint web WASM target
+        run: cargo clippy -p web --target wasm32-unknown-unknown --no-default-features --features web --locked -- -D warnings
 
       # Enforce zero clippy warnings across the headless workspace.
       - name: Lint workspace
