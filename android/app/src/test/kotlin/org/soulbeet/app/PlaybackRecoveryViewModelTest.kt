@@ -320,6 +320,8 @@ class PlaybackRecoveryViewModelTest {
         waitFor("trying") { notice == PlaybackNotice.Trying }
         vm.removeQueueItemAt(0)
         waitFor("the next song") { repository.playbackState.value.run { isPlaying && currentTrackId == "second" } }
+        // Without the removal the player would get there too, once it gave up on the first song.
+        assertEquals(listOf("second", "third"), repository.playbackState.value.queueTrackIds)
         assertNull(notice)
     }
 

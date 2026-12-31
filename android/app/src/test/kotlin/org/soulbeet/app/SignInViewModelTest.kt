@@ -253,7 +253,7 @@ class SignInViewModelTest {
             assertFalse(model.uiState.value.needsSignIn)
             assertFalse("drain" in asked || "full" in asked)
         }
-        // Discover renews on its own once the core is open, at the latest when it tries again.
+        // Discover renews on its own once it can ask the server, at the latest when it tries again.
         withContext(Dispatchers.IO) { while (REFRESH !in asked) delay(5) }
         model.triggerManualSync(forceFull = true)
         model.uiState.first { it.isSyncing }

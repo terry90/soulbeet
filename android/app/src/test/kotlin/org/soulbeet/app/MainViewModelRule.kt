@@ -71,7 +71,7 @@ class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResour
 }
 
 /**
- * Waits until [model] has what is stored now. DataStore before 1.3 never shows a write to a reader
+ * Waits until [model] has what is stored now. DataStore 1.1.1 never shows a write to a reader
  * that starts in the middle of it (b/431787506). One of two is seen, and after that every one.
  */
 internal suspend fun settingsArrive(model: MainViewModel) {

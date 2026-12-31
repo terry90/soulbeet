@@ -582,6 +582,8 @@ class PlaybackRecoveryTest {
         val ways = mapOf<String, (Player) -> Unit>(
             "removed" to { QueueCutter.cut(it, listOf(0)) },
             "skipped" to { it.seekToNext() },
+            "left for another in the queue" to { it.seekTo(1, 0L); it.prepare(); it.play() },
+            "left for another queue" to { it.setMediaItem(it.getMediaItemAt(1)); it.prepare(); it.play() },
         )
         for ((name, leave) in ways) {
             for (cause in listOf(unreachable, FfiException.Subsonic(70L, "gone"))) {
