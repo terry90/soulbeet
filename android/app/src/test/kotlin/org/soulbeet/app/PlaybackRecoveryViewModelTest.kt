@@ -382,11 +382,17 @@ class PlaybackRecoveryViewModelTest {
         vm.clips.tap(MUSIC_RESULTS, "a")
         told.clear()
         phone.says(1, FfiClipReport.READY, FfiClipReport.SOUNDING)
-        waitForPlayer("silence, and what the others hear of it", stepMs = 5, mostMs = 30_000) { told.lastOrNull()?.first?.isPlaying == false && !music().isBuffering }
+        fun pressPlay() {
+            press(FfiMemberAction.Play)
+            press(FfiMemberAction.Seek(5_000uL))
+        }
+        // Paused, the player of the test soon swallows all it may load, and then takes no press at all.
+        assertTrue("silent and ready", music().run { !isPlaying && !isBuffering })
+        pressPlay()
+        waitForPlayer("what the others hear of the silence", stepMs = 5, mostMs = 30_000) { told.lastOrNull()?.first?.isPlaying == false }
         assertEquals("the preview is nobody else's business", setOf("first"), told.map { it.first.songId }.toSet())
         assertEquals("the music waits for the preview alone", setOf(null), told.map { it.second }.toSet())
-        press(FfiMemberAction.Play)
-        press(FfiMemberAction.Seek(5_000uL))
+        pressPlay()
         settle()
         assertFalse(music().playWhenReady)
         assertEquals("a", vm.clips.ui.value.live?.key)
