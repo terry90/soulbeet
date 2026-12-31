@@ -20,7 +20,7 @@ On iOS 26 and later you choose between two looks: **Liquid Glass**, made for the
 You need an iPhone with iOS 18 or later and an account on a [Soulbeet server](../README.md#quick-start) linked to Navidrome.
 
 1. [Build the app](#build-from-source) and install it from Xcode, or sign and install the unsigned `.ipa` with a tool such as [SideStore](https://sidestore.io).
-2. Enter your server address and sign in with your password or single sign-on. To pair instead, open **Settings > Account > Link a Device** on the Soulbeet website and scan the QR code with the app.
+2. On the Soulbeet website, open **Settings > Account > Link a Device**. In the app, tap **Scan QR Code**, or tap **Enter Pairing Code** and type the code. To sign in with your password or single sign-on instead, enter your server address and tap **Continue**.
 
 ## Screenshots
 

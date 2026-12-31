@@ -163,6 +163,18 @@ final class Stage {
         }
     }
 
+    /// How many bright points this picture has from the first row that differs in the other one.
+    func brightPointsFromTheFirstChange(to other: [UInt8]) throws -> Int {
+        let (bytes, width, _) = try pixels()
+        let row = width * 4
+        guard bytes.count == other.count,
+            let first = stride(from: 0, to: bytes.count, by: row).first(where: { bytes[$0..<$0 + row] != other[$0..<$0 + row] })
+        else { throw NothingChanged() }
+        return stride(from: first, to: bytes.count, by: 4).count { bytes[$0..<$0 + 3].allSatisfy { $0 > 120 } }
+    }
+
+    struct NothingChanged: Error {}
+
     /// Text of controls that iOS draws, in a font that is not the app's.
     func otherFonts() throws -> [String] {
         func labels(in view: UIView) -> [UILabel] { (view as? UILabel).map { [$0] } ?? view.subviews.flatMap(labels) }
@@ -1540,7 +1552,9 @@ struct SheetPictures {
             ("queue", AnyView(QueueScreen())), ("settings", AnyView(SettingsScreen(account: stage.account))),
             ("signin", AnyView(SignInScreen(model: signIn))), ("signin-error", AnyView(SignInScreen(model: lost))),
             ("who", AnyView(NavigationStack { SignInForm(model: signIn) })),
-            ("scanner", AnyView(CodeScannerSheet { _ in })), ("broken", AnyView(CannotOpenScreen(text: "The file is damaged."))),
+            ("scanner", AnyView(CodeScannerSheet(enterCode: {}) { _ in })),
+            ("pairing", AnyView(LinkSheet(model: signIn, address: .constant("music.example.com"), way: .type) { _ in })),
+            ("again", AnyView(NavigationStack { SignInForm(model: signIn) {} })), ("broken", AnyView(CannotOpenScreen(text: "The file is damaged."))),
             ("changes", AnyView(NavigationStack { WaitingChangesScreen(changes: changes) {} })),
             ("sent", AnyView(NavigationStack { WaitingChangesScreen(changes: []) {} })),
         ]
@@ -1548,6 +1562,26 @@ struct SheetPictures {
             try await stage.show(page, size: size)
             #expect(try stage.overflow().width <= 0.5, "\(name)")
             try stage.save("\(name)-\(look)-\(size)")
+        }
+    }
+
+    /// Nothing to read or tap stands where an error comes, so nothing moves when it does.
+    @Test(arguments: Look.allCases)
+    func aSignInErrorMovesNothing(look: Look) async throws {
+        let stage = try await Stage(look: look)
+        let lost = SignInModel(session: stage.services.session) {
+            SignInClient(server: $0, configuration: StubServer.configuration)
+        }
+        await lost.choose(typed: "nobody.example.com")
+        func page(_ name: String, _ model: SignInModel) -> AnyView {
+            name == "signin" ? AnyView(SignInScreen(model: model)) : AnyView(NavigationStack { SignInForm(model: model) })
+        }
+        for name in ["signin", "who"] {
+            try await stage.show(page(name, lost))
+            try stage.save("\(name)-error-\(look)")
+            let withError = try stage.pixels().bytes
+            try await stage.show(page(name, stage.services.signIn))
+            #expect(try stage.brightPointsFromTheFirstChange(to: withError) == 0, "\(name)")
         }
     }
 

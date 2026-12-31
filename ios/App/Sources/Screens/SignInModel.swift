@@ -30,6 +30,7 @@ final class SignInModel {
     /// The server's name for its browser sign-in, if it has one.
     private(set) var browserName: String?
 
+    private static let halfCode = "A pairing code has 8 letters and numbers, like K7P4-M9X2."
     private let session: SessionService
     private let client: (URL) -> SignInClient
 
@@ -72,10 +73,22 @@ final class SignInModel {
     func signIn(_ way: Way) async {
         guard let server else { return }
         if case .code(let typed) = way, pairingCode(from: typed) == nil {
-            return error = "A pairing code has 8 letters and numbers, like K7P4-M9X2."
+            return error = Self.halfCode
         }
         guard !server.isExposed else { return question = .exposed(server, way) }
         await signIn(way, at: server)
+    }
+
+    /// With a typed code, for a server that was not asked anything yet.
+    func link(address typed: String, code: String) async {
+        guard !isWorking else { return }
+        guard pairingCode(from: code) != nil else { return error = Self.halfCode }
+        do {
+            let server = try ServerAddress(typed: typed)
+            error = nil
+            guard !server.isExposed else { return question = .exposed(server, .code(code)) }
+            await signIn(.code(code), at: server)
+        } catch { self.error = connectText(error) }
     }
 
     func scanned(_ link: PairingLink) {

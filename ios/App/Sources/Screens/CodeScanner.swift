@@ -4,6 +4,7 @@ import VisionKit
 
 /// Scans the pairing code on the Soulbeet website.
 struct CodeScannerSheet: View {
+    let enterCode: () -> Void
     let onLink: (PairingLink) -> Void
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
@@ -19,18 +20,21 @@ struct CodeScannerSheet: View {
                 case .asking: ProgressView()
                 case .ready: scanner
                 case .refused:
-                    unavailable("Soulbeet may not use the camera. Allow it in Settings, or use the pairing code instead.") {
+                    unavailable("Soulbeet may not use the camera. Allow it in Settings, or enter the pairing code.") {
                         Button("Open Settings") {
                             if let settings = URL(string: UIApplication.openSettingsURLString) { openURL(settings) }
                         }
                         .buttonStyle(FilledButton())
+                        Button("Enter Code Instead", action: enterCode).buttonStyle(OutlinedButton())
                     }
                 case .missing:
-                    unavailable("Scanning does not work on this device. Use the pairing code instead.") {}
+                    unavailable("Scanning does not work on this device. Enter the pairing code instead.") {
+                        Button("Enter Code Instead", action: enterCode).buttonStyle(FilledButton())
+                    }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .pageTop("Scan a Code", .sheet) { Button("Cancel") { dismiss() } }
+            .pageTop("Scan QR Code", .sheet) { Button("Cancel") { dismiss() } }
         }
         .task {
             guard DataScannerViewController.isSupported else { return camera = .missing }
@@ -53,9 +57,7 @@ struct CodeScannerSheet: View {
     }
 
     private func unavailable(_ text: String, @ViewBuilder actions: () -> some View) -> some View {
-        Message(
-            title: "No Camera", icon: "camera",
-            text: text + "\n\nEnter your server address first, then tap Use a Pairing Code.", actions: actions)
+        Message(title: "No Camera", icon: "camera", text: text) { VStack(spacing: 12, content: actions) }
     }
 }
 
