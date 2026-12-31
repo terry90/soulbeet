@@ -2,6 +2,8 @@ package org.soulbeet.app.ui
 
 import android.app.Application
 import android.content.ComponentName
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.hasText
@@ -14,6 +16,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -34,12 +37,14 @@ import org.soulbeet.app.AppTab
 import org.soulbeet.app.ConnectRemoteControlTest
 import org.soulbeet.app.FakeClipPhone
 import org.soulbeet.app.MainViewModel
+import org.soulbeet.app.catalogAlbum
 import org.soulbeet.app.catalogArtist
 import org.soulbeet.app.catalogRows
 import org.soulbeet.app.catalogSong
 import org.soulbeet.app.clipAnswer
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.core.CatalogSearchListener
+import org.soulbeet.core.FfiCatalogSection
 import org.soulbeet.core.FfiClientBootstrap
 import org.soulbeet.core.FfiClipAsk
 import org.soulbeet.core.FfiClipReport.READY
@@ -64,15 +69,20 @@ class ClipsAppTest {
     private val dispatcher = StandardTestDispatcher()
     private val asked = mutableListOf<FfiClipAsk>()
     private var offers = true
+    /** The songs without a preview. */
+    private var silent = emptySet<String>()
+    private var search: suspend (CatalogSearchListener) -> FfiRemoteCatalogResults = {
+        catalogRows(tracks = songs(30), artists = listOf(catalogArtist("Static Harbor")))
+    }
+
+    private fun songs(count: Int) = List(count) { catalogSong("Tidal Memory $it").copy(key = "k$it") }
+
     private val core = object : CoreClient by ConnectRemoteControlTest.StubCoreClient(tracks = emptyMap()) {
         override suspend fun searchRemote(
             query: String, provider: String?, limit: UInt, more: CatalogSearchListener,
-        ): FfiRemoteCatalogResults = catalogRows(
-            tracks = List(30) { catalogSong("Tidal Memory $it").copy(key = "k$it") },
-            artists = listOf(catalogArtist("Static Harbor")),
-        ).copy(query = query)
+        ): FfiRemoteCatalogResults = search(more).copy(query = query)
 
-        override suspend fun findClips(ask: FfiClipAsk) = clipAnswer(ask.keys).also { asked += ask }
+        override suspend fun findClips(ask: FfiClipAsk) = clipAnswer(ask.keys - silent).also { asked += ask }
 
         override suspend fun fetchBootstrap() =
             FfiClientBootstrap("u", "mira", false, null, 3u, null, false, null, null, null, catalogCovers = false, clips = offers)
@@ -252,5 +262,68 @@ class ClipsAppTest {
         show()
         assertTrue("${asked.map { it.keys }}", asked.any { "k20" in it.keys })
         assertEquals("no song twice", asked.sumOf { it.keys.size }, asked.flatMap { it.keys }.toSet().size)
+    }
+
+    private class Button(val says: String, val isOn: Boolean, val place: Rect)
+
+    /** What the button of each song says, and where it is. */
+    private fun buttonsOf(songs: Int) = List(songs) { nth ->
+        listOf("Preview", "Stop preview of", "No preview for").flatMap { says ->
+            compose.onAllNodesWithContentDescription("$says Tidal Memory $nth").fetchSemanticsNodes()
+                .map { Button(says, SemanticsProperties.Disabled !in it.config, it.boundsInRoot) }
+        }.single()
+    }
+
+    private fun assertSame(name: String, before: List<Button>, now: List<Button>) {
+        assertEquals(name, before.map { it.says to it.isOn }, now.map { it.says to it.isOn })
+        assertEquals(name, before.map { it.place }, now.map { it.place })
+    }
+
+    @Test
+    fun theSameWordsAskedAgainKeepEveryButtonAndLateSongsGetTheirOwn() {
+        val albums = listOf(catalogAlbum("Driftwood Codes"))
+        silent = setOf("k0", "k4")
+        search = { catalogRows(tracks = songs(3), albums = albums) }
+        launch {
+            sounding()
+            val before = buttonsOf(3)
+            assertEquals(listOf("No preview for", "Stop preview of", "Preview"), before.map { it.says })
+            asked.clear()
+            val answer = CompletableDeferred<FfiRemoteCatalogResults>()
+            lateinit var listener: CatalogSearchListener
+            search = { more -> listener = more; answer.await() }
+            vm.submitSearch("tidal")
+            show()
+            assertTrue(vm.uiState.value.catalog.isRunning)
+            assertSame("while it is asked", before, buttonsOf(3))
+
+            val part = catalogRows(tracks = songs(3), albums = albums)
+            listener.onPart(part.copy(query = "tidal", pending = listOf(FfiCatalogSection.TRACKS)))
+            show()
+            assertSame("a part of the answer", before, buttonsOf(3))
+
+            answer.complete(catalogRows(tracks = songs(6), albums = albums))
+            compose.waitForIdle()
+            dispatcher.scheduler.advanceTimeBy(200)
+            settle()
+            compose.waitForIdle()
+            val late = buttonsOf(6)
+            assertSame("late songs", before, late.take(3))
+            assertEquals(List(3) { "Preview" to false }, late.drop(3).map { it.says to it.isOn })
+            show()
+            val found = buttonsOf(6)
+            assertSame("their previews", before, found.take(3))
+            assertEquals(listOf("Preview", "No preview for", "Preview"), found.drop(3).map { it.says })
+            assertEquals("nothing moves for a preview", late.map { it.place }, found.map { it.place })
+            assertEquals("only what is new is asked for", listOf(listOf("k3", "k4", "k5")), asked.map { it.keys })
+
+            search = { catalogRows(tracks = songs(6).reversed(), albums = albums) }
+            vm.submitSearch("tidal")
+            show()
+            assertEquals("in another order", found.map { it.says to it.isOn }, buttonsOf(6).map { it.says to it.isOn })
+            assertEquals(1, asked.size)
+            assertEquals("k1", vm.clips.ui.value.live?.key)
+            assertEquals(emptyList<String>(), phone.told)
+        }
     }
 }
