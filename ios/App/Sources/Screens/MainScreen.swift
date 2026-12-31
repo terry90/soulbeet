@@ -79,6 +79,11 @@ struct MainScreen: View {
     @State private var isShowingDevices = false
     @State private var tint: RGB?
 
+    private struct Place: Equatable {
+        let area: Navigator.Area
+        let path: [Route]
+    }
+
     init(account: Account, navigator: Navigator = Navigator()) {
         self.account = account
         _navigator = State(initialValue: navigator)
@@ -108,6 +113,7 @@ struct MainScreen: View {
                 navigator.open(route)
             }
         }
+        .onChange(of: Place(area: navigator.area, path: navigator.path(of: navigator.area))) { services.clips.leave() }
         .onChange(of: services.player.notice) {
             if let notice = services.player.notice { AccessibilityNotification.Announcement(notice).post() }
         }

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.PlayArrow
@@ -62,6 +63,7 @@ import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -81,6 +83,9 @@ import org.soulbeet.app.normalizeOwnershipToken
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.ClipPlace
+import org.soulbeet.app.ui.components.ClipView
+import org.soulbeet.app.ui.components.clipNotice
 import org.soulbeet.app.ui.components.CloudPlay
 import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.LocalCoverLoading
@@ -104,6 +109,10 @@ import java.util.Locale
 internal fun rememberCatalogStates(state: AppUiState): CatalogStates = remember(
     state.transferSnapshot, state.trackAcquireStates, state.albumDownloadStates, state.ownedRemoteTrackIds, state.albums,
 ) { state.catalogStates }
+
+/** The songs among [rows] that can have a preview, by the key of their row. */
+internal fun CatalogStates.clipKeys(rows: List<IndexedValue<FfiOnlineTrackMatch>>, rowKey: (Int, FfiOnlineTrackMatch) -> String): Map<Any, String> =
+    rows.mapNotNull { (at, song) -> song.key?.takeIf { of(song) != CatalogSlot.Ready }?.let { rowKey(at, song) to it } }.toMap()
 
 /**
  * What the rows and sheets of the catalog can do. Only a press on the slot and the entries named
@@ -295,6 +304,7 @@ internal fun CatalogSong(
     number: Int? = null,
     listed: Boolean = false,
     returned: Boolean = false,
+    clips: ClipView? = null,
 ) {
     val variant = song.variantLabel?.trim()?.takeIf {
         it.isNotEmpty() && normalizeOwnershipToken(it) !in normalizeOwnershipToken(song.title)
@@ -314,6 +324,8 @@ internal fun CatalogSong(
         number = number,
         returned = returned,
         openLabel = stringResource(R.string.search_see_album).takeIf { !song.albumId.isNullOrBlank() },
+        notice = clipNotice(clips, song.key),
+        beforeSlot = { ClipPlace(clips, song.key, song.title, isHere = slot == CatalogSlot.Ready) },
         modifier = modifier,
     ) {
         SongEntries(song, slot, folder, actions, listed, onAlbumPage = number != null)
@@ -471,6 +483,9 @@ private fun CatalogRow(
     /** The listener comes back from the page it opened, so the page is where it was. */
     returned: Boolean = false,
     openLabel: String? = null,
+    /** Stands in the place of [line] and of whatever the slot says. */
+    notice: String? = null,
+    beforeSlot: @Composable () -> Unit = { Spacer(Modifier.width(8.dp)) },
     entries: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -514,9 +529,10 @@ private fun CatalogRow(
                 )
                 // Large text gets two lines, kept in every state so the row never changes its height.
                 val lines = if (LocalDensity.current.fontScale >= 1.3f) 2 else 1
-                SlotNote(slot, canDownload, lines) {
+                val words: @Composable (String, Modifier) -> Unit = { text, shown ->
                     Text(
-                        text = line,
+                        text = text,
+                        modifier = shown,
                         style = type.bodySm,
                         color = colors.textSecondary,
                         minLines = lines,
@@ -524,11 +540,25 @@ private fun CatalogRow(
                         overflow = TextOverflow.Ellipsis,
                     )
                 }
+                Box(Modifier.fillMaxWidth()) {
+                    Box(if (notice != null) Modifier.alpha(0f).clearAndSetSemantics {} else Modifier) {
+                        SlotNote(slot, canDownload, lines) { words(line, Modifier) }
+                    }
+                    if (notice != null) {
+                        // Over the line it stands for: letters of other scripts are higher and would move the title.
+                        // The button says it to a screen reader.
+                        words(
+                            notice,
+                            Modifier.matchParentSize().clearAndSetSemantics { testTag = "ClipNotice" }
+                                .wrapContentHeight(unbounded = true),
+                        )
+                    }
+                }
             }
             length?.let {
                 Text(it, style = type.monoSm, color = colors.textMuted, modifier = Modifier.padding(horizontal = 4.dp))
             }
-            Spacer(Modifier.width(8.dp))
+            beforeSlot()
             SlotAndDots(title, artist, slot, isAlbum, canDownload, onSlot, entries)
         }
         SlotSeam(slot, Modifier.align(Alignment.BottomStart).padding(horizontal = SongReach))

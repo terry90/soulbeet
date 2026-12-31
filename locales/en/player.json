@@ -327,5 +327,9 @@
   "player.lyrics_plain_header": "PLAIN LYRICS",
   "player.lyrics_refresh": "Refresh lyrics",
   "player.preview_can_count": "This preview can count in your listening history.",
-  "player.preview_wont_count": "This preview won’t count in your listening history."
+  "player.preview_wont_count": "This preview won’t count in your listening history.",
+  "clip.play": "Preview {title}",
+  "clip.stop": "Stop preview of {title}",
+  "clip.none": "No preview for {title}",
+  "clip.other_edition": "Other edition: {edition}"
 }

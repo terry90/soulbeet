@@ -1,5 +1,7 @@
 //! This crate contains all shared UI for the workspace.
 
+mod alarm;
+use alarm::use_alarm;
 mod auth;
 pub use auth::*;
 

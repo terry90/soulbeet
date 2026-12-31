@@ -212,7 +212,7 @@ private struct SourceCard: View {
                 Divider().overlay(Palette.border)
                 all(picks)
                 ForEach(card.songs, id: \.key) { song($0, picks) }
-                if let page = card.page.flatMap(pictureURL) {
+                if let page = card.page.flatMap(secureURL) {
                     Link("Source Page", destination: page).role(.small, weight: .semibold).foregroundStyle(Palette.green)
                         .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).padding(.horizontal, 14)
                 }

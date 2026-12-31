@@ -85,7 +85,7 @@ class CatalogOutageTest {
     private val asked = CatalogSearch().begin(CatalogAsk("static harbor"))
     private val slow = asked.missed(catalogEnd(FfiCatalogWhy.TIMED_OUT))
     private val album = FfiOnlineAlbumMatch(
-        "deezer:album:1", "Driftwood Codes", "Static Harbor", null, "2019-03-01", null, null, emptyList(), 3u, "deezer",
+        "album-1", "Driftwood Codes", "Static Harbor", null, "2019-03-01", null, null, emptyList(), 3u, MUSICBRAINZ,
     )
     private val library = found(listOf(song("Tidal Memory"), song("Rust and Salt")))
     private var isTyping = false
@@ -100,10 +100,14 @@ class CatalogOutageTest {
         rgAlbumPeak = null, updatedAt = 0L,
     )
 
-    private fun found(tracks: List<FfiTrack> = emptyList(), albums: List<FfiOnlineAlbumMatch> = emptyList()) =
+    private fun found(
+        tracks: List<FfiTrack> = emptyList(),
+        albums: List<FfiOnlineAlbumMatch> = emptyList(),
+        provider: String = MUSICBRAINZ,
+    ) =
         FfiSearchResults(
             "static harbor", false, 0uL, tracks, emptyList(), emptyList(), emptyList(), albums, emptyList(),
-            "deezer", false,
+            provider, false,
         )
 
     private fun show(first: AppUiState = state.value) {
@@ -267,7 +271,7 @@ class CatalogOutageTest {
 
     @Test
     fun everyEndIsHeardOnceAndNothingWhileTheListenerTypes() {
-        val two = found(library.localTracks, listOf(album, album.copy(id = "deezer:album:2", title = "Ferry Lights")))
+        val two = found(library.localTracks, listOf(album, album.copy(id = "album-2", title = "Ferry Lights")))
         val partial = catalogTabs(
             tracks = catalogEnd(FfiCatalogWhy.FAILED),
             artists = catalogEnd(FfiCatalogWhy.OTHER_TAB),
@@ -369,13 +373,13 @@ class CatalogOutageTest {
         compose.saveScreen("outage-gap")
         compose.onNodeWithText("Tracks couldn’t be loaded.").assertIsDisplayed()
         val row = compose.onNodeWithText("Driftwood Codes").getUnclippedBoundsInRoot()
-        val musicBrainz = button("Search MusicBrainz").getUnclippedBoundsInRoot()
+        val sources = button("Try sources").getUnclippedBoundsInRoot()
         button("Try again").assertHeightIsAtLeast(48.dp).performClick()
         turnTo { copy(catalog = partly.again()!!) }
         compose.mainClock.autoAdvance = false
         button("Try again").assert(hasStateDescription("Loading...")).performClick()
         assertEquals(row, compose.onNodeWithText("Driftwood Codes").getUnclippedBoundsInRoot())
-        assertEquals(musicBrainz, button("Search MusicBrainz").getUnclippedBoundsInRoot())
+        assertEquals(sources, button("Try sources").getUnclippedBoundsInRoot())
         button("Try sources").assertIsEnabled().performClick()
         assertEquals(listOf("again", "source"), pressed)
         compose.mainClock.autoAdvance = true
@@ -386,7 +390,8 @@ class CatalogOutageTest {
 
     @Test
     fun theFocusFollowsWhatStandsThereAfterTheLineOfMusicBrainz() {
-        show(state.value.copy(catalog = asked.answered(catalogTabs()), searchResults = found(albums = listOf(album))))
+        // Only an older server answers from another catalog.
+        show(state.value.copy(catalog = asked.answered(catalogTabs()), searchResults = found(albums = listOf(album), provider = "deezer")))
         button("Search MusicBrainz").performClick()
         val deeper = state.value.catalog.begin(CatalogAsk("static harbor", MUSICBRAINZ))
         turnTo { copy(catalog = deeper) }
@@ -495,7 +500,7 @@ class CatalogOutageTest {
         compose.runOnIdle { detail.value = missed.copy(isLoading = true) }
         compose.runOnIdle {
             detail.value = missed.copy(
-                miss = null, detail = FfiRemoteArtistDetail(artist, "deezer", emptyList(), emptyList(), listOf(album)),
+                miss = null, detail = FfiRemoteArtistDetail(artist, MUSICBRAINZ, emptyList(), emptyList(), listOf(album)),
             )
         }
         compose.waitForIdle()

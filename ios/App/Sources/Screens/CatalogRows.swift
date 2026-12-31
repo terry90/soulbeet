@@ -74,14 +74,19 @@ struct CatalogSongRow: View {
     var albumIsComing = false
     @Environment(AppServices.self) private var services
     @Environment(Navigator.self) private var navigator
+    @Environment(PageClips.self) private var clips: PageClips?
 
     var body: some View {
         let own = services.requests.slot(of: song)
         let slot = albumIsComing && own == .get ? CatalogSlot.getting(percent: nil, isOld: false) : own
         let album = number == nil ? song.onlineAlbum : nil
+        let clips = slot != .ready && services.clips.isOffered ? clips : nil
         CatalogRow(
             title: song.title, line: [song.artist, variant].compactMap { $0 }.joined(separator: " · "),
-            picture: services.covers.source(of: song), number: number, slot: slot, isSong: true, open: album.map { album in { navigator.open(.onlineAlbum(album)) } }
+            picture: services.covers.source(of: song), number: number, slot: slot, isSong: true,
+            clip: clips.map { ClipButton(key: song.key, title: song.title, page: $0) },
+            clipNote: services.clips.edition(of: song.key).map(clipNotice),
+            open: album.map { album in { navigator.open(.onlineAlbum(album)) } }
         ) {
             services.requests.press(song)
         } menu: {
@@ -95,6 +100,7 @@ struct CatalogSongRow: View {
             }
             if let album { Button("See Album", systemImage: "square.stack") { navigator.open(.onlineAlbum(album)) } }
         }
+        .clipRow(clips == nil ? nil : song.key, on: self.clips)
         .swipeToQueue(slot == .ready ? services.catalog.owned.song(song) : nil)
     }
 
@@ -162,7 +168,7 @@ extension CatalogSlot {
     var canGet: Bool { ["get", "failed", "choose"].contains(kind) }
 }
 
-/// Everything in it but the button only opens something.
+/// Everything in it but the buttons only opens something.
 private struct CatalogRow<Menu: View>: View {
     let title: String
     let line: String
@@ -170,6 +176,9 @@ private struct CatalogRow<Menu: View>: View {
     var number: Int?
     let slot: CatalogSlot
     let isSong: Bool
+    var clip: ClipButton?
+    /// In the place of `line`, for as long as a preview is heard.
+    var clipNote: String?
     let open: (() -> Void)?
     let press: () -> Void
     @ViewBuilder let menu: Menu
@@ -181,7 +190,12 @@ private struct CatalogRow<Menu: View>: View {
                 .buttonStyle(.plain)
                 .accessibilityElement(children: .combine)
                 .accessibilityRemoveTraits(open == nil ? .isButton : [])
-            SlotButton(slot: slot, title: title, isSong: isSong, press: press)
+            // Large text needs the width more than the height.
+            let buttons = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
+            buttons {
+                clip
+                SlotButton(slot: slot, title: title, isSong: isSong, press: press)
+            }
             MoreButton(title: title) { menu }
         }
         .overlay(alignment: .bottomLeading) { SlotLine(slot: slot).offset(y: 8) }
@@ -199,7 +213,16 @@ private struct CatalogRow<Menu: View>: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).role(.body).foregroundStyle(Palette.text).lineLimit(isLarge ? 4 : 2)
-                SlotText(slot: slot, line: line).lineLimit(isLarge ? 3 : 1)
+                ZStack(alignment: .topLeading) {
+                    SlotText(slot: slot, line: line).lineLimit(isLarge ? 3 : 1)
+                        .opacity(clipNote == nil ? 1 : 0).accessibilityHidden(clipNote != nil)
+                    if let clipNote {
+                        // Takes no height, so that nothing moves, whatever letters it has. The button says it to VoiceOver.
+                        Text(clipNote).role(.small).foregroundStyle(Palette.textSecondary).lineLimit(1)
+                            .fixedSize(horizontal: false, vertical: true).frame(height: 0, alignment: .top)
+                            .accessibilityHidden(true)
+                    }
+                }
             }
             Spacer(minLength: 0)
         }

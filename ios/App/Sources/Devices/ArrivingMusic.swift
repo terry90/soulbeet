@@ -43,8 +43,8 @@ final class ArrivingMusic {
         player.observe { [weak self] in
             guard let self, case .state = $0, self.isActive != self.player.isActive else { return }
             self.isActive = self.player.isActive
-            // Somebody pressed Play here meanwhile.
-            if self.isActive { musicChosen() }
+            // Somebody pressed Play here meanwhile. The end of a preview is nobody's choice.
+            if self.isActive, !self.player.isHeld { musicChosen() }
         }
     }
 

@@ -1480,6 +1480,34 @@
     "max_chars": 160,
     "context": "An installed music catalog cannot be opened, because it is broken or its disk is not connected. \"Check again\" is the button settings.catalog.check_again"
   },
+  "settings.clips.title": {
+    "slot": "setting_label",
+    "max_chars": 48,
+    "context": "Switch that lets listeners hear 30 seconds of a song that is not in the library"
+  },
+  "settings.clips.detail": {
+    "slot": "setting_description",
+    "max_chars": 300,
+    "context": "Under the switch for song previews. One sentence that says what is sent to Apple, and by whom",
+    "protected_terms": [
+      "Apple"
+    ]
+  },
+  "settings.clips.region": {
+    "slot": "setting_label",
+    "max_chars": 48,
+    "context": "Label of the choice of the country in whose Apple music store previews are looked up"
+  },
+  "settings.clips.region_detail": {
+    "slot": "setting_description",
+    "max_chars": 160,
+    "context": "Under the choice of the country for song previews"
+  },
+  "settings.clips.region_device": {
+    "slot": "select_option",
+    "max_chars": 48,
+    "context": "Default choice of the country for song previews: the one each listener's device is set to"
+  },
   "settings.catalog.problem_busy": {
     "slot": "setting_description",
     "max_chars": 120,

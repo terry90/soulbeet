@@ -18,6 +18,7 @@ use super::CoverImage;
 use crate::components::simple::{
     use_press_place, Button, ButtonShape, ButtonSize, ButtonVariant, FieldLook, PressPlace, TextInput,
 };
+use crate::player_context::use_clip_ends_below;
 use crate::{
     gives_way, use_player, DeviceAct, DeviceMoves, IconAlertTriangle, IconCheck, IconChevronDown,
     IconChevronUp, IconCloudOff, IconLoader, IconPencil, IconPlay, IconSlidersHorizontal, IconSmartphone, IconX,
@@ -332,6 +333,9 @@ pub fn DevicesSheet(
             ));
         }
     });
+
+    // Music that waits for a clip would arrive paused on another device.
+    use_clip_ends_below();
 
     let known = moves.known();
     let song = state.current_track.clone();

@@ -60,7 +60,7 @@ class CatalogSearchViewModelTest {
             val end = if (albums.isEmpty()) catalogEnd(FfiCatalogWhy.NOTHING) else null
             answer.complete(
                 FfiRemoteCatalogResults(
-                    query, provider ?: "deezer", false, emptyList(), albums.toList(), emptyList(),
+                    query, provider ?: MUSICBRAINZ, false, emptyList(), albums.toList(), emptyList(),
                     catalogTabs(end),
                 ),
             )
@@ -68,7 +68,7 @@ class CatalogSearchViewModelTest {
     }
 
     private val album = FfiOnlineAlbumMatch(
-        "deezer:album:1", "Driftwood Codes", "Static Harbor", null, null, null, null, emptyList(), 3u, "deezer",
+        "album-1", "Driftwood Codes", "Static Harbor", null, null, null, null, emptyList(), 3u, MUSICBRAINZ,
     )
     private val questions = mutableListOf<Question>()
     private val artists = mutableListOf<Pair<CatalogArtistListener, CompletableDeferred<FfiRemoteArtistDetail>>>()

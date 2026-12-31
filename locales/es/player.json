@@ -327,5 +327,9 @@
   "player.lyrics_plain_header": "LETRAS SIMPLES",
   "player.lyrics_refresh": "Actualizar letras",
   "player.preview_can_count": "Esta vista previa puede contar en tu historial de escucha.",
-  "player.preview_wont_count": "Esta vista previa no contará en tu historial de escucha."
+  "player.preview_wont_count": "Esta vista previa no contará en tu historial de escucha.",
+  "clip.play": "Escuchar un fragmento de {title}",
+  "clip.stop": "Detener el fragmento de {title}",
+  "clip.none": "No hay fragmento de {title}",
+  "clip.other_edition": "Otra edición: {edition}"
 }

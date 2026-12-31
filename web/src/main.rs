@@ -284,9 +284,10 @@ fn apply_security_headers(
     headers
         .entry(X_CONTENT_TYPE_OPTIONS)
         .or_insert(HeaderValue::from_static("nosniff"));
+    // Clips come straight from Apple, which must not learn whose server this is.
     headers
         .entry(REFERRER_POLICY)
-        .or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
+        .or_insert(HeaderValue::from_static("same-origin"));
     headers
         .entry(CONTENT_SECURITY_POLICY)
         .or_insert(HeaderValue::from_static("frame-ancestors 'none'"));
@@ -1146,10 +1147,7 @@ mod tests {
 
         let resp_http = apply_security_headers(StatusCode::OK.into_response(), false);
         assert_eq!(resp_http.headers()[X_CONTENT_TYPE_OPTIONS], "nosniff");
-        assert_eq!(
-            resp_http.headers()[REFERRER_POLICY],
-            "strict-origin-when-cross-origin"
-        );
+        assert_eq!(resp_http.headers()[REFERRER_POLICY], "same-origin");
         assert_eq!(
             resp_http.headers()[CONTENT_SECURITY_POLICY],
             "frame-ancestors 'none'"

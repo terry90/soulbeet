@@ -14,6 +14,7 @@ final class Stage {
     let outputs = FakeOutputs()
     let phone = FakePhoneVolume()
     let silence = FakeSilence()
+    let clipOutput = FakeClipOutput()
     let services: AppServices
     let account: Account
     private let folder = URL.temporaryDirectory.appending(path: "Stage-\(UUID().uuidString)")
@@ -40,7 +41,7 @@ final class Stage {
                 stepLimit: .milliseconds(200)), settings: settings, choices: nil,
             engine: engine, finder: CastFinder(looks: false),
             speaker: { [speaker] _ in speaker }, route: AudioRoute(outputs: { [outputs] in outputs.now }, again: .zero), picked: PickedLyrics(), past: TransferMemory(), phone: phone, silence: silence,
-            network: StubServer.configuration)
+            clipOutput: clipOutput, network: StubServer.configuration)
         core.answers.streams = website.url
         await services.session.start()
         // A sync that is held never ends.
@@ -96,6 +97,9 @@ final class Stage {
             window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
         }
     }
+
+    /// Whether the page in front is higher than the screen.
+    func scrolls() throws -> Bool { try scrollViews().contains { $0.contentSize.height > $0.bounds.height } }
 
     /// Scrolls the page in front to its end and tells how much of the page the bars cover there.
     func coveredAtTheEnd() throws -> CGFloat {

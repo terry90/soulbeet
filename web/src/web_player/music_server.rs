@@ -251,6 +251,7 @@ mod tests {
             active_culture_profile: None,
             active_seasonal_packs: Vec::new(),
             locale: None,
+            clips: false,
         }
     }
 

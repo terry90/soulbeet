@@ -45,6 +45,9 @@ struct SearchScreen: View {
             }
         }
         .catalogPage(songs: catalog.found?.tracks ?? [])
+        .clips(
+            of: catalog.parts.flatMap(\.rows.songs), words: catalog.settledWords,
+            isSettled: catalog.settledWords != nil, isCovered: direct.isOpen)
         .editionSheet($edition)
         .onChange(
             of: Request(words: catalog.words, moment: services.moment, isOfflineOnly: isOfflineOnly), initial: true

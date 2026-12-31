@@ -35,6 +35,10 @@ pub mod keys {
     pub const CATALOG_CHECKED_AT: &str = "catalog_checked_at";
     /// The `Failure` of the last installation, as JSON.
     pub const CATALOG_FAILURE: &str = "catalog_failure";
+    /// `"true"` while songs outside the library can have a preview. Absent means on.
+    pub const CLIPS_ENABLED: &str = "clips_enabled";
+    /// ISO 3166-1 alpha-2. Empty: the region of each device.
+    pub const CLIPS_REGION: &str = "clips_region";
     pub const SLSKD_API_KEY: &str = "slskd_api_key";
     pub const SLSKD_URL: &str = "slskd_url";
     /// This install's id, made on first use: what tells two installs sharing a downloads

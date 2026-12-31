@@ -327,5 +327,9 @@
   "player.lyrics_plain_header": "PAROLES SIMPLES",
   "player.lyrics_refresh": "Actualiser les paroles",
   "player.preview_can_count": "Cet aperçu peut compter dans votre historique d'écoute.",
-  "player.preview_wont_count": "Cet aperçu ne comptera pas dans votre historique d'écoute."
+  "player.preview_wont_count": "Cet aperçu ne comptera pas dans votre historique d'écoute.",
+  "clip.play": "Écouter un extrait de {title}",
+  "clip.stop": "Arrêter l'extrait de {title}",
+  "clip.none": "Pas d'extrait pour {title}",
+  "clip.other_edition": "Autre édition : {edition}"
 }

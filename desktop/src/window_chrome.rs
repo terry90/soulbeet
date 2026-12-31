@@ -36,6 +36,7 @@ pub fn DesktopWindowFrame(
     children: Element,
 ) -> Element {
     let t = ui::use_i18n();
+    let clips = use_context::<ui::ClipHost>();
     let win = dioxus_desktop::window();
     let win_id = win.id();
     let mut is_maximized = use_signal(move || win.is_maximized());
@@ -143,6 +144,8 @@ pub fn DesktopWindowFrame(
                         title: "{t.window_minimize()}",
                         class: "w-[42px] h-full inline-flex items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high focus-visible:outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--beet-leaf-solid)] transition-colors cursor-pointer",
                         onclick: move |_| {
+                            // Under Wayland the page never hears that it is out of sight.
+                            clips.leave();
                             dioxus_desktop::window().set_minimized(true);
                         },
                         svg {

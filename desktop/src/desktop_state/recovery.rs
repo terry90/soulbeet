@@ -128,6 +128,7 @@ impl DesktopStudio {
             MpvEvent::Failed { load_gen, failure } => {
                 self.playback_failed(player, load_gen, failure);
             }
+            MpvEvent::Ready(_) | MpvEvent::OutputsChanged => {}
             // Another device decides what plays, and the song on this one waits.
             _ if self.controlled_device_id.peek().is_some() => {}
             MpvEvent::StateChanged(state, load_gen) => {
@@ -438,7 +439,7 @@ mod tests {
         let one_star = super::super::one_star::use_one_star(core, undo);
         let kept_imports = ui::use_kept_imports();
         let slot = use_context::<Slot>();
-        use_hook(move || {
+        let player = use_hook(move || {
             let (mpv, commands) = mpsc::channel(64);
             let studio = studio! {
                 bootstrap account_tasks local_files_failed http_client requested_library_tab
@@ -501,7 +502,15 @@ mod tests {
                 Callback::new(|_| ()),
             );
             *slot.borrow_mut() = Some((studio, player, commands));
+            player
         });
+        let silent = ui::ClipPlayer {
+            start: use_callback(|_| ()),
+            sound: use_callback(|_| ()),
+            stop: use_callback(|_| ()),
+        };
+        let nobody = use_callback(|_| Box::pin(async { None }) as ui::Pending<_>);
+        ui::use_clip_host(player, silent, || true, None, nobody);
         rsx! {}
     }
 
@@ -1285,6 +1294,23 @@ mod tests {
         send(&mut rig, ConnectCommandDto::Pause);
         assert_eq!(rig.state().status, PlaybackStatus::Paused);
         assert!(rig.loads(AFTER_THE_WAIT).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_pause_from_another_device_counts_while_the_music_waits_for_a_clip() {
+        use shared::clips::{Clip, ClipAddress, ClipPhase};
+
+        let mut rig = Rig::new(NOWHERE).await;
+        rig.play(80.0).await;
+        let core = rig.core.clone();
+        rig.act(|studio, player| {
+            let host = use_context::<ui::ClipHost>();
+            host.tap("x", Clip { address: ClipAddress::new("https://clips.example.test/1".into()), seconds: 30, other_edition: None });
+            player.state_signal().write().status = PlaybackStatus::Paused;
+            assert_ne!(host.phase("x"), ClipPhase::Idle);
+            apply_connect_command(*studio, player, core, 0, ConnectCommandDto::Pause);
+            assert_eq!(host.phase("x"), ClipPhase::Idle);
+        });
     }
 
     fn credentials(music_server: &str) -> NavidromeCredentials {

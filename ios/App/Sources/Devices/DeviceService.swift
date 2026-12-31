@@ -49,6 +49,9 @@ final class DeviceService {
     /// True for a pause of another device that must not stop the music here.
     @ObservationIgnored var refusesPause: (_ sender: String) -> Bool = { _ in false }
 
+    /// Members must not start music over it.
+    @ObservationIgnored var isPreviewHeard: () -> Bool = { false }
+
     /// Music on another device is controlled from here, also from the Lock Screen.
     @ObservationIgnored var isControlling = false {
         didSet {
@@ -125,7 +128,7 @@ final class DeviceService {
     }
 
     private func obeyMember(_ command: FfiMemberCommand) {
-        guard canSharePlayback, activeID == ownID, ownListed?.movedAway != true, ownListed?.receipt?.settled != false,
+        guard canSharePlayback, !isPreviewHeard(), activeID == ownID, ownListed?.movedAway != true, ownListed?.receipt?.settled != false,
             let index = player.queue.currentIndex,
             memberCommandMatches(
                 command: command, songId: player.queue.current?.songID, queueIndex: UInt64(index),

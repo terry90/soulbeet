@@ -8,6 +8,7 @@ use client_core::models::{CachePolicy, ClientConfig, DevicePlatform as CorePlatf
 use futures_util::{SinkExt, StreamExt};
 use shared::client::ConnectServerEvent;
 use shared::device_move::{MoveReceipt, MOVE_SHOWN_MS};
+use shared::clips::{Clip, ClipAddress, ClipPhase, ClipReport};
 use shared::member_remote::{MemberAction, MemberCommand};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message;
@@ -201,6 +202,22 @@ fn use_silent_studio(player: Signal<PlayerState>) -> DesktopStudio {
     })
 }
 
+#[derive(Clone, Copy)]
+struct Clips {
+    host: ui::ClipHost,
+    number: u64,
+}
+
+impl Clips {
+    fn says(self, report: ClipReport) {
+        self.host.report(self.number, report);
+    }
+
+    fn is_over(self) -> bool {
+        self.host.phase("x") == ClipPhase::Idle
+    }
+}
+
 struct Desktop {
     dom: VirtualDom,
     host: App,
@@ -228,6 +245,13 @@ impl Desktop {
             });
             let player = PlayerContext::new(state, position, duration, offline, on_command);
             use_context_provider(|| player);
+            let silent = ui::ClipPlayer {
+                start: use_callback(|_| ()),
+                sound: use_callback(|_| ()),
+                stop: use_callback(|_| ()),
+            };
+            let nobody = use_callback(|_| Box::pin(async { None }) as ui::Pending<_>);
+            ui::use_clip_host(player, silent, || true, None, nobody);
             use_hook(|| OUT.with_borrow_mut(|out| *out = Some(studio.moving(player))));
             rsx! {}
         }
@@ -289,6 +313,22 @@ impl Desktop {
                 }
             }
         }
+    }
+
+    /// The listener taps the clip of a song that is not in the library. It is the attempt `number`.
+    fn taps_a_clip(&mut self, number: u64) -> Clips {
+        let host = self.dom.in_scope(ScopeId::APP, use_context::<ui::ClipHost>);
+        let address = ClipAddress::new("https://clips.example.test/1".into());
+        self.run(|_| host.tap("x", Clip { address, seconds: 30, other_edition: None }));
+        Clips { host, number }
+    }
+
+    /// The same, and it is heard.
+    fn hears_a_clip(&mut self) -> Clips {
+        let clip = self.taps_a_clip(1);
+        self.run(|_| clip.says(ClipReport::Ready));
+        self.run(|_| clip.says(ClipReport::Sounding));
+        clip
     }
 
     /// Everything until the move leaves this app: what it says about itself, and the move.
@@ -826,6 +866,73 @@ async fn member_remote_cannot_resume_a_move_interrupted_by_a_disconnect() {
         host.player.toggle_play_pause();
         assert!(studio.offers_member_controls(host.player), "the owner resumed it here");
     });
+}
+
+/// A member presses on what they saw last of the song that plays here.
+fn member_press(host: &App, playing: bool, action: MemberAction) {
+    let mut studio = host.studio;
+    let command = MemberCommand { song_id: "s1".into(), queue_index: 2, playing, action };
+    studio.apply_member_command(host.player, command);
+}
+
+#[tokio::test]
+async fn a_member_who_presses_while_a_clip_loads_ends_it() {
+    for (before, action, after) in [
+        (PlaybackStatus::Playing, MemberAction::Pause, PlaybackStatus::Paused),
+        (PlaybackStatus::Paused, MemberAction::Play, PlaybackStatus::Playing),
+    ] {
+        let mut app = Desktop::new(two_devices()).await;
+        app.plays(before.clone());
+        app.run(loaded);
+        let clip = app.taps_a_clip(1);
+        app.run(|host| {
+            member_press(host, before.is_playing(), action);
+            assert!(clip.is_over(), "{action:?}");
+            clip.says(ClipReport::Ready);
+            clip.says(ClipReport::Ended);
+        });
+        app.pass(20).await;
+        assert_eq!(app.status(), after);
+    }
+}
+
+#[tokio::test]
+async fn a_member_never_leaves_the_music_paused_that_waits_for_a_clip() {
+    let mut app = Desktop::new(two_devices()).await;
+    app.plays(PlaybackStatus::Playing);
+    app.run(loaded);
+    let clip = app.hears_a_clip();
+    let (told, volume) = app.next_update().await;
+    assert_eq!((told.song_id.as_deref(), told.is_playing), (Some("s1"), false));
+    assert_eq!(volume, Some(true));
+    app.run(|host| member_press(host, false, MemberAction::Seek { position_ms: 58_000 }));
+    app.pass(20).await;
+    app.run(|_| {
+        assert!(!clip.is_over());
+        clip.says(ClipReport::Ended);
+    });
+    assert_eq!(app.status(), PlaybackStatus::Playing);
+    app.run(|host| assert_eq!(*host.player.position_signal().peek(), 58.0));
+}
+
+#[tokio::test]
+async fn a_member_has_the_last_word_over_a_clip() {
+    // Pause was on its way when the music began to wait.
+    for (playing, action, after) in [
+        (true, MemberAction::Pause, PlaybackStatus::Paused),
+        (false, MemberAction::Play, PlaybackStatus::Playing),
+    ] {
+        let mut app = Desktop::new(two_devices()).await;
+        app.plays(PlaybackStatus::Playing);
+        app.run(loaded);
+        let clip = app.hears_a_clip();
+        app.run(|host| {
+            member_press(host, playing, action);
+            assert!(clip.is_over(), "{action:?}");
+        });
+        app.pass(20).await;
+        assert_eq!(app.status(), after);
+    }
 }
 
 #[tokio::test]

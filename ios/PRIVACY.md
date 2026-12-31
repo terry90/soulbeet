@@ -23,6 +23,7 @@ The server operator controls storage, retention and any services connected to th
 ## Other connections
 
 - **Music catalog.** Your server can send the covers of albums and songs that are not in your library. It gets them from the Cover Art Archive, which then sees your server and not your phone. With a server that does not do this, and for other pictures such as those of artists, the app loads artwork directly from the image host named in a search result. That host sees your IP address and the requested image. The app keeps all of these pictures in memory only and sends no cookies to the image host.
+- **Song previews.** For songs in Search that are not in your library, your server can look for a preview at Apple. The app tells your server which of these songs are on the screen, your search words and the region your iPhone is set to. Nothing plays by itself. When you press Preview, the app streams up to 30 seconds straight from Apple, which then sees your IP address. The app saves neither the preview nor its address. An administrator can turn previews off on the server.
 - **Lyrics.** Searching LRCLIB sends the song title and artist you search for directly to [LRCLIB](https://lrclib.net/), along with the app version. Like any internet service you contact directly, LRCLIB can see your IP address.
 - **Speakers.** Local network access lets the app find Cast speakers. When you select a speaker, it receives playback commands, song details and links to stream music and load artwork. Only cast to devices you trust.
 

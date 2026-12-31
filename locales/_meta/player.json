@@ -972,5 +972,21 @@
   "player.connect_cancel_rename_aria": {
     "context": "Screen reader label of the cross that keeps the old name of this device",
     "android": "app"
+  },
+  "clip.play": {
+    "context": "Spoken name and tooltip of the small button on a song outside the library. A press plays 30 seconds of it",
+    "android": "app"
+  },
+  "clip.stop": {
+    "context": "The same button while the 30 seconds are loading or playing. A press stops them",
+    "android": "app"
+  },
+  "clip.none": {
+    "context": "The same button when there is nothing to hear for this song. It cannot be pressed",
+    "android": "app"
+  },
+  "clip.other_edition": {
+    "context": "Second line of a song outside the library from the press until its 30 seconds are over, and read out with the button. They come from another edition of the same album, and {edition} is the name of that album. A phone shows about 25 letters in all, so keep the words before it short",
+    "android": "app"
   }
 }

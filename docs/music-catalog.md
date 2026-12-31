@@ -52,6 +52,8 @@ The page never waits for MusicBrainz. If MusicBrainz is busy, the page shows wha
 
 For the few artists with more than 1,800 albums in the catalog, such as Bach and Mozart, and for Various Artists, new albums come only with the next catalog.
 
+With a catalog installed, listeners can also hear [previews of songs](configuration.md#song-previews) they do not have. For that the server asks Apple about the songs on screen. **Song previews** below the catalog turns it off.
+
 ## Updates and going back
 
 Soulbeet looks for a new catalog once a day while one is installed. It downloads a full one at a random moment within 7 days after it first saw it, and a small one within a day, so that not all servers download at the same time. The panel shows the day. **Update** does not wait. With **Update automatically** off, the panel only tells you that there is a new one.

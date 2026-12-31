@@ -41,6 +41,7 @@ import org.soulbeet.core.FfiMemberCommand
 import org.soulbeet.core.FfiMoveReceipt
 import org.soulbeet.core.FfiPlaybackSnapshot
 import org.soulbeet.corebindings.CoreClient
+import org.soulbeet.media.ClipOverMusic
 import org.soulbeet.media.MediaPlaybackUiState
 import org.soulbeet.media.SoulbeetMediaRepository
 
@@ -231,6 +232,39 @@ class TvConnectTest {
         requireNotNull(stub.capturedEventListener).onConnectEvent(member(FfiMemberAction.Play, false))
         runCurrent()
         assertTrue(bridge.memberActions.isEmpty())
+    }
+
+    @Test
+    fun aPreviewKeepsMembersFromTheMusicAndGivesItBack() = withTv { controller ->
+        playHere(controller)
+        val listener = requireNotNull(stub.capturedEventListener)
+        fun paused() = repository.updatePlaybackStatus(false, false, 900, 100_000, playWhenReady = false)
+        fun TestScope.offer(): Boolean? {
+            advanceTimeBy(200)
+            runCurrent()
+            return offered.last()
+        }
+        assertEquals(true, offer())
+        repository.clip.value = ClipOverMusic.HOLDS
+        paused()
+        assertNull(offer())
+        listener.onConnectEvent(member(FfiMemberAction.Play, false))
+        repository.updatePlaybackStatus(true, false, 900, 100_000, playWhenReady = true)
+        repository.clip.value = ClipOverMusic.NONE
+        assertEquals("without any other change of the music", true, offer())
+
+        // The server takes no new offer of a paused song, so this one has to stand.
+        paused()
+        repository.clip.value = ClipOverMusic.SOUNDS
+        assertEquals(true, offer())
+        listener.onConnectEvent(member(FfiMemberAction.Play, false))
+        listener.onConnectEvent(member(FfiMemberAction.Seek(45uL), false))
+        runCurrent()
+        assertTrue(bridge.memberActions.isEmpty())
+        repository.clip.value = ClipOverMusic.NONE
+        listener.onConnectEvent(member(FfiMemberAction.Play, false))
+        runCurrent()
+        assertEquals(listOf(FfiMemberAction.Play), bridge.memberActions)
     }
 
     @Test

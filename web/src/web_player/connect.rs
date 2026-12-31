@@ -1071,23 +1071,15 @@ pub(super) fn take_member_command(
     if !active || studio.connect_outbound.peek().is_none() {
         return;
     }
-    let action = {
+    let receipt = {
         let state = player.state_signal();
         let state = state.peek();
-        let receipt = studio.device_moves.answer(state.song_to_move(), &state.status);
-        if receipt.is_some_and(|r| !r.settled) {
-            return;
-        }
-        ui::local_member_action(
-            &state,
-            *player.position_signal().peek(),
-            *player.duration_signal().peek(),
-            command,
-        )
+        studio.device_moves.answer(state.song_to_move(), &state.status)
     };
-    if let Some(action) = action {
-        player.dispatch(action);
+    if receipt.is_some_and(|r| !r.settled) {
+        return;
     }
+    player.take_member_command(command, |action| player.dispatch(action));
 }
 
 /// What this tab plays right now, for the other devices.
@@ -2814,6 +2806,7 @@ pub(super) fn take_command(
         if player.status().is_active() {
             player.toggle_play_pause();
         } else {
+            player.stay_silent();
             // An idle device may still be resolving an incoming autoplay request.
             route_hydrating_command(studio, &PlayerCommand::TogglePlayPause);
         }

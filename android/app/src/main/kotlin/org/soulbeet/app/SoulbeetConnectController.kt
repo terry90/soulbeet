@@ -72,6 +72,7 @@ import org.soulbeet.core.arrivingMusicStartsAtMs
 import org.soulbeet.core.memberCommandMatches
 import org.soulbeet.corebindings.CoreClient
 import org.soulbeet.corebindings.SoulbeetCoreProvider
+import org.soulbeet.media.ClipOverMusic
 import org.soulbeet.media.PlaybackContinuation
 import org.soulbeet.media.AutoBrowseTree
 import org.soulbeet.media.LocalizedContext
@@ -690,8 +691,10 @@ class SoulbeetConnectController internal constructor(
             var prevCuration: Any? = null
             var offeredToMembers = false
 
-            combine(mediaRepository.playbackState, mediaRepository.inCar, playbackBridge.isConnected, moves.open) {
-                pb, _, _, _ -> pb
+            combine(
+                mediaRepository.playbackState, mediaRepository.inCar, mediaRepository.clip, playbackBridge.isConnected, moves.open,
+            ) { pb, _, _, _, _ ->
+                pb
             }.collectLatest { pb ->
                 val trackChanged = pb.currentTrackId != prevTrackId
                 val playChanged = pb.isPlaying != prevPlaying
@@ -1327,6 +1330,7 @@ class SoulbeetConnectController internal constructor(
 
     private fun offersMemberControl(pb: MediaPlaybackUiState): Boolean =
         !isLeaving && !tvIdle() && !mediaRepository.inCar.value && !pb.offlineOnly &&
+            mediaRepository.clip.value != ClipOverMusic.HOLDS &&
             !pb.pausedBySystem && !pb.isRemoteControlling && playbackBridge.isConnected.value && moves.open.value == null &&
             !mediaRepository.sourceLost && pb.notice == null && !pb.currentTrackId.isNullOrBlank() &&
             pb.queueTrackIds.getOrNull(pb.currentIndex) == pb.currentTrackId &&
@@ -1362,7 +1366,8 @@ class SoulbeetConnectController internal constructor(
                 synchronized(commandWorkerLock) { activeQueueCommand != null }
             ) return@launch
             val pb = mediaRepository.playbackState.value
-            if (!offersMemberControl(pb) || pb.isBuffering || pb.isSeekPending ||
+            // Under a preview a paused song is still offered, since the server takes no new offer of one.
+            if (!offersMemberControl(pb) || mediaRepository.clip.value != ClipOverMusic.NONE || pb.isBuffering || pb.isSeekPending ||
                 ControlledPlayer.current.value != null
             ) return@launch
             val canVolume = memberVolume() ?: return@launch

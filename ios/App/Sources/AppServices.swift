@@ -41,6 +41,8 @@ final class AppServices {
     let catalog: CatalogStore
     let covers: CatalogCovers
     let requests: MusicRequests
+    /// Previews of songs that are not in the library.
+    let clips: Clips
     /// Where the source of a download is chosen.
     let picks: SourcePicks
     let direct: DirectSearch
@@ -64,7 +66,7 @@ final class AppServices {
         route: AudioRoute = AudioRoute(),
         picked: PickedLyrics = PickedLyrics(file: CoreStore().lyrics),
         past: TransferMemory = TransferMemory(file: CoreStore().transfers), phone: any PhoneVolume = SystemVolume(),
-        silence: any Silence = SystemSilence(), network: URLSessionConfiguration = .ephemeral,
+        silence: any Silence = SystemSilence(), clipOutput: any ClipOutput = ClipPlayer(), network: URLSessionConfiguration = .ephemeral,
         storage: DownloadStorage = CoreStore().storage
     ) {
         self.session = session
@@ -166,6 +168,12 @@ final class AppServices {
                 || cast?.state != CastService.State.none || route?.speaker?.kind == .car
         }
         follow({ remote.device != nil }) { isThere in if isThere { cast.release() } }
+        clips = Clips(
+            player: player, connection: connection, output: clipOutput,
+            offers: { session.offersClips }, isElsewhere: { [player] in remote.device != nil || player.isElsewhere },
+            isOutputTaken: { silent.ownsSession }
+        ) { session.core }
+        devices.isPreviewHeard = { [weak clips] in clips?.isHeard ?? false }
         let outside = OutsidePress(player: player, cast: cast, devices: devices, remote: remote, silent: silent)
         self.outside = outside
         controls = SystemControls(
@@ -227,7 +235,8 @@ final class AppServices {
         }
         player.isDownloaded = { downloads.songIDs.contains($0) }
         follow({ connection.isOnline }) { isOnline in if isOnline { sync.syncSoon() } }
-        session.beforeClosing = { [weak self, radio, keeper, edits, deleting, recorder, playlists, importer, imports, care, library, endless, moods, mixSettings] in
+        session.beforeClosing = { [weak self, radio, keeper, edits, deleting, recorder, playlists, importer, imports, care, library, endless, moods, mixSettings, clips] in
+            clips.close()
             cast.close()
             remote.close()
             await devices.close()
@@ -449,6 +458,7 @@ final class AppServices {
         outside.isOnScreen = isOnScreen
         if isOnScreen, !AVAudioSession.sharedInstance().isOtherAudioPlaying { silent.cameToFront() }
         guard !isOnScreen else { return }
+        clips.leave()
         keeper.save()
         Task { await recorder.flush() }
         Task { await edits.sendDrop() }

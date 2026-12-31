@@ -16,9 +16,9 @@ use soulbeet_i18n::{use_i18n, Translator};
 use super::catalog::focus_if;
 use super::download_options::focus;
 use super::{
-    catalog_spoken, use_focus_after_press, use_folder_answer, use_said_once,
+    catalog_spoken, use_clip_notice, use_clips, use_focus_after_press, use_folder_answer, use_said_once,
     CatalogDetailHead, CatalogKind, CatalogLegend, CatalogNotice, CatalogPageNotice, CatalogRow,
-    CatalogSearcher, CatalogSlot, CatalogSubheading, FolderCheck, MissedLine, PageMiss, SearchBack,
+    CatalogSearcher, CatalogSlot, CatalogSubheading, ClipPlace, FolderCheck, MissedLine, PageMiss, SearchBack,
     SearchHeading, SearchMusicBrainz, SpokenEnd, CATALOG_HEADING_ID, CATALOG_PAGE_TITLE_ID,
     NOTICE_TITLE_ID,
 };
@@ -514,6 +514,10 @@ pub fn CatalogSong(
             slot: slot.clone(),
             reason,
             can_download: use_can_download(),
+            notice: use_clip_notice(&track.key),
+            clip: rsx! {
+                ClipPlace { clip_key: track.key.clone(), title: track.title.clone(), owned: slot == CatalogSlot::Ready }
+            },
             returned: actions.is_back_at(&track.id),
             on_open: (!listed).then(|| EventHandler::new(open)),
             on_slot: move |()| actions.press_song.call(pressed.clone()),
@@ -808,6 +812,7 @@ pub fn CatalogResults(
     let gap = state.gap(rows.as_ref()).filter(|_| tab.is_none());
     let searching = waiting || state.is_running();
     let query = state.ask().map(|ask| ask.query.clone()).unwrap_or_default();
+    use_clips(answer.is_some(), Some(query.clone()));
     let has_rows = rows.as_ref().is_some_and(|rows| rows.of(tab) > 0);
     let provider = answer.map(|answer| answer.found.provider);
     let offers_musicbrainz = has_rows
@@ -1178,6 +1183,7 @@ pub fn CatalogArtistPage(
         actions.is_back_at_one(songs.chain(albums).chain(others))
     });
     use_look_up(name.clone(), None);
+    use_clips(catalog.is_some(), None);
     let first_late = page.late().first().map(|album| album.id.clone());
     let show_late = move |()| {
         let mut returned = actions.returned;
@@ -1454,6 +1460,7 @@ pub fn CatalogAlbumPage(
         ..album
     };
     use_look_up(album.artist.clone(), Some(album.title.clone()));
+    use_clips(tracks.is_some(), None);
     let said = use_said_region();
     let returning = actions.is_back_at(ARTIST_LINE)
         || actions.is_back_at_one(tracks.iter().flatten().map(|track| &track.id));
@@ -1571,6 +1578,7 @@ pub fn CatalogSongPage(track: CatalogTrack, back: String, on_back: EventHandler<
 
 #[cfg(test)]
 mod tests {
+    mod clips;
     mod results;
 
     use super::*;

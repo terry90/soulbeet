@@ -4,6 +4,7 @@ pub mod auto_browse;
 pub mod cache;
 pub mod catalog;
 mod catalog_covers;
+mod clips;
 mod collections;
 pub mod connect;
 pub mod db;

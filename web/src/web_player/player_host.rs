@@ -15,6 +15,8 @@ use shared::client::{
     ActiveDiscoveryPlay, ConnectDevice, DiscoveryPlayOutcome, DiscoveryPlayRequest,
     NavidromeSessionInfo,
 };
+#[cfg(feature = "web")]
+use shared::clips::ClipReport;
 use shared::endless::{EndlessFeel, EndlessRequest};
 #[cfg(feature = "web")]
 use shared::replaygain::ReplayGainMode;
@@ -29,6 +31,8 @@ use super::session::{
     sanitize_volume, save_web_prefs, save_web_session, take_pending_restore, PendingRestore,
     SESSION_TIMEUPDATE_SAVE_INTERVAL_MS,
 };
+#[cfg(feature = "web")]
+use super::clips::ClipSlot;
 #[cfg(feature = "web")]
 use super::music_server::{ask_where_the_music_is, wait_for_play};
 #[cfg(feature = "web")]
@@ -45,7 +49,7 @@ use super::{ConnectSignals, PlaybackSignals};
 /// directly in JS without depending on WASM/Dioxus render cycles.
 #[cfg(feature = "web")]
 pub(super) struct WebAudioEngine {
-    bridge: Rc<crate::audio_bridge::JsAudioBridge>,
+    pub(super) bridge: Rc<crate::audio_bridge::JsAudioBridge>,
     load_gen: Rc<Cell<u64>>,
     loaded_track_id: Rc<RefCell<Option<String>>>,
     pending_seek_secs: Rc<Cell<Option<f64>>>,
@@ -365,6 +369,7 @@ pub(super) fn use_web_audio_engine(
     studio: WebStudioContext,
     playback: PlaybackSignals,
     initial_pending_restore: Option<PendingRestore>,
+    clip_slot: ClipSlot,
 ) -> (DispatcherSlot, Rc<Option<WebAudioEngine>>) {
     let player_state = playback.player_state;
     let position_secs = playback.position_secs;
@@ -382,7 +387,7 @@ pub(super) fn use_web_audio_engine(
     let locale = ui::try_use_locale_context().map(|ctx| ctx.locale);
     #[cfg(feature = "web")]
     let audio_handle: Rc<Option<WebAudioEngine>> = use_hook(|| {
-        use crate::audio_bridge::{AudioEngineEvent, JsAudioBridge};
+        use crate::audio_bridge::{AudioEngineEvent, ClipSaid, JsAudioBridge};
 
         let runtime = dioxus::core::Runtime::current();
         let scope_id = dioxus::core::current_scope_id();
@@ -874,6 +879,20 @@ pub(super) fn use_web_audio_engine(
                         dur_sig.set(duration);
                     }
                     checkpoint(Some(current_time));
+                }
+                AudioEngineEvent::Clip { attempt, state } => {
+                    let Some(host) = *clip_slot.borrow() else {
+                        return;
+                    };
+                    let report = match state {
+                        ClipSaid::Ready => ClipReport::Ready,
+                        ClipSaid::Sounding => ClipReport::Sounding,
+                        ClipSaid::Ended => ClipReport::Ended,
+                        ClipSaid::Failed => ClipReport::Failed,
+                        ClipSaid::Interrupted => ClipReport::Interrupted,
+                        ClipSaid::Left => return host.leave(),
+                    };
+                    host.report(attempt, report);
                 }
             });
         });
