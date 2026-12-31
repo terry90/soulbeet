@@ -293,11 +293,11 @@ final class SignInModelTests {
 
     @Test func namesWhatWouldBeLost() {
         #expect(Loss(unsentChanges: 0, downloads: 0).isNothing && !Loss(unsentChanges: 1, downloads: 0).isNothing)
-        #expect(lossText(Loss(unsentChanges: 1, downloads: 0)) == "This deletes 1 change that was not sent to the server.")
-        #expect(lossText(Loss(unsentChanges: 0, downloads: 12)) == "This deletes 12 downloaded songs from this iPhone.")
+        #expect(lossText(Loss(unsentChanges: 1, downloads: 0)) == "1 change that was not sent to the server will be lost.")
+        #expect(lossText(Loss(unsentChanges: 0, downloads: 12)) == "12 downloaded songs will be deleted from this iPhone.")
         #expect(
             lossText(Loss(unsentChanges: 2, downloads: 1))
-                == "This deletes 2 changes that were not sent to the server and 1 downloaded song from this iPhone.")
+                == "2 changes that were not sent to the server will be lost. 1 downloaded song will be deleted from this iPhone.")
         #expect(lossText(nil) == "This deletes the library on this iPhone. Changes that were not sent to the server may be lost.")
     }
 }

@@ -1,0 +1,62 @@
+{
+  "ios.sign_in.where_code": "Öffne auf der Soulbeet-Website Einstellungen > Konto und wähle „Gerät verknüpfen“.",
+  "ios.sign_in.link_title": "iPhone verbinden",
+  "ios.scan.no_camera": "Keine Kamera",
+  "ios.scan.refused": "Soulbeet darf die Kamera nicht verwenden. Erlaube es in den Einstellungen oder gib den Kopplungscode ein.",
+  "ios.scan.missing": "Auf diesem Gerät lassen sich keine Codes scannen. Gib stattdessen den Kopplungscode ein.",
+  "ios.scan.point": "Richte die Kamera auf den Code auf der Soulbeet-Website.",
+  "ios.scan.open_settings": "Einstellungen öffnen",
+  "ios.sign_in.half_code": "Ein Kopplungscode hat 8 Buchstaben und Ziffern, zum Beispiel K7P4-M9X2.",
+  "ios.sign_in.exposed_title": "Nicht verschlüsselt",
+  "ios.sign_in.exposed_password": "Andere im Netzwerk können dein Passwort mitlesen. Nimm möglichst eine https-Adresse.",
+  "ios.sign_in.exposed_other": "Andere im Netzwerk können deine Anmeldung mitlesen. Nimm möglichst eine https-Adresse.",
+  "ios.sign_in.anyway": "Trotzdem anmelden",
+  "ios.sign_in.scan_title": "Bei {server} anmelden?",
+  "ios.sign_in.scan_message": "Der Code gehört zu diesem Server.",
+  "ios.sign_in.scan_exposed": "Die Verbindung zu diesem Server ist nicht verschlüsselt. Andere im Netzwerk können mitlesen, was du sendest.",
+  "ios.sign_in.replace_title": "Mediathek ersetzen?",
+  "ios.sign_in.replace_message": "Du meldest dich als {username} an. Das ist ein anderes Konto.",
+  "ios.sign_out.title": "Abmelden?",
+  "ios.loss.library": "Die Mediathek wird von diesem iPhone gelöscht. Änderungen, die noch nicht an den Server gesendet wurden, können verloren gehen.",
+  "ios.loss.changes": {
+    "one": "{count} Änderung, die noch nicht an den Server gesendet wurde, geht verloren.",
+    "other": "{count} Änderungen, die noch nicht an den Server gesendet wurden, gehen verloren."
+  },
+  "ios.loss.downloads": {
+    "one": "{count} heruntergeladener Song wird von diesem iPhone gelöscht.",
+    "other": "{count} heruntergeladene Songs werden von diesem iPhone gelöscht."
+  },
+  "ios.sign_in.wait_seconds": {
+    "one": "Zu viele Versuche. Versuch es in {count} Sekunde erneut.",
+    "other": "Zu viele Versuche. Versuch es in {count} Sekunden erneut."
+  },
+  "ios.sign_in.wait_minutes": {
+    "one": "Zu viele Versuche. Versuch es in {count} Minute erneut.",
+    "other": "Zu viele Versuche. Versuch es in {count} Minuten erneut."
+  },
+  "ios.error.no_server": "Unter dieser Adresse wurde kein Server gefunden. Prüfe die Schreibweise.",
+  "ios.error.no_answer": "Der Server antwortet nicht. Prüfe die Adresse mit Port und ob der Server läuft.",
+  "ios.error.no_https": "Es war keine sichere Verbindung möglich. Wenn dein Server kein https hat, beginne die Adresse mit http://.",
+  "ios.error.certificate": "Dein iPhone vertraut dem Zertifikat dieses Servers nicht.",
+  "ios.error.not_connected": "Dein iPhone konnte keine Verbindung herstellen. Prüfe die Verbindung und ob Soulbeet in den iOS-Einstellungen auf das lokale Netzwerk zugreifen darf.",
+  "ios.error.unreachable": "Der Server ist nicht erreichbar (Fehler {code}). Prüfe die Adresse und die Verbindung.",
+  "ios.error.unknown": "Etwas ist schiefgelaufen (Fehler {code}, {source}).",
+  "ios.error.bad_address": "Das ist keine gültige Serveradresse.",
+  "ios.error.wrong_password": "Benutzername oder Passwort ist falsch.",
+  "ios.error.default_password": "Ändere zuerst das Standardpasswort auf der Soulbeet-Website.",
+  "ios.error.no_music_server": "Mit diesem Konto ist kein Navidrome verknüpft. Verknüpfe es zuerst auf der Soulbeet-Website.",
+  "ios.error.not_soulbeet": "Die Adresse antwortet, aber nicht wie ein Soulbeet-Server.",
+  "ios.error.not_offered": "Dein Server bietet das noch nicht an.",
+  "ios.error.session_ended": "Deine Sitzung ist abgelaufen. Melde dich erneut an.",
+  "ios.error.code_not_accepted": "Dieser Code ist abgelaufen oder wurde schon benutzt. Hol dir einen neuen auf der Soulbeet-Website.",
+  "ios.error.browser_not_linked": "Diese Browser-Anmeldung ist mit keinem Soulbeet-Konto verknüpft. Melde dich auf der Website mit deinem Passwort an und verknüpfe sie in den Einstellungen.",
+  "ios.error.no_browser_sign_in": "Dieser Server bietet keine Browser-Anmeldung an.",
+  "ios.error.other_server": "Diese Adresse führt zu {server}, deshalb wurde nichts dorthin gesendet. Wenn du ihr vertraust, gib stattdessen diese Adresse ein.",
+  "ios.error.server": "Der Server hat mit Fehler {code} geantwortet.",
+  "ios.error.navidrome": "Navidrome hat mit Fehler {code} geantwortet.",
+  "ios.error.connection": "Die Verbindung zum Server ist fehlgeschlagen.",
+  "ios.error.database": "Die Datenbank auf dem Telefon konnte nicht verwendet werden.",
+  "ios.error.file": "Eine Datei auf dem Telefon konnte nicht gelesen oder geschrieben werden.",
+  "ios.permission.camera": "Scanne zum Anmelden den Code auf der Soulbeet-Website.",
+  "ios.permission.local_network": "Soulbeet verbindet sich mit deinem Musikserver zu Hause und findet Lautsprecher in deinem WLAN."
+}

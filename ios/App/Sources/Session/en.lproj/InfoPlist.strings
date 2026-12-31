@@ -1,0 +1,2 @@
+"NSCameraUsageDescription" = "Scan the code shown on the Soulbeet website to sign in.";
+"NSLocalNetworkUsageDescription" = "Soulbeet connects to your music server at home and finds speakers on your Wi-Fi.";

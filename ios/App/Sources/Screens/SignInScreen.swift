@@ -1,8 +1,6 @@
 import AuthenticationServices
 import SwiftUI
 
-private let whereTheCodeIs = "On the Soulbeet website, open Settings > Account and choose Link a Device."
-
 /// The first page: a code from another device, or which server.
 struct SignInScreen: View {
     let model: SignInModel
@@ -14,17 +12,17 @@ struct SignInScreen: View {
         NavigationStack {
             SignInPage(error: shownError, isAtItsEnd: isInAddress) {
                 welcome
-                SignInCard("Link from Another Device") {
-                    Text(whereTheCodeIs).role(.small).foregroundStyle(Palette.textSecondary)
-                    Button { link(.scan) } label: { WideLabel("Scan QR Code", icon: "qrcode.viewfinder") }
+                SignInCard(SignInWord.fromAnotherDevice.text) {
+                    Text(SignInWord.whereTheCodeIs.text).role(.small).foregroundStyle(Palette.textSecondary)
+                    Button { link(.scan) } label: { WideLabel(SignInWord.scanCode.text, icon: "qrcode.viewfinder") }
                         .buttonStyle(FilledButton())
-                    Button { link(.type) } label: { WideLabel("Enter Pairing Code", icon: "keyboard") }
+                    Button { link(.type) } label: { WideLabel(SignInWord.enterCode.text, icon: "keyboard") }
                         .buttonStyle(OutlinedButton())
                 }
                 .disabled(model.isWorking)
-                SignInCard("Sign in with Server Address") {
+                SignInCard(SignInWord.withAddress.text) {
                     AddressField(address: $address, isLast: true, submit: choose).focused($isInAddress).disabled(model.isWorking)
-                    WorkButton(title: "Continue", isWorking: model.isWorking, action: choose).disabled(address.isEmpty)
+                    WorkButton(title: SignInWord.goOn.text, isWorking: model.isWorking, action: choose).disabled(address.isEmpty)
                     ErrorNote(error: shownError)
                 }
             }
@@ -44,8 +42,8 @@ struct SignInScreen: View {
     private var welcome: some View {
         VStack(alignment: .leading, spacing: 8) {
             Image(decorative: "Beet").resizable().scaledToFit().frame(width: 64, height: 64).padding(.bottom, 4)
-            Text("Welcome to Soulbeet").role(.display).foregroundStyle(Palette.text).accessibilityAddTraits(.isHeader)
-            Text("Connect to your home music server to play your songs and save favorites for offline listening.")
+            Text(SignInWord.welcome.text).role(.display).foregroundStyle(Palette.text).accessibilityAddTraits(.isHeader)
+            Text(SignInWord.aboutServer.text)
                 .role(.small).foregroundStyle(Palette.textSecondary)
         }
         .padding(.top, 16).padding(.bottom, 4)
@@ -104,26 +102,26 @@ struct LinkSheet: View {
     private func typing(_ kind: PageKind) -> some View {
         SignInPage(error: model.error) {
             SignInCard {
-                Text(whereTheCodeIs).role(.small).foregroundStyle(Palette.textSecondary)
+                Text(SignInWord.whereTheCodeIs.text).role(.small).foregroundStyle(Palette.textSecondary)
                 // The fields say their names themselves.
-                Heading("Server Address").padding(.top, 4).accessibilityHidden(true)
+                Heading(SignInWord.serverAddress.text).padding(.top, 4).accessibilityHidden(true)
                 AddressField(address: $address, isLast: false) { isInCode = true }
-                Heading("Pairing Code").padding(.top, 4).accessibilityHidden(true)
+                Heading(SignInWord.pairingCode.text).padding(.top, 4).accessibilityHidden(true)
                 TextField("", text: $code, prompt: hint("K7P4-M9X2"))
                     .textInputAutocapitalization(.characters)
                     .autocorrectionDisabled()
                     .focused($isInCode)
                     .submitLabel(.go)
                     .onSubmit(link)
-                    .accessibilityLabel("Pairing Code")
+                    .accessibilityLabel(SignInWord.pairingCode.text)
                     .fieldBox()
-                WorkButton(title: "Link Device", isWorking: model.isWorking, action: link)
+                WorkButton(title: SignInWord.linkDevice.text, isWorking: model.isWorking, action: link)
                     .disabled(address.isEmpty || code.isEmpty)
                 ErrorNote(error: model.error)
             }
             .disabled(model.isWorking)
         }
-        .pageTop("Link This iPhone", kind) { Button("Cancel") { dismiss() }.disabled(model.isWorking) }
+        .pageTop(SignInWord.linkThisIPhone.text, kind) { Button(SignInWord.cancel.text) { dismiss() }.disabled(model.isWorking) }
     }
 
     private func enterCode() {
@@ -151,7 +149,7 @@ struct SignInForm: View {
     var body: some View {
         SignInPage(error: model.error) {
             if let name = model.browserName {
-                Button { signIn(.browser) } label: { WideLabel("Continue with \(name)", icon: "person.badge.key") }
+                Button { signIn(.browser) } label: { WideLabel(SignInWord.goOnWith.text(["provider": name]), icon: "person.badge.key") }
                     .buttonStyle(OutlinedButton())
                     .disabled(model.isWorking)
             }
@@ -161,38 +159,38 @@ struct SignInForm: View {
                     code = ""
                     isTypingCode = true
                 } label: {
-                    WideLabel("Enter Pairing Code", icon: "keyboard")
+                    WideLabel(SignInWord.enterCode.text, icon: "keyboard")
                 }
                 .buttonStyle(OutlinedButton())
                 .disabled(model.isWorking)
             }
-            SignInCard("Sign in with Password") {
-                TextField("", text: $model.username, prompt: hint("Username"))
+            SignInCard(SignInWord.withPassword.text) {
+                TextField("", text: $model.username, prompt: hint(SignInWord.username.text))
                     .textContentType(.username)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.next)
                     .onSubmit { isInPassword = true }
-                    .accessibilityLabel("Username")
+                    .accessibilityLabel(SignInWord.username.text)
                     .fieldBox()
                 PasswordField(password: $password, isFocused: $isInPassword, submit: signInWithPassword)
-                WorkButton(title: "Sign In", isWorking: model.isWorking, action: signInWithPassword)
+                WorkButton(title: SignInWord.signIn.text, isWorking: model.isWorking, action: signInWithPassword)
                     .disabled(model.username.isEmpty || password.isEmpty)
                 ErrorNote(error: model.error)
             }
         }
-        .pageTop(model.server?.url.host() ?? "Sign In", cancel == nil ? .pushed : .sheet) {
-            if let cancel { Button("Cancel", action: cancel) }
+        .pageTop(model.server?.url.host() ?? SignInWord.signIn.text, cancel == nil ? .pushed : .sheet) {
+            if let cancel { Button(SignInWord.cancel.text, action: cancel) }
         }
-        .question("Pairing Code", isPresented: $isTypingCode) {
+        .question(SignInWord.pairingCode.text, isPresented: $isTypingCode) {
             TextField("K7P4-M9X2", text: $code)
                 .textInputAutocapitalization(.characters)
                 .autocorrectionDisabled()
         } actions: {
-            Button("Cancel", role: .cancel) {}
-            Button("Sign In") { signIn(.code(code)) }
+            Button(SignInWord.cancel.text, role: .cancel) {}
+            Button(SignInWord.signIn.text) { signIn(.code(code)) }
         } message: {
-            Text(whereTheCodeIs)
+            Text(SignInWord.whereTheCodeIs.text)
         }
     }
 
@@ -296,6 +294,7 @@ private struct ErrorNote: View {
 private struct WideLabel: View {
     let title: String
     let icon: String
+    @Environment(\.dynamicTypeSize) private var size
 
     init(_ title: String, icon: String) {
         self.title = title
@@ -304,7 +303,8 @@ private struct WideLabel: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: icon).accessibilityHidden(true)
+            // Very large words need the whole width.
+            if !size.isAccessibilitySize { Image(systemName: icon).accessibilityHidden(true) }
             Text(title)
         }
         .frame(maxWidth: .infinity)
@@ -324,7 +324,7 @@ private struct AddressField: View {
             .autocorrectionDisabled()
             .submitLabel(isLast ? .continue : .next)
             .onSubmit(submit)
-            .accessibilityLabel("Server Address")
+            .accessibilityLabel(SignInWord.serverAddress.text)
             .fieldBox()
     }
 }
@@ -339,19 +339,19 @@ private struct PasswordField: View {
         HStack(spacing: 0) {
             Group {
                 if isShown {
-                    TextField("", text: $password, prompt: hint("Password"))
+                    TextField("", text: $password, prompt: hint(SignInWord.password.text))
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 } else {
-                    SecureField("", text: $password, prompt: hint("Password"))
+                    SecureField("", text: $password, prompt: hint(SignInWord.password.text))
                 }
             }
             .textContentType(.password)
             .focused(isFocused)
             .submitLabel(.go)
             .onSubmit(submit)
-            .accessibilityLabel("Password")
-            Button(isShown ? "Hide Password" : "Show Password", systemImage: isShown ? "eye.slash" : "eye") {
+            .accessibilityLabel(SignInWord.password.text)
+            Button((isShown ? SignInWord.hidePassword : .showPassword).text, systemImage: isShown ? "eye.slash" : "eye") {
                 let wasTyping = isFocused.wrappedValue
                 isShown.toggle()
                 // The other field is a new one.
@@ -404,7 +404,7 @@ extension View {
             isPresented: Binding { isInFront && model.question != nil } set: { if !$0, isInFront { model.question = nil } },
             presenting: model.question
         ) { question in
-            Button("Cancel", role: .cancel) { Task { await model.cancel(question) } }
+            Button(SignInWord.cancel.text, role: .cancel) { Task { await model.cancel(question) } }
             Button(question.answer, role: question.isDestructive ? .destructive : nil) {
                 Task { await model.confirm(question) }
             }
@@ -417,32 +417,30 @@ extension View {
 extension SignInModel.Question {
     fileprivate var title: String {
         switch self {
-        case .exposed: "Not Encrypted"
-        case .scanned(let link): "Sign In to \(link.server.url.host() ?? "This Server")?"
-        case .replace: "Replace the Library?"
+        case .exposed: SignInWord.exposedTitle.text
+        case .scanned(let link): SignInWord.scanTitle.text(["server": link.server.url.host() ?? ""])
+        case .replace: SignInWord.replaceTitle.text
         }
     }
 
     var message: String {
         switch self {
         case .exposed(_, .password):
-            "Others on the network can read your password. Use an https address if you can."
+            SignInWord.exposedPassword.text
         case .exposed:
-            "Others on the network can read your sign-in. Use an https address if you can."
+            SignInWord.exposedOther.text
         case .scanned(let link):
-            link.server.isExposed
-                ? "This server is not encrypted. Others on the network can read what you send."
-                : "The code is for this server."
+            (link.server.isExposed ? SignInWord.scanExposed : .scanMessage).text
         case .replace(let signedIn, let loss):
-            "You are signing in as \(signedIn.account.username), which is another account. \(lossText(loss))"
+            SignInWord.replaceMessage.text(["username": signedIn.account.username]) + " " + lossText(loss)
         }
     }
 
     fileprivate var answer: String {
         switch self {
-        case .exposed: "Sign In Anyway"
-        case .scanned: "Sign In"
-        case .replace: "Replace"
+        case .exposed: SignInWord.signInAnyway.text
+        case .scanned: SignInWord.signIn.text
+        case .replace: SignInWord.replace.text
         }
     }
 

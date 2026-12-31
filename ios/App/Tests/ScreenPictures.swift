@@ -1594,7 +1594,7 @@ struct SheetPictures {
             controller as? UINavigationController ?? controller?.children.lazy.compactMap(stack).first
         }
         func button(in element: NSObject) -> NSObject? {
-            if element.accessibilityLabel == "Enter Code Instead" { return element }
+            if element.accessibilityLabel == SignInWord.enterCodeInstead.text { return element }
             let inside = (element.accessibilityElements as? [NSObject] ?? []) + ((element as? UIView)?.subviews ?? [])
             return inside.lazy.compactMap(button).first
         }

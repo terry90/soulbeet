@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>ios.loss.changes</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld change that was not sent to the server will be lost.</string>
+			<key>other</key>
+			<string>%ld changes that were not sent to the server will be lost.</string>
+		</dict>
+	</dict>
+	<key>ios.loss.downloads</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld downloaded song will be deleted from this iPhone.</string>
+			<key>other</key>
+			<string>%ld downloaded songs will be deleted from this iPhone.</string>
+		</dict>
+	</dict>
+	<key>ios.sign_in.wait_seconds</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>Too many attempts. Try again in %ld second.</string>
+			<key>other</key>
+			<string>Too many attempts. Try again in %ld seconds.</string>
+		</dict>
+	</dict>
+	<key>ios.sign_in.wait_minutes</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>Too many attempts. Try again in %ld minute.</string>
+			<key>other</key>
+			<string>Too many attempts. Try again in %ld minutes.</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

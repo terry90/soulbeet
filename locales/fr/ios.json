@@ -1,0 +1,62 @@
+{
+  "ios.sign_in.where_code": "Sur le site Soulbeet, ouvrez Paramètres > Compte et choisissez « Associer un appareil ».",
+  "ios.sign_in.link_title": "Relier cet iPhone",
+  "ios.scan.no_camera": "Pas d’appareil photo",
+  "ios.scan.refused": "Soulbeet n’a pas accès à l’appareil photo. Autorisez-le dans Réglages ou saisissez le code d’association.",
+  "ios.scan.missing": "Cet appareil ne peut pas scanner de code. Saisissez plutôt le code d’association.",
+  "ios.scan.point": "Pointez l’appareil photo vers le code affiché sur le site Soulbeet.",
+  "ios.scan.open_settings": "Ouvrir Réglages",
+  "ios.sign_in.half_code": "Un code d’association contient 8 lettres et chiffres, comme K7P4-M9X2.",
+  "ios.sign_in.exposed_title": "Connexion non chiffrée",
+  "ios.sign_in.exposed_password": "D’autres personnes sur le réseau peuvent lire votre mot de passe. Si possible, utilisez une adresse https.",
+  "ios.sign_in.exposed_other": "D’autres personnes sur le réseau peuvent lire vos données de connexion. Si possible, utilisez une adresse https.",
+  "ios.sign_in.anyway": "Se connecter quand même",
+  "ios.sign_in.scan_title": "Se connecter à {server} ?",
+  "ios.sign_in.scan_message": "Le code est destiné à ce serveur.",
+  "ios.sign_in.scan_exposed": "La connexion à ce serveur n’est pas chiffrée. D’autres personnes sur le réseau peuvent lire ce que vous envoyez.",
+  "ios.sign_in.replace_title": "Remplacer la bibliothèque ?",
+  "ios.sign_in.replace_message": "Vous vous connectez en tant que {username}, un autre compte.",
+  "ios.sign_out.title": "Se déconnecter ?",
+  "ios.loss.library": "La bibliothèque sera supprimée de cet iPhone. Les modifications non envoyées au serveur risquent d’être perdues.",
+  "ios.loss.changes": {
+    "one": "{count} modification non envoyée au serveur sera perdue.",
+    "other": "{count} modifications non envoyées au serveur seront perdues."
+  },
+  "ios.loss.downloads": {
+    "one": "{count} titre téléchargé sera supprimé de cet iPhone.",
+    "other": "{count} titres téléchargés seront supprimés de cet iPhone."
+  },
+  "ios.sign_in.wait_seconds": {
+    "one": "Trop de tentatives. Réessayez dans {count} seconde.",
+    "other": "Trop de tentatives. Réessayez dans {count} secondes."
+  },
+  "ios.sign_in.wait_minutes": {
+    "one": "Trop de tentatives. Réessayez dans {count} minute.",
+    "other": "Trop de tentatives. Réessayez dans {count} minutes."
+  },
+  "ios.error.no_server": "Aucun serveur trouvé à cette adresse. Vérifiez l’orthographe.",
+  "ios.error.no_answer": "Le serveur ne répond pas. Vérifiez l’adresse et son port, et que le serveur est en marche.",
+  "ios.error.no_https": "Connexion sécurisée impossible. Si votre serveur n’a pas de https, commencez l’adresse par http://.",
+  "ios.error.certificate": "Votre iPhone ne fait pas confiance au certificat de ce serveur.",
+  "ios.error.not_connected": "Votre iPhone n’a pas pu se connecter. Vérifiez la connexion et, dans les réglages iOS, que Soulbeet a accès au réseau local.",
+  "ios.error.unreachable": "Le serveur est injoignable (erreur {code}). Vérifiez l’adresse et la connexion.",
+  "ios.error.unknown": "Une erreur s’est produite (erreur {code}, {source}).",
+  "ios.error.bad_address": "Cette adresse de serveur n’est pas valide.",
+  "ios.error.wrong_password": "Le nom d’utilisateur ou le mot de passe est incorrect.",
+  "ios.error.default_password": "Changez d’abord le mot de passe par défaut sur le site Soulbeet.",
+  "ios.error.no_music_server": "Aucun Navidrome n’est associé à ce compte. Associez-le d’abord sur le site Soulbeet.",
+  "ios.error.not_soulbeet": "L’adresse répond, mais pas comme un serveur Soulbeet.",
+  "ios.error.not_offered": "Votre serveur ne propose pas encore cette fonction.",
+  "ios.error.session_ended": "Votre session a expiré. Reconnectez-vous.",
+  "ios.error.code_not_accepted": "Ce code a expiré ou a déjà été utilisé. Obtenez-en un nouveau sur le site Soulbeet.",
+  "ios.error.browser_not_linked": "Cette connexion par navigateur n’est liée à aucun compte Soulbeet. Connectez-vous sur le site avec votre mot de passe et liez-la dans Paramètres.",
+  "ios.error.no_browser_sign_in": "Ce serveur ne propose pas la connexion par navigateur.",
+  "ios.error.other_server": "Cette adresse mène à {server}, rien n’y a donc été envoyé. Si vous lui faites confiance, saisissez plutôt cette adresse.",
+  "ios.error.server": "Le serveur a répondu avec l’erreur {code}.",
+  "ios.error.navidrome": "Navidrome a répondu avec l’erreur {code}.",
+  "ios.error.connection": "La connexion au serveur a échoué.",
+  "ios.error.database": "La base de données du téléphone est inutilisable.",
+  "ios.error.file": "Un fichier du téléphone n’a pas pu être lu ou écrit.",
+  "ios.permission.camera": "Scannez le code affiché sur le site Soulbeet pour vous connecter.",
+  "ios.permission.local_network": "Soulbeet se connecte à votre serveur musical à la maison et trouve les enceintes sur votre Wi-Fi."
+}

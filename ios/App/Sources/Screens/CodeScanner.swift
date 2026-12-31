@@ -19,21 +19,21 @@ struct CodeScannerPage: View {
             case .asking: ProgressView()
             case .ready: scanner
             case .refused:
-                unavailable("Soulbeet may not use the camera. Allow it in Settings, or enter the pairing code.") {
-                    Button("Open Settings") {
+                unavailable(SignInWord.cameraRefused.text) {
+                    Button(SignInWord.openSettings.text) {
                         if let settings = URL(string: UIApplication.openSettingsURLString) { openURL(settings) }
                     }
                     .buttonStyle(FilledButton())
-                    Button("Enter Code Instead", action: enterCode).buttonStyle(OutlinedButton())
+                    Button(SignInWord.enterCodeInstead.text, action: enterCode).buttonStyle(OutlinedButton())
                 }
             case .missing:
-                unavailable("Scanning does not work on this device. Enter the pairing code instead.") {
-                    Button("Enter Code Instead", action: enterCode).buttonStyle(FilledButton())
+                unavailable(SignInWord.cameraMissing.text) {
+                    Button(SignInWord.enterCodeInstead.text, action: enterCode).buttonStyle(FilledButton())
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .pageTop("Scan QR Code", .sheet) { Button("Cancel") { dismiss() } }
+        .pageTop(SignInWord.scanCode.text, .sheet) { Button(SignInWord.cancel.text) { dismiss() } }
         .task {
             guard DataScannerViewController.isSupported else { return camera = .missing }
             camera = await AVCaptureDevice.requestAccess(for: .video) ? .ready : .refused
@@ -46,7 +46,7 @@ struct CodeScannerPage: View {
         }
         .ignoresSafeArea(edges: .bottom)
         .overlay(alignment: .bottom) {
-            Text(isWrongCode ? "This is not a Soulbeet code." : "Point the camera at the code on the Soulbeet website.")
+            Text((isWrongCode ? SignInWord.notACode : .pointTheCamera).text)
                 .multilineTextAlignment(.center)
                 .padding()
                 .card(Palette.surfaceHighest)
@@ -55,7 +55,7 @@ struct CodeScannerPage: View {
     }
 
     private func unavailable(_ text: String, @ViewBuilder actions: () -> some View) -> some View {
-        Message(title: "No Camera", icon: "camera", text: text) { VStack(spacing: 12, content: actions) }
+        Message(title: SignInWord.noCamera.text, icon: "camera", text: text) { VStack(spacing: 12, content: actions) }
     }
 }
 

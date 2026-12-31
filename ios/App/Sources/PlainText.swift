@@ -11,33 +11,33 @@ func plainText(_ error: any Error) -> String {
     case LrclibError.busy: "LRCLIB is busy. Wait a while, then try again."
     case is LrclibError: "LRCLIB could not be reached. Try again later."
     case let error as URLError:
-        "The server could not be reached (error \(error.errorCode)). Check the address and the connection."
+        SignInWord.unreachable.text(["code": "\(error.errorCode)"])
     default:
-        "Something went wrong (error \((error as NSError).code), \((error as NSError).domain))."
+        SignInWord.unknown.text(["code": "\((error as NSError).code)", "source": (error as NSError).domain])
     }
 }
 
 private func plainText(_ error: SignInError) -> String {
     switch error {
-    case .badAddress: "This is not a usable server address."
-    case .wrongPassword: "The username or password is wrong."
-    case .mustChangePassword: "Change the default password on the Soulbeet website first."
-    case .noMusicServer: "This account has no Navidrome linked. Link it on the Soulbeet website first."
-    case .notSoulbeet: "The address answered, but not like a Soulbeet server."
-    case .notOffered: "Your server does not offer this yet."
-    case .sessionEnded: "Your session has ended. Sign in again."
-    case .codeNotAccepted: "This code has expired or was already used. Get a new one on the Soulbeet website."
-    case .browser("denied"): "The sign-in was refused or cancelled in the browser."
-    case .browser("not_registered"):
-        "This browser sign-in is not linked to a Soulbeet account. Sign in on the website with your password and link it in Settings."
-    case .browser("disabled"): "This server has no browser sign-in."
+    case .badAddress: SignInWord.badAddress.text
+    case .wrongPassword: SignInWord.wrongPassword.text
+    case .mustChangePassword: SignInWord.defaultPassword.text
+    case .noMusicServer: SignInWord.noMusicServer.text
+    case .notSoulbeet: SignInWord.notSoulbeet.text
+    case .notOffered: SignInWord.notOffered.text
+    case .sessionEnded: SignInWord.sessionEnded.text
+    case .codeNotAccepted: SignInWord.codeNotAccepted.text
+    case .browser("denied"): SignInWord.browserRefused.text
+    case .browser("not_registered"): SignInWord.browserNotLinked.text
+    case .browser("disabled"): SignInWord.noBrowserSignIn.text
     case .browser("password_change_required"): plainText(.mustChangePassword)
-    case .browser: "The browser sign-in did not finish. Try again."
-    case .otherServer(let name):
-        "This address leads to \(name), so nothing was sent there. If you trust it, enter that address instead."
-    case .wait(nil): "Too many attempts. Wait a while, then try again."
-    case .wait(let seconds?): "Too many attempts. Try again in \(duration(seconds))."
-    case .server(let status): "The server answered with error \(status)."
+    case .browser: SignInWord.browserStopped.text
+    case .otherServer(let name): SignInWord.otherServer.text(["server": name])
+    case .wait(nil): SignInWord.waitAWhile.text
+    case .wait(let seconds?):
+        // The same steps as `duration`.
+        seconds < 100 ? SignInWord.waitSeconds.text(count: max(seconds, 1)) : SignInWord.waitMinutes.text(count: (seconds + 59) / 60)
+    case .server(let status): SignInWord.server.text(["code": "\(status)"])
     }
 }
 
@@ -61,13 +61,13 @@ private func plainText(_ reason: FfiTransferRefusal) -> String {
 
 private func plainText(_ error: FfiError) -> String {
     switch error {
-    case .Http: "The connection to the server failed."
+    case .Http: SignInWord.connection.text
     case .WebSocket: "The live connection failed."
     case .Offline: "This needs a connection, or the song is not downloaded."
-    case .ServerHttp(let status, _): "The server answered with error \(status)."
-    case .Subsonic(let code, _): "Navidrome answered with error \(code)."
-    case .Database, .Migration: "The database on the phone could not be used."
-    case .Io: "A file on the phone could not be read or written."
+    case .ServerHttp(let status, _): SignInWord.server.text(["code": "\(status)"])
+    case .Subsonic(let code, _): SignInWord.navidrome.text(["code": "\(code)"])
+    case .Database, .Migration: SignInWord.database.text
+    case .Io: SignInWord.file.text
     case .AudioStorageFull: "There is not enough space for downloads."
     case .TransferRefused(let reason, _): plainText(reason)
     default: "Soulbeet's core reported \(Mirror(reflecting: error).children.first?.label ?? "an error")."
