@@ -7,7 +7,9 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionError
 import com.google.common.util.concurrent.Futures
@@ -110,6 +112,16 @@ internal class TransportIntent {
 /** An error leaves ExoPlayer idle until something prepares it again. Only asks the player itself. */
 internal val Player.lostSource: Boolean
     get() = playbackState == Player.STATE_IDLE && playerError != null
+
+/** Whether [error] ended another song than the current one. It can be on its way while the listener leaves that song. */
+@OptIn(UnstableApi::class)
+internal fun Player.hasLeftSongOf(error: PlaybackException): Boolean {
+    val song = (error as? ExoPlaybackException)?.mediaPeriodId?.periodUid ?: return false
+    val timeline = currentTimeline
+    val period = timeline.getIndexOfPeriod(song)
+    return period == C.INDEX_UNSET ||
+        timeline.getPeriod(period, Timeline.Period()).windowIndex != currentMediaItemIndex
+}
 
 /**
  * Media3 executes a modern controller's set, prepare and play as separate commands in
