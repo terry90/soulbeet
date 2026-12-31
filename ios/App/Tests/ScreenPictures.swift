@@ -20,7 +20,10 @@ final class Stage {
     private let folder = URL.temporaryDirectory.appending(path: "Stage-\(UUID().uuidString)")
     private(set) var window: UIWindow?
 
-    init(look: Look = .glass, pages: [String: String] = [:], prepare: (inout FakeCore.Answers) -> Void = { _ in }) async throws {
+    /// With `keepsNotices`, a message and Undo are still there after a slow Mac has drawn the page.
+    init(
+        look: Look = .glass, pages: [String: String] = [:], keepsNotices: Bool = false, prepare: (inout FakeCore.Answers) -> Void = { _ in }
+    ) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var answers = core.answers
         try Self.addMusic(to: &answers, covers: folder)
@@ -41,7 +44,8 @@ final class Stage {
                 stepLimit: .milliseconds(200)), settings: settings, choices: nil,
             engine: engine, finder: CastFinder(looks: false),
             speaker: { [speaker] _ in speaker }, route: AudioRoute(outputs: { [outputs] in outputs.now }, again: .zero), picked: PickedLyrics(), past: TransferMemory(), phone: phone, silence: silence,
-            clipOutput: clipOutput, network: StubServer.configuration)
+            clipOutput: clipOutput, network: StubServer.configuration, noticeTime: .seconds(keepsNotices ? 600 : 4),
+            undoTime: .seconds(keepsNotices ? 600 : 5))
         core.answers.streams = website.url
         await services.session.start()
         // A sync that is held never ends.
@@ -429,7 +433,7 @@ struct ScreenPictures {
     /// What was added to the queue is said on the pages only, and everything else in the player too.
     @Test(arguments: [true, false])
     func addingSaysNothingInThePlayer(asNext: Bool) async throws {
-        let stage = try await Stage(look: .glass)
+        let stage = try await Stage(look: .glass, keepsNotices: true)
         stage.load(song: 1)
         let services = stage.services
         let song = try #require(services.shown.currentSong)
@@ -444,8 +448,7 @@ struct ScreenPictures {
             services.add([song], asNext: asNext)
             try await stage.settle()
             let told = try stage.pixels().bytes
-            // It goes away on its own after four seconds.
-            guard services.notice(inPlayer: false) == text else { continue }
+            #expect(services.notice(inPlayer: false) == text)
             services.player.tell(nil)
             try await stage.settle()
             isSame = try stage.pixels().bytes == told
@@ -1163,7 +1166,7 @@ struct SheetPictures {
             pages: [
                 "/api/curation/album-guard-preview/album0": DeletingTests.album(free: 8, shared: 2),
                 "/api/curation/guard-preview/s1": DeletingTests.shared,
-            ])
+            ], keepsNotices: true)
         let song = try #require(stage.core.answers.songs.first { $0.id == "s1" })
         let album = try #require(stage.core.answers.albums.first)
         let deleting = stage.services.deleting
