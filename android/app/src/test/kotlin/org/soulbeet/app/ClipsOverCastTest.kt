@@ -3,6 +3,7 @@ package org.soulbeet.app
 import android.app.Application
 import android.content.ComponentName
 import android.content.Intent
+import android.os.Handler
 import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.lifecycle.ViewModelProvider
@@ -19,6 +20,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Duration
 import java.util.Collections
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancel
@@ -70,7 +72,9 @@ import org.soulbeet.media.SoulbeetMediaRepository
 class ClipsOverCastTest {
     class Library : Application(), CastLibrary {
         val announced = mutableListOf<String>()
-        override suspend fun castUrl(core: CoreClient, song: String, raw: Boolean) = "test"
+        /** A song has its link once this is done. */
+        var links = CompletableDeferred(Unit)
+        override suspend fun castUrl(core: CoreClient, song: String, raw: Boolean) = "test".also { links.await() }
         override suspend fun announceCast(core: CoreClient, song: String, playId: String) = announced.add(song)
     }
 
@@ -215,7 +219,7 @@ class ClipsOverCastTest {
     private fun onASpeaker(check: () -> Unit) = onAPhone {
         speaker.join()
         vm.togglePlayPause()
-        waitFor("the song on the speaker") { speaker.told.isNotEmpty() }
+        waitFor("the song on the speaker") { speaker.told.isNotEmpty() && music.playWhenReady }
         speaker.says("PLAYING", 30_000)
         waitFor("music") { music.isPlaying }
         moment()
@@ -340,13 +344,37 @@ class ClipsOverCastTest {
         waitFor("music") { music.isPlaying }
         sounds()
         phoneStarts = 0
+        app.links = CompletableDeferred()
         speaker.join()
-        waitFor("the music on the speaker") { speaker.told.isNotEmpty() }
+        waitFor("the music goes on") { music.playWhenReady }
         assertEquals("stop 1", clip.told.last())
+        app.links.complete(Unit)
+        waitFor("the music on the speaker") { speaker.told == listOf("load first true") }
         speaker.says("PLAYING", 1_000)
         waitFor("music") { music.isPlaying }
-        assertEquals("load first true", speaker.told.first())
-        assertFalse("pause" in speaker.told)
+        assertEquals(listOf("load first true"), speaker.told)
+        assertEquals("the phone stays silent", 0, phoneStarts)
+    }
+
+    /** On a slow phone the speaker has the song before the music goes on. */
+    @Test
+    fun aSpeakerThatIsFasterThanThePhoneIsToldToPlay() = onAPhone {
+        vm.togglePlayPause()
+        waitFor("music") { music.isPlaying }
+        sounds()
+        phoneStarts = 0
+        val phone = vm.clipMusic
+        vm.clipMusic = object : ClipMusic by phone {
+            override fun goOn() {
+                Handler(Looper.getMainLooper()).postDelayed(phone::goOn, 300L)
+            }
+        }
+        speaker.join()
+        waitFor("the song on the speaker") { speaker.told == listOf("load first false") }
+        speaker.says("PAUSED", 1_000)
+        waitFor("the music goes on") { speaker.told == listOf("load first false", "play") }
+        speaker.says("PLAYING", 1_000)
+        waitFor("music") { music.isPlaying }
         assertEquals("the phone stays silent", 0, phoneStarts)
     }
 
