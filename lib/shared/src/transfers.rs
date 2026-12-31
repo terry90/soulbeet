@@ -242,6 +242,10 @@ pub enum TransferNote {
     CheckNeedsUpdate,
     /// The server does not know the songs that miss any more.
     CheckGone,
+    /// Nobody has to do anything: the import runs again by itself then, in Unix seconds.
+    TriesAgain {
+        at: i64,
+    },
 }
 
 /// Whether the library can be asked again for the songs of a card that miss.
@@ -469,6 +473,8 @@ pub struct TransferDetails {
     pub job_id: Option<String>,
     /// When the library was last looked through for the songs that miss, in Unix seconds.
     pub last_check: Option<i64>,
+    /// When its import runs again by itself, in Unix seconds.
+    pub tries_again_at: Option<i64>,
 }
 
 /// One download on the list: an album, or a song by itself. It is in one section only.
@@ -615,6 +621,14 @@ impl TransferCard {
         self.count(SongStatus::NeedsAttention)
     }
 
+    /// When the first of its kept imports runs again by itself. One that was asked for does not
+    /// wait any more.
+    pub fn tries_again_at(&self) -> Option<i64> {
+        (self.rows.iter().filter(|row| !row.import_sent))
+            .filter_map(|row| row.tries_again_at)
+            .min()
+    }
+
     /// When the library was last looked through for the songs that miss.
     pub fn last_check(&self) -> Option<i64> {
         (self.rows.iter().filter(|row| row.is_missed()))
@@ -666,6 +680,7 @@ impl TransferCard {
             kept_in: kept.and_then(|row| row.local_path.clone()),
             output: main.import_output.clone(),
             last_check: self.last_check(),
+            tries_again_at: self.tries_again_at(),
             job_id: (main.job_id.clone())
                 .or_else(|| self.rows.iter().find_map(|row| row.job_id.clone())),
         }
@@ -699,9 +714,10 @@ impl TransferCard {
 
     /// The line under its name, part by part.
     pub fn notes(&self) -> Vec<TransferNote> {
+        let tries_again = (self.tries_again_at()).map(|at| TransferNote::TriesAgain { at });
         match self.section() {
             TransferSection::NeedsSource => vec![],
-            TransferSection::NeedsMatch => self.counts(),
+            TransferSection::NeedsMatch => self.counts().into_iter().chain(tries_again).collect(),
             TransferSection::NeedsAttention => {
                 let why_not = match self.check() {
                     Some(CheckOffer::NeedsUpdate) => Some(TransferNote::CheckNeedsUpdate),
@@ -714,6 +730,7 @@ impl TransferCard {
                 let about = self.problem_row();
                 let says_failed = about.is_some_and(|row| song_status(row) == SongStatus::Failed);
                 (about.map(problem).map(TransferNote::Problem).into_iter())
+                    .chain(tries_again)
                     .chain(self.counts())
                     // The reason tells of this very song already.
                     .filter(|note| !(says_failed && *note == TransferNote::FailedSongs(1)))
@@ -1725,6 +1742,28 @@ mod tests {
         let owned_only = card(&[had_before]);
         assert_eq!(owned_only.importable(), None);
         assert_eq!(owned_only.kept().unwrap().item, "02.flac");
+    }
+
+    #[test]
+    fn an_import_that_runs_again_by_itself_says_when_and_moves_nowhere() {
+        let refused = failure(FailureCode::ImportLookupFailed, Stage::Import);
+        let waiting = |tries_again_at| DownloadProgress {
+            tries_again_at,
+            ..kept(song("a", State::Queued)).failed_with(refused.clone())
+        };
+        let not_added = TransferNote::Problem(TransferProblem::NotAdded);
+
+        let waits = card(&[waiting(Some(90))]);
+        let given_up = card(&[waiting(None)]);
+        assert_eq!(waits.section(), given_up.section());
+        assert_eq!(waits.offer(), given_up.offer());
+        assert_eq!(given_up.notes(), [not_added]);
+        assert_eq!(waits.notes(), [not_added, TransferNote::TriesAgain { at: 90 }]);
+        assert_eq!(waits.details().tries_again_at, Some(90));
+
+        let mut asked = waiting(Some(90));
+        asked.import_sent = true;
+        assert_eq!(card(&[asked]).tries_again_at(), None);
     }
 
     #[test]

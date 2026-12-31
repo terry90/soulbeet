@@ -12,7 +12,7 @@ use super::args::Args;
 use super::contract::{answer, error_object, invalid_value, upstream_error, NextCall, ToolError};
 use super::facts::{job_document, Detail, ReadNow};
 use super::jobs::{
-    needs_action, read_now, since_call, untried_of, Since, WaitFor, BATCH_FOLLOW, MAX_JOB_IDS,
+    needs_action, read_now, since_call, until_next_run, untried_of, Since, WaitFor, BATCH_FOLLOW, MAX_JOB_IDS,
 };
 use super::paging::{chars, fit, fit_whole, longest_fitting, Page};
 use super::refs::{page_schema, wait_schema};
@@ -35,7 +35,7 @@ pub(crate) const GET_BATCH: ToolSpec = ToolSpec {
     title: "Follow a batch",
     description: |calls_a_minute| {
         let common = common_codes(calls_a_minute);
-        format!("Follows a batch ensure_in_library or download_source started. Counts and waits include each job linked by the playlist once, even if an earlier batch started it. Playlist writes can still be waiting after all jobs end. Returns counts per state, the jobs changed since the cursor (since) in summary, and full detail with next for jobs that need action (needs_source_choice, needs_decision, failed). wait_seconds (0 to 30) waits on the server until wait_for holds: any_change (a job changed after since, or without since after the call came), needs_action (a job needs action; with since, one that changed after it) or all_terminal (every job is done, failed, cancelled or dismissed); needs_action also ends when every job is. Pass the last answer's cursor as since, so a wait does not end again for what was already seen; while a job is searching, queued, downloading, importing or indexing, next offers this call again with since set to the cursor (and a 30 second wait for needs_action when this call waited for nothing); a job waiting for a source choice or an import decision changes only once you act, through its own next in needs_action. Work goes on whether or not anyone asks. A 40 track list with 28 downloads takes 20 to 60 minutes and about 10 to 20 calls with wait_for needs_action. Batch ids stay valid while any of their jobs is kept (30 days after it ends). For a batch ensure_in_library made with a playlist, playlist gives its playlist_id, how many items are settled in it (placed, or ended with nothing to place), how many are waiting (items whose jobs are not finished, or failed: a job failed for good keeps its place waiting until it is retried or dismissed), the failure of the last fill that failed (null once one succeeds; one whose retry is neither same_source_later nor needs_user stops the fill), and hidden_entries_dropped, the entries of libraries this user cannot see that the fill dropped when it placed songs between others and so rewrote the list. Failure codes: {common}, unknown_handle.")
+        format!("Follows a batch ensure_in_library or download_source started. Counts and waits include each job linked by the playlist once, even if an earlier batch started it. Playlist writes can still be waiting after all jobs end. Returns counts per state, the jobs changed since the cursor (since) in summary, and full detail with next for jobs that need action (needs_source_choice, needs_decision, failed). wait_seconds (0 to 30) waits on the server until wait_for holds: any_change (a job changed after since, or without since after the call came), needs_action (a job needs action; with since, one that changed after it) or all_terminal (every job is done, failed, cancelled or dismissed); needs_action also ends when every job is. Pass the last answer's cursor as since, so a wait does not end again for what was already seen; while a job is searching, queued, downloading, importing or indexing, next offers this call again with since set to the cursor (and a 30 second wait for needs_action when this call waited for nothing); a job waiting for a source choice or an import decision changes only once you act, through its own next in needs_action. An import nobody could look up, or whose library was locked, is run again by Soulbeet itself: the job stays importing and tries_again_at says when. Nothing has to be decided: wait, or come back after that time, and never import such a song as_is to have it sooner, which leaves it without its tags. When only such jobs are left, next says in retry_after_seconds when the first of them can change. Work goes on whether or not anyone asks. A 40 track list with 28 downloads takes 20 to 60 minutes and about 10 to 20 calls with wait_for needs_action. Batch ids stay valid while any of their jobs is kept (30 days after it ends). For a batch ensure_in_library made with a playlist, playlist gives its playlist_id, how many items are settled in it (placed, or ended with nothing to place), how many are waiting (items whose jobs are not finished, or failed: a job failed for good keeps its place waiting until it is retried or dismissed), the failure of the last fill that failed (null once one succeeds; one whose retry is neither same_source_later nor needs_user stops the fill), and hidden_entries_dropped, the entries of libraries this user cannot see that the fill dropped when it placed songs between others and so rewrote the list. Failure codes: {common}, unknown_handle.")
     },
     input_schema: concat!(
         r#"{"type": "object", "additionalProperties": false, "required": ["batch_id"], "properties": {"batch_id": {"type": "string", "minLength": 1}, "since": {"type": "integer", "minimum": 0}, "#,
@@ -151,17 +151,19 @@ async fn batch_document(
 ) -> Result<Map<String, Value>, Failure> {
     let mut summary: BTreeMap<&str, u32> = BTreeMap::new();
     for job in &jobs {
-        *summary.entry(job.state.as_str()).or_default() += 1;
+        *summary.entry(job.told_state().as_str()).or_default() += 1;
     }
     let cursor = jobs.iter().map(|job| job.user_seq).max().unwrap_or(0);
     let all_terminal = jobs.iter().all(|job| job.state.is_terminal());
     // Only a job that moves on its own changes without the caller: a job stranded until the
     // next start does not change before it, one waiting for a person not before they act.
     let moving = (jobs.iter())
-        .any(|job| job.state.moves_on_its_own() && !state.acquire.ledger.stranded(&job.id));
-    let follow = moving.then(|| since_call("get_batch", again, cursor, BATCH_FOLLOW));
+        .any(|job| job.told_state().moves_on_its_own() && !state.acquire.ledger.stranded(&job.id));
+    let follow = moving
+        .then(|| since_call("get_batch", again, cursor, BATCH_FOLLOW))
+        .map(|call| until_next_run(call, &jobs));
     let shown = (jobs.iter())
-        .filter(|job| job.user_seq > since || needs_action(job.state))
+        .filter(|job| job.user_seq > since || needs_action(job.told_state()))
         .cloned()
         .collect();
     let acquire = &state.acquire;
@@ -199,7 +201,7 @@ async fn batch_document(
     };
     // In creation order, as job_records reads them.
     let (needs, needs_untried): (Vec<JobView>, Vec<Untried>) = (views.into_iter().zip(untried))
-        .filter(|(v, _)| needs_action(v.job.state))
+        .filter(|(v, _)| needs_action(v.job.told_state()))
         .unzip();
     let reads = read_now(acquire, &*state.navidrome, &caller.ctx, &needs).await;
     let needs = (needs.iter().zip(&needs_untried).zip(&reads))

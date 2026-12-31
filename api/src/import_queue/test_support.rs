@@ -1,6 +1,6 @@
 //! A scripted importer and recording deps for the queue's tests.
 
-use super::{ImportQueue, QueueDeps};
+use super::{ImportJob, ImportQueue, QueueDeps};
 use crate::auth::UserId;
 use crate::core::delete_guard::test_support::FakeNavidrome;
 use crate::core::delete_guard::Guard;
@@ -810,6 +810,17 @@ impl QueueDeps for RecordingDeps {
 
     fn trigger_scan(&self, user: &UserId) {
         self.scans.lock().unwrap().push(user.clone());
+    }
+
+    async fn asked_for(&self, job: &ImportJob) -> Option<String> {
+        super::asked::asked_for(self.into.as_ref()?.db()?, job).await
+    }
+
+    async fn library_of(&self, job: &ImportJob) -> Option<PathBuf> {
+        match self.into.as_ref().and_then(|ledger| ledger.db()) {
+            Some(db) => super::asked::library_of(db, job).await,
+            None => Some(job.target.clone()),
+        }
     }
 
     fn guard(&self) -> Guard<'_> {

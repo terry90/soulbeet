@@ -7,8 +7,8 @@
 Your server can now keep its own copy of the music listings to search in. You can let someone else control a player you choose, or send music from your Android phone to a speaker or TV.
 
 - **Music catalog**: Admins can install it in Settings > System once the first one is published. New music is then found faster, also while online services are down. An album shows all of its editions.
-- **Music and Sources**: In Search, look for artists, albums and songs under Music, or for files in your download services under Sources. Music no longer asks Deezer, so artists show their initials in place of a photo. Without the catalog, they have no Top Tracks.
-- **Song previews**: With the catalog installed, hear 30 seconds of a song under Music before you add it. If they come from another edition of the album, its name is shown. Admins can turn previews off in Settings > System.
+- **Music and Sources**: In Search, look for artists, albums and songs under Music, or for files in your download services under Sources. Music no longer asks Deezer, so artists show their initials in place of a photo. Without the catalog, they have no Top Tracks. With it, you can also hear 30 seconds of a song before you add it. Admins can turn that off in Settings > System.
+- **Imports**: When MusicBrainz is too busy to look a song up, Soulbeet tries again by itself for a day, and Transfers shows when. With the catalog installed, most songs get their tags even then.
 - **Share controls**: In Devices, pick a player and enter the member’s username. They see the current song, even when paused, and can control it and the volume where supported, without changing their own queue. Sharing starts off for every device, and you can remove access even when the player is offline.
 - **Google Cast**: Update your server and Android app, then open Google Cast in Devices. Your phone keeps the queue and controls the speaker’s volume. Open it again to disconnect: your phone waits at the speaker’s last position until you press Play.
 

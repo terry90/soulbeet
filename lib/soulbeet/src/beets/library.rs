@@ -899,6 +899,7 @@ mod tests {
             python: None,
             libraries: dir.path().join("libraries"),
             limits: RunLimits::default(),
+            musicbrainz: None,
         };
         let db = db_of(&settings, dir.path());
         std::fs::create_dir_all(db.parent().unwrap()).unwrap();
@@ -938,6 +939,7 @@ mod tests {
             python: None,
             libraries: dir.join("libraries"),
             limits: RunLimits::default(),
+            musicbrainz: None,
         };
         (settings, root)
     }
@@ -1514,6 +1516,7 @@ mod tests {
             python: None,
             libraries: dir.path().join("libraries"),
             limits: RunLimits::default(),
+            musicbrainz: None,
         };
         let expected = format!("Could not read {}: ", root.join(LIBRARY_DB).display());
         assert!(matches!(
@@ -1534,6 +1537,7 @@ mod tests {
             python: None,
             libraries: dir.path().join("libraries"),
             limits: RunLimits::default(),
+            musicbrainz: None,
         };
         let found = indexed_paths(&settings, &target).await.unwrap();
         assert!(found.is_empty());
@@ -1560,6 +1564,7 @@ mod tests {
             python: None,
             libraries: dir.path().join("libraries"),
             limits: RunLimits::default(),
+            musicbrainz: None,
         };
         let db_dir = library_folder(&settings.libraries, &target);
         std::fs::create_dir_all(&db_dir).unwrap();
@@ -1679,6 +1684,8 @@ mod tests {
         std::fs::create_dir_all(fake_pkgs.join("beets/ui/commands/import_")).unwrap();
         std::fs::create_dir_all(fake_pkgs.join("mediafile")).unwrap();
 
+        std::fs::write(fake_pkgs.join("requests.py"), "").unwrap();
+
         // Minimal stub `beets` + `mediafile` packages that record plugin listeners
         // and fire `write` / `import_task_files` events from beets.ui.main().
         std::fs::write(
@@ -1724,7 +1731,7 @@ mod tests {
         .unwrap();
         std::fs::write(
             fake_pkgs.join("beets/autotag/match.py"),
-            "class Recommendation:\n    strong = 'strong'\n",
+            "class Recommendation:\n    strong = 'strong'\ndef _recommendation(matches): pass\n",
         )
         .unwrap();
         std::fs::write(

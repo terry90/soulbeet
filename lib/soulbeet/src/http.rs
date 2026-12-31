@@ -3,7 +3,9 @@ use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use tokio::sync::Mutex;
+use governor::clock::{Clock, DefaultClock};
+use tokio::sync::{watch, Mutex};
+use tokio::time::{sleep, timeout};
 use tracing::info;
 
 // --- Circuit Breaker ---
@@ -92,11 +94,110 @@ pub type MbLimiter = governor::DefaultDirectRateLimiter;
 // MusicBrainz: 1 req/sec (documented hard limit, 503 if exceeded)
 const MB_INTERVAL: Duration = Duration::from_millis(1100);
 
-static MB_LIMITER: LazyLock<Arc<MbLimiter>> = LazyLock::new(|| {
-    let quota = governor::Quota::with_period(MB_INTERVAL).expect("MB_INTERVAL is not zero");
-    Arc::new(governor::RateLimiter::direct(quota))
-});
+/// The longest that one request of an import lets others go first.
+const MB_STEPS_BACK: Duration = Duration::from_secs(5);
+
+static MB_TURNS: LazyLock<Arc<MbTurns>> = LazyLock::new(|| Arc::new(MbTurns::every(MB_INTERVAL)));
+
+/// Whose request goes to MusicBrainz next. What the server itself asks goes before what imports
+/// ask, as somebody may be waiting for it.
+pub struct MbTurns {
+    limiter: Arc<MbLimiter>,
+    /// How many questions of the server are not answered yet.
+    asking: watch::Sender<usize>,
+    /// Imports line up here, so the first to come is the first to go.
+    line: Mutex<()>,
+}
+
+/// One question of the server, until it is dropped.
+pub struct Asking<'a>(&'a watch::Sender<usize>);
+
+impl Drop for Asking<'_> {
+    fn drop(&mut self) {
+        self.0.send_modify(|asking| *asking -= 1);
+    }
+}
+
+impl MbTurns {
+    pub(crate) fn every(interval: Duration) -> Self {
+        let quota = governor::Quota::with_period(interval).expect("the interval is not zero");
+        Self {
+            limiter: Arc::new(governor::RateLimiter::direct(quota)),
+            asking: watch::Sender::new(0),
+            line: Mutex::new(()),
+        }
+    }
+
+    pub fn ask(&self) -> Asking<'_> {
+        self.asking.send_modify(|asking| *asking += 1);
+        Asking(&self.asking)
+    }
+
+    /// Waits for the turn of a request that nobody looks at.
+    pub async fn after_others(&self) {
+        let _next = self.line.lock().await;
+        let free = async {
+            let mut asking = self.asking.subscribe();
+            loop {
+                // Fails only without a sender, which is held here.
+                drop(asking.wait_for(|asking| *asking == 0).await);
+                match self.limiter.check() {
+                    Ok(()) => return,
+                    Err(busy) => sleep(busy.wait_time_from(DefaultClock::default().now())).await,
+                }
+            }
+        };
+        if timeout(MB_STEPS_BACK, free).await.is_err() {
+            self.limiter.until_ready().await;
+        }
+    }
+}
+
+pub fn mb_turns() -> Arc<MbTurns> {
+    MB_TURNS.clone()
+}
 
 pub fn mb_limiter() -> Arc<MbLimiter> {
-    MB_LIMITER.clone()
+    MB_TURNS.limiter.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Instant;
+
+    use super::*;
+
+    const INTERVAL: Duration = Duration::from_millis(50);
+
+    #[tokio::test]
+    async fn an_import_waits_until_the_server_has_its_answers() {
+        let turns = Arc::new(MbTurns::every(INTERVAL));
+        let asking = turns.ask();
+        let import = tokio::spawn({
+            let turns = turns.clone();
+            async move { turns.after_others().await }
+        });
+        sleep(INTERVAL * 4).await;
+        assert!(!import.is_finished());
+        // Its turns were left to the one who asks.
+        assert!(turns.limiter.check().is_ok());
+        drop(asking);
+        timeout(INTERVAL * 20, import).await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn requests_of_imports_keep_the_interval_too() {
+        let turns = MbTurns::every(INTERVAL);
+        let started = Instant::now();
+        futures::future::join_all((0..4).map(|_| turns.after_others())).await;
+        assert!(started.elapsed() >= INTERVAL * 3);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_import_gets_its_turn_when_the_server_never_stops_asking() {
+        let turns = MbTurns::every(INTERVAL);
+        let _asking = turns.ask();
+        let waited = timeout(MB_STEPS_BACK * 2, turns.after_others()).await;
+        assert!(waited.is_ok());
+    }
 }

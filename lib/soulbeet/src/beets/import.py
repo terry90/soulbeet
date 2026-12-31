@@ -21,6 +21,12 @@
 #   asis            import with the files' own tags (-A); refused when one lacks them
 #   pick SOURCE ID  apply what SOURCE returns for ID (-S ID), whatever its distance
 #
+# auto takes --asked-for=ID, the recording or release the files were downloaded
+# for (look_up_first).
+#
+# --musicbrainz=HOST:PORT names the service of Soulbeet that answers for
+# musicbrainz.org. It is not asked when the beets config sets musicbrainz.host.
+#
 # REPORT gets {"tasks": [...], "pick_missing": bool, "refused": str or null,
 # "duplicates": [...], "items": [...]}, also when beets fails. Tasks are
 # recorded in auto mode only, each with its files' own tags. "duplicates" holds
@@ -36,11 +42,14 @@
 # (KnownTags).
 import json
 import os
+import re
 import shutil
 import stat
 import sys
 import tempfile
+import time
 import unicodedata
+from urllib.parse import urlsplit
 
 import beets
 
@@ -79,9 +88,10 @@ if not hooked:
     sys.exit(1)
 
 import beets.ui
+import requests
 from beets import config, util
 from beets.autotag.hooks import AlbumMatch
-from beets.autotag.match import Recommendation
+from beets.autotag.match import Recommendation, _recommendation
 from beets.dbcore import types
 from beets.dbcore.query import NoneQuery
 from beets.importer import Action
@@ -103,7 +113,8 @@ PLACEMENTS = ("default", "copy", "move", "in-place")
 USAGE = (
     f"usage: import.py REPORT ({' | '.join(DUPLICATES)})"
     " (auto | asis | register | pick SOURCE ID)"
-    f" [--placement=({' | '.join(PLACEMENTS)})] [--dry-run] [--files-only] -- BEET_ARGS"
+    f" [--placement=({' | '.join(PLACEMENTS)})] [--dry-run] [--files-only]"
+    " [--asked-for=ID] [--musicbrainz=HOST:PORT] -- BEET_ARGS"
 )
 
 report = {
@@ -733,6 +744,71 @@ def _apply_placement(placement):
         config["import"]["delete"] = False
 
 
+# All that one run may spend on answers that are not there yet, within the time
+# a whole run has (RunLimits in runner.rs).
+MOST_WAITING_SECS = 15 * 60
+
+
+def has_own_musicbrainz():
+    """Whether a config file sets musicbrainz.host. beets adds its default
+    from no file."""
+    host = config["musicbrainz"]["host"]
+    return any(source.filename for _, source in host.resolve())
+
+
+def ask_soulbeet(address):
+    """Sends each request to read from musicbrainz.org to Soulbeet, which waits
+    while MusicBrainz refuses. The rest, and all once Soulbeet is gone, goes
+    out as beets sends it."""
+    send = requests.Session.request
+    # Without the proxies of the environment.
+    local = requests.Session()
+    local.trust_env = False
+    waited = 0
+
+    def ask(path, params):
+        nonlocal waited
+        while True:
+            started = time.monotonic()
+            answer = send(
+                local, "GET", f"http://{address}{path}", params=params, timeout=(5, 60)
+            )
+            if answer.status_code != 202:
+                return answer
+            # The runner ends an import that says nothing for too long.
+            print("" if waited else "soulbeet: MusicBrainz is busy, still asking",
+                  file=sys.stderr, flush=True)
+            waited += time.monotonic() - started
+            if waited > MOST_WAITING_SECS:
+                answer.status_code = 503
+                return answer
+
+    def request(self, method, url, params=None, **kwargs):
+        asked = urlsplit(url)
+        if (
+            method.upper() != "GET"
+            or asked.hostname != "musicbrainz.org"
+            or not asked.path.startswith("/ws/2/")
+            or asked.query
+            or kwargs.get("auth")
+            or self.auth
+        ):
+            return send(self, method, url, params=params, **kwargs)
+        try:
+            answer = ask(asked.path, params)
+        except (requests.ConnectionError, requests.Timeout):
+            return send(self, method, url, params=params, **kwargs)
+        if answer.status_code == 503:
+            # As beets words it when its own tries end.
+            raise requests.exceptions.RetryError(
+                "MusicBrainz is busy: too many 503 error responses"
+            )
+        answer.url = url
+        return answer
+
+    requests.Session.request = request
+
+
 class Reporting(Session):
     """Reports each duplicate decision as beets logs it, with the library
     files its duplicate check found. When it reports removals and beets is
@@ -747,6 +823,8 @@ class Reporting(Session):
     placement = "default"
     dry_run = False
     files_only = False
+    # Where Soulbeet answers for MusicBrainz.
+    musicbrainz = None
     # Whether this run turned the configured action into keep, so each keep
     # is a wanted removal.
     kept_for_removal = False
@@ -765,6 +843,8 @@ class Reporting(Session):
             config["import"]["write"] = False
         elif self.placement != "default":
             _apply_placement(self.placement)
+        if self.musicbrainz and not has_own_musicbrainz():
+            ask_soulbeet(self.musicbrainz)
 
     def _record_task(self, task, choice=None):
         source_paths = [
@@ -913,6 +993,61 @@ class Reporting(Session):
                 }
             )
         super().tag_log(status, paths)
+
+
+def versions(title):
+    """What a title says in brackets or after a dash, such as "live". A guest
+    and a remaster make no other recording."""
+    parts = re.findall(r"[(\[]([^)\]]*)[)\]]|\s-\s(.+)$", (title or "").casefold())
+    words = {" ".join(re.findall(r"\w+", "".join(part))) for part in parts}
+    return {w for w in words if not re.match(r"(feat|ft|featuring|with)\b|.*remaster|$", w)}
+
+
+def is_same_version(match):
+    """Whether each file names the version of the song it is matched with.
+    beets hardly counts a word in brackets, so a live take is close to the
+    studio one."""
+    if isinstance(match, AlbumMatch):
+        pairs = match.mapping.items()
+    else:
+        pairs = [(match.item, match.info)]
+    return all(versions(item.title) == versions(info.title) for item, info in pairs)
+
+
+def is_taken(matches):
+    """Whether the first match is applied without asking."""
+    is_strong = _recommendation(matches) == Recommendation.strong
+    return is_strong and is_same_version(matches[0])
+
+
+def look_up_first(cls, asked_for):
+    """Makes each task of `cls` look up the id `asked_for` before it searches.
+    The answer is taken only when beets itself recommends it strongly, or a
+    wrong file would get the tags of what was asked for. Else the search
+    decides alone, and the answer is one more candidate to pick by hand."""
+    look_up = cls.lookup_candidates
+
+    def lookup_candidates(self, search_ids):
+        look_up(self, [asked_for])
+        asked = self.candidates
+        if is_taken(asked):
+            return
+        look_up(self, search_ids)
+        # A strong match is applied as the first candidate.
+        if self.rec == Recommendation.strong:
+            # The lookup may have been refused, while the search tells of the same id.
+            same = [m for m in self.candidates if m.info.identifier[1] == asked_for]
+            if is_taken(same):
+                others = [m for m in self.candidates if m is not same[0]]
+                self.candidates = [same[0], *others]
+            return
+        found = {match.info.identifier for match in self.candidates}
+        missing = [m for m in asked if m.info.identifier not in found]
+        self.candidates = sorted(
+            [*self.candidates, *missing], key=lambda match: match.distance
+        )
+
+    cls.lookup_candidates = lookup_candidates
 
 
 class AutoSession(Reporting):
@@ -1078,6 +1213,7 @@ def parse(argv):
         sys.exit(USAGE)
     placement = "default"
     dry_run = False
+    asked_for = None
     choice = []
     for token in raw_choice:
         if token.startswith("--placement="):
@@ -1089,12 +1225,19 @@ def parse(argv):
             dry_run = True
         elif token == "--files-only":
             Reporting.files_only = True
+        elif token.startswith("--asked-for="):
+            asked_for = token.split("=", 1)[1]
+        elif token.startswith("--musicbrainz="):
+            Reporting.musicbrainz = token.split("=", 1)[1]
         else:
             choice.append(token)
     Reporting.duplicates = duplicates
     Reporting.placement = placement
     Reporting.dry_run = dry_run
     if choice == ["auto"]:
+        if asked_for:
+            look_up_first(ImportTask, asked_for)
+            look_up_first(SingletonImportTask, asked_for)
         return report_path, AutoSession, beet_args
     if choice == ["asis"]:
         return report_path, AsIsSession, [*beet_args, "-A"]

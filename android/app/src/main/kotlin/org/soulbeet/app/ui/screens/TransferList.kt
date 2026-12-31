@@ -1355,6 +1355,7 @@ private fun noteText(note: FfiTransferNote): String = when (note) {
     FfiTransferNote.Imported -> stringResource(R.string.downloads_state_imported)
     FfiTransferNote.CheckNeedsUpdate -> stringResource(R.string.downloads_check_needs_update)
     FfiTransferNote.CheckGone -> stringResource(R.string.downloads_check_gone)
+    is FfiTransferNote.TriesAgain -> stringResource(R.string.downloads_tries_again, clockTime(note.at))
 }
 
 @Composable

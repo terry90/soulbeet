@@ -45,6 +45,7 @@ use crate::traits::KnowledgeCache;
 use crate::MetadataError;
 
 mod late_albums;
+pub mod lookups;
 mod reader;
 mod request;
 
@@ -106,16 +107,17 @@ fn client_over(http: reqwest::ClientBuilder, host: Option<&str>) -> MusicBrainzC
     client
 }
 
+/// `MUSICBRAINZ_HOST`, a MusicBrainz mirror (host[:port], no scheme). Mirrors
+/// the `musicbrainz.host` option beets exposes for the same purpose.
+fn own_host() -> Option<String> {
+    let host = std::env::var("MUSICBRAINZ_HOST").ok()?;
+    Some(host.trim().to_string()).filter(|h| !h.is_empty())
+}
+
 // This ensures the client is initialized only once with a proper user agent.
 fn musicbrainz_client() -> &'static MusicBrainzClient {
     static CLIENT: OnceLock<MusicBrainzClient> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        // MUSICBRAINZ_HOST points the client at a MusicBrainz mirror
-        // (host[:port], no scheme). Mirrors the `musicbrainz.host` option
-        // beets exposes for the same purpose.
-        let host = std::env::var("MUSICBRAINZ_HOST").ok();
-        new_client(host.as_deref().map(str::trim).filter(|h| !h.is_empty()))
-    })
+    CLIENT.get_or_init(|| new_client(own_host().as_deref()))
 }
 
 /// The artist credits as one comma-separated text; None when MusicBrainz
@@ -226,6 +228,8 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, musicbrainz_rs::Error>>,
 {
+    let turns = crate::http::mb_turns();
+    let _asking = turns.ask();
     let mut attempt = 0;
     loop {
         let e = match operation().await {

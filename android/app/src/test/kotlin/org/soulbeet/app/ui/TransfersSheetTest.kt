@@ -797,6 +797,10 @@ class TransfersSheetTest {
             *FfiTransferProblem.entries.map { problem ->
                 failed("$problem").copy(title = "Low Tide", notes = listOf(FfiTransferNote.Problem(problem)))
             }.toTypedArray(),
+            failed("LATER").copy(
+                title = "Low Tide",
+                notes = listOf(FfiTransferNote.Problem(FfiTransferProblem.NOT_ADDED), FfiTransferNote.TriesAgain(0)),
+            ),
             loading("Amber"),
             step(FfiTransferState.QUEUED, FfiTransferNote.Queued(atSource = true, position = 3u)),
             step(FfiTransferState.WAITING, FfiTransferNote.Waiting(2u)),
@@ -1269,11 +1273,37 @@ class TransfersSheetTest {
         compose.onNodeWithText("Details for Copper Season").assertIsDisplayed()
     }
 
+    private fun setClock(hours: Int) = Settings.System.putString(
+        RuntimeEnvironment.getApplication().contentResolver, Settings.System.TIME_12_24, "$hours",
+    )
+
+    @Test
+    fun anImportThatRunsAgainByItselfSaysWhen() {
+        setClock(24)
+        val at = Instant.now()
+        val time = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()).format(at)
+        val kept = item("Low Tide", "Mira Vale", FfiTransferState.FAILED)
+        val waits = group(
+            "Low Tide", FfiTransferSection.FAILED, kept, kept = kept,
+            notes = listOf(
+                FfiTransferNote.Problem(FfiTransferProblem.NOT_ADDED), FfiTransferNote.TriesAgain(at.epochSecond),
+            ),
+            details = noTransferDetails.copy(triesAgainAt = at.epochSecond),
+        )
+        show(waits)
+        compose.onNodeWithText("Tries again by itself at $time", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Try again").assertIsDisplayed()
+        compose.saveScreen("transfers-tries-again")
+        compose.onNodeWithContentDescription("More options for Low Tide").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Details").performClick()
+        compose.focusSheet()
+        compose.onNodeWithText("Next try").assertIsDisplayed()
+        compose.onNodeWithText("Today, $time").assertIsDisplayed()
+    }
+
     @Test
     fun theDetailsSayWhenTheLibraryWasLastLookedThrough() {
-        fun setClock(hours: Int) = Settings.System.putString(
-            RuntimeEnvironment.getApplication().contentResolver, Settings.System.TIME_12_24, "$hours",
-        )
         setClock(24)
         val now = Instant.now()
         fun details(at: Instant) = noTransferDetails.copy(

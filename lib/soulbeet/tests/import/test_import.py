@@ -1,4 +1,5 @@
 import ast
+import json
 import os
 import zipfile
 from pathlib import Path
@@ -493,6 +494,139 @@ def test_an_as_is_import_reports_its_items_without_a_recording(beets_env):
         "album": "",
         "match_per_mille": None,
     }]
+
+
+ASKED = "c0ffee00-0000-4000-8000-000000000001"
+
+
+def asked_for(env, titles, finds=False, refuses=False, length=2, artist="Zzqx Artist"):
+    """The environment of a source that knows ASKED as these songs, and what it
+    was asked so far."""
+    env.configure(plugins=("askedsrc",))
+    knows = {"titles": titles, "artist": artist, "album": "Qzz Album", "length": length}
+    log = env.root / "asked.txt"
+    env_vars = {"ASKEDSRC_LOG": str(log), "ASKEDSRC_KNOWS": json.dumps(knows)}
+    if finds:
+        env_vars["ASKEDSRC_FINDS"] = "1"
+    if refuses:
+        env_vars["ASKEDSRC_REFUSES"] = "1"
+    return env_vars, lambda: log.read_text().splitlines()
+
+
+def test_the_recording_that_was_asked_for_is_taken_without_a_search(beets_env):
+    one_track(beets_env)
+    env, asked = asked_for(beets_env, ["Song Number 1"])
+    run = beets_env.driver("auto", f"--asked-for={ASKED}", singleton=True, env=env)
+
+    assert asked() == [f"track {ASKED}"], run
+    assert [item["recording_mbid"] for item in run.report["items"]] == [ASKED]
+
+
+def test_the_release_that_was_asked_for_is_taken_without_a_search(beets_env):
+    beets_env.album(beets_env.src)
+    env, asked = asked_for(beets_env, ["Song Number 1", "Song Number 2"])
+    run = beets_env.driver("auto", f"--asked-for={ASKED}", env=env)
+
+    assert asked() == [f"album {ASKED}"], run
+    assert [item["release_mbid"] for item in run.report["items"]] == [ASKED] * 2
+
+
+@pytest.mark.parametrize(
+    "known",
+    [
+        {"titles": ["Another Song"]},
+        {"titles": ["Song Number 1"], "artist": "Someone Different"},
+        {"titles": ["Song Number 1"], "length": 200},
+    ],
+)
+def test_a_wrong_file_never_gets_the_tags_of_what_was_asked_for(beets_env, known):
+    track = one_track(beets_env)
+    env, asked = asked_for(beets_env, **known)
+    run = beets_env.driver("auto", f"--asked-for={ASKED}", singleton=True, env=env)
+
+    assert asked() == [f"track {ASKED}", "search track"], run
+    assert run.runlog_lines == [f"skip {track}"]
+    # Its listener can still pick it.
+    [task] = run.report["tasks"]
+    assert {c["id"] for c in task["candidates"]} == {ASKED, "found-1"}
+    distances = [c["per_mille"] for c in task["candidates"]]
+    assert distances == sorted(distances, reverse=True)
+
+
+def test_a_wrong_file_gets_what_the_search_finds_for_it(beets_env):
+    one_track(beets_env)
+    env, asked = asked_for(beets_env, ["Another Song"], finds=True)
+    run = beets_env.driver("auto", f"--asked-for={ASKED}", singleton=True, env=env)
+
+    assert asked() == [f"track {ASKED}", "search track"], run
+    assert [item["recording_mbid"] for item in run.report["items"]] == ["found-1"]
+
+
+@pytest.mark.parametrize(
+    "title", ["A Long Way To The Harbor (Live)", "A Long Way To The Harbor - Live"]
+)
+@pytest.mark.parametrize("singleton", [True, False], ids=["singleton", "album"])
+def test_another_version_of_a_song_is_searched_for_however_close_it_is(
+    beets_env, title, singleton
+):
+    # beets forgives a word in brackets.
+    beets_env.mp3(
+        beets_env.src / "01.mp3", artist="Zzqx Artist", album="Qzz Album", title=title
+    )
+    env, asked = asked_for(beets_env, ["A Long Way To The Harbor"], finds=True)
+    run = beets_env.driver("auto", f"--asked-for={ASKED}", singleton=singleton, env=env)
+
+    kind = "track" if singleton else "album"
+    assert asked() == [f"{kind} {ASKED}", f"search {kind}"], run
+    assert [item["recording_mbid"] for item in run.report["items"]] == ["found-1"]
+
+
+@pytest.mark.parametrize("title", ["Song Number 1 (feat. Somebody)", "Song Number 1 [2011 Remaster]"])
+def test_a_guest_or_a_remaster_in_the_title_is_no_other_version(beets_env, title):
+    beets_env.mp3(beets_env.src / "one.mp3", artist="Zzqx Artist", title=title)
+    env, asked = asked_for(beets_env, ["Song Number 1"])
+    run = beets_env.driver("auto", f"--asked-for={ASKED}", singleton=True, env=env)
+
+    assert asked() == [f"track {ASKED}"], run
+
+
+def test_an_album_that_misses_a_song_of_the_release_is_searched_for(beets_env):
+    beets_env.album(beets_env.src)
+    env, asked = asked_for(beets_env, [f"Song Number {i}" for i in (1, 2, 3)])
+    run = beets_env.driver("auto", f"--asked-for={ASKED}", env=env)
+
+    assert asked() == [f"album {ASKED}", "search album"], run
+    assert run.report["items"] == []
+
+
+def test_a_refused_lookup_of_what_was_asked_for_still_searches_and_is_logged(beets_env):
+    one_track(beets_env)
+    env, asked = asked_for(beets_env, ["Song Number 1"], refuses=True)
+    run = beets_env.driver("auto", f"--asked-for={ASKED}", singleton=True, env=env)
+
+    assert asked() == [f"track {ASKED}", "search track"], run
+    assert "too many 503 error responses" in run.stderr
+    assert run.report["items"] == []
+
+
+@pytest.mark.parametrize(
+    ("longer", "title", "taken"),
+    [
+        (12, "Song Number 1", ASKED),
+        (200, "Song Number 1", "found-1"),
+        (12, "Song Number 1 (Live)", "found-1"),
+    ],
+)
+def test_a_search_that_finds_what_was_asked_for_goes_with_it_if_it_fits(
+    beets_env, longer, title, taken
+):
+    one_track(beets_env)
+    env, asked = asked_for(beets_env, [title], refuses=True, finds=True, length=longer)
+    env["ASKEDSRC_FINDS_ASKED"] = ASKED
+    run = beets_env.driver("auto", f"--asked-for={ASKED}", singleton=True, env=env)
+
+    assert asked() == [f"track {ASKED}", "search track"], run
+    assert [item["recording_mbid"] for item in run.report["items"]] == [taken], run
 
 
 def test_pick_applies_a_weak_track_and_tags_it(beets_env):

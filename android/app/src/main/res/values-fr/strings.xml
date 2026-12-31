@@ -1042,6 +1042,7 @@
     <string name="downloads_label_file">Fichier</string>
     <string name="downloads_label_kept_in">Conservé dans</string>
     <string name="downloads_label_last_check">Dernière vérification</string>
+    <string name="downloads_label_next_try">Prochain essai</string>
     <string name="downloads_label_result">Résultat</string>
     <string name="downloads_label_service">Service</string>
     <string name="downloads_label_size">Taille</string>
@@ -1138,6 +1139,7 @@
     <string name="downloads_state_waiting_ahead">En attente de la bibliothèque (%1$s avant)</string>
     <string name="downloads_still_downloading">%1$d encore en téléchargement</string>
     <string name="downloads_still_not_listed">Vérifié à nouveau. Toujours absent.</string>
+    <string name="downloads_tries_again">Nouvel essai automatique à %1$s</string>
     <string name="downloads_try_again">Réessayer</string>
     <string name="downloads_try_again_in">Réessayer dans %1$s s</string>
     <string name="downloads_waiting_for_list">En attente de la liste à jour.</string>

@@ -1597,6 +1597,7 @@ mod tests {
                 choice: DriverChoice::Auto,
                 duplicates: DuplicateRule::Guarded,
                 last_run: None,
+                automatic_runs: Default::default(),
                 rows: rows.iter().map(|row| (of(row), row.clone())).collect(),
             },
             next: JobState::Indexing,
@@ -2657,7 +2658,7 @@ mod tests {
             choices: None,
             duplicates: Duplicates::AsConfigured,
             last_run: None,
-            lock_retries: 0,
+            automatic_runs: Default::default(),
             placement: ImportPlacement::CopyOnly,
         };
         let queue = ImportQueue::new(deps.clone());

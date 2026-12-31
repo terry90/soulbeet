@@ -71,7 +71,7 @@ pub(super) async fn get_json(
     Ok((request.get_json(client).await?, address))
 }
 
-/// One attempt at what is not answered as JSON.
+/// One attempt, for what is not answered as JSON and for who tries again in another way.
 #[expect(clippy::disallowed_methods, reason = "The address is encrypted here.")]
 pub(super) async fn send(
     client: &MusicBrainzClient,

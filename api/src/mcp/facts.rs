@@ -18,7 +18,7 @@ use soulbeet::PeerAsk;
 use soulbeet::{DownloadBackend, ImportedItem};
 
 use super::contract::{error_object, NextCall, ToolError};
-use super::next::next_calls;
+use super::next::{next_calls, seconds_until};
 use super::paging::{chars, leave_out, length, Keep};
 use crate::core::delete_guard::quota::enable_deletion;
 use crate::core::jobs::{
@@ -380,7 +380,8 @@ pub(crate) fn job_document(
     doc.insert("batch_id".into(), json!(job.batch_id));
     doc.insert("kind".into(), json!(job.kind));
     doc.insert("wanted".into(), reference_of(job.kind, &job.wanted));
-    doc.insert("state".into(), json!(job.state.as_str()));
+    doc.insert("state".into(), json!(job.told_state().as_str()));
+    doc.insert("tries_again_at".into(), json!(job.tries_again_at.map(time::unix)));
     doc.insert("folder_id".into(), json!(job.folder.id));
     doc.insert("created_at".into(), time::unix(job.created_at));
     doc.insert("updated_at".into(), time::unix(job.updated_at));
@@ -729,13 +730,20 @@ fn slot_document(view: &JobView, slot: &SlotView, wanted: &DownloadQuery, now: &
         JobKind::Track => view.job.wanted.tracks.first().map(|t| cut(&t.title)),
         JobKind::Album => picked_title(slot).map(cut),
     };
-    let warning = match row.and_then(|r| r.failure.as_ref()) {
-        Some(f) if slot.state != JobState::Failed => error_value(f),
+    let (state, tries_again_in) = match slot.state.tries_again_at(row) {
+        Some(at) => (JobState::Importing, Some(seconds_until(at))),
+        None => (slot.state, None),
+    };
+    let warning = match row.and_then(|r| r.failure.clone()) {
+        Some(f) if state != JobState::Failed => error_value(&Failure {
+            retry_after_seconds: tries_again_in.or(f.retry_after_seconds),
+            ..f
+        }),
         _ => Value::Null,
     };
     json!({
         "slot": slot.slot,
-        "state": slot.state.as_str(),
+        "state": state.as_str(),
         "title": title,
         "current_attempt": transfer_document(slot, wanted, now.live.get(&slot.slot)),
         "index": index_document(slot),

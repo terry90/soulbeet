@@ -299,6 +299,17 @@ fn album_rematch_sources(
     }
 }
 
+/// Why nothing was matched again. A lookup that was refused says so: the files are as they were,
+/// and the same call works once the service answers.
+fn rematch_failure(what: &str, outcome: &ImportOutcome) -> Failure {
+    let code = match outcome {
+        ImportOutcome::LookupFailed { .. } => FailureCode::ImportLookupFailed,
+        _ => FailureCode::RetagFailed,
+    };
+    let message = format!("Could not re-match {what}: {outcome}");
+    Failure::new(code, Stage::Retag, RetryAdvice::SameSourceLater, message)
+}
+
 /// Checks and (when `!req.dry_run`) re-tags or re-matches tracks in place via beets.
 pub(crate) async fn retag_tracks(
     guard: &Guard<'_>,
@@ -728,16 +739,11 @@ pub(crate) async fn retag_tracks(
                         }
                     }
                     other => {
-                        let msg = format!("Could not re-match album: {other}");
+                        let failure = rematch_failure("album", &other);
                         for track in group {
                             entries[track.idx] = Some(RetagEntry::err(
                                 track.song.id,
-                                Failure::new(
-                                    FailureCode::RetagFailed,
-                                    Stage::Retag,
-                                    RetryAdvice::SameSourceLater,
-                                    msg.clone(),
-                                ),
+                                failure.clone(),
                                 res.choices.clone(),
                             ));
                         }
@@ -795,12 +801,7 @@ pub(crate) async fn retag_tracks(
                     other => {
                         entries[track.idx] = Some(RetagEntry::err(
                             track.song.id,
-                            Failure::new(
-                                FailureCode::RetagFailed,
-                                Stage::Retag,
-                                RetryAdvice::SameSourceLater,
-                                format!("Could not re-match track: {other}"),
-                            ),
+                            rematch_failure("track", &other),
                             res.choices,
                         ));
                     }
@@ -1606,54 +1607,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn singleton_rematch_no_match_does_not_forget_or_reregister() {
-        let lib = Library::new().await;
-        lib.song("s2", "alice/A/y.flac", b"audio2");
-        let navi = NavidromeStub::start();
-        navi.answer(
-            "/rest/getScanStatus",
-            &[r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":2,"lastScan":"2026-11-14T21:00:00Z"}}}"#],
-        );
-        let navidrome = NavidromeFor(Ok(navi.client()));
-        let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
+    async fn a_song_without_a_match_or_an_answer_keeps_what_it_has() {
+        use crate::core::jobs::test_support::lookup_refused;
+        for (result, code) in [
+            (no_match(1), FailureCode::ImportNoMatch),
+            (lookup_refused(), FailureCode::ImportLookupFailed),
+        ] {
+            let lib = Library::new().await;
+            lib.song("s2", "alice/A/y.flac", b"audio2");
+            let navi = NavidromeStub::start();
+            navi.answer(
+                "/rest/getScanStatus",
+                &[r#"{"subsonic-response":{"status":"ok","version":"1.16.1","type":"navidrome","serverVersion":"0.60.0","openSubsonic":true,"scanStatus":{"scanning":false,"count":2,"lastScan":"2026-11-14T21:00:00Z"}}}"#],
+            );
+            let navidrome = NavidromeFor(Ok(navi.client()));
+            let guard = Guard::new(&lib.db, lib.fake.as_ref(), None);
 
-        let importer = RecordingImporter::new(vec![no_match(1)]);
-        let queue = ImportQueue::new(Arc::new(TestQueueDeps {
-            db: lib.db.clone(),
-            importer: importer.clone(),
-            listeners: lib.fake.clone(),
-        }));
+            let importer = RecordingImporter::new(vec![result]);
+            let queue = ImportQueue::new(Arc::new(TestQueueDeps {
+                db: lib.db.clone(),
+                importer: importer.clone(),
+                listeners: lib.fake.clone(),
+            }));
 
-        let report = retag_tracks(
-            &guard,
-            &navidrome,
-            &queue,
-            &test_ctx("alice"),
-            &Origin::Ui,
-            RetagRequest {
-                selection: TrackSelection::Songs(vec!["s2".into()]),
-                mode: RetagMode::Rematch {
-                    choice: DriverChoice::Auto,
-                    album_mode: false,
+            let report = retag_tracks(
+                &guard,
+                &navidrome,
+                &queue,
+                &test_ctx("alice"),
+                &Origin::Ui,
+                RetagRequest {
+                    selection: TrackSelection::Songs(vec!["s2".into()]),
+                    mode: RetagMode::Rematch {
+                        choice: DriverChoice::Auto,
+                        album_mode: false,
+                    },
+                    dry_run: false,
+                    relocate: false,
                 },
-                dry_run: false,
-                relocate: false,
-            },
-        )
-        .await
-        .unwrap();
+            )
+            .await
+            .unwrap();
 
-        assert_eq!(report.entries.len(), 1);
-        assert_eq!(
-            report.entries[0].outcome.as_ref().unwrap_err().code,
-            FailureCode::ImportNoMatch
-        );
-        assert!(importer.forgets.lock().unwrap().is_empty());
-        assert!(importer.registers.lock().unwrap().is_empty());
-        assert!(importer.register_batches.lock().unwrap().is_empty());
-        let rematches = importer.rematches.lock().unwrap();
-        assert_eq!(rematches.len(), 1);
-        assert_eq!(rematches[0].2, ImportMode::Singleton);
+            assert_eq!(report.entries.len(), 1);
+            assert_eq!(
+                report.entries[0].outcome.as_ref().unwrap_err().code,
+                code
+            );
+            assert_eq!(std::fs::read(lib.root.join("music/alice/A/y.flac")).unwrap(), b"audio2");
+            assert!(importer.forgets.lock().unwrap().is_empty());
+            assert!(importer.registers.lock().unwrap().is_empty());
+            assert!(importer.register_batches.lock().unwrap().is_empty());
+            let rematches = importer.rematches.lock().unwrap();
+            assert_eq!(rematches.len(), 1);
+            assert_eq!(rematches[0].2, ImportMode::Singleton);
+        }
     }
 
     #[tokio::test]

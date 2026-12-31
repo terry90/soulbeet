@@ -10,10 +10,12 @@ import yaml
 from mutagen.easyid3 import EasyID3
 from mutagen.id3 import ID3
 from mutagen.ogg import OggPage
+from stand_in import StandIn
 
 HERE = Path(__file__).resolve().parent
 CRATE = HERE.parents[1]
 DRIVER_SRC = (CRATE / "src" / "beets" / "import.py").read_text()
+BUNDLED_PLUGINS = CRATE.parents[1] / "beets_plugins"
 CAPTURE = CRATE / "fixtures" / "beets" / "capture"
 
 # One silent MPEG-1 Layer III frame: 128 kbps, 44.1 kHz, mono, no CRC.
@@ -146,6 +148,14 @@ class Beets:
         cfg["pluginpath"] = [str(CAPTURE), str(HERE / "plugins")]
         self.config.write_text(yaml.safe_dump(cfg))
 
+    def ask_musicbrainz(self, **musicbrainz):
+        """Sources of the light image, with these settings for MusicBrainz."""
+        cfg = yaml.safe_load(self.config.read_text())
+        cfg["plugins"] = "musicbrainz mbtwopass nowait"
+        cfg["pluginpath"] = [str(BUNDLED_PLUGINS), str(HERE / "plugins")]
+        cfg["musicbrainz"] = musicbrainz
+        self.config.write_text(yaml.safe_dump(cfg))
+
     def beet_args(self, *sources, singleton=False):
         args = [
             "-v",
@@ -264,3 +274,17 @@ def beets_env(tmp_path):
 def plain_env(tmp_path):
     """A second setup laid out like beets_env, for runs of beet itself."""
     return Beets(tmp_path / "plain")
+
+
+@pytest.fixture
+def stand_in():
+    """Starts stand-ins for MusicBrainz, which end with the test."""
+    started = []
+
+    def start(*args, **kwargs):
+        started.append(StandIn(*args, **kwargs))
+        return started[-1]
+
+    yield start
+    for server in started:
+        server.close()

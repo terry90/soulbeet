@@ -1,3 +1,4 @@
+import Foundation
 import SoulbeetCore
 import Testing
 
@@ -107,6 +108,10 @@ struct TransferStoreTests {
         #expect(transferText(.fake("g", notes: [.queued(atSource: true, position: 3)])) == "Queued #3 at source")
         #expect(transferText(.fake("g", notes: [.needAttention(songs: 1)])) == "1 needs attention")
         #expect(transferText(.fake("g", .failed, notes: [.problem(problem: .diskFull)])) == "The server is out of space")
+        let time = Date(timeIntervalSince1970: 1_766_320_320).formatted(date: .omitted, time: .shortened)
+        let waits: [FfiTransferNote] = [.problem(problem: .notAdded), .triesAgain(at: 1_766_320_320)]
+        #expect(transferText(.fake("g", .failed, notes: waits))
+            == "Could not be added to your library · Tries again by itself at \(time)")
         #expect(transferText(.fake("g", .completed, ending: .inLibrary)) == "In library")
         #expect(transferText(.fake("g", .needsSource)) == "Choose a source")
         #expect(transferText(.fake("g", .needsMatch)) == "Choose a match")

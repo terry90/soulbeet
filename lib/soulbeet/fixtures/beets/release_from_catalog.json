@@ -1,0 +1,134 @@
+{
+  "id": "c0000000-0000-4000-8000-000000000002",
+  "title": "Nevermind",
+  "artist-credit": [
+    {
+      "name": "Nirvana",
+      "joinphrase": "",
+      "artist": {
+        "id": "a0000000-0000-4000-8000-000000000005",
+        "name": "Nirvana",
+        "sort-name": "Nirvana",
+        "aliases": []
+      }
+    }
+  ],
+  "disambiguation": "",
+  "status": "Official",
+  "date": "1991-09-24",
+  "country": "US",
+  "barcode": "0720642442524",
+  "asin": null,
+  "text-representation": {
+    "language": null,
+    "script": null
+  },
+  "release-group": {
+    "id": "b0000000-0000-4000-8000-000000000002",
+    "title": "Nevermind",
+    "disambiguation": "",
+    "first-release-date": "1991-09-24",
+    "primary-type": "Album",
+    "secondary-types": [],
+    "aliases": [],
+    "genres": [],
+    "tags": []
+  },
+  "label-info": [],
+  "aliases": [],
+  "genres": [],
+  "tags": [],
+  "media": [
+    {
+      "position": 1,
+      "format": "CD",
+      "title": "",
+      "track-count": 2,
+      "tracks": [
+        {
+          "id": "e0000000-0000-4000-8000-000000000005",
+          "number": "1",
+          "position": 1,
+          "title": "Smells Like Teen Spirit",
+          "length": 301920,
+          "artist-credit": [
+            {
+              "name": "Nirvana",
+              "joinphrase": "",
+              "artist": {
+                "id": "a0000000-0000-4000-8000-000000000005",
+                "name": "Nirvana",
+                "sort-name": "Nirvana",
+                "aliases": []
+              }
+            }
+          ],
+          "recording": {
+            "id": "d0000000-0000-4000-8000-000000000008",
+            "title": "Smells Like Teen Spirit",
+            "length": 301920,
+            "disambiguation": "",
+            "video": false,
+            "isrcs": [],
+            "aliases": [],
+            "artist-credit": [
+              {
+                "name": "Nirvana",
+                "joinphrase": "",
+                "artist": {
+                  "id": "a0000000-0000-4000-8000-000000000005",
+                  "name": "Nirvana",
+                  "sort-name": "Nirvana",
+                  "aliases": []
+                }
+              }
+            ]
+          }
+        },
+        {
+          "id": "e0000000-0000-4000-8000-000000000006",
+          "number": "2",
+          "position": 2,
+          "title": "Come as You Are",
+          "length": 218920,
+          "artist-credit": [
+            {
+              "name": "Nirvana",
+              "joinphrase": "",
+              "artist": {
+                "id": "a0000000-0000-4000-8000-000000000005",
+                "name": "Nirvana",
+                "sort-name": "Nirvana",
+                "aliases": []
+              }
+            }
+          ],
+          "recording": {
+            "id": "d0000000-0000-4000-8000-000000000009",
+            "title": "Come as You Are",
+            "length": 218920,
+            "disambiguation": "",
+            "video": false,
+            "isrcs": [
+              "USGF19942503",
+              "USGF19942504"
+            ],
+            "aliases": [],
+            "artist-credit": [
+              {
+                "name": "Nirvana",
+                "joinphrase": "",
+                "artist": {
+                  "id": "a0000000-0000-4000-8000-000000000005",
+                  "name": "Nirvana",
+                  "sort-name": "Nirvana",
+                  "aliases": []
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

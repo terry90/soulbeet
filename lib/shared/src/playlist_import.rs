@@ -230,6 +230,9 @@ pub struct ImportJobSummary {
         skip_serializing_if = "Option::is_none"
     )]
     pub failure: Option<Failure>,
+    /// When its import runs again by itself, in Unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tries_again_at: Option<i64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub candidates: Vec<ImportJobCandidate>,
 }

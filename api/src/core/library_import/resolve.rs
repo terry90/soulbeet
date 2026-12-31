@@ -336,7 +336,7 @@ pub(crate) async fn resolve_item_in(
                                 choices: item_bg.choices.clone().map(Arc::new),
                                 duplicates: Duplicates::Skip,
                                 last_run: None,
-                                lock_retries: 0,
+                                automatic_runs: Default::default(),
                                 placement,
                             })
                             .await

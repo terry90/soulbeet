@@ -25,6 +25,7 @@ mod picker;
 mod presses;
 mod rows;
 mod status;
+pub(crate) use details::{clock_time, tries_again_text};
 pub use details::{DetailsDialog, LiveDetails, RowDetails, SourceFile};
 pub use diagnostics::{DiagnosticsLoader, JobDiagnosticsPanel};
 pub use discard::{
