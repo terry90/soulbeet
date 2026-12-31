@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use shared::client::{TrackLyricLine, TrackLyrics};
 use shared::failure::{cut_json, Failure, FailureCode, RetryAdvice, Stage, TEXT_MAX_CHARS};
 use shared::recommendation::normalize_for_matching;
-use soulbeet::http::mb_limiter;
+use soulbeet::http::mb_turns;
 use soulbeet::navidrome::models::NativeSong;
 use tracing::info;
 
@@ -485,7 +485,7 @@ impl LiveExtrasFetcher {
         if mbid.is_empty() || mbid.contains(['/', '\\', '?', '#']) {
             return Ok(None);
         }
-        mb_limiter().until_ready().await;
+        mb_turns().after_others().await;
         let url = format!("{}/ws/2/recording/{mbid}?inc=releases&fmt=json", self.mb_base);
         let resp = self
             .client
@@ -515,7 +515,7 @@ impl LiveExtrasFetcher {
         if artist.trim().is_empty() || album.trim().is_empty() {
             return Ok(vec![]);
         }
-        mb_limiter().until_ready().await;
+        mb_turns().after_others().await;
         let query = format!(
             "artist:\"{}\" AND release:\"{}\"",
             escape_lucene(artist.trim()),
@@ -2472,6 +2472,20 @@ mod tests {
             .unwrap()
             .expect("CAA redirect should still be followed");
         assert_eq!(caa_art.ext, "jpg");
+    }
+
+    #[tokio::test]
+    async fn covers_are_looked_up_after_what_a_listener_asks() {
+        let nobody = || "http://127.0.0.1:9".to_string();
+        let fetcher = LiveExtrasFetcher::with_bases(nobody(), nobody(), nobody());
+        let turns = mb_turns();
+        let asking = turns.ask();
+        let cover = fetcher.release_mbid_for_recording("a");
+        tokio::pin!(cover);
+        let early = tokio::time::timeout(Duration::from_secs(3), &mut cover).await;
+        assert!(early.is_err());
+        drop(asking);
+        assert!(cover.await.is_err());
     }
 
     #[tokio::test]
