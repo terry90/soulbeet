@@ -1282,15 +1282,17 @@ class TransfersSheetTest {
         setClock(24)
         val at = Instant.now()
         val time = DateTimeFormatter.ofPattern("HH:mm").withZone(ZoneId.systemDefault()).format(at)
-        val waits = failed("Low Tide").copy(
+        val kept = item("Low Tide", "Mira Vale", FfiTransferState.FAILED)
+        val waits = group(
+            "Low Tide", FfiTransferSection.FAILED, kept, kept = kept,
             notes = listOf(
                 FfiTransferNote.Problem(FfiTransferProblem.NOT_ADDED), FfiTransferNote.TriesAgain(at.epochSecond),
             ),
-            menu = listOf(FfiTransferAction.DETAILS),
             details = noTransferDetails.copy(triesAgainAt = at.epochSecond),
         )
         show(waits)
         compose.onNodeWithText("Tries again by itself at $time", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Try again").assertIsDisplayed()
         compose.saveScreen("transfers-tries-again")
         compose.onNodeWithContentDescription("More options for Low Tide").performClick()
         compose.focusSheet()
