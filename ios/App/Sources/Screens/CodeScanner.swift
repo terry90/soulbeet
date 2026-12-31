@@ -3,7 +3,7 @@ import SwiftUI
 import VisionKit
 
 /// Scans the pairing code on the Soulbeet website.
-struct CodeScannerSheet: View {
+struct CodeScannerPage: View {
     let enterCode: () -> Void
     let onLink: (PairingLink) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -14,28 +14,26 @@ struct CodeScannerSheet: View {
     private enum Camera { case asking, ready, refused, missing }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                switch camera {
-                case .asking: ProgressView()
-                case .ready: scanner
-                case .refused:
-                    unavailable("Soulbeet may not use the camera. Allow it in Settings, or enter the pairing code.") {
-                        Button("Open Settings") {
-                            if let settings = URL(string: UIApplication.openSettingsURLString) { openURL(settings) }
-                        }
-                        .buttonStyle(FilledButton())
-                        Button("Enter Code Instead", action: enterCode).buttonStyle(OutlinedButton())
+        Group {
+            switch camera {
+            case .asking: ProgressView()
+            case .ready: scanner
+            case .refused:
+                unavailable("Soulbeet may not use the camera. Allow it in Settings, or enter the pairing code.") {
+                    Button("Open Settings") {
+                        if let settings = URL(string: UIApplication.openSettingsURLString) { openURL(settings) }
                     }
-                case .missing:
-                    unavailable("Scanning does not work on this device. Enter the pairing code instead.") {
-                        Button("Enter Code Instead", action: enterCode).buttonStyle(FilledButton())
-                    }
+                    .buttonStyle(FilledButton())
+                    Button("Enter Code Instead", action: enterCode).buttonStyle(OutlinedButton())
+                }
+            case .missing:
+                unavailable("Scanning does not work on this device. Enter the pairing code instead.") {
+                    Button("Enter Code Instead", action: enterCode).buttonStyle(FilledButton())
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .pageTop("Scan QR Code", .sheet) { Button("Cancel") { dismiss() } }
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .pageTop("Scan QR Code", .sheet) { Button("Cancel") { dismiss() } }
         .task {
             guard DataScannerViewController.isSupported else { return camera = .missing }
             camera = await AVCaptureDevice.requestAccess(for: .video) ? .ready : .refused

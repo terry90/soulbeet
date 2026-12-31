@@ -79,46 +79,56 @@ struct LinkSheet: View {
 
     let model: SignInModel
     @Binding var address: String
-    @State var way: Way
+    let way: Way
     let onLink: (PairingLink) -> Void
+    @State private var isTyping = false
+    /// Stays on after going back to the scanner, because a question can still come.
+    @State private var hasTyped = false
     @State private var code = ""
     @FocusState private var isInCode: Bool
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        switch way {
-        case .scan: CodeScannerSheet(enterCode: { way = .type }, onLink: onLink)
-        case .type: typing
-        }
-    }
-
-    private var typing: some View {
         NavigationStack {
-            SignInPage(error: model.error) {
-                SignInCard {
-                    Text(whereTheCodeIs).role(.small).foregroundStyle(Palette.textSecondary)
-                    // The fields say their names themselves.
-                    Heading("Server Address").padding(.top, 4).accessibilityHidden(true)
-                    AddressField(address: $address, isLast: false) { isInCode = true }
-                    Heading("Pairing Code").padding(.top, 4).accessibilityHidden(true)
-                    TextField("", text: $code, prompt: hint("K7P4-M9X2"))
-                        .textInputAutocapitalization(.characters)
-                        .autocorrectionDisabled()
-                        .focused($isInCode)
-                        .submitLabel(.go)
-                        .onSubmit(link)
-                        .accessibilityLabel("Pairing Code")
-                        .fieldBox()
-                    WorkButton(title: "Link Device", isWorking: model.isWorking, action: link)
-                        .disabled(address.isEmpty || code.isEmpty)
-                    ErrorNote(error: model.error)
-                }
-                .disabled(model.isWorking)
+            switch way {
+            case .scan:
+                CodeScannerPage(enterCode: enterCode, onLink: onLink)
+                    .navigationDestination(isPresented: $isTyping) { typing(.pushed) }
+            case .type: typing(.sheet)
             }
-            .pageTop("Link This iPhone", .sheet) { Button("Cancel") { dismiss() }.disabled(model.isWorking) }
         }
         .interactiveDismissDisabled(model.isWorking)
-        .signInQuestions(model)
+        .signInQuestions(model, isInFront: way == .type || hasTyped)
+    }
+
+    private func typing(_ kind: PageKind) -> some View {
+        SignInPage(error: model.error) {
+            SignInCard {
+                Text(whereTheCodeIs).role(.small).foregroundStyle(Palette.textSecondary)
+                // The fields say their names themselves.
+                Heading("Server Address").padding(.top, 4).accessibilityHidden(true)
+                AddressField(address: $address, isLast: false) { isInCode = true }
+                Heading("Pairing Code").padding(.top, 4).accessibilityHidden(true)
+                TextField("", text: $code, prompt: hint("K7P4-M9X2"))
+                    .textInputAutocapitalization(.characters)
+                    .autocorrectionDisabled()
+                    .focused($isInCode)
+                    .submitLabel(.go)
+                    .onSubmit(link)
+                    .accessibilityLabel("Pairing Code")
+                    .fieldBox()
+                WorkButton(title: "Link Device", isWorking: model.isWorking, action: link)
+                    .disabled(address.isEmpty || code.isEmpty)
+                ErrorNote(error: model.error)
+            }
+            .disabled(model.isWorking)
+        }
+        .pageTop("Link This iPhone", kind) { Button("Cancel") { dismiss() }.disabled(model.isWorking) }
+    }
+
+    private func enterCode() {
+        hasTyped = true
+        isTyping = true
     }
 
     private func link() {
