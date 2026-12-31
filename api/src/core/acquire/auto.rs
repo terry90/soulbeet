@@ -3,7 +3,7 @@
 
 use crate::auth::UserCtx;
 use crate::config::CONFIG;
-use crate::core::metadata::hydrate_album_tracks;
+use crate::core::metadata::{hydrate_album_tracks, hydrate_from_here};
 use crate::core::settings;
 use crate::core::sources::{self, Usable, FLAGGED_FAILURES, RECENT_FAILURES_SECS};
 use crate::core::waiting::{refuse_second, ONE_AT_A_TIME};
@@ -101,7 +101,7 @@ pub(crate) struct AutoRun {
 pub async fn auto_download(
     ctx: &UserCtx,
     folder: Folder,
-    query: DownloadQuery,
+    mut query: DownloadQuery,
 ) -> Result<String, Failure> {
     if let Some(failure) = crate::importer_health::blocking_failure().await {
         return Err(failure);
@@ -124,6 +124,8 @@ pub async fn auto_download(
             return Err(failure);
         }
     };
+
+    hydrate_from_here(&mut query).await;
 
     // Generate batch_id upfront so we can return it immediately (per D-10)
     let kind = JobKind::of(&query);
@@ -352,7 +354,6 @@ pub(crate) async fn run_search(
                 }),
             )
             .await;
-            let had_tracks = !query.tracks.is_empty();
             if let Err(failure) = hydrate_album_tracks(&mut query).await {
                 info!(
                     "Auto-download: no tracklist for '{}': {}",
@@ -360,17 +361,8 @@ pub(crate) async fn run_search(
                 );
                 return fail_job(&ledger, &ctx, &run, failure).await;
             }
-            if !had_tracks && !query.tracks.is_empty() {
-                if let Err(e) = ledger
-                    .update_search_query(&run.search_id, query.clone())
-                    .await
-                {
-                    warn!(
-                        "Auto-download: could not persist hydrated query for '{}': {}",
-                        run.search_id, e
-                    );
-                }
-            }
+            // The writer logs a failed write; the download goes on without it.
+            let _ = ledger.keep_tracklist(&run.search_id, &query).await;
             let (album, tracks) = (query.album.as_ref(), &query.tracks);
 
             info!(
@@ -1078,7 +1070,7 @@ mod tests {
             (failed.code, failed.message.as_str()),
             (
                 FailureCode::MetadataNotFound,
-                "'Winter Songs' came from a Last.fm search, which Soulbeet no longer uses: search for it again"
+                "'Winter Songs' can no longer be opened. Search for it by name."
             )
         );
         assert_eq!(stored, failed);
@@ -1685,6 +1677,9 @@ mod tests {
                 duration: Some("03:30".into()),
                 mbid: None,
                 release_mbid: None,
+                key: None,
+                disc: None,
+                position: None,
             })
             .collect();
         let partial_items: Vec<shared::download::DownloadableItem> = (1..=4)
@@ -1764,6 +1759,9 @@ mod tests {
             duration: Some(dur.into()),
             mbid: None,
             release_mbid: None,
+            key: None,
+            disc: None,
+            position: None,
         };
         let query = DownloadQuery::new(vec![
             track("t1", "One", "04:00"),

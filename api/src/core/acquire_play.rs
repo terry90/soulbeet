@@ -268,6 +268,9 @@ pub(crate) async fn acquire_and_play_in(
             .map(|s| format!("{}:{:02}", s / 60, s % 60)),
         mbid: req.recording_mbid.clone(),
         release_mbid: req.release_mbid.clone(),
+        key: req.key.clone(),
+        disc: req.disc,
+        position: req.position,
     };
     let query = DownloadQuery::new(vec![track.clone()]);
 
@@ -1684,6 +1687,9 @@ mod tests {
                 duration_s: None,
                 prefer_fast: true,
                 play_now: None,
+                key: None,
+                disc: None,
+                position: None,
             },
         )
         .await
@@ -1735,6 +1741,9 @@ mod tests {
             duration: None,
             mbid: None,
             release_mbid: None,
+            key: None,
+            disc: None,
+            position: None,
         };
         let waits = NewJob {
             id: "waits".into(),
@@ -1762,6 +1771,9 @@ mod tests {
                 duration_s: None,
                 prefer_fast: true,
                 play_now: None,
+                key: None,
+                disc: None,
+                position: None,
             };
             let navidrome = Arc::new(StubNavidrome(None));
             let slskd = [&shared::backends::SLSKD];
@@ -1784,6 +1796,44 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(jobs, 2);
+    }
+
+    #[tokio::test]
+    async fn a_song_asked_from_a_catalog_row_is_listed_with_its_place() {
+        let db = test_db::migrated().await;
+        let (ctx, _folder, _dir) = seed_user(&db, "place-user").await;
+        let ledger = Ledger::start(db.clone());
+        let stub = StubBackend::new(vec![]);
+        let backends = StubBackends::default().with(DEFAULT_DOWNLOAD_BACKEND, stub);
+        let asked = AcquireAndPlayRequest {
+            artist: "Kowloon".into(),
+            title: "Wake Up".into(),
+            album: None,
+            recording_mbid: None,
+            release_mbid: None,
+            duration_s: None,
+            key: Some("mb:track:r:t".into()),
+            disc: Some(2),
+            position: Some(7),
+            prefer_fast: true,
+            play_now: None,
+        };
+        let navidrome = Arc::new(StubNavidrome(None));
+        let slskd = [&shared::backends::SLSKD];
+        acquire_and_play_in(&db, &ledger, navidrome, &backends, &slskd, None, &ctx, asked)
+            .await
+            .unwrap();
+
+        let wanted: String = sqlx::query_scalar("SELECT wanted FROM jobs")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        let wanted: DownloadQuery = serde_json::from_str(&wanted).unwrap();
+        let song = &wanted.tracks[0];
+        assert_eq!(
+            (song.key.as_deref(), song.disc, song.position),
+            (Some("mb:track:r:t"), Some(2), Some(7))
+        );
     }
 
     #[tokio::test]
@@ -1822,6 +1872,9 @@ mod tests {
                 duration_s: None,
                 prefer_fast: true,
                 play_now: None,
+                key: None,
+                disc: None,
+                position: None,
             },
         )
         .await
@@ -1920,6 +1973,9 @@ mod tests {
                 duration_s: None,
                 prefer_fast: true,
                 play_now: None,
+                key: None,
+                disc: None,
+                position: None,
             },
         )
         .await
@@ -2243,6 +2299,9 @@ mod tests {
                 duration_s: None,
                 prefer_fast: true,
                 play_now: None,
+                key: None,
+                disc: None,
+                position: None,
             },
         )
         .await
@@ -2518,6 +2577,9 @@ mod tests {
                 duration_s: None,
                 prefer_fast: true,
                 play_now: None,
+                key: None,
+                disc: None,
+                position: None,
             },
         )
         .await
@@ -2619,6 +2681,9 @@ mod tests {
             duration_s: None,
             prefer_fast: true,
             play_now: None,
+            key: None,
+            disc: None,
+            position: None,
         };
         let answer = acquire_and_play_in(
             &db,
@@ -2714,6 +2779,9 @@ mod tests {
                 duration_s: None,
                 prefer_fast: true,
                 play_now: None,
+                key: None,
+                disc: None,
+                position: None,
             },
         )
         .await
@@ -2807,6 +2875,9 @@ mod tests {
                 duration_s: None,
                 prefer_fast: true,
                 play_now: None,
+                key: None,
+                disc: None,
+                position: None,
             },
         )
         .await
@@ -2905,6 +2976,9 @@ mod tests {
                 duration_s: None,
                 prefer_fast: false,
                 play_now: None,
+                key: None,
+                disc: None,
+                position: None,
             },
         )
         .await
@@ -3008,6 +3082,9 @@ mod tests {
                     duration_s: None,
                     prefer_fast: false,
                     play_now: None,
+                    key: None,
+                    disc: None,
+                    position: None,
                 },
             )
             .await

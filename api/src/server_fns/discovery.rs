@@ -1819,6 +1819,9 @@ async fn search_candidate(
         duration: None,
         mbid: None,
         release_mbid: None,
+        key: None,
+        disc: None,
+        position: None,
     }];
     let (found, skipped_live) =
         crate::core::sources::search_discovery(searched, &wanted, skip_live_recordings).await;

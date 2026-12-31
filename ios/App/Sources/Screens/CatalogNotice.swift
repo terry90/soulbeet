@@ -71,7 +71,7 @@ struct NoticeCard: View {
 /// In the place of the catalog's rows on the page Search.
 struct CatalogNotice: View {
     let notice: CatalogStore.Notice
-    let searchDirectly: () -> Void
+    let trySources: () -> Void
     @Environment(AppServices.self) private var services
 
     var body: some View {
@@ -94,7 +94,7 @@ struct CatalogNotice: View {
             links.append(NoticeLink(title: "Search the Usual Catalog", isWorking: notice.isAsking) { catalog.searchCatalog() })
         }
         // The services may have what no catalog knows.
-        if !end.why.needsServer, !end.offersAll { links.append(NoticeLink(title: "Direct Search", action: searchDirectly)) }
+        if !end.why.needsServer, !end.offersAll { links.append(NoticeLink(title: "Try Sources", action: trySources)) }
         return links
     }
 }

@@ -193,11 +193,12 @@ final class MusicRequests {
     /// For something on the list that waits for a source, without those that were found.
     func askAgain(_ waiting: FfiWaiting) {
         switch waiting.target {
-        case .song(let title, let artist, let album, let id, let seconds):
+        case .song(let title, let artist, let album, let id, let seconds, let catalogKey, let disc, let position):
             let song = FfiOnlineTrackMatch(
                 id: "", mbid: id ?? "", releaseMbid: nil, title: title, artist: artist, artistId: nil, album: album ?? "",
                 albumId: nil, durationSecs: seconds ?? 0, year: nil, coverUrl: nil, variantLabel: nil, provider: "",
-                nameKey: waiting.nameKey ?? Self.key(artist: artist, title: title))
+                nameKey: waiting.nameKey ?? Self.key(artist: artist, title: title), key: catalogKey, disc: disc,
+                position: position)
             get(song, plays: false, again: true)
         case .album(let id, let title, let artist):
             let album = FfiOnlineAlbumMatch(
@@ -223,8 +224,8 @@ final class MusicRequests {
         request.wantsToPlay = plays
         songs[key] = request
         let fields = SongRequest(
-            artist: song.artist, title: song.title, album: song.album, recordingID: song.mbid, seconds: song.durationSecs,
-            plays: plays)
+            artist: song.artist, title: song.title, album: song.album, recordingID: song.mbid, releaseID: song.releaseMbid, seconds: song.durationSecs,
+            catalogKey: song.key, disc: song.disc, position: song.position, plays: plays)
         let turn = turn
         Task {
             do {
@@ -296,7 +297,7 @@ final class MusicRequests {
 
     /// The same album as it came out in other years and countries.
     func editions(of album: FfiOnlineAlbumMatch) async throws -> [Edition] {
-        try await server.editions(artist: album.artist, title: album.title)
+        try await server.editions(group: album.releaseGroupMbid, artist: album.artist, title: album.title)
     }
 
     /// Why nothing can be sent now to one of the services.
@@ -332,7 +333,8 @@ final class MusicRequests {
     func chooseSource(for song: FfiOnlineTrackMatch) {
         let target = FfiPickTarget.song(
             title: song.title, artist: song.artist, album: song.album.unlessBlank, recordingMbid: song.mbid.unlessBlank,
-            seconds: song.durationSecs > 0 ? song.durationSecs : nil)
+            seconds: song.durationSecs > 0 ? song.durationSecs : nil, key: song.key, disc: song.disc,
+            position: song.position)
         chooseSource(target, songs[Self.key(song)], waiting(Self.key(song), isAlbum: false))
     }
 
@@ -376,7 +378,7 @@ final class MusicRequests {
             return request
         }
         switch target {
-        case .song(let title, let artist, _, _, _):
+        case .song(let title, let artist, _, _, _, _, _, _):
             if let key = Self.key(artist: artist, title: title) { songs[key] = request(artist, title) }
         case .album(_, let title, let artist):
             if let key = Self.key(artist: artist, title: title) { albums[key] = request(artist, title) }
@@ -640,10 +642,11 @@ extension FfiOnlineAlbumMatch {
     func edition(_ edition: Edition) -> FfiOnlineAlbumMatch {
         keyedAlbum(
             album: FfiOnlineAlbumMatch(
-                id: edition.id, title: edition.title, artist: artist, artistId: artistId, releaseDate: edition.year,
+                id: edition.id, title: edition.title, artist: artist, artistId: artistId,
+                releaseDate: edition.date ?? edition.year,
                 coverUrl: coverUrl, mbid: edition.id, releaseTypes: releaseTypes,
                 trackCount: edition.trackCount > 0 ? UInt32(edition.trackCount) : nil, provider: CatalogStore.musicBrainz,
-                nameKey: nil, libraryKey: nil))
+                nameKey: nil, libraryKey: nil, releaseGroupMbid: releaseGroupMbid, country: edition.country, format: edition.format, edition: edition.disambiguation))
     }
 }
 

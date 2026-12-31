@@ -57,6 +57,7 @@ serde_yaml_ng = { version = "0.10", optional = true }
 
 [dev-dependencies]
 async-trait = "0.1"
+catalog-builder = { path = "../tools/catalog-builder" }
 md5 = "0.7"
 rmcp = { version = "=3.10.0", default-features = false, features = [
   "client",

@@ -35,6 +35,20 @@ struct CatalogServerTests {
             ])
     }
 
+    @Test func saysWhereInTheCatalogASongIs() async throws {
+        let bench = try await ServerBench()
+        bench.replies["/api/acquire-and-play"] = Self.started
+        let song = SongRequest(
+            artist: "A", title: "T", releaseID: "r", catalogKey: "mb:track:r:t", disc: 2, position: 7, plays: false)
+        _ = try await server(bench).ask(for: song)
+        let sent = try #require(bench.server.requests.first?.json["req"] as? NSDictionary)
+        #expect(
+            sent == [
+                "artist": "A", "title": "T", "prefer_fast": false, "play_now": false, "release_mbid": "r", "key": "mb:track:r:t", "disc": 2,
+                "position": 7,
+            ])
+    }
+
     @Test func leavesOutWhatIsNotKnown() async throws {
         let bench = try await ServerBench()
         bench.replies["/api/acquire-and-play"] = Self.started
@@ -98,18 +112,22 @@ struct CatalogServerTests {
     @Test func readsEditions() async throws {
         let bench = try await ServerBench()
         bench.replies["/api/metadata/editions"] = #"""
-            [{"id":"e1","title":"Morning","year":"2009","country":"GB","disambiguation":"Remastered","track_count":17,"format":"2xCD"},
+            [{"id":"e1","title":"Morning","year":"2009","country":"GB","disambiguation":"Remastered","track_count":17,"format":"2xCD",
+              "date":"2009-05-10","barcode":"0012345678905"},
              {"id":"e2","title":"Morning","track_count":12}]
             """#
-        let editions = try await server(bench).editions(artist: "Static Harbor", title: "Morning")
+        let editions = try await server(bench).editions(group: nil, artist: "Static Harbor", title: "Morning")
         #expect(
             editions == [
                 Edition(
                     id: "e1", title: "Morning", year: "2009", country: "GB", disambiguation: "Remastered", format: "2xCD",
-                    trackCount: 17),
+                    trackCount: 17, date: "2009-05-10", barcode: "0012345678905"),
                 Edition(id: "e2", title: "Morning", year: nil, country: nil, disambiguation: nil, format: nil, trackCount: 12),
             ])
         #expect(bench.server.requests.first?.json["input"] as? NSDictionary == ["artist": "Static Harbor", "title": "Morning"])
+        _ = try await server(bench).editions(group: "g1", artist: "Static Harbor", title: "Morning")
+        #expect(
+            bench.server.requests.last?.json["input"] as? NSDictionary == ["id": "g1", "artist": "Static Harbor", "title": "Morning"])
     }
 
     @Test func asksNothingInOfflineOnly() async throws {
@@ -119,7 +137,7 @@ struct CatalogServerTests {
         let errors = [
             await failure { try await server.ask(for: SongRequest(artist: "A", title: "T", plays: true)) },
             await failure { try await server.hasFolder() },
-            await failure { try await server.editions(artist: "A", title: "T") },
+            await failure { try await server.editions(group: nil, artist: "A", title: "T") },
         ]
         for error in errors {
             guard case FfiError.Offline? = error else { Issue.record("\(String(describing: error))"); continue }

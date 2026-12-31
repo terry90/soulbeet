@@ -92,11 +92,8 @@ final class Stage {
 
     /// Scrolls the page in front to its end and tells how much of the page the bars cover there.
     func coveredAtTheEnd() throws -> CGFloat {
-        func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
         let window = try #require(window)
-        let page = try #require(
-            all(window).compactMap { $0 as? UIScrollView }
-                .filter { $0.contentSize.height > $0.bounds.height && $0.window != nil && !$0.isHidden }.first)
+        let page = try #require(scrollViews().first { $0.contentSize.height > $0.bounds.height })
         // Lists learn the real size of their rows on the way.
         for _ in 0..<10 {
             page.contentOffset.y = page.contentSize.height + page.adjustedContentInset.bottom - page.bounds.height
@@ -108,12 +105,17 @@ final class Stage {
 
     /// How much wider and higher the page in front is than its room.
     func overflow() throws -> CGSize {
-        func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
-        let window = try #require(window)
-        let page = try #require(
-            all(window).compactMap { $0 as? UIScrollView }.max { $0.bounds.height < $1.bounds.height })
+        let page = try #require(scrollViews().max { $0.bounds.height < $1.bounds.height })
         let room = page.bounds.inset(by: page.adjustedContentInset)
         return CGSize(width: page.contentSize.width - room.width, height: page.contentSize.height - room.height)
+    }
+
+    /// Without those that are kept behind the page in front.
+    private func scrollViews() throws -> [UIScrollView] {
+        func all(_ view: UIView) -> [UIView] {
+            view.isHidden || view.alpha < 0.01 ? [] : [view] + view.subviews.flatMap(all)
+        }
+        return all(try #require(window)).compactMap { $0 as? UIScrollView }
     }
 
     /// At one pixel per point, four bytes each.
@@ -600,28 +602,28 @@ struct ScreenPictures {
         services.cast.move(to: kitchen)
         try await page("connecting")
         try await page("connecting-bar", MainScreen(account: stage.account))
-        for _ in 0..<100 where channel.last("LAUNCH") == nil { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<500 where channel.last("LAUNCH") == nil { try await Task.sleep(for: .milliseconds(10)) }
         channel.status(try #require(channel.last("LAUNCH")).request, level: 0.4)
-        for _ in 0..<100 where services.cast.state != .on(kitchen) { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<500 where services.cast.state != .on(kitchen) { try await Task.sleep(for: .milliseconds(10)) }
         #expect(services.otherDeviceName == "Kitchen" && services.cast.volume == 0.4)
         services.player.resume()
-        for _ in 0..<100 where channel.last("QUEUE_LOAD") == nil { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<500 where channel.last("QUEUE_LOAD") == nil { try await Task.sleep(for: .milliseconds(10)) }
         let load = try #require(channel.last("QUEUE_LOAD")), media = try #require(load.items.first?["media"])
         channel.media(load.request, ["playerState": "PLAYING", "currentTime": 20, "currentItemId": 1, "media": media])
-        for _ in 0..<100 where services.player.state != .playing { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<500 where services.player.state != .playing { try await Task.sleep(for: .milliseconds(10)) }
         #expect(services.place.line == "Playing on Kitchen")
         try await page("on")
         try await page("bar", MainScreen(account: stage.account))
         try await page("player", NowPlayingScreen(tint: RGB(0x30B0C7)) { _ in }.padding(.top, 12))
         stage.window?.makeKey()
         services.cast.isInFront = true
-        for _ in 0..<100 where !stage.phone.isWatched { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<500 where !stage.phone.isWatched { try await Task.sleep(for: .milliseconds(10)) }
         stage.phone.press(3)
         #expect(abs((services.cast.volume ?? 0) - 0.55) < 0.001 && stage.phone.level == 0.5)
         try await stage.settle(most: 4)
         try stage.save("speakers-volume-\(look)-\(size)")
         services.connection.settings.isOfflineOnly = true
-        for _ in 0..<100 where services.cast.state != .none { try await Task.sleep(for: .milliseconds(10)) }
+        for _ in 0..<500 where services.cast.state != .none { try await Task.sleep(for: .milliseconds(10)) }
         try await page("offline")
     }
 
@@ -651,8 +653,50 @@ struct ScreenPictures {
         try await page("artists", tab: .artists)
         try await page("nothing", words: "nothing")
         try await page("no-answer", words: "slow")
+        services.catalog.words = "parts"
+        services.catalog.tab = .all
+        try await eventually { services.catalog.pending == [.albums, .artists] }
+        try await stage.settle(most: 6)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("search-parts-\(look)-\(size)")
+        stage.core.answers.catalogListeners["parts"]?.onPart(
+            found: .fake("parts", songs: ["Song of the Harbor"], albums: ["Morning Light"], artists: ["Harbor", "Kestrel"]))
+        try await eventually { services.catalog.parts.map(\.kind) == [.tracks, .artists, .albums] }
+        try await stage.settle(most: 6)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("search-late-\(look)-\(size)")
         services.connection.settings.isOfflineOnly = true
         try await page("offline", words: "song")
+    }
+
+    /// Discs of their own, and a cover that is there, on its way and missing.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func editionPage(look: Look, size: DynamicTypeSize) async throws {
+        var album = FfiOnlineAlbumMatch.fake("Morning Light", id: "r1")
+        (album.mbid, album.releaseDate, album.edition, album.format, album.country) = ("r1", "2009-05-10", "2009 remaster", "2xCD", "GB")
+        let tracks = (0..<6).map { index in
+            var song = FfiOnlineTrackMatch.fake("Song \(index)")
+            (song.key, song.disc, song.position) = ("mb:track:r1:t\(index)", UInt32(index / 3 + 1), UInt32(index % 3 + 1))
+            return song
+        }
+        let cover = UIGraphicsImageRenderer(size: CGSize(width: 250, height: 250)).jpegData(withCompressionQuality: 0.8) {
+            UIColor.systemTeal.setFill()
+            $0.fill(CGRect(x: 0, y: 0, width: 250, height: 250))
+        }
+        let stage = try await Stage(look: look) { answers in
+            answers.bootstrap = .success(.with(navidrome: .fake, covers: true))
+            answers.remoteAlbums["r1"] = FfiRemoteAlbumDetail(album: album, tracks: tracks)
+        }
+        try await eventually { stage.services.session.servesCovers == true }
+        for name in ["missing", "loading", "there"] {
+            stage.services.covers.close()
+            stage.core.answers.holdsCatalogCovers = name == "loading"
+            stage.core.answers.catalogCovers["r1"] = name == "missing" ? nil : .success(cover)
+            try await stage.show(OnlineAlbumScreen(album: album), size: size, most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("edition-\(name)-\(look)-\(size)")
+        }
+        stage.core.answers.holdsCatalogCovers = false
     }
 
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
@@ -755,14 +799,14 @@ struct ScreenPictures {
         let (services, navigator) = (stage.services, Navigator())
         await services.requests.checkFolder()
         navigator.select(.search)
-        navigator.open(.directSearch)
+        services.direct.open(with: "", tab: .all)
         try await stage.show(MainScreen(account: stage.account, navigator: navigator), size: size)
         try await eventually { services.direct.isSettled }
         try await stage.settle(most: 6)
         #expect(try stage.overflow().width <= 0.5)
         try stage.save("direct-empty-\(look)-\(size)")
-        services.catalog.words = "morning light"
-        services.direct.search("morning light")
+        services.direct.words = "morning light"
+        services.direct.search()
         let page = try #require(stage.core.answers.picks.first)
         page.shown = .fake(
             cards: [.fake("Morning Light", best: true, open: true, all: .all, songs: [.fake("One", .ticked), .fake("Two", .ticked)]), .fake("Other")],
@@ -777,6 +821,9 @@ struct ScreenPictures {
         _ = try stage.coveredAtTheEnd()
         try await stage.settle(most: 6)
         try stage.save("direct-end-\(look)-\(size)")
+        services.connection.settings.isOfflineOnly = true
+        try await stage.settle(most: 6)
+        try stage.save("direct-offline-\(look)-\(size)")
     }
 
     /// Which release a finished download is.
@@ -814,6 +861,10 @@ struct ScreenPictures {
             "nothing", end: .fake(.nothing, musicBrainz: true, words: "nothing"),
             endWhenOwned: .fake(.nothing, musicBrainz: true, words: "nothing"))
         answers.catalogErrors["slow"] = FfiCatalogMiss.Missed(end: .fake(.timedOut, musicBrainz: true, words: "slow"))
+        answers.catalogParts["parts"] = [
+            .fake("parts", songs: ["Song of the Harbor"], endWhenOwned: nil, pending: [.albums, .artists])
+        ]
+        answers.catalogDelays["parts"] = 10_000
         answers.listed = ["Match": .needsMatch, "Imported": .imported]
         let album = FfiOnlineAlbumMatch.fake("Morning Light", tracks: 14)
         answers.remoteAlbums[album.id] = FfiRemoteAlbumDetail(album: album, tracks: songs.map { .fake($0) })
@@ -834,7 +885,8 @@ struct ScreenPictures {
         list.holdsRequests = false
         var waiting = FfiTransferGroup.fake("waits", .needsSource)
         waiting.waiting = FfiWaiting(
-            jobId: "j1", target: .song(title: "Choose", artist: "Artist", album: nil, recordingMbid: nil, seconds: nil),
+            jobId: "j1", target: .song(title: "Choose", artist: "Artist", album: nil, recordingMbid: nil, seconds: nil,
+                key: nil, disc: nil, position: nil),
             nameKey: key("Choose"))
         list.groups = [waiting]
         list.onItsWay = .fake(

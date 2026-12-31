@@ -22,7 +22,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
@@ -74,6 +73,7 @@ import org.soulbeet.app.CatalogSlot
 import org.soulbeet.app.CatalogStates
 import org.soulbeet.app.MUSICBRAINZ
 import org.soulbeet.app.R
+import org.soulbeet.app.cover
 import org.soulbeet.app.data.FolderCheck
 import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.formatReleaseYear
@@ -83,6 +83,7 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.CloudPlay
 import org.soulbeet.app.ui.components.DotsMenu
+import org.soulbeet.app.ui.components.LocalCoverLoading
 import org.soulbeet.app.ui.components.MenuEntry
 import org.soulbeet.app.ui.components.PressPlace
 import org.soulbeet.app.ui.components.SeamLightBar
@@ -90,6 +91,7 @@ import org.soulbeet.app.ui.components.SongGap
 import org.soulbeet.app.ui.components.SongHeight
 import org.soulbeet.app.ui.components.SongReach
 import org.soulbeet.app.ui.components.TrackIndexCell
+import org.soulbeet.app.ui.components.VinylCover
 import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.songRow
@@ -302,7 +304,7 @@ internal fun CatalogSong(
         title = song.title,
         artist = song.artist,
         line = listOfNotNull(song.artist, variant, album).joinToString(" · "),
-        imageUrl = song.coverUrl,
+        cover = song.cover(LocalCoverLoading.current.keepsCovers),
         slot = slot,
         isAlbum = false,
         canDownload = folder == FolderCheck.READY,
@@ -335,7 +337,7 @@ internal fun CatalogAlbum(
         artist = album.artist,
         line = (if (ofArtist) releaseFacts(album) else listOfNotNull(album.artist, formatReleaseYear(album.releaseDate)))
             .joinToString(" · "),
-        imageUrl = album.coverUrl,
+        cover = album.cover(LocalCoverLoading.current.keepsCovers),
         slot = slot,
         isAlbum = true,
         canDownload = folder == FolderCheck.READY,
@@ -457,7 +459,7 @@ private fun CatalogRow(
     title: String,
     artist: String,
     line: String,
-    imageUrl: String?,
+    cover: Any?,
     slot: CatalogSlot,
     isAlbum: Boolean,
     canDownload: Boolean,
@@ -501,13 +503,7 @@ private fun CatalogRow(
             if (number != null) {
                 TrackIndexCell(number, textAlign = TextAlign.Start)
             } else {
-                RemoteArtwork(
-                    imageUrl = imageUrl,
-                    fallbackTitle = title,
-                    size = 44.dp,
-                    shape = SoulbeetShapes.sm,
-                    fallback = if (isAlbum) Icons.Outlined.Album else Icons.Filled.MusicNote,
-                )
+                VinylCover(cover, size = 44.dp, shape = SoulbeetShapes.sm)
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f).heightIn(min = 44.dp), verticalArrangement = Arrangement.Center) {

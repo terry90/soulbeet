@@ -6,6 +6,10 @@ import org.soulbeet.core.FfiCatalogMiss
 import org.soulbeet.core.FfiCatalogTab
 import org.soulbeet.core.FfiCatalogTabs
 import org.soulbeet.core.FfiCatalogWhy
+import org.soulbeet.core.FfiOnlineAlbumMatch
+import org.soulbeet.core.FfiOnlineArtistMatch
+import org.soulbeet.core.FfiOnlineTrackMatch
+import org.soulbeet.core.FfiRemoteCatalogResults
 
 /** What the core makes of an answer. Its library is not there in these tests. */
 internal fun catalogEnd(
@@ -32,3 +36,13 @@ internal fun catalogTabs(
     fun tab(end: FfiCatalogEnd?) = FfiCatalogTab(end, end ?: whenOwned)
     return FfiCatalogTabs(tab(all), tab(tracks), tab(albums), tab(artists), gap)
 }
+
+internal fun catalogRows(
+    tracks: List<FfiOnlineTrackMatch> = emptyList(),
+    albums: List<FfiOnlineAlbumMatch> = emptyList(),
+    artists: List<FfiOnlineArtistMatch> = emptyList(),
+    tabs: FfiCatalogTabs = catalogTabs(),
+) = FfiRemoteCatalogResults("static harbor", "deezer", false, tracks, albums, artists, tabs)
+
+/** The whole answer, for tests that look only at how it ended. */
+internal fun CatalogSearch.answered(tabs: FfiCatalogTabs) = answered(catalogRows(tabs = tabs))

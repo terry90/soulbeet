@@ -2364,6 +2364,9 @@ pub(crate) async fn process_next_upgrade_with_deps_in(
         duration: formatted_duration,
         mbid: Some(verified_mbid.clone()),
         release_mbid: None,
+        key: None,
+        disc: None,
+        position: None,
     };
     let query = DownloadQuery::new(vec![track.clone()]).backend(archival_backend_id);
     let searched = (archival_backend_id.to_string(), backend.clone());

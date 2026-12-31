@@ -13,9 +13,11 @@ use crate::core::metadata::{self, SearchKind};
 #[cfg(feature = "server")]
 use crate::core::sources;
 #[cfg(feature = "server")]
-use crate::{server_fns::failure_error, AuthSession};
+use crate::{hang_up::OptionalClient, server_fns::failure_error, AuthSession};
 #[cfg(feature = "server")]
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
+#[cfg(feature = "server")]
+use soulbeet::known_facts::KnownFacts;
 #[cfg(feature = "server")]
 use soulbeet::musicbrainz::ArtistAlbums;
 
@@ -32,6 +34,10 @@ pub struct UnifiedSearchQuery {
     pub provider: Option<CatalogProvider>,
     #[serde(default)]
     pub limit: Option<usize>,
+    /// The `stage` the asker already shows, 0 for none, to be answered as soon as there is more.
+    /// Without it the answer comes once, when it is complete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<u32>,
 }
 
 /// An artist-only search: the artist's name, and the MBID of the one of that
@@ -47,11 +53,26 @@ pub struct ArtistCatalogQuery {
     pub id: String,
     #[serde(default)]
     pub name: Option<String>,
+    /// As in `UnifiedSearchQuery`, but without it the first stage comes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AlbumQuery {
     pub id: String,
+    /// What the asker knows of the album, to check an id of another catalog against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artist: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+#[cfg(feature = "server")]
+impl AlbumQuery {
+    fn known(&self) -> KnownFacts<'_> {
+        KnownFacts::named(self.artist.as_deref(), self.title.as_deref())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -72,22 +93,25 @@ pub struct PollQuery {
     pub search_id: String,
 }
 
-#[post("/api/metadata/search/unified", _: AuthSession)]
+#[post("/api/metadata/search/unified", _: AuthSession, client: OptionalClient)]
 pub async fn search_unified(
     input: UnifiedSearchQuery,
 ) -> Result<UnifiedCatalogSearch, ServerFnError> {
-    metadata::search_unified(
+    let answer = metadata::search_unified(
         &input.query,
         input.provider,
         input.limit.unwrap_or(metadata::UNIFIED_SEARCH_LIMIT),
-    )
-    .await
-    .map_err(failure_error)
+        input.seen,
+    );
+    match client.wait_for(answer).await {
+        Some(found) => found.map_err(failure_error),
+        None => Err(ServerFnError::new("The client hung up.")),
+    }
 }
 
 #[post("/api/metadata/album/detail", _: AuthSession)]
 pub async fn find_catalog_album(input: AlbumQuery) -> Result<CatalogAlbumDetail, ServerFnError> {
-    metadata::album_detail(&input.id)
+    metadata::album_detail(&input.id, input.known())
         .await
         .map_err(failure_error)
 }
@@ -96,7 +120,7 @@ pub async fn find_catalog_album(input: AlbumQuery) -> Result<CatalogAlbumDetail,
 pub async fn find_catalog_artist(
     input: ArtistCatalogQuery,
 ) -> Result<Option<ArtistCatalog>, ServerFnError> {
-    metadata::artist_catalog(&input.id, input.name.as_deref())
+    metadata::artist_catalog(&input.id, input.name.as_deref(), input.seen)
         .await
         .map_err(failure_error)
 }
@@ -158,46 +182,22 @@ pub async fn artist_discography(
 
 #[post("/api/metadata/album", _: AuthSession)]
 pub async fn find_album(input: AlbumQuery) -> Result<AlbumWithTracks, ServerFnError> {
-    metadata::album(&input.id).await.map_err(failure_error)
-}
-
-#[cfg(feature = "server")]
-async fn resolve_album_editions(input: AlbumEditionsQuery) -> Result<Vec<AlbumEdition>, Failure> {
-    let mbid = input
-        .id
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .and_then(|s| uuid::Uuid::parse_str(s).ok())
-        .map(|u| u.hyphenated().to_string());
-
-    if let Some(canonical_mbid) = mbid {
-        return soulbeet::musicbrainz::find_album_editions(&canonical_mbid)
-            .await
-            .map_err(|e| metadata::provider_failure(&e));
-    }
-
-    let artist = input.artist.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    let title = input.title.as_deref().map(str::trim).filter(|s| !s.is_empty());
-    if let (Some(artist), Some(title)) = (artist, title) {
-        return soulbeet::musicbrainz::find_album_editions_by_artist_title(artist, title)
-            .await
-            .map_err(|e| metadata::provider_failure(&e));
-    }
-
-    Err(Failure::new(
-        FailureCode::InvalidInput,
-        Stage::Input,
-        RetryAdvice::NotRetryable,
-        "Provide a MusicBrainz release/release-group ID or both artist and album title to list editions.",
-    ))
+    metadata::album(&input.id, input.known())
+        .await
+        .map_err(failure_error)
 }
 
 #[post("/api/metadata/editions", _: AuthSession)]
 pub async fn find_album_editions(
     input: AlbumEditionsQuery,
 ) -> Result<Vec<AlbumEdition>, ServerFnError> {
-    resolve_album_editions(input).await.map_err(failure_error)
+    metadata::editions(
+        input.id.as_deref(),
+        input.artist.as_deref(),
+        input.title.as_deref(),
+    )
+    .await
+    .map_err(failure_error)
 }
 
 #[post("/api/download/search/start", auth: AuthSession)]
@@ -237,7 +237,9 @@ mod tests {
         assert_eq!(
             a,
             AlbumQuery {
-                id: "8c1e2b5d-0f3a-4e6b-9d7c-2a1b3c4d5e6f".into()
+                id: "8c1e2b5d-0f3a-4e6b-9d7c-2a1b3c4d5e6f".into(),
+                artist: None,
+                title: None,
             }
         );
     }
@@ -252,6 +254,7 @@ mod tests {
                 query: "daft punk".into(),
                 provider: None,
                 limit: None,
+                seen: None,
             }
         );
 
@@ -267,6 +270,7 @@ mod tests {
                 query: "daft punk".into(),
                 provider: Some(CatalogProvider::Musicbrainz),
                 limit: Some(12),
+                seen: None,
             }
         );
 
@@ -277,6 +281,7 @@ mod tests {
             ArtistCatalogQuery {
                 id: "deezer:artist:27".into(),
                 name: None,
+                seen: None,
             }
         );
 
@@ -290,6 +295,7 @@ mod tests {
             ArtistCatalogQuery {
                 id: "5b11f4ce-a62d-471e-81fc-a69a8278c7da".into(),
                 name: Some("Nirvana".into()),
+                seen: None,
             }
         );
     }
@@ -353,18 +359,5 @@ mod tests {
                 title: Some("Abbey Road".into()),
             }
         );
-    }
-
-    #[cfg(feature = "server")]
-    #[tokio::test]
-    async fn metadata_editions_rejects_empty_lookup() {
-        let err = resolve_album_editions(AlbumEditionsQuery {
-            id: Some("not-a-uuid".into()),
-            artist: None,
-            title: Some("Abbey Road".into()),
-        })
-        .await
-        .unwrap_err();
-        assert_eq!(err.code, FailureCode::InvalidInput);
     }
 }

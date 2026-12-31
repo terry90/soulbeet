@@ -28,6 +28,10 @@ pub enum FfiPickTarget {
         album: Option<String>,
         recording_mbid: Option<String>,
         seconds: Option<u32>,
+        /// Those of the row of the catalog the song was asked from.
+        key: Option<String>,
+        disc: Option<u32>,
+        position: Option<u32>,
     },
     /// What a listener typed on the page of Direct search.
     Words {
@@ -109,6 +113,9 @@ impl From<DownloadQuery> for FfiPickTarget {
                     .map(|track| track.artist.clone())
                     .unwrap_or_default(),
                 album: track.as_ref().and_then(|track| track.album_title.clone()),
+                disc: track.as_ref().and_then(|track| track.disc),
+                position: track.as_ref().and_then(|track| track.position),
+                key: track.as_ref().and_then(|track| track.key.clone()),
                 recording_mbid: track.and_then(|track| track.mbid),
             },
         }
@@ -140,6 +147,9 @@ impl From<FfiPickTarget> for DownloadQuery {
                 album,
                 recording_mbid,
                 seconds,
+                key,
+                disc,
+                position,
             } => {
                 let mbid = recording_mbid.filter(|mbid| !mbid.trim().is_empty());
                 Self::new(vec![Track {
@@ -155,6 +165,9 @@ impl From<FfiPickTarget> for DownloadQuery {
                         .map(|seconds| format!("{}:{:02}", seconds / 60, seconds % 60)),
                     mbid,
                     release_mbid: None,
+                    key,
+                    disc,
+                    position,
                 }])
             }
             FfiPickTarget::Words { text, scope, .. } => Self::direct(text.trim(), scope.into()),

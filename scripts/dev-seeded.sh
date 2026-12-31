@@ -3,7 +3,7 @@
 #
 # Starts:
 #   1. Mock Navidrome (OpenSubsonic + Native API, SVG covers, playable ambient WAV) on :14533
-#   2. Optional e2e service stubs on dedicated ports :15030..15070 (Deezer, MB, slskd, Archive, LB)
+#   2. Optional e2e service stubs on dedicated ports :15030..15070 (MB, slskd, Archive, LB)
 #   3. Real Soulbeet debug binary on 0.0.0.0:9766 (or 127.0.0.1 with --local-only) with SOULBEET_DEV_AUTOLOGIN=1
 #   4. Seeds isolated SQLite DB under .runtime-dev/ (never touches prod or real music)
 #
@@ -33,7 +33,6 @@ STUB_SLSKD_PORT="${DEV_SLSKD_PORT:-15030}"
 STUB_MB_PORT="${DEV_MB_PORT:-15050}"
 STUB_LB_PORT="${DEV_LB_PORT:-15060}"
 STUB_LABS_PORT="${DEV_LABS_PORT:-15061}"
-STUB_DEEZER_PORT="${DEV_DEEZER_PORT:-15062}"
 STUB_GDSTUDIO_PORT="${DEV_GDSTUDIO_PORT:-15063}"
 STUB_ARCHIVE_PORT="${DEV_ARCHIVE_PORT:-15064}"
 STUB_AIRDCPP_PORT="${DEV_AIRDCPP_PORT:-15065}"
@@ -260,14 +259,12 @@ cmd_up() {
     fi
     assert_port_free "$STUB_SLSKD_PORT" "slskd-stub"
     assert_port_free "$STUB_MB_PORT" "mb-stub"
-    assert_port_free "$STUB_DEEZER_PORT" "deezer-stub"
     (cd "$REPO_DIR/e2e" && \
       launch_daemon stubs "$LOG_DIR/stubs.log" \
         env SLSKD_PORT="$STUB_SLSKD_PORT" \
             MB_PORT="$STUB_MB_PORT" \
             LB_PORT="$STUB_LB_PORT" \
             LABS_PORT="$STUB_LABS_PORT" \
-            DEEZER_PORT="$STUB_DEEZER_PORT" \
             GDSTUDIO_PORT="$STUB_GDSTUDIO_PORT" \
             ARCHIVE_PORT="$STUB_ARCHIVE_PORT" \
             AIRDCPP_PORT="$STUB_AIRDCPP_PORT" \
@@ -280,12 +277,12 @@ cmd_up() {
       "MUSICBRAINZ_HOST=127.0.0.1:${STUB_MB_PORT}"
       "LISTENBRAINZ_HOST=127.0.0.1:${STUB_LB_PORT}"
       "LISTENBRAINZ_LABS_HOST=127.0.0.1:${STUB_LABS_PORT}"
-      "DEEZER_HOST=127.0.0.1:${STUB_DEEZER_PORT}"
+      "DEEZER_HOST=127.0.0.1:9"
       "GDSTUDIO_HOST=127.0.0.1:${STUB_GDSTUDIO_PORT}"
       "ARCHIVE_HOST=127.0.0.1:${STUB_ARCHIVE_PORT}"
     )
   else
-    echo "Note: e2e/node_modules not found; running without local Deezer/MB/slskd stubs."
+    echo "Note: e2e/node_modules not found; running without local MB/slskd stubs."
   fi
 
   # 3. Start Soulbeet debug server with SOULBEET_DEV_AUTOLOGIN=1

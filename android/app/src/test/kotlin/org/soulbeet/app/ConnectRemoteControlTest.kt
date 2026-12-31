@@ -30,6 +30,8 @@ import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.StoredAuthKind
 import org.soulbeet.core.FfiMoveReceipt
 import org.soulbeet.media.PlaybackContinuation
+import org.soulbeet.core.CatalogArtistListener
+import org.soulbeet.core.CatalogSearchListener
 import org.soulbeet.core.CoreEventListener
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
@@ -2032,7 +2034,7 @@ class ConnectRemoteControlTest {
         override suspend fun getArtist(artistId: String): FfiArtist? = null
         override suspend fun getOrFetchCoverArt(coverArtId: String, size: UInt?): String = ""
         override suspend fun getRemoteAlbum(albumId: String, title: String): FfiRemoteAlbumDetail = throw UnsupportedOperationException()
-        override suspend fun getRemoteArtist(artistId: String, name: String?): FfiRemoteArtistDetail = throw UnsupportedOperationException()
+        override suspend fun getRemoteArtist(artistId: String, name: String?, more: CatalogArtistListener): FfiRemoteArtistDetail = throw UnsupportedOperationException()
         override suspend fun getShareHistory(direction: FfiShareDirection, limit: UInt?, offset: UInt?): FfiShareHistoryPage = throw UnsupportedOperationException()
         override fun isOfflineOnly(): Boolean = false
         var stats: FfiLibraryStats? = null
@@ -2104,7 +2106,8 @@ class ConnectRemoteControlTest {
         override suspend fun savePlaybackSession(session: FfiPersistedPlaybackSession) = Unit
         override suspend fun search(query: String, limit: UInt): FfiSearchResults = throw UnsupportedOperationException()
         override suspend fun searchLocal(query: String, limit: UInt): FfiSearchResults = throw UnsupportedOperationException()
-        override suspend fun searchRemote(query: String, provider: String?, limit: UInt): FfiRemoteCatalogResults = throw UnsupportedOperationException()
+        override suspend fun searchRemote(query: String, provider: String?, limit: UInt, more: CatalogSearchListener): FfiRemoteCatalogResults = throw UnsupportedOperationException()
+        override suspend fun catalogCover(releaseMbid: String, releaseGroupMbid: String?): ByteArray? = null
         override suspend fun setAcceptShares(acceptShares: Boolean): Boolean = acceptShares
         override fun oneStarDeletion(): Boolean? = oneStarKnown.takeIf { it == true || oneStarLine }
         override fun oneStarDeletionRead(): Boolean? = oneStarKnown

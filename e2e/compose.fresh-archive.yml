@@ -5,7 +5,8 @@ services:
     environment:
       ARCHIVE_HOST: catalog:5064
       MUSICBRAINZ_HOST: catalog:5050
-      DEEZER_HOST: catalog:5062
+      # Nothing listens there.
+      DEEZER_HOST: 127.0.0.1:9
       BEETS_CONFIG_OVERLAY: /beets-offline.yml
     configs:
       - source: offline

@@ -699,11 +699,16 @@ fn end_interrupted(ledger: &Ledger, job: &str, stage: Stage, why: &str) {
 async fn resume_search(
     ledger: &Ledger,
     resume: &dyn Resume,
-    job: UnfinishedJob,
+    mut job: UnfinishedJob,
     search_id: String,
     search: Option<StoredSearch>,
     now: i64,
 ) {
+    if let Some(search) = search.as_ref().filter(|s| s.query.album == job.wanted.album) {
+        if job.wanted.tracks.is_empty() {
+            job.wanted.tracks = search.query.tracks.clone();
+        }
+    }
     let live = search.and_then(|s| sources::live_search(Some(s), now).ok());
     let run = AutoRun {
         batch_id: uuid::Uuid::new_v4().to_string(),
@@ -1850,6 +1855,8 @@ mod tests {
         enqueued: Mutex<Vec<EnqueueStart>>,
         /// job, search id, stored groups
         searched: Mutex<Vec<(String, String, Option<usize>)>>,
+        /// What each of them asks for.
+        queries: Mutex<Vec<DownloadQuery>>,
         /// Each watched batch's id, duplicates rule and the cap of each slot of its pool.
         rules: Mutex<Vec<(String, DuplicateRule, Vec<usize>)>>,
         /// Each watched batch's slots, whether each has another source standing by.
@@ -1875,6 +1882,7 @@ mod tests {
                 found: Mutex::default(),
                 enqueued: Mutex::default(),
                 searched: Mutex::default(),
+                queries: Mutex::default(),
                 rules: Mutex::default(),
                 standing_by: Mutex::default(),
                 driven: Mutex::default(),
@@ -1989,7 +1997,8 @@ mod tests {
                 running,
             ));
         }
-        async fn search(&self, _: UserCtx, _: Folder, _: DownloadQuery, run: AutoRun) {
+        async fn search(&self, _: UserCtx, _: Folder, query: DownloadQuery, run: AutoRun) {
+            self.queries.lock().unwrap().push(query);
             self.searched.lock().unwrap().push((
                 run.job,
                 run.search_id,
@@ -2612,6 +2621,35 @@ mod tests {
             .expect("the search is stored again");
         assert!(renewed.expires_at > chrono::Utc::now().timestamp());
         assert_eq!(renewed.candidates, None);
+    }
+
+    #[tokio::test]
+    async fn an_album_that_was_queued_by_an_older_version_keeps_its_tracklist() {
+        let (ledger, db) = ledger().await;
+        let tmp = tempfile::tempdir().unwrap();
+        job_of(&ledger, &db, "j1", JobState::Searching, Some("s1"), vec![]).await;
+        ledger.record_search(search("s1")).await.unwrap();
+        ledger.settled().await;
+        // The older version kept the tracks with the search only, and ids of another catalog.
+        let album = r#""album":{"id":"deezer:album:302127","title":"Discovery",
+            "artist":"Daft Punk","release_date":"2001-03-07"}"#;
+        let track = r#"{"id":"deezer:track:3135553","title":"One More Time",
+            "artist":"Daft Punk","album_id":"deezer:album:302127","album_title":"Discovery",
+            "release_date":null,"duration":"05:20"}"#;
+        for (update, query) in [
+            ("UPDATE jobs SET wanted = ? WHERE id = 'j1'", format!(r#"{{{album},"tracks":[]}}"#)),
+            ("UPDATE searches SET query = ?", format!(r#"{{{album},"tracks":[{track}]}}"#)),
+        ] {
+            sqlx::query(update).bind(query).execute(&db).await.unwrap();
+        }
+
+        let started = Started::on(StubBackend::new(vec![]));
+        reconcile_in(&db, &ledger, &queue(), &started, tmp.path()).await;
+
+        let resumed = started.queries.lock().unwrap().clone();
+        assert_eq!(resumed.len(), 1);
+        assert_eq!(resumed[0].tracks[0].id, "deezer:track:3135553");
+        assert_eq!(resumed[0].tracks[0].duration_secs(), Some(320));
     }
 
     /// `id`'s slot `slot` row as stored.

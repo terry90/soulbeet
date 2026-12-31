@@ -33,9 +33,8 @@ pub const TTL_RECORDINGS: Duration = Duration::from_secs(30 * 86_400);
 pub const TTL_MBID: Duration = Duration::from_secs(30 * 86_400);
 pub const TTL_DEEZER_ARTIST: Duration = Duration::from_secs(30 * 86_400);
 pub const TTL_DEEZER_RADIO: Duration = Duration::from_secs(7 * 86_400);
-pub const TTL_DEEZER_SEARCH: Duration = Duration::from_secs(6 * 3_600);
-pub const TTL_MUSICBRAINZ_SEARCH: Duration = TTL_DEEZER_SEARCH;
-pub const TTL_DEEZER_DETAIL: Duration = Duration::from_secs(24 * 3_600);
+pub const TTL_MUSICBRAINZ_SEARCH: Duration = Duration::from_secs(6 * 3_600);
+pub const TTL_MUSICBRAINZ_PAGE: Duration = DAY;
 
 #[derive(Error, Debug)]
 #[error("{0}")]
@@ -86,6 +85,36 @@ fn incomplete_album_message(received: usize, total: Option<u32>) -> String {
         }
         _ => "Deezer didn’t send the full album. Please try again later.".into(),
     }
+}
+
+/// Upper bound on unhashed folded cache key fragments before hashing with SHA-256.
+const MAX_CACHE_FRAGMENT_CHARS: usize = 160;
+
+/// `raw` as a part of a cache key, hashed when it is long.
+pub(crate) fn bound_cache_fragment(raw: &str) -> String {
+    if raw.chars().count() <= MAX_CACHE_FRAGMENT_CHARS {
+        return raw.to_string();
+    }
+    use sha2::{Digest, Sha256};
+    use std::fmt::Write;
+    let prefix: String = raw.chars().take(96).collect();
+    let digest = Sha256::digest(raw.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    format!("{prefix}:sha256:{hex}")
+}
+
+/// The words of a search as part of a cache key: two spellings of one search share it.
+pub(crate) fn search_cache_fragment(query: &str) -> String {
+    let folded = shared::search_norm::fold_search_text(query);
+    let raw = if folded.is_empty() {
+        query.trim().to_lowercase()
+    } else {
+        folded
+    };
+    bound_cache_fragment(&raw)
 }
 
 /// Where the knowledge clients connect. An override takes `host[:port]` and
@@ -145,7 +174,7 @@ where
 /// The value stored under `key`. A value that does not parse reads as a
 /// miss: the cached types can change shape between releases, and the fresh
 /// answer then replaces the old entry.
-pub(crate) async fn read<T: DeserializeOwned>(
+pub async fn read<T: DeserializeOwned>(
     cache: &dyn KnowledgeCache,
     key: &str,
 ) -> Result<Option<T>, KnowledgeError> {
@@ -161,7 +190,7 @@ pub(crate) async fn read<T: DeserializeOwned>(
     }
 }
 
-pub(crate) async fn store<T: Serialize>(
+pub async fn store<T: Serialize>(
     cache: &dyn KnowledgeCache,
     key: &str,
     value: &T,

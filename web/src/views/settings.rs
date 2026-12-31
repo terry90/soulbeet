@@ -5,7 +5,7 @@ use shared::endless::{EndlessFeel, SonicControlAction, SonicIndexStatus, SonicIn
 use shared::replaygain::{sanitize_preamp_db, ReplayGainMode, MAX_PREAMP_DB, MIN_PREAMP_DB};
 use shared::system::{HealthLevel, StorageHealth};
 use ui::settings::{
-    AccountPanel, BadgeTone, ConnectedAppsPanel, ConnectionStatusPanel, DeletionChecksPanel,
+    AccountPanel, BadgeTone, CatalogPanel, ConnectedAppsPanel, ConnectionStatusPanel, DeletionChecksPanel,
     DiscoverySettingsPanel, FolderAdminPanel, InPlaceOf, LibrarySettingsPanel, LinkDevicePanel,
     NumberStepper, RemoteAccessPanel, ScopeLabel, SecurityStatusPanel,
     SegmentOption, SegmentedControl, SettingBadge, SettingChoiceRow, SettingLink, SettingList,
@@ -230,6 +230,7 @@ fn SettingsWorkspace(query: crate::SettingsQuery) -> Element {
                         },
                         SettingsTab::System if is_admin => rsx! {
                             ServiceStatus { is_admin }
+                            CatalogPanel {}
                             AudioAnalysisPanel {}
                             ConnectionStatusPanel {}
                             StorageHealthPanel {}

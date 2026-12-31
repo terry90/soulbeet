@@ -693,6 +693,9 @@ pub(crate) mod tests {
             duration: Some(length.into()),
             mbid: Some(format!("rec-{title}")),
             release_mbid: None,
+            key: None,
+            disc: None,
+            position: None,
         }
     }
 

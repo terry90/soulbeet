@@ -1,12 +1,16 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use shared::{
+    catalog_key::CatalogKey,
     download::{
         DownloadProgress, DownloadableItem, MatchChoices, QueuedDownload, SearchResult, SearchSpec,
         SkipKind, SourcePresence,
     },
     failure::{Failure, UserAction},
-    metadata::{AlbumEdition, AlbumWithTracks, SearchResult as MetadataSearchResult},
+    metadata::{
+        AlbumEdition, ArtistCatalog, CatalogAlbum, CatalogAlbumDetail,
+        CatalogArtist, CatalogTrack, SearchResult as MetadataSearchResult,
+    },
     recommendation::{
         CandidateSet, KnownMusic, Listen, Neighbour, PlayedArtist, PlayedTrack, ProfileConfig,
         RecordingFacts, SignalReport, SourceErrors, TimePeriod, TrackRef, UserMusicProfile,
@@ -20,6 +24,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::backend_error::BackendResult;
+use crate::catalog_track::{
+    ArtistRef, DeezerId, EditionsOf, LateAlbum, LinkedToDeezer, TrackFound,
+};
 use crate::history::HistoryError;
 use crate::knowledge::{distinct_mbids, CacheError, KnowledgeError};
 use crate::listenbrainz::models::LabsRecordingNeighbour;
@@ -59,16 +66,71 @@ pub trait MetadataProvider: Send + Sync {
         });
         Ok(results)
     }
+}
 
-    async fn get_album(&self, id: &str) -> std::result::Result<AlbumWithTracks, MetadataError>;
+/// The music catalog. The copy on this server and MusicBrainz itself both read it, and name
+/// everything by the same MBIDs, so that a row of one opens in the other.
+///
+/// A reader answers `MetadataError::NotFound` for an id it does not know, and any other error when
+/// it could not look. The rows of each section come best first.
+#[async_trait]
+pub trait CatalogReader: Send + Sync {
+    /// Changes whenever the rows can. None for one that is asked live.
+    fn generation(&self) -> Option<&str>;
 
-    /// Lists distinct official audio editions (pressings) for an album release or release group.
-    async fn get_album_editions(
+    async fn find_tracks(
         &self,
-        _id: &str,
-    ) -> std::result::Result<Vec<AlbumEdition>, MetadataError> {
+        query: &str,
+        limit: usize,
+    ) -> std::result::Result<Vec<CatalogTrack>, MetadataError>;
+
+    async fn find_albums(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> std::result::Result<Vec<CatalogAlbum>, MetadataError>;
+
+    async fn find_artists(
+        &self,
+        query: &str,
+        limit: usize,
+    ) -> std::result::Result<Vec<CatalogArtist>, MetadataError>;
+
+    /// The release with its tracks by disc and position, each with its key.
+    async fn album_detail(
+        &self,
+        release_mbid: &str,
+    ) -> std::result::Result<CatalogAlbumDetail, MetadataError>;
+
+    async fn artist_catalog(
+        &self,
+        artist: ArtistRef<'_>,
+        limit: usize,
+    ) -> std::result::Result<ArtistCatalog, MetadataError>;
+
+    /// The albums, EPs and singles of the artist beside the release groups `known`. Empty for a
+    /// reader that has nothing to add to another one.
+    async fn late_albums(
+        &self,
+        _artist_mbid: &str,
+        _known: &[String],
+    ) -> std::result::Result<Vec<LateAlbum>, MetadataError> {
         Ok(Vec::new())
     }
+
+    /// Every official pressing. Two that differ in any fact the listener can see stay two.
+    async fn editions(
+        &self,
+        of: EditionsOf<'_>,
+    ) -> std::result::Result<Vec<AlbumEdition>, MetadataError>;
+
+    async fn find_by_key(&self, key: &CatalogKey)
+        -> std::result::Result<TrackFound, MetadataError>;
+
+    async fn linked_to_deezer(
+        &self,
+        id: DeezerId,
+    ) -> std::result::Result<LinkedToDeezer, MetadataError>;
 }
 
 /// A source of files. Files of a `download` call land at

@@ -1,0 +1,228 @@
+{
+ "id": "b0000001-1111-4111-8111-111111111111",
+ "title": "Night Ferry",
+ "status": "Official",
+ "date": "2009-09-07",
+ "country": "GB",
+ "barcode": "0724384960650",
+ "disambiguation": "remastered",
+ "artist-credit": [
+  {
+   "name": "Marrow Choir",
+   "joinphrase": "",
+   "artist": {
+    "id": "a0000001-2222-4222-8222-222222222222",
+    "name": "Marrow Choir",
+    "sort-name": "Marrow Choir"
+   }
+  }
+ ],
+ "release-group": {
+  "id": "c0000001-5555-4555-8555-555555555555",
+  "title": "Night Ferry",
+  "primary-type": "Album",
+  "secondary-types": [],
+  "first-release-date": "2001-03-12"
+ },
+ "media": [
+  {
+   "position": 2,
+   "format": "CD",
+   "track-count": 2,
+   "tracks": [
+    {
+     "id": "70000003-3333-4333-8333-333333333333",
+     "number": "1",
+     "position": 1,
+     "title": "Harbour (acoustic)",
+     "length": 201000,
+     "recording": {
+      "id": "e0000003-4444-4444-8444-444444444444",
+      "title": "Harbour",
+      "length": 199000,
+      "video": false,
+      "disambiguation": "",
+      "isrcs": [],
+      "artist-credit": [
+       {
+        "name": "Marrow Choir",
+        "joinphrase": "",
+        "artist": {
+         "id": "a0000001-2222-4222-8222-222222222222",
+         "name": "Marrow Choir",
+         "sort-name": "Marrow Choir"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "id": "70000004-3333-4333-8333-333333333333",
+     "number": "2",
+     "position": 2,
+     "title": "Last Boat",
+     "length": null,
+     "recording": {
+      "id": "e0000004-4444-4444-8444-444444444444",
+      "title": "Last Boat",
+      "length": 187000,
+      "video": false,
+      "disambiguation": "",
+      "isrcs": [],
+      "artist-credit": [
+       {
+        "name": "Marrow Choir",
+        "joinphrase": "",
+        "artist": {
+         "id": "a0000001-2222-4222-8222-222222222222",
+         "name": "Marrow Choir",
+         "sort-name": "Marrow Choir"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "position": 1,
+   "format": "CD",
+   "track-count": 3,
+   "tracks": [
+    {
+     "id": "70000001-3333-4333-8333-333333333333",
+     "number": "1",
+     "position": 1,
+     "title": "Slack Tide",
+     "length": 254000,
+     "recording": {
+      "id": "e0000001-4444-4444-8444-444444444444",
+      "title": "Slack Tide (2009 mix)",
+      "length": 250000,
+      "video": false,
+      "disambiguation": "",
+      "isrcs": [
+       "GBAAA0900001"
+      ],
+      "artist-credit": [
+       {
+        "name": "Marrow Choir",
+        "joinphrase": "",
+        "artist": {
+         "id": "a0000001-2222-4222-8222-222222222222",
+         "name": "Marrow Choir",
+         "sort-name": "Marrow Choir"
+        }
+       }
+      ]
+     },
+     "artist-credit": [
+      {
+       "name": "Marrow Choir",
+       "joinphrase": " feat. ",
+       "artist": {
+        "id": "a0000001-2222-4222-8222-222222222222",
+        "name": "Marrow Choir",
+        "sort-name": "Marrow Choir"
+       }
+      },
+      {
+       "name": "Ilse Vant",
+       "joinphrase": "",
+       "artist": {
+        "id": "a0000002-2222-4222-8222-222222222222",
+        "name": "Ilse Vant",
+        "sort-name": "Ilse Vant"
+       }
+      }
+     ]
+    },
+    {
+     "id": "70000005-3333-4333-8333-333333333333",
+     "number": "2",
+     "position": 2,
+     "title": "Making the Ferry",
+     "length": 60000,
+     "recording": {
+      "id": "e0000005-4444-4444-8444-444444444444",
+      "title": "Making the Ferry",
+      "length": 60000,
+      "video": true,
+      "disambiguation": "",
+      "isrcs": [],
+      "artist-credit": [
+       {
+        "name": "Marrow Choir",
+        "joinphrase": "",
+        "artist": {
+         "id": "a0000001-2222-4222-8222-222222222222",
+         "name": "Marrow Choir",
+         "sort-name": "Marrow Choir"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "id": "70000002-3333-4333-8333-333333333333",
+     "number": "3",
+     "position": 3,
+     "title": "Lanterns",
+     "length": 180000,
+     "recording": {
+      "id": "e0000002-4444-4444-8444-444444444444",
+      "title": "Lanterns",
+      "length": 180000,
+      "video": false,
+      "disambiguation": "",
+      "isrcs": [],
+      "artist-credit": [
+       {
+        "name": "Marrow Choir",
+        "joinphrase": "",
+        "artist": {
+         "id": "a0000001-2222-4222-8222-222222222222",
+         "name": "Marrow Choir",
+         "sort-name": "Marrow Choir"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  {
+   "position": 3,
+   "format": "DVD-Video",
+   "track-count": 1,
+   "tracks": [
+    {
+     "id": "70000006-3333-4333-8333-333333333333",
+     "number": "1",
+     "position": 1,
+     "title": "Film",
+     "length": 1000000,
+     "recording": {
+      "id": "e0000006-4444-4444-8444-444444444444",
+      "title": "Film",
+      "length": 1000000,
+      "video": false,
+      "disambiguation": "",
+      "isrcs": [],
+      "artist-credit": [
+       {
+        "name": "Marrow Choir",
+        "joinphrase": "",
+        "artist": {
+         "id": "a0000001-2222-4222-8222-222222222222",
+         "name": "Marrow Choir",
+         "sort-name": "Marrow Choir"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ ]
+}

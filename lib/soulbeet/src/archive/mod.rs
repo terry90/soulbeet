@@ -419,6 +419,9 @@ mod tests {
                 duration: None,
                 mbid: None,
                 release_mbid: None,
+                key: None,
+                disc: None,
+                position: None,
             }],
         );
         let refused = before.start_search(&spec).await.unwrap_err();

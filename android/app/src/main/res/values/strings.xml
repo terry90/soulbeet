@@ -1642,7 +1642,6 @@
         <item quantity="other">%1$d tracks are already downloading</item>
     </plurals>
     <string name="search_already_in_library">%1$s is already in your library</string>
-    <string name="search_back_to_search">Direct search, back to search</string>
     <string name="search_bar_aria">Search music</string>
     <string name="search_best_match">Best match</string>
     <string name="search_catalog_connect">Connect your server in Settings to search the catalog.</string>
@@ -1667,11 +1666,9 @@
     <string name="search_catalog_show_all">Show all</string>
     <string name="search_catalog_too_long">Catalog took too long</string>
     <string name="search_checking_folder">Checking…</string>
-    <string name="search_choose_a_source">Choose a source</string>
     <string name="search_choose_edition_aria">Choose album edition</string>
     <string name="search_choose_other_source">Choose another source</string>
     <string name="search_choose_source_named">Choose a source for %1$s</string>
-    <string name="search_clear_search">Clear search</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d track</item>
         <item quantity="other">%2$s/%1$d tracks</item>
@@ -1682,14 +1679,12 @@
     <string name="search_desktop_return_default">Return to default catalog</string>
     <string name="search_desktop_singles">Singles</string>
     <string name="search_direct_empty_body">Type an artist, album, song or file name above, then choose what to look for.</string>
-    <string name="search_direct_empty_title">Search your sources directly</string>
+    <string name="search_direct_empty_title">Look in your sources</string>
     <string name="search_direct_failed">Couldn’t reach the sources</string>
-    <string name="search_direct_input_aria">Search sources directly by artist, album, track, or filename</string>
+    <string name="search_direct_input_aria">Search sources by artist, album, song or file name</string>
     <string name="search_direct_retry">Try again, or come back later.</string>
-    <string name="search_direct_scope_aria">Direct search scope</string>
-    <string name="search_direct_search">Direct search</string>
-    <string name="search_direct_sources_aria">Direct search sources</string>
     <string name="search_direct_too_long">Sources took too long</string>
+    <string name="search_disc_number">Disc %1$s</string>
     <string name="search_dismiss_notice">Dismiss notice</string>
     <string name="search_download_aria">Download</string>
     <string name="search_download_failed">Couldn’t download</string>
@@ -1701,6 +1696,7 @@
     <string name="search_download_play_song">Download and play %1$s</string>
     <string name="search_downloading_named">Downloading %1$s</string>
     <string name="search_downloading_named_percent">Downloading %1$s, %2$s%%</string>
+    <string name="search_edition_barcode">Barcode %1$s</string>
     <string name="search_editions_btn">Editions</string>
     <plurals name="search_fans_count">
         <item quantity="one">%1$d fan</item>
@@ -1728,7 +1724,7 @@
     <string name="search_held_connecting">Still connecting to your library. Try again in a moment.</string>
     <string name="search_held_no_connection">No connection to the server. You can download when it is back.</string>
     <string name="search_in_your_library">In your library</string>
-    <string name="search_loading_editions">Loading official audio editions...</string>
+    <string name="search_loading_editions">Loading editions…</string>
     <string name="search_lossy_from">Lossy, from %1$s</string>
     <string name="search_lossy_hidden_note">Your download quality choice in Settings &gt; My Library hides sources that only offer standard quality.</string>
     <string name="search_musicbrainz">Search MusicBrainz</string>
@@ -1736,8 +1732,8 @@
         <item quantity="one">%1$d source</item>
         <item quantity="other">%1$d sources</item>
     </plurals>
-    <string name="search_no_direct_source">No enabled download source supports direct search.</string>
-    <string name="search_no_editions_title">No alternate audio editions found</string>
+    <string name="search_no_direct_source">None of your sources can be searched here.</string>
+    <string name="search_no_editions_title">No other editions found</string>
     <string name="search_no_folder_download">Choose a music folder in Settings &gt; My Library before downloading.</string>
     <string name="search_no_other_source_song">No other source has this song</string>
     <string name="search_no_other_source_songs">No other source has these songs</string>
@@ -1749,6 +1745,7 @@
     <string name="search_not_downloaded_named">Couldn’t download %1$s</string>
     <string name="search_open_settings">Open Settings</string>
     <string name="search_other_artists_named">Other artists named %1$s</string>
+    <string name="search_other_editions">Other editions</string>
     <plurals name="search_others_queued">
         <item quantity="one">The other song is queued.</item>
         <item quantity="other">The other %1$d songs are queued.</item>
@@ -1807,7 +1804,13 @@
     <string name="search_release_remix">Remix</string>
     <string name="search_release_single">Single</string>
     <string name="search_release_soundtrack">Soundtrack</string>
+    <string name="search_released_in_europe">Europe</string>
+    <string name="search_released_worldwide">Worldwide</string>
     <string name="search_releases_incomplete">Not all are listed</string>
+    <plurals name="search_releases_more">
+        <item quantity="one">Show %1$d more</item>
+        <item quantity="other">Show %1$d more</item>
+    </plurals>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s queued, %1$d needs a source</item>
         <item quantity="other">%2$s queued, %1$d need a source</item>
@@ -1855,12 +1858,16 @@
     <string name="search_source_page">Source page</string>
     <string name="search_sources_btn">Search sources</string>
     <string name="search_sources_prefix">Sources: %1$s</string>
+    <string name="search_sources_ready_body">Choose what to look for and where, then press Search sources. Nothing is sent before that.</string>
     <string name="search_state_already_downloading">Already downloading</string>
     <string name="search_state_busy">Busy</string>
     <string name="search_state_not_confirmed">Couldn’t confirm</string>
     <string name="search_state_not_sent">Not sent</string>
     <string name="search_state_not_shared">Not shared</string>
     <string name="search_toast_no_match">No confident match for %1$s.</string>
+    <string name="search_try_sources">Try sources</string>
+    <string name="search_view_music">Music</string>
+    <string name="search_view_sources">Sources</string>
     <string name="search_view_transfer">View transfer</string>
     <string name="search_view_transfers">View transfers</string>
     <string name="settings_advanced_changed">Show changed settings</string>
