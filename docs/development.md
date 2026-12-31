@@ -10,7 +10,7 @@ Start with the tests closest to the change, then cover the clients and services 
 | --- | --- |
 | Server and shared libraries | `cargo test --workspace --exclude desktop --features server,dioxus/server --lib --locked` |
 | Web routes in the server binary | `cargo test -p web --features server,dioxus/server --bins --locked` |
-| Browser build | `cargo check -p web --target wasm32-unknown-unknown --no-default-features --features web --locked` |
+| Browser build | `cargo clippy -p web --target wasm32-unknown-unknown --no-default-features --features web --locked -- -D warnings` |
 | Providers and discovery | `cargo test -p soulbeet --lib --locked` |
 | Native client core | `cargo test -p client-core --locked` |
 | Desktop | `cargo test -p desktop --locked` |

@@ -6,8 +6,15 @@ await-holding-invalid-types = [
   "dioxus_signals::WriteLock",
   { path = "dioxus_signals::WriteLock", reason = "Write should not be held over an await point. This will cause any reads or writes to fail while the await is pending since the write borrow is still active." },
 ]
-large-error-threshold = 256
 disallowed-methods = [
+  { path = "dioxus_core::Task::cancel", reason = "In Dioxus 0.7.10 the app hangs when the task was about to run. Use ui::use_one_task." },
+  { path = "dioxus_core::Task::poll_now", reason = "In Dioxus 0.7.10 the app hangs when the task was about to run. Use ui::use_one_task." },
+  { path = "dioxus_core::remove_future", reason = "In Dioxus 0.7.10 the app hangs when the task was about to run. Use ui::use_one_task." },
+  { path = "dioxus_hooks::UseFuture::cancel", reason = "In Dioxus 0.7.10 the app hangs when the task was about to run. Use ui::use_one_task." },
+  { path = "dioxus_hooks::Resource::cancel", reason = "In Dioxus 0.7.10 the app hangs when the task was about to run. Use ui::use_one_task." },
+  { path = "dioxus_hooks::Action::cancel", reason = "In Dioxus 0.7.10 the app hangs when the task was about to run. Use ui::use_one_task." },
+  { path = "dioxus_hooks::Action::reset", reason = "In Dioxus 0.7.10 the app hangs when the task was about to run. Use ui::use_one_task." },
+  { path = "dioxus_fullstack_core::Loader::cancel", reason = "In Dioxus 0.7.10 the app hangs when the task was about to run. Use ui::use_one_task." },
   { path = "musicbrainz_rs::FetchQuery::execute", reason = "It asks musicbrainz.org unencrypted. Use `Ask::ask`." },
   { path = "musicbrainz_rs::FetchQuery::execute_with_client", reason = "It asks musicbrainz.org unencrypted. Use `Ask::ask`." },
   { path = "musicbrainz_rs::SearchQuery::execute", reason = "It asks musicbrainz.org unencrypted. Use `Ask::ask`." },
@@ -18,3 +25,4 @@ disallowed-methods = [
   { path = "musicbrainz_rs::ApiRequest::get_json", reason = "It asks musicbrainz.org unencrypted. Use `request::get_json`." },
   { path = "musicbrainz_rs::ApiRequest::send_raw", reason = "It asks musicbrainz.org unencrypted. Use `request::send`." },
 ]
+large-error-threshold = 256

@@ -9,9 +9,9 @@ use shared::member_remote::{MemberAccess, MemberAction, MemberPlayer};
 
 use super::{ConnectEqBars, DeviceNames, INSIDE, NAME, SMALL, TILE};
 use crate::{
-    format_duration, monotonic_ms, sleep_ms, use_i18n, Autofill, Button, ButtonShape, ButtonSize,
-    ButtonVariant, FieldLook, IconChevronRight, IconLoader, IconPause, IconPlay, IconSkipBack,
-    IconSkipForward, IconUser, IconVolume2, IconX, TextInput, Translator,
+    format_duration, monotonic_ms, sleep_ms, use_i18n, use_one_task, Autofill, Button, ButtonShape,
+    ButtonSize, ButtonVariant, FieldLook, IconChevronRight, IconLoader, IconPause, IconPlay,
+    IconSkipBack, IconSkipForward, IconUser, IconVolume2, IconX, TextInput, Translator,
 };
 
 type Request<T> = LocalBoxFuture<'static, Result<T, ()>>;
@@ -312,15 +312,16 @@ fn Players(
     });
     let mut sending = use_signal(|| false);
     let mut failed = use_signal(|| false);
-    let mut poll = use_future({
+    let poll = use_one_task();
+    let watch = use_callback({
         let account = account.clone();
         let read = client.players;
         let access = client.access;
-        move || {
+        move |()| {
             let read = read.clone();
             let access = access.clone();
             let account = account.clone();
-            async move {
+            poll.run(async move {
                 failed.set(false);
                 loop {
                     let result = bounded(read(account.clone())).await;
@@ -367,9 +368,10 @@ fn Players(
                     sending.set(false);
                     sleep_ms(2_000).await;
                 }
-            }
+            });
         }
     });
+    use_hook(|| watch.call(()));
     let send = use_callback(move |(session, action): (String, MemberAction)| {
         let Page::Player(id) = page() else { return };
         let valid = players.peek().iter().any(|p| {
@@ -381,7 +383,7 @@ fn Players(
             return;
         }
         // Discard any read that began before the action. Only a new report confirms it.
-        poll.cancel();
+        poll.stop();
         sending.set(true);
         let when_sent = *visit.peek();
         let request = (client.control)(account.clone(), id, session, action);
@@ -394,7 +396,7 @@ fn Players(
             } else {
                 sleep_ms(350).await;
             }
-            poll.restart();
+            watch.call(());
         });
     });
 
@@ -402,7 +404,7 @@ fn Players(
     match page() {
         Page::List if failed() && supported() == Some(true) => rsx! {
             p { role: "status", class: "py-[16px] {SMALL}", "{t.member_unavailable()}" }
-            Button { variant: ButtonVariant::Secondary, size: ButtonSize::Lg, onclick: move |_| poll.restart(),
+            Button { variant: ButtonVariant::Secondary, size: ButtonSize::Lg, onclick: move |_| watch.call(()),
                 "{t.player_devices_try_again()}"
             }
         },

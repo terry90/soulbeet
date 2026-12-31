@@ -9,10 +9,10 @@ use shared::client::{ConnectDevice, DevicePlatform};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    format_duration, sleep_ms, use_device_moves, use_player, DecisionSong, DeviceAct, DeviceMoves,
-    FailureAction, IconCar, IconDiscover, IconInfo, IconLaptop, IconMonitor, IconMusic,
-    IconPictureInPicture2, IconPlay, IconRepeat, IconRepeatOne, IconShuffle, IconSkipBack,
-    IconSkipForward, IconSmartphone, IconStar, IconVolume1, IconVolume2, IconVolumeX,
+    format_duration, sleep_ms, use_device_moves, use_one_task, use_player, DecisionSong, DeviceAct,
+    DeviceMoves, FailureAction, IconCar, IconDiscover, IconInfo, IconLaptop, IconMonitor,
+    IconMusic, IconPictureInPicture2, IconPlay, IconRepeat, IconRepeatOne, IconShuffle,
+    IconSkipBack, IconSkipForward, IconSmartphone, IconStar, IconVolume1, IconVolume2, IconVolumeX,
     PlaybackNotice, PlayerTrack, PlayingBars, RepeatMode, SongDecision, StarStrip, StarStripSize,
 };
 
@@ -914,19 +914,16 @@ pub fn StudioPlayerBar(
     let last_attempt = use_last_attempt();
     // The tools come back where Retry or Pause stood, but not under the end of a double click.
     let mut tools_wait = use_signal(|| false);
-    let mut tools_return = use_signal(|| None::<dioxus::core::Task>);
+    let tools_return = use_one_task();
     use_effect(use_reactive!(|action_beside_song| {
-        if let Some(task) = tools_return.replace(None) {
-            task.cancel();
-        }
+        tools_return.stop();
         if action_beside_song {
             tools_wait.set(true);
         } else if *tools_wait.peek() {
-            let task = spawn(async move {
+            tools_return.run(async move {
                 crate::sleep_ms(DOUBLE_CLICK_MS as u32).await;
                 tools_wait.set(false);
             });
-            tools_return.set(Some(task));
         }
     }));
     let preview_hint = super::i18n::discovery_preview_badge_tooltip(
