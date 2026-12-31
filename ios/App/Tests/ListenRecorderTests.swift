@@ -103,7 +103,7 @@ struct ListenRecorderTests {
         await bench.player.play([bench.songs[0]], at: 0, shuffled: false, source: PlaylistSource(id: "p", songIDs: ["a"]))
         bench.player.addToQueue([bench.songs[2]])
         bench.player.next()
-        try await bench.eventually { bench.player.currentSong?.id == "c" && bench.player.state == .playing }
+        try await bench.eventually { bench.engine.loaded.last == "c/original" && bench.player.state == .playing }
         bench.engine.move(to: 4)
         #expect(await heard(bench) == ["c album #2 4000"])
     }

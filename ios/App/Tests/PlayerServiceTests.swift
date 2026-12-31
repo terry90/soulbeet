@@ -516,6 +516,101 @@ final class PlayerServiceTests {
         try await eventually { engine.next?.name == "c/original" }
     }
 
+    // MARK: An error that comes too late
+
+    /// From the first song to the second.
+    private let ways: [(name: String, leave: @MainActor (PlayerService) -> Void)] = [
+        ("next", { $0.next() }), ("tap", { $0.jump(to: $0.queue.entries[1].id) }),
+        ("remove", { $0.remove($0.queue.entries[0].id) }),
+    ]
+
+    @Test func theErrorOfASongThatWasLeftTakesNothingFromTheNextOne() async throws {
+        engine.playsAtOnce = false
+        for way in ways {
+            for last in ["a/original", "a/mp3320"] {
+                await player.play(songs, at: 0, shuffled: false)
+                if last == "a/mp3320" { engine.fail() }
+                try await eventually { engine.loaded.last == last }
+                way.leave(player)
+                engine.fail()
+                try await eventually { engine.loaded.last == "b/original" }
+                // Long enough for the sync that must not come.
+                try await Task.sleep(for: .milliseconds(50))
+                #expect(engine.loaded.suffix(2) == [last, "b/original"], "\(way.name)")
+                #expect(player.currentSong?.id == "b" && player.notice == nil, "\(way.name), \(last)")
+            }
+        }
+    }
+
+    /// The error came first, and the song was left before the player went on.
+    @Test func offlineASongThatWasLeftAfterItsErrorTakesNothingFromTheNextOne() async throws {
+        engine.playsAtOnce = false
+        core.answers.files = ["b", "c"]
+        for way in ways {
+            connection.update(isOnline: true, isLimited: false)
+            await player.play(songs, at: 0, shuffled: false)
+            goOffline()
+            engine.fail()
+            way.leave(player)
+            try await eventually { engine.loaded.last == file("b") }
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(engine.loaded.suffix(2) == ["a/original", file("b")], "\(way.name)")
+            #expect(player.currentSong?.id == "b" && player.notice == nil, "\(way.name)")
+        }
+    }
+
+    @Test func theErrorOfTheOldQueueTakesNothingFromTheNewOne() async throws {
+        engine.playsAtOnce = false
+        await player.play(songs, at: 0, shuffled: false)
+        engine.fail()
+        try await eventually { engine.loaded.last == "a/mp3320" }
+        let tap = Task { await player.play(songs, at: 2, shuffled: false) }
+        engine.fail()
+        await tap.value
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(engine.loaded == ["a/original", "a/mp3320", "c/original"])
+        #expect(player.currentSong?.id == "c" && player.notice == nil)
+    }
+
+    /// The engine went on by itself while the sync after the error still ran.
+    @Test func aPreparedSongThatBeganAfterAnErrorGoesOn() async throws {
+        await player.play(songs, at: 0, shuffled: false)
+        engine.fail()
+        try await eventually { engine.loaded.last == "a/mp3320" && engine.next?.name == "b/original" }
+        core.answers.holdsSync = true
+        engine.fail()
+        try await eventually { core.journal.all.contains("sync") }
+        engine.pass(1)
+        core.answers.holdsSync = false
+        try await eventually { sync.lastSync != nil }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(engine.loaded == ["a/original", "a/mp3320"] && player.state == .playing)
+        #expect(player.currentSong?.id == "b" && player.notice == nil)
+    }
+
+    @Test func aTapWinsOverASongThatEndsInTheSameMoment() async throws {
+        await player.play(songs, at: 0, shuffled: false)
+        try await eventually { engine.next?.name == "b/original" }
+        player.jump(to: player.queue.entries[3].id)
+        engine.finish()
+        try await eventually { engine.loaded.last == "d/original" && player.state == .playing }
+        #expect(engine.loaded == ["a/original", "d/original"] && player.currentSong?.id == "d")
+    }
+
+    @Test func aPressRightAfterATapIsForTheTappedSong() async throws {
+        await player.play(songs, at: 0, shuffled: false)
+        player.pause()
+        player.jump(to: player.queue.entries[2].id)
+        player.togglePlay()
+        #expect(player.state == .loading && !engine.isPlaying)
+        try await eventually { player.state == .playing }
+        #expect(engine.loaded == ["a/original", "c/original"])
+        player.jump(to: player.queue.entries[4].id)
+        player.togglePlay()
+        try await eventually { engine.loaded.last == "e/original" }
+        #expect(player.state == .paused && !engine.isPlaying)
+    }
+
     // MARK: A pause for a preview
 
     @Test func onlyAPauseOfTheListenerIsSharedDuringAPreview() async throws {

@@ -609,6 +609,11 @@ final class PlayerService {
     private func startSoon() {
         newPlay()
         failuresInARow = 0
+        // What the engine still tells about the old song must not reach the new one.
+        turn += 1
+        upcomingTurn += 1
+        current = nil
+        upcoming = []
         Task { await start() }
     }
 
@@ -756,6 +761,8 @@ final class PlayerService {
             queue.jump(to: upcoming[index].entry.id)
             current = upcoming[index]
             upcoming.removeFirst(index + 1)
+            // The sync after an error of the song before may still run.
+            turn += 1
             upcomingTurn += 1
             newPlay()
         case .finished(let id):
@@ -776,7 +783,9 @@ final class PlayerService {
             } else if let current, current.id == id {
                 self.current = nil
                 state = wantsToPlay ? .loading : .paused
-                Task { await failed(current) }
+                // The song can be left before the task runs.
+                let turn = turn
+                Task { if turn == self.turn { await failed(current) } }
             }
         case .reset:
             current = nil
