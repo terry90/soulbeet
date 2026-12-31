@@ -197,8 +197,10 @@ class LockScreenDecisionTest {
     ) {
         val app = ApplicationProvider.getApplicationContext<Application>()
         val account = AppPreferencesStore(app, { it }, { it })
-        if (signedIn) {
-            runBlocking { account.saveSession("http://127.0.0.1:9", StoredAuthKind.BEARER, "token", "listener") }
+        runBlocking {
+            // Not in the player: the settings come later on a slow machine and would take its place there.
+            account.setLibrarySecondaryAction(secondary)
+            if (signedIn) account.saveSession("http://127.0.0.1:9", StoredAuthKind.BEARER, "token", "listener")
         }
         val core = Core(
             ConnectRemoteControlTest.StubCoreClient(emptyMap()),
@@ -224,7 +226,6 @@ class LockScreenDecisionTest {
                 connecting.isDone && !vm.uiState.value.isBooting && vm.uiState.value.playback.currentTrackId == "song"
             }
             lockScreen = connecting.get()
-            repository.setLibrarySecondaryAction(secondary)
             Phone(vm, core, lockScreen).check()
         } finally {
             slow?.complete(Unit)
