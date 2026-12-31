@@ -3378,6 +3378,7 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         player = local
         local.addListener(playerListener)
         sessionPlayer = localTransport
+        sessionPlayer.takeOver()
         sessionPlayer.showNotice(null, failed = false)
         mediaLibrarySession?.setPlayer(sessionPlayer)
     }

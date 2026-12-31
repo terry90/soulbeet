@@ -19,6 +19,12 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.time.Duration
 import java.util.Collections
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -35,8 +41,11 @@ import org.robolectric.util.ReflectionHelpers
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiClipAsk
 import org.soulbeet.core.FfiClipReport.ENDED
+import org.soulbeet.core.FfiClipReport.FAILED
+import org.soulbeet.core.FfiClipReport.INTERRUPTED
 import org.soulbeet.core.FfiClipReport.READY
 import org.soulbeet.core.FfiClipReport.SOUNDING
+import org.soulbeet.core.FfiConnectCommand
 import org.soulbeet.core.FfiConnectDevice
 import org.soulbeet.core.FfiConnectEvent
 import org.soulbeet.core.FfiConnectState
@@ -169,6 +178,7 @@ class ClipsOverCastTest {
         repository.reset()
         SoulbeetCoreProvider.install(core)
         val service = Robolectric.buildService(SoulbeetMediaLibraryService::class.java).create()
+        val castEnds = CoroutineScope(Dispatchers.Main.immediate)
         try {
             val name = ComponentName(app, SoulbeetMediaLibraryService::class.java)
             val binder = service.get().onBind(Intent(MediaLibraryService.SERVICE_INTERFACE).setComponent(name))
@@ -186,8 +196,14 @@ class ClipsOverCastTest {
             vm.clips.list(MUSIC_RESULTS, "tidal", true, setOf("a"))
             vm.clips.see(MUSIC_RESULTS, listOf("a"))
             waitFor("the answer") { vm.clips.ui.value.rows[MUSIC_RESULTS]?.get("a")?.state == FfiRowClip.READY }
+            // As the service does with a real speaker. The app is there before it.
+            castEnds.launch {
+                repository.playbackState.map { it.offlineOnly || it.isRemoteControlling }.distinctUntilChanged()
+                    .collect { if (it && music.castName != null) speaker.leave() }
+            }
             check()
         } finally {
+            castEnds.cancel()
             store.clear()
             service.destroy()
             SoulbeetCoreProvider.clear()
@@ -399,5 +415,215 @@ class ClipsOverCastTest {
         waitFor("the music again") { speaker.told.last() == "play" }
         speaker.says("PLAYING", 34_000)
         waitFor("a new offer") { shown.last().run { first.isPlaying && second != null } }
+    }
+
+    /** The music stays as it is, whatever comes. The speaker heard [told] and nothing more. */
+    private fun assertStaysPaused(vararg told: String) {
+        settle(Duration.ofSeconds(40))
+        assertNull(vm.clips.ui.value.live)
+        assertFalse(music.playWhenReady)
+        assertEquals(told.toList(), speaker.told)
+        assertEquals("the phone stays silent", 0, phoneStarts)
+        assertEquals(listOf("first"), app.announced)
+    }
+
+    /** The preview is over, the music plays on the speaker again, and nobody counted it twice. */
+    private fun assertGoesOn(vararg told: String) {
+        waitFor("the music again") { speaker.told.lastOrNull() == "play" }
+        speaker.says("PLAYING", 34_000)
+        waitFor("music") { music.isPlaying }
+        settle()
+        assertNull(vm.clips.ui.value.live)
+        assertEquals(told.toList(), speaker.told)
+        assertEquals("the phone stays silent", 0, phoneStarts)
+        assertEquals(listOf("first"), app.announced)
+        speaker.told.clear()
+    }
+
+    private fun assertOnePressStartsThePhone() {
+        vm.togglePlayPause()
+        waitFor("music on the phone") { music.isPlaying }
+        assertEquals(1, phoneStarts)
+    }
+
+    @Test
+    fun aSpeakerThatLeavesAsAPreviewEndsNeverStartsThePhone() = onASpeaker {
+        sounds()
+        speaker.says("PAUSED", 34_000)
+        moment()
+        clip.says(1, ENDED)
+        speaker.leave()
+        assertWaits(34_000)
+        assertOnePressStartsThePhone()
+    }
+
+    @Test
+    fun offlineOnlyDuringAPreviewNeverStartsThePhone() = onASpeaker {
+        sounds()
+        speaker.says("PAUSED", 34_000)
+        moment()
+        try {
+            vm.setOfflineOnly(true)
+            waitFor("offline") { vm.uiState.value.config.offlineOnly && music.offlineOnly }
+            assertNull("the speaker needs the server", music.castName)
+            assertWaits(34_000)
+            assertOnePressStartsThePhone()
+        } finally {
+            vm.setOfflineOnly(false)
+            waitFor("online") { !vm.uiState.value.config.offlineOnly && !music.offlineOnly }
+            settle()
+        }
+    }
+
+    @Test
+    fun anotherDeviceOrSpeakerChosenDuringAPreviewNeverStartsThePhone() = onASpeaker {
+        sounds()
+        speaker.says("PAUSED", 34_000)
+        moment()
+        repository.setRemoteControlling(true)
+        assertNull("the other device plays now", music.castName)
+        assertWaits(34_000)
+        repository.setRemoteControlling(false)
+        speaker.told.clear()
+        speaker.join()
+        waitFor("the song on the other speaker") { speaker.told.isNotEmpty() }
+        assertStaysPaused("load first false")
+        assertEquals(34_000L, speaker.place)
+    }
+
+    @Test
+    fun aPreviewOverPausedMusicLeavesItPaused() = onASpeaker {
+        settle()
+        speaker.says("PAUSED", 34_000)
+        settle()
+        tap()
+        clip.says(1, READY, SOUNDING)
+        settle()
+        assertEquals("a", vm.clips.ui.value.live?.key)
+        clip.says(1, ENDED)
+        assertStaysPaused()
+    }
+
+    @Test
+    fun aSongThatStillLoadsOnTheSpeakerWaitsToo() = onAPhone {
+        vm.togglePlayPause()
+        waitFor("music") { music.isPlaying }
+        speaker.join()
+        waitFor("the song on the speaker") { speaker.told == listOf("load first true") }
+        phoneStarts = 0
+        speaker.says("WAITING", 0)
+        tap()
+        clip.says(1, READY, SOUNDING)
+        moment()
+        speaker.says("PLAYING", 100)
+        assertEquals("as soon as it hears it", listOf("load first true", "pause"), speaker.told)
+        speaker.says("PAUSED", 200)
+        settle()
+        assertEquals("a", vm.clips.ui.value.live?.key)
+        clip.says(1, ENDED)
+        assertGoesOn("load first true", "pause", "play")
+    }
+
+    @Test
+    fun oneAfterTheOtherPausesTheSpeakerOnce() = onASpeaker {
+        settle()
+        vm.clips.list(MUSIC_RESULTS, "tidal", true, setOf("a", "b"))
+        vm.clips.see(MUSIC_RESULTS, listOf("a", "b"))
+        waitFor("the answer") { vm.clips.ui.value.rows[MUSIC_RESULTS]?.get("b")?.state == FfiRowClip.READY }
+        for (secondSounds in listOf(true, false)) {
+            sounds()
+            vm.clips.tap(MUSIC_RESULTS, "b")
+            val second = clip.addresses.size
+            speaker.says("PAUSED", 34_000)
+            if (secondSounds) {
+                clip.says(second, READY, SOUNDING)
+                settle()
+                assertEquals("b", vm.clips.ui.value.live?.key)
+                clip.says(second, ENDED)
+            }
+            assertGoesOn("pause", "play")
+        }
+    }
+
+    @Test
+    fun aPreviewThatFailsAsItSoundsLeavesTheMusicPlaying() = onASpeaker {
+        settle()
+        tap()
+        clip.says(1, READY, FAILED)
+        assertGoesOn("pause", "play")
+    }
+
+    @Test
+    fun whateverCoversThePageOrPutsItAwayLetsTheSpeakerGoOn() = onASpeaker {
+        settle()
+        for (leave in listOf({ vm.clips.show(null) }, { vm.clips.putAway() })) {
+            sounds()
+            speaker.says("PAUSED", 34_000)
+            leave()
+            assertGoesOn("pause", "play")
+            vm.clips.comeBack()
+            vm.clips.show(MUSIC_RESULTS)
+        }
+    }
+
+    @Test
+    fun whatTheListenerPressesDuringAPreviewStands() = onASpeaker {
+        settle()
+        sounds()
+        speaker.says("PAUSED", 34_000)
+        vm.togglePlayPause()
+        assertGoesOn("pause", "play")
+
+        sounds()
+        speaker.says("PAUSED", 34_000)
+        vm.seekTo(60_000)
+        moment()
+        speaker.says("PAUSED", 60_000)
+        assertStaysPaused("pause", "seek")
+        assertEquals(60_000.0, vm.playbackPositionMs.value.toDouble(), 1_000.0)
+
+        speaker.told.clear()
+        vm.togglePlayPause()
+        assertGoesOn("play")
+        sounds()
+        speaker.says("PAUSED", 34_000)
+        vm.skipNext()
+        assertStaysPaused("pause", "stop", "load second false")
+        assertEquals("second", music.currentTrackId)
+    }
+
+    @Test
+    fun aCallOrAnotherDeviceDuringAPreviewLeavesTheSpeakerPaused() = onASpeaker {
+        settle()
+        val here = remoteSnapshot(listOf("first"), pending = false)
+        val phone = FfiConnectDevice("phone", "Phone", FfiDevicePlatform.ANDROID, true, 1L, here)
+        vm.updateUiStateForTest { it.copy(config = it.config.copy(deviceId = "phone")) }
+        vm.connectController.launchConnectWsDial(checkNotNull(SoulbeetCoreProvider.getOrNull()), vm.uiState.value.config)
+        val room = checkNotNull(stub.capturedEventListener)
+        room.onConnectStateChanged(FfiConnectState(true, listOf(phone), "phone", mapOf("phone" to here)))
+        val ways = listOf(
+            { room.onConnectEvent(FfiConnectEvent.Command("web", FfiConnectCommand.Pause)) },
+            { clip.says(clip.addresses.size, INTERRUPTED) },
+        )
+        for (happens in ways) {
+            sounds()
+            speaker.says("PAUSED", 34_000)
+            settle()
+            happens()
+            assertStaysPaused("pause")
+            speaker.told.clear()
+            vm.togglePlayPause()
+            assertGoesOn("play")
+        }
+    }
+
+    @Test
+    fun aSpeakerThatIsLostForGoodNeverStartsThePhone() = onASpeaker {
+        speaker.loseConnection()
+        sounds()
+        clip.says(1, ENDED)
+        settle()
+        speaker.leave()
+        assertWaits(30_000)
     }
 }

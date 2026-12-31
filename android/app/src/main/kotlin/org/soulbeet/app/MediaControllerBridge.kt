@@ -124,12 +124,17 @@ class MediaControllerBridge(
     internal val clipMusic = object : ClipMusic {
         override val isUnderWay: Boolean get() = controller?.let(::isPlayingOrStarting) == true
         override var clip by SoulbeetMediaRepository.shared.clip::value
+        private val isOnSpeaker get() = SoulbeetMediaRepository.shared.playbackState.value.castName != null
+        private var waitsOnSpeaker = false
 
         override fun hold() {
+            waitsOnSpeaker = isOnSpeaker
             controller?.pause()
         }
 
         override fun goOn() {
+            // Its speaker is gone, and the phone waits for Play.
+            if (waitsOnSpeaker && !isOnSpeaker) return
             controller?.takeUnless(::isPlayingOrStarting)?.let(::prepareAndPlayFromCurrentState)
         }
     }

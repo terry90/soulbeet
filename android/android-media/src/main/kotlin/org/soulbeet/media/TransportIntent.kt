@@ -1,5 +1,6 @@
 package org.soulbeet.media
 
+import android.os.Handler
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
@@ -133,6 +134,7 @@ internal class SessionTransportPlayer(
     private var failure: PlaybackException? = null
     private var stopped = false
     private var silent = false
+    private var takingOver = false
 
     /** What a press outside the app has done. A notice goes before it. */
     val said = PassingWords(::publishNotice)
@@ -248,7 +250,14 @@ internal class SessionTransportPlayer(
 
     fun isRejected(controller: MediaSession.ControllerInfo): Boolean = controller in rejected
 
-    private fun blocked() = handlingFailedResumption || currentController()?.let(::isRejected) == true
+    /** The speaker is gone. A Play that is still on its way to it does not start this phone. */
+    fun takeOver() {
+        takingOver = true
+        Handler(applicationLooper).post { takingOver = false }
+    }
+
+    private fun blocked() =
+        takingOver || handlingFailedResumption || currentController()?.let(::isRejected) == true
 
     override fun prepare() {
         if (blocked()) return
