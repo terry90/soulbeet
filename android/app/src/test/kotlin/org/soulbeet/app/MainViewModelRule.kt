@@ -42,9 +42,7 @@ class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResour
      */
     suspend fun started(model: MainViewModel) {
         model.uiState.first { !it.isBooting }
-        val name = "Phone ${UUID.randomUUID()}"
-        AppPreferencesStore(ApplicationProvider.getApplicationContext()).setDeviceName(name)
-        model.uiState.first { it.config.deviceName == name }
+        settingsArrive(model)
     }
 
     override fun before() {
@@ -70,6 +68,19 @@ class MainViewModelRule(private val dispatcher: TestDispatcher) : ExternalResour
     }
 
     private suspend fun CoroutineScope.end() = coroutineContext.job.cancelAndJoin()
+}
+
+/**
+ * Waits until [model] has what is stored now. DataStore 1.1.1 never shows a write to a reader
+ * that starts in the middle of it (b/431787506). One of two is seen, and after that every one.
+ */
+internal suspend fun settingsArrive(model: MainViewModel) {
+    val store = AppPreferencesStore(ApplicationProvider.getApplicationContext())
+    suspend fun rename() = store.setDeviceName("Phone ${UUID.randomUUID()}")
+    val either = setOf(rename(), rename())
+    model.uiState.first { it.config.deviceName in either }
+    val last = rename()
+    model.uiState.first { it.config.deviceName == last }
 }
 
 /** Robolectric has no Android Keystore. Store only synthetic credentials in its app preferences. */

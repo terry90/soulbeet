@@ -1120,6 +1120,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_late_failure_of_the_song_that_was_left_takes_nothing_from_the_next_one() {
+        let another_queue = PlayerCommand::PlayQueue {
+            tracks: vec![song("b")],
+            start_index: 0,
+        };
+        for (name, leave) in [
+            ("next", PlayerCommand::Next),
+            ("a tap in the queue", PlayerCommand::SelectQueueIndex(1)),
+            ("a removal", PlayerCommand::RemoveFromQueue(0)),
+            ("another queue", another_queue),
+        ] {
+            for failure in [PlaybackFailure::Server, PlaybackFailure::Load] {
+                let mut rig = Rig::new(NOWHERE).await;
+                rig.play(80.0).await;
+                let left = rig.load_gen();
+                rig.press(leave.clone());
+                for mpv_has_the_next_song in [false, true] {
+                    if mpv_has_the_next_song {
+                        assert_eq!(rig.next_load().await, PLAYS, "{name}, {failure:?}");
+                    }
+                    rig.act(|studio, player| {
+                        let late = MpvEvent::Failed {
+                            load_gen: left,
+                            failure,
+                        };
+                        studio.mpv_reported(player, late);
+                    });
+                    let state = rig.state();
+                    assert_eq!(state.status, PlaybackStatus::Loading, "{name}, {failure:?}");
+                    assert_eq!(state.current_track.unwrap().id, "b", "{name}, {failure:?}");
+                }
+                rig.act(|studio, _| assert!(studio.has_live_source(), "{name}, {failure:?}"));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_song_that_breaks_in_its_last_moment_makes_room_for_the_next() {
         let mut rig = Rig::new(NOWHERE).await;
         rig.play(199.8).await;

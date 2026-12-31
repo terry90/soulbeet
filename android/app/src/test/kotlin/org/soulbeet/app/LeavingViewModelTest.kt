@@ -8,7 +8,6 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -33,7 +32,6 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.SoulbeetApiClient
@@ -163,13 +161,7 @@ class LeavingViewModelTest {
         vm.ioDispatcher = testDispatcher
         vm.queueCuts = FakeQueueCuts()
         vm.apiClient = api
-        // The startup snapshot runs on real Dispatchers.IO, outside the test scheduler.
-        vm.uiState.first { !it.isBooting }
-        // The stored settings arrive on a thread of their own and would replace the account. They
-        // outlive a test, so only a value that was never there before shows that they are in.
-        val mark = System.nanoTime()
-        AppPreferencesStore(app).setCacheMaxAudioBytes(mark)
-        vm.uiState.first { it.config.cacheMaxAudioBytes == mark }
+        models.started(vm)
         vm.updateUiStateForTest { it.copy(config = account) }
         return vm to core
     }

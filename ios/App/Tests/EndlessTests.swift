@@ -54,6 +54,7 @@ final class EndlessTests {
 
     @Test func aQuickSkipCountsAsSkipped() async throws {
         await play(5)
+        try await bench.eventually { self.bench.engine.next != nil }
         bench.engine.move(to: 10)
         bench.player.next()
         bench.engine.move(to: 45)

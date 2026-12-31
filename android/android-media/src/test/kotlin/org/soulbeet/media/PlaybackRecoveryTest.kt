@@ -33,7 +33,9 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 import org.robolectric.shadows.ShadowNetworkCapabilities
+import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.util.ReflectionHelpers
 import org.soulbeet.core.FfiAudioQualityProfile
 import org.soulbeet.core.FfiDownloadOutcome
@@ -557,6 +559,58 @@ class PlaybackRecoveryTest {
             assertTrue(waitFor { notice == null })
             player.stop()
             assertEquals("a real stop ends it", Player.STATE_IDLE, player.playbackState)
+        }
+    }
+
+    /** The player gives up on the song while the main thread is busy, so nobody here has heard of it yet. */
+    private fun refuseUnheard(answer: CountDownLatch) {
+        fun refusals() = ShadowLog.getLogsForTag("ExoPlayerImplInternal").count { "Playback error" in it.msg }
+        val before = refusals()
+        answer.countDown()
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30)
+        while (refusals() == before) {
+            assertTrue("the refusal", System.nanoTime() < deadline)
+            ShadowSystemClock.advanceBy(Duration.ofMillis(100L))
+            Thread.sleep(5L)
+        }
+    }
+
+    @Test
+    fun aSongThatWasLeftBeforeItsRefusalArrivesTakesNothingFromTheNextOne() {
+        setOnline(true)
+        val next = wav()
+        val ways = mapOf<String, (Player) -> Unit>(
+            "removed" to { QueueCutter.cut(it, listOf(0)) },
+            "skipped" to { it.seekToNext() },
+            "left for another in the queue" to { it.seekTo(1, 0L); it.prepare(); it.play() },
+            "left for another queue" to { it.setMediaItem(it.getMediaItemAt(1)); it.prepare(); it.play() },
+        )
+        for ((name, leave) in ways) {
+            for (cause in listOf(unreachable, FfiException.Subsonic(70L, "gone"))) {
+                val answer = CountDownLatch(1)
+                opens.set(0)
+                core.playbackSourceHandler = { id, _ ->
+                    if (id == "b") {
+                        FfiPlaybackSource.LocalFile(next.path, "wav", null)
+                    } else {
+                        opens.incrementAndGet()
+                        answer.await(20, TimeUnit.SECONDS)
+                        throw cause
+                    }
+                }
+                playing("a", "b") { player ->
+                    player.repeatMode = Player.REPEAT_MODE_ONE
+                    assertTrue(waitFor { opens.get() > 0 })
+                    refuseUnheard(answer)
+                    assertEquals(Player.STATE_BUFFERING, player.playbackState)
+                    leave(player)
+                    val said = mutableSetOf<PlaybackNotice>()
+                    waitFor { notice?.let(said::add); player.isPlaying || !player.playWhenReady }
+                    assertEquals("$name, $cause", emptySet<PlaybackNotice>(), said)
+                    assertTrue("$name, $cause", player.isPlaying)
+                    assertEquals("b", player.currentMediaItem?.mediaId)
+                }
+            }
         }
     }
 

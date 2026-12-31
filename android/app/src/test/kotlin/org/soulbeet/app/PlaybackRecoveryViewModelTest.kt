@@ -150,6 +150,11 @@ class PlaybackRecoveryViewModelTest {
         }
     }
 
+    /** The player of the test runs through a song in no time, and could be done with it between two looks. */
+    private fun MainViewModel.repeatSong() = waitFor("the same song over and over") {
+        (uiState.value.repeatMode == Player.REPEAT_MODE_ONE).also { if (!it) cycleRepeatMode() }
+    }
+
     private fun MainViewModel.fail(cause: PlaybackFailure) {
         repository.setNotice(PlaybackNotice.Failed(cause))
         waitFor("the message") { uiState.value.playback.notice == PlaybackNotice.Failed(cause) }
@@ -310,10 +315,13 @@ class PlaybackRecoveryViewModelTest {
     fun removingTheSongThatWaitsStartsTheNextOne() = withPausedSong("first", "second", "third") { vm ->
         val song = savedFile("second", wav(40))
         source = { id -> if (id == "first") throw unreachable else song }
+        vm.repeatSong()
         vm.togglePlayPause()
         waitFor("trying") { notice == PlaybackNotice.Trying }
         vm.removeQueueItemAt(0)
         waitFor("the next song") { repository.playbackState.value.run { isPlaying && currentTrackId == "second" } }
+        // Without the removal the player would get there too, once it gave up on the first song.
+        assertEquals(listOf("second", "third"), repository.playbackState.value.queueTrackIds)
         assertNull(notice)
     }
 
@@ -339,10 +347,7 @@ class PlaybackRecoveryViewModelTest {
         connectController.launchConnectWsDial(checkNotNull(SoulbeetCoreProvider.getOrNull()), uiState.value.config)
         val room = checkNotNull(stub.capturedEventListener)
         room.onConnectStateChanged(FfiConnectState(true, listOf(phone), "phone", mapOf("phone" to here)))
-        // The player of the test runs through a song in no time.
-        waitFor("the same song over and over") {
-            (uiState.value.repeatMode == Player.REPEAT_MODE_ONE).also { if (!it) cycleRepeatMode() }
-        }
+        repeatSong()
         return { action ->
             room.onConnectEvent(FfiConnectEvent.MemberCommand(FfiMemberCommand("first", 0uL, music().isPlaying, action)))
             shadowOf(Looper.getMainLooper()).idle()
@@ -379,11 +384,17 @@ class PlaybackRecoveryViewModelTest {
         vm.clips.tap(MUSIC_RESULTS, "a")
         told.clear()
         phone.says(1, FfiClipReport.READY, FfiClipReport.SOUNDING)
-        waitForPlayer("silence, and what the others hear of it", stepMs = 5, mostMs = 30_000) { told.lastOrNull()?.first?.isPlaying == false && !music().isBuffering }
+        fun pressPlay() {
+            press(FfiMemberAction.Play)
+            press(FfiMemberAction.Seek(5_000uL))
+        }
+        // Paused, the player of the test soon swallows all it may load, and then takes no press at all.
+        assertTrue("silent and ready", music().run { !isPlaying && !isBuffering })
+        pressPlay()
+        waitForPlayer("what the others hear of the silence", stepMs = 5, mostMs = 30_000) { told.lastOrNull()?.first?.isPlaying == false }
         assertEquals("the preview is nobody else's business", setOf("first"), told.map { it.first.songId }.toSet())
         assertEquals("the music waits for the preview alone", setOf(null), told.map { it.second }.toSet())
-        press(FfiMemberAction.Play)
-        press(FfiMemberAction.Seek(5_000uL))
+        pressPlay()
         settle()
         assertFalse(music().playWhenReady)
         assertEquals("a", vm.clips.ui.value.live?.key)
@@ -638,6 +649,7 @@ class PlaybackRecoveryViewModelTest {
     fun aBrokenSavedSongIsNotCalledUnsaved() = withOfflineOnly { vm ->
         val files = mapOf("first" to savedFile("first", "broken".toByteArray()), "second" to savedFile("second", wav(40)))
         source = { id -> files.getValue(id) }
+        vm.repeatSong()
         vm.togglePlayPause()
         waitFor("the notice") { vm.uiState.value.notice?.message?.contains("first") == true }
         assertEquals("Couldn't play first. Playing a saved song.", vm.uiState.value.notice?.message)

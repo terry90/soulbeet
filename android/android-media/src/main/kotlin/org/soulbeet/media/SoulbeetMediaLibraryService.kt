@@ -3023,6 +3023,11 @@ class SoulbeetMediaLibraryService : MediaLibraryService() {
         override fun onPlayerError(error: PlaybackException) {
             val currentPlayer = player ?: return
             if (!currentPlayer.playWhenReady) return
+            if (currentPlayer.hasLeftSongOf(error)) {
+                // The player stopped all the same, and nobody has asked for the current song yet.
+                if (currentPlayer.mediaItemCount > 0) currentPlayer.prepare()
+                return
+            }
             // The listener asked for this song, so only the listener decides what comes next.
             val asked = repository.playbackState.value.notice == PlaybackNotice.Retrying
             val core = coreOrNull() ?: run {
