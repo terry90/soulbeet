@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::*;
 use crate::http::MbTurns;
-use crate::test_http::{serve_fn, serve_with_headers, Reply, Seen};
+use crate::test_http::{serve_fn, serve_with_headers, Reply, Seen, WebHost};
 
 const RECORDING: &str = "d0000000-0000-4000-8000-000000000009";
 const LIVE: &str = "d0000000-0000-4000-8000-000000000010";
@@ -144,6 +144,24 @@ async fn nobody_asks_before_the_pause_that_musicbrainz_wants_is_over() {
         let waited = later.at - seen[0].at;
         assert!(waited >= Duration::from_millis(950), "{waited:?}");
     }
+}
+
+#[tokio::test]
+async fn musicbrainz_itself_is_asked_again_at_another_place_of_its_cycle() {
+    let tries = AtomicUsize::new(0);
+    let web = WebHost::serve("musicbrainz.org", move |_| {
+        match tries.fetch_add(1, Ordering::SeqCst) {
+            0 => reply(503, "{}"),
+            _ => reply(200, "{}"),
+        }
+    });
+    let turns = Arc::new(MbTurns::every(Duration::from_millis(1)));
+    let patient = Patient::new(web.client(), None, turns, QUICK);
+    let answer = patient.ask("/ws/2/artist/a").await.unwrap();
+    assert_eq!(answer.status, StatusCode::OK);
+    let seen = web.seen.lock().unwrap();
+    let waited = seen[1].at - seen[0].at;
+    assert!(waited >= Duration::from_millis(1400), "{waited:?}");
 }
 
 #[tokio::test]

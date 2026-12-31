@@ -640,6 +640,9 @@
       max-width: 96rem;
     }
   }
+  .-m-\[12px\] {
+    margin: calc(12px * -1);
+  }
   .m-0 {
     margin: 0px;
   }
@@ -2734,6 +2737,9 @@
   }
   .gap-y-3 {
     row-gap: calc(var(--spacing) * 3);
+  }
+  .gap-y-\[4px\] {
+    row-gap: 4px;
   }
   .gap-y-\[7px\] {
     row-gap: 7px;
@@ -5397,6 +5403,14 @@
   :is(:where(.group\/place):active .group-active\/place\:text-beet-crimson-text) {
     color: var(--color-beet-crimson-text);
   }
+  @media (hover: hover) {
+    :is(:where(.group\/play):hover :is(:where(.group\/play):enabled .group-enabled\/play\:group-hover\/play\:bg-beet-leaf-solid)) {
+      background-color: var(--color-beet-leaf-solid);
+    }
+    :is(:where(.group\/play):hover :is(:where(.group\/play):enabled .group-enabled\/play\:group-hover\/play\:text-beet-leaf-ink)) {
+      color: var(--color-beet-leaf-ink);
+    }
+  }
   :is(:where(.group\/item):disabled .group-disabled\/item\:opacity-50) {
     opacity: 50%;
   }
@@ -7021,6 +7035,9 @@
     }
     .sm\:px-\[17px\] {
       padding-inline: 17px;
+    }
+    .sm\:px-\[20px\] {
+      padding-inline: 20px;
     }
     .sm\:py-\[16px\] {
       padding-block: 16px;

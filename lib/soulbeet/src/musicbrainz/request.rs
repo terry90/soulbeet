@@ -8,9 +8,11 @@ use musicbrainz_rs::entity::{Browsable, BrowseResult};
 use musicbrainz_rs::{
     ApiRequest, BrowseQuery, Error, Fetch, FetchQuery, MusicBrainzClient, Search, SearchQuery,
 };
-use reqwest::Response;
+use reqwest::{Response, StatusCode};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+
+use crate::http::ask_musicbrainz;
 
 pub(super) const OFFICIAL_HOST: &str = "musicbrainz.org";
 
@@ -61,17 +63,33 @@ pub(super) async fn get<T: DeserializeOwned>(
 }
 
 /// The answer as it came, and the address that was asked for it.
-#[expect(clippy::disallowed_methods, reason = "The address is encrypted here.")]
 pub(super) async fn get_json(
     client: &MusicBrainzClient,
-    mut request: ApiRequest,
+    request: ApiRequest,
 ) -> Result<(Value, String), Error> {
-    request.url = address(client, request.url);
-    let address = request.url.clone();
-    Ok((request.get_json(client).await?, address))
+    let address = address(client, request.url.clone());
+    let answer = send_until_let_in(client, request).await?;
+    if answer.status() == StatusCode::SERVICE_UNAVAILABLE {
+        return Err(Error::MaxRetriesExceeded);
+    }
+    Ok((answer.json().await?, address))
 }
 
-/// One attempt, for what is not answered as JSON and for who tries again in another way.
+/// In place of the retries of musicbrainz_rs, whose times rarely meet the moment in which
+/// MusicBrainz lets requests in, and which panic without a `Retry-After`.
+#[expect(clippy::disallowed_methods, reason = "The address is encrypted here.")]
+pub(super) async fn send_until_let_in(
+    client: &MusicBrainzClient,
+    mut request: ApiRequest,
+) -> Result<Response, reqwest::Error> {
+    request.url = address(client, request.url);
+    let is_official = is_official(&client.musicbrainz_domain);
+    let turn = || client.wait_for_ratelimit();
+    let send = || request.send_raw(client);
+    ask_musicbrainz(is_official, client.max_retries, turn, send).await
+}
+
+/// One attempt, for who tries again in another way.
 #[expect(clippy::disallowed_methods, reason = "The address is encrypted here.")]
 pub(super) async fn send(
     client: &MusicBrainzClient,
@@ -98,11 +116,16 @@ fn address(client: &MusicBrainzClient, url: String) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicU16, Ordering};
+    use std::sync::Mutex;
+
     use musicbrainz_rs::entity::release::Release;
     use musicbrainz_rs::Browse;
+    use serde_json::json;
 
-    use super::super::new_client;
+    use super::super::{client_over, new_client};
     use super::*;
+    use crate::test_http::{serve_fn, Reply, Seen, WebHost};
 
     fn addresses(host: Option<&str>) -> [String; 4] {
         let client = &new_client(host);
@@ -135,5 +158,39 @@ mod tests {
                 "{addresses:?}"
             );
         }
+    }
+
+    /// Such as a proxy sends.
+    #[tokio::test]
+    async fn a_refusal_that_names_no_pause_is_asked_again() {
+        let refused_once = || {
+            let tries = AtomicU16::new(0);
+            move |_: &Seen| Reply {
+                status: [503, 200][tries.fetch_add(1, Ordering::SeqCst) as usize],
+                body: "{}".into(),
+            }
+        };
+        let web = WebHost::serve("musicbrainz.org", refused_once());
+        let (mirror, seen) = serve_fn(refused_once());
+        let ask = async |http, host| {
+            let mut client = client_over(http, host);
+            client.drop_ratelimit();
+            let request = ApiRequest::new(format!("http://{}/genre/a", client.api_root()));
+            get_json(&client, request).await.unwrap().0
+        };
+        let mirror = mirror.strip_prefix("http://");
+        let answers = tokio::join!(
+            ask(web.client(), None),
+            ask(reqwest::Client::builder(), mirror)
+        );
+        assert_eq!(answers, (json!({}), json!({})));
+        let between = |seen: &Mutex<Vec<Seen>>| {
+            let seen = seen.lock().unwrap();
+            assert_eq!(seen.len(), 2);
+            (seen[1].at - seen[0].at).as_millis()
+        };
+        let (official, mirror) = (between(&web.seen), between(&seen));
+        assert!(official >= 1400, "{official} ms");
+        assert!((980..official).contains(&mirror), "{mirror} ms");
     }
 }

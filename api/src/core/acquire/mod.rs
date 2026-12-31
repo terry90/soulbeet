@@ -26,15 +26,17 @@ use crate::server_fns::download::enqueue::{
     request_refusal, stopped_rows, transfer_key, RequestEnqueue, Watcher,
 };
 use crate::server_fns::download::failover::{item_index, Sent, SourcePool};
-use crate::server_fns::download::monitor::{DownloadMonitor, FileStamp, WatchedTransfer};
+use crate::server_fns::download::monitor::{
+    cancelled_on_request, DownloadMonitor, FileStamp, WatchedTransfer,
+};
 use crate::services::Registry;
 use crate::transfer_registry::{
     AddedSlot, BatchRef, InboxReservation, TransferOwner, TransferRegistry,
 };
 use dioxus::logger::tracing::info;
 use shared::download::{
-    AskedAlbum, DownloadEvent, DownloadProgress, DownloadQuery, DownloadableGroup, DownloadableItem,
-    EnqueueStatus, JobSlot, QueuedDownload,
+    AskedAlbum, DownloadEvent, DownloadProgress, DownloadQuery, DownloadState, DownloadableGroup,
+    DownloadableItem, EnqueueStatus, JobSlot, QueuedDownload,
 };
 use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
 use shared::metadata::Track;
@@ -385,7 +387,7 @@ pub(super) async fn queue_and_watch_with_policy(
         false => None,
     };
     let enq = match unstored {
-        None => claimed.enqueue(&backend, &request).await,
+        None => claimed.enqueue(&backend, &request, job).await,
         Some(_) => claimed.withdraw(&backend),
     };
     let RequestEnqueue {
@@ -478,7 +480,18 @@ pub(super) async fn queue_and_watch_with_policy(
     // goes to that user's live channel.
     let user = ctx.id();
     let _ = get_or_create_user_channel(&user).await;
-    let row = |p: DownloadProgress, n: u32| batch.mark(p).with_job(slot(n));
+    // A job can be cancelled while the backend is reconnecting. Its accepted
+    // transfers still need the monitor to stop them and release their claims.
+    let cancelled = TransferRegistry::global().job_cancelled(job);
+    let row = |p: DownloadProgress, n: u32| {
+        let p = if cancelled && matches!(p.state, DownloadState::Failed(_)) {
+            p.with_state(DownloadState::Cancelled)
+                .with_failure(cancelled_on_request())
+        } else {
+            p
+        };
+        batch.mark(p).with_job(slot(n))
+    };
 
     let mut failed = Vec::new();
     let mut unanswered = Vec::new();
@@ -524,7 +537,11 @@ pub(super) async fn queue_and_watch_with_policy(
     failed.extend(unanswered);
     if !failed.is_empty() {
         ledger.record(JobEvent::Slots {
-            state: JobState::Failed,
+            state: if cancelled {
+                JobState::Cancelled
+            } else {
+                JobState::Failed
+            },
             rows: failed,
         });
     }
@@ -1403,6 +1420,42 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_enqueue_ends_unaccepted_slots_as_cancelled() {
+        let (ledger, mut recorded) = Ledger::recording();
+        let backend =
+            StubBackend::new(vec![ScriptedOutcome::Rejected, ScriptedOutcome::Unanswered]);
+        let (reached, release) = backend.hold_downloads();
+        let job = uuid::Uuid::new_v4().to_string();
+        let mut asked = acquisition(
+            vec![
+                item("peer", "One", "01.flac"),
+                item("peer", "Two", "02.flac"),
+            ],
+            vec![],
+        );
+        asked.job = job.clone();
+        let registry = TransferRegistry::global();
+        let run = tokio::spawn(async move {
+            enqueue_and_watch(&ledger, &own_ctx(), backend, new_batch("Album"), asked).await
+        });
+        reached.notified().await;
+        registry.cancel_job(&job);
+        release.notify_one();
+        run.await.unwrap().unwrap();
+        registry.reopen_job(&job);
+        let events = slot_events(recorded.events());
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, JobState::Cancelled);
+        assert_eq!(events[0].1.len(), 2);
+        for (_, failure) in &events[0].1 {
+            assert_eq!(
+                failure.as_ref().unwrap().code,
+                FailureCode::TransferCancelled
+            );
+        }
     }
 
     #[tokio::test]

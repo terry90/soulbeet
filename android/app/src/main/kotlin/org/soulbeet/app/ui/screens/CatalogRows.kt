@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.PlayArrow
@@ -642,16 +643,17 @@ private fun CatalogSlotButton(
                 CatalogSlot.Choose -> Icons.Filled.Tune
                 is CatalogSlot.Failed -> Icons.Filled.Refresh
                 is CatalogSlot.InTransfers -> Icons.Filled.CloudDownload
-                CatalogSlot.Ready -> Icons.Filled.PlayArrow
                 // Nothing turns while nobody knows whether it still comes.
                 is CatalogSlot.Getting -> Icons.Filled.CloudDownload.takeIf { slot.isOld && slot.percent == null }
+                CatalogSlot.Ready -> null
             }
             when {
+                slot == CatalogSlot.Ready -> PlayDisc()
                 icon != null -> Icon(
                     imageVector = icon,
                     contentDescription = null,
                     tint = when (slot) {
-                        CatalogSlot.Get, CatalogSlot.Ready -> colors.leafText
+                        CatalogSlot.Get -> colors.leafText
                         is CatalogSlot.Getting -> colors.textSecondary
                         else -> colors.gold
                     },
@@ -671,6 +673,15 @@ private fun CatalogSlotButton(
                 )
             }
         }
+    }
+}
+
+/** Plays what the library has: full where a preview is a ring of the same size. */
+@Composable
+private fun PlayDisc() {
+    val colors = LocalSoulbeetColors.current
+    Box(Modifier.size(28.dp).background(colors.surfaceHighest, CircleShape), contentAlignment = Alignment.Center) {
+        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = colors.leafText, modifier = Modifier.size(16.dp))
     }
 }
 

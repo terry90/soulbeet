@@ -190,6 +190,18 @@ pub trait DownloadBackend: Send + Sync {
         request: &str,
         owner: &str,
     ) -> BackendResult<Vec<QueuedDownload>>;
+    /// Initial enqueue of a job. A backend waiting to reconnect can stop sending
+    /// on cancellation, returning any accepted transfers for the monitor to clean up.
+    async fn download_for_job(
+        &self,
+        items: Vec<DownloadableItem>,
+        destination: &str,
+        request: &str,
+        owner: &str,
+        _cancelled: &(dyn Fn() -> bool + Sync),
+    ) -> BackendResult<Vec<QueuedDownload>> {
+        self.download(items, destination, request, owner).await
+    }
     /// Transfers held for the given peers. Scoped rather than global: the
     /// backend's full list grows with its whole history, and every caller
     /// here is waiting on a specific batch (#78). This is the polling path.

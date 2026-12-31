@@ -39,6 +39,8 @@ A backend implements `DownloadBackend` (`lib/soulbeet/src/traits.rs`). The app r
 - An item `download` cannot send gets no answer, and the caller fails it.
 - An item `download` answers `Failed` with `RetryAdvice::OtherSource` (its peer is gone, it refused the file) is sent at once from the next source of its track, as a transfer that fails later is; any other advice fails it. So a refusal says whether another source would do.
 
+When slskd reports a lost Soulseek login while queuing a job, Soulbeet pauses that request for up to one minute in total. It checks `GET application` until slskd is connected and logged in, then retries the interrupted batch with its original ID. Concurrent jobs share the check. If slskd cannot report its login state, the usual retry limit still applies. Songs already accepted stay in the queue. After a longer outage, **Retry** in **Download options** resends only songs that can be tried again from the same source.
+
 A backend whose meta says `Delivery::LossyOnly` is a last resort, by its meta and never by its id:
 
 - auto-download searches it only when no group of the other backends would be picked (a score of `AUTO_SELECT_SCORE_THRESHOLD` or more), and lists its groups after every other group;
