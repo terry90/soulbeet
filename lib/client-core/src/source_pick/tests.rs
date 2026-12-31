@@ -723,11 +723,30 @@ fn a_song_is_searched_with_its_length_and_recording() {
         album: Some(" ".into()),
         recording_mbid: None,
         seconds: Some(247),
+        key: None,
+        disc: None,
+        position: None,
     }
     .into();
     let song = &query.tracks[0];
     assert_eq!(song.duration.as_deref(), Some("4:07"));
     assert_eq!((&song.album_title, &song.mbid), (&None, &None));
+}
+
+#[test]
+fn a_song_that_waits_keeps_its_place_in_the_catalog() {
+    let song = FfiPickTarget::Song {
+        title: "Rust and Salt".into(),
+        artist: "Static Harbor".into(),
+        album: None,
+        recording_mbid: None,
+        seconds: None,
+        key: Some("mb:track:r:t".into()),
+        disc: Some(2),
+        position: Some(7),
+    };
+    let query = DownloadQuery::from(song.clone());
+    assert_eq!(FfiPickTarget::from(query), song);
 }
 
 #[tokio::test]

@@ -18,6 +18,7 @@ use shared::download::{
     IndexState, JobSlot, LibraryCheck, LibraryLook, SearchStats,
 };
 use shared::failure::{Failure, FailureCode, Stage};
+use shared::metadata::Track;
 use soulbeet::ImportMode;
 use sqlx::sqlite::SqliteQueryResult;
 use sqlx::{Sqlite, SqliteConnection, SqlitePool};
@@ -80,9 +81,10 @@ pub(super) enum Write {
         groups: Vec<DownloadableGroup>,
         reply: Reply<()>,
     },
-    UpdateSearchQuery {
+    KeepTracklist {
         search_id: String,
-        query: Box<DownloadQuery>,
+        album_id: String,
+        tracks: Vec<Track>,
         reply: Reply<()>,
     },
     SearchEnded {
@@ -421,13 +423,14 @@ impl Writer {
                 let stored = store_candidates(&self.db, &search_id, &groups).await;
                 self.finish(reply, "store a search's candidates", stored)
             }
-            Write::UpdateSearchQuery {
+            Write::KeepTracklist {
                 search_id,
-                query,
+                album_id,
+                tracks,
                 reply,
             } => {
-                let updated = update_search_query(&self.db, &search_id, &query).await;
-                self.finish(reply, "update a search's hydrated query", updated)
+                let kept = keep_tracklist(&self.db, &search_id, &album_id, &tracks).await;
+                self.finish(reply, "keep an album's tracklist", kept)
             }
             Write::SearchEnded { id, outcome, reply } => {
                 let ended = self.search_ended(&id, outcome).await;
@@ -2472,16 +2475,27 @@ async fn store_candidates(
     Ok(())
 }
 
-async fn update_search_query(
+async fn keep_tracklist(
     db: &SqlitePool,
     search_id: &str,
-    query: &DownloadQuery,
+    album_id: &str,
+    tracks: &[Track],
 ) -> Result<(), LedgerError> {
-    sqlx::query("UPDATE searches SET query = ? WHERE id = ?")
-        .bind(serde_json::to_string(query)?)
-        .bind(search_id)
-        .execute(db)
-        .await?;
+    let tracks = serde_json::to_string(tracks)?;
+    let mut tx = begin(db).await?;
+    for update in [
+        "UPDATE searches SET query = json_set(query, '$.tracks', json(?1)) \
+         WHERE id = ?2 AND json_extract(query, '$.album.id') = ?3 \
+         AND json_array_length(query, '$.tracks') = 0",
+        "UPDATE jobs SET wanted = json_set(wanted, '$.tracks', json(?1)) \
+         WHERE search_id = ?2 AND json_extract(wanted, '$.album.id') = ?3 \
+         AND json_array_length(wanted, '$.tracks') = 0",
+    ] {
+        (sqlx::query(update).bind(&tracks).bind(search_id).bind(album_id))
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -2726,6 +2740,9 @@ mod tests {
                 duration: None,
                 mbid: None,
                 release_mbid: None,
+                key: None,
+                disc: None,
+                position: None,
             };
             NewJob {
                 id: format!("imp-job-{i}"),

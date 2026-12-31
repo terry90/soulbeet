@@ -9,6 +9,7 @@ members = [
   "lib/client-core",
   "lib/i18n",
   "tools/i18n-sync",
+  "tools/catalog-builder",
 ]
 
 [workspace.dependencies]

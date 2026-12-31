@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use shared::catalog_search::{CatalogRows, CatalogSection};
+use shared::catalog_search::{give_up, keep_rows, CatalogRows, CatalogSection, Staged};
 pub use shared::client::ActiveDiscoveryPlay;
 pub use shared::device_move::MoveReceipt;
 
@@ -660,6 +660,10 @@ pub struct RemoteCatalogTrack {
     pub cover_url: Option<String>,
     pub variant_label: Option<String>,
     pub provider: String,
+    pub key: Option<String>,
+    pub disc: Option<u32>,
+    pub position: Option<u32>,
+    pub release_group_mbid: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -674,6 +678,10 @@ pub struct RemoteCatalogAlbum {
     pub release_types: Vec<String>,
     pub track_count: Option<u32>,
     pub provider: String,
+    pub release_group_mbid: Option<String>,
+    pub country: Option<String>,
+    pub format: Option<String>,
+    pub edition: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -699,6 +707,9 @@ pub struct RemoteCatalogResults {
     pub owned_tracks: usize,
     pub owned_albums: usize,
     pub unanswered: Vec<CatalogSection>,
+    /// See `UnifiedCatalogSearch`.
+    pub stage: u32,
+    pub pending: Vec<CatalogSection>,
 }
 
 impl RemoteCatalogResults {
@@ -711,7 +722,33 @@ impl RemoteCatalogResults {
             owned_tracks: self.owned_tracks,
             owned_albums: self.owned_albums,
             unanswered: self.unanswered.clone(),
+            pending: self.pending.clone(),
         }
+    }
+}
+
+impl Staged for RemoteCatalogResults {
+    fn stage(&self) -> u32 {
+        self.stage
+    }
+
+    fn is_complete(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    fn give_up(&mut self) {
+        give_up(&mut self.pending, &mut self.unanswered);
+    }
+
+    fn keep_rows(&mut self, shown: &Self) {
+        use CatalogSection::*;
+        let is_open = |kind| self.pending.contains(&kind) || self.unanswered.contains(&kind);
+        let tracks = (&mut self.tracks, &mut self.owned_tracks);
+        keep_rows(is_open(Tracks), tracks, (&shown.tracks, shown.owned_tracks));
+        let albums = (&mut self.albums, &mut self.owned_albums);
+        keep_rows(is_open(Albums), albums, (&shown.albums, shown.owned_albums));
+        let artists = (&mut self.artists, &mut 0);
+        keep_rows(is_open(Artists), artists, (&shown.artists, 0));
     }
 }
 
@@ -733,6 +770,25 @@ pub struct RemoteArtistDetail {
     pub albums_complete: bool,
     #[serde(default)]
     pub singles_complete: bool,
+    /// See `ArtistCatalog`.
+    #[serde(default)]
+    pub stage: u32,
+    #[serde(default)]
+    pub pending: Vec<CatalogSection>,
+}
+
+impl Staged for RemoteArtistDetail {
+    fn stage(&self) -> u32 {
+        self.stage
+    }
+
+    fn is_complete(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    fn give_up(&mut self) {
+        self.pending.clear();
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

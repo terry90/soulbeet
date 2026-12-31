@@ -180,9 +180,10 @@ internal fun whyHeld(isHeld: Boolean, offlineOnly: Boolean): Int? = when {
     else -> null
 }
 
-/** What differs between the sheet of Download options and the page of Direct search. */
+/** What differs between the sheet of Download options and the Sources view of Search. */
 internal class PickFrame(
-    @StringRes val title: Int = R.string.search_download_options,
+    /** Null where the page is one with what stands above it. */
+    @StringRes val title: Int? = R.string.search_download_options,
     /** From the page to its edges. */
     val side: Dp = PageSide,
     /** What stays in sight above a sheet. */
@@ -192,11 +193,12 @@ internal class PickFrame(
     val modifier: Modifier = Modifier,
     /** For the buttons of the bar. */
     val buttons: Modifier = Modifier,
-    val titleFocus: FocusRequester? = null,
+    /** The listener is in a field above the page, which keeps the focus. */
+    val isTyping: () -> Boolean = { false },
     /** Nothing else is open in front of it. */
     val takesBack: Boolean = true,
-    /** Below the title, and part of the head. */
-    val controls: (@Composable () -> Unit)? = null,
+    /** Below the title, and part of the head. Gets the filters with the room there is for them. */
+    val controls: (@Composable (filters: @Composable (Dp) -> Unit) -> Unit)? = null,
     /** Stands where the sources would, before anything was searched for. */
     val idle: @Composable () -> Unit = {},
     /** Told how high the bar is, for what stands above it. */
@@ -231,7 +233,7 @@ internal fun PickPage(
     val otherSources = key(isOther) { rememberSourceList() }
     val list = if (isOther) otherSources else sources
 
-    val title = frame.titleFocus ?: remember { FocusRequester() }
+    val title = remember { FocusRequester() }
     val result = remember { FocusRequester() }
     var returnTo by remember(key) { mutableStateOf<String?>(null) }
     val isSending = now?.sending == true
@@ -289,7 +291,7 @@ internal fun PickPage(
                 now.noAnswer != null || now.nothingFound -> cardTitle
                 else -> count
             }
-            val isChosen = isFocused && (asked.hasMoved || input.inputMode == InputMode.Touch)
+            val isChosen = frame.isTyping() || isFocused && (asked.hasMoved || input.inputMode == InputMode.Touch)
             if (!isChosen) place.requestFocusIfPresent()
             asked.hasMoved = true
         }
@@ -585,15 +587,16 @@ private fun Head(
 ) {
     val isOther = view?.otherSource != null
     val seen = Modifier.onFocusChanged { if (it.hasFocus) onFocus() }
-    val title = stringResource(if (isOther) R.string.search_choose_other_source else frame.title)
+    val title = if (isOther) R.string.search_choose_other_source else frame.title
     // They are for the sources of the page, not for those of a missing song.
     val hasFilters = view != null && !isOther && (view.cards.isNotEmpty() || view.activeFilters > 0u)
+    val filters: @Composable (Dp) -> Unit = { room ->
+        if (view != null && pick != null && hasFilters) Filters(view, pick, room, seen)
+    }
     Column {
-        TitleRow(title, focus, frame.side, onBack, seen) { room ->
-            if (view != null && pick != null && hasFilters) Filters(view, pick, room, seen)
-        }
+        if (title != null) TitleRow(stringResource(title), focus, frame.side, onBack, seen, filters)
         // They are for the search of the page, not for that of a missing song.
-        if (!isOther) frame.controls?.let { controls -> Box(seen) { controls() } }
+        if (!isOther) frame.controls?.let { controls -> Box(seen) { controls(filters) } }
     }
 }
 

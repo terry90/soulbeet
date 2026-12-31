@@ -1,12 +1,11 @@
-// Entry point: boots the slskd, MusicBrainz, ListenBrainz, Labs, Deezer, archive.org, GD Studio,
-// AirDC++ and OpenID Connect doubles.
+// Entry point: boots the slskd, MusicBrainz, ListenBrainz, Labs, archive.org, GD Studio, AirDC++
+// and OpenID Connect doubles.
 
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createAirdcppServer } from './airdcpp-server.js';
 import { AirdcppState } from './airdcpp-state.js';
 import { createArchiveServer } from './archive-server.js';
-import { createDeezerServer } from './deezer-server.js';
 import { createGdStudioServer } from './gdstudio-server.js';
 import { GdStudioState } from './gdstudio-state.js';
 import { createLabsServer, createListenBrainzServer } from './listenbrainz-server.js';
@@ -22,7 +21,6 @@ const slskdPort = Number(process.env.SLSKD_PORT ?? 5030);
 const mbPort = Number(process.env.MB_PORT ?? 5050);
 const lbPort = Number(process.env.LB_PORT ?? 5060);
 const labsPort = Number(process.env.LABS_PORT ?? 5061);
-const deezerPort = Number(process.env.DEEZER_PORT ?? 5062);
 const archivePort = Number(process.env.ARCHIVE_PORT ?? 5064);
 const gdstudioPort = Number(process.env.GDSTUDIO_PORT ?? 5063);
 const airdcppPort = Number(process.env.AIRDCPP_PORT ?? 5065);
@@ -71,11 +69,6 @@ labs.listen(labsPort, '0.0.0.0', () => {
   console.log(`[labs] listening on :${labsPort}`);
 });
 
-const deezer = createDeezerServer();
-deezer.listen(deezerPort, '0.0.0.0', () => {
-  console.log(`[deezer] listening on :${deezerPort}`);
-});
-
 const archive = createArchiveServer(audioDir);
 archive.listen(archivePort, '0.0.0.0', () => {
   console.log(`[archive] listening on :${archivePort}`);
@@ -111,7 +104,6 @@ process.on('SIGTERM', () => {
   mb.close();
   lb.close();
   labs.close();
-  deezer.close();
   archive.close();
   gdstudio.close();
   airdcpp.close();

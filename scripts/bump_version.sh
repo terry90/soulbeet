@@ -47,6 +47,7 @@ FILES=(
     "lib/client-core/Cargo.toml"
     "lib/i18n/Cargo.toml"
     "tools/i18n-sync/Cargo.toml"
+    "tools/catalog-builder/Cargo.toml"
     "web/Cargo.toml"
     "ui/Cargo.toml"
 )

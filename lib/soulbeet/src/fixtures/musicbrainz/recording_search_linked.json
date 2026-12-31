@@ -1,0 +1,252 @@
+{
+ "created": "2026-12-30T06:30:36.661Z",
+ "count": 2,
+ "offset": 0,
+ "recordings": [
+  {
+   "id": "40c6f370-d647-4705-9a62-198c3e3feff3",
+   "score": 100,
+   "artist-credit-id": "ff2694bc-b581-43c9-8110-3ae98d9f0d91",
+   "title": "Soltera codiciada",
+   "length": 170000,
+   "video": null,
+   "artist-credit": [
+    {
+     "name": "Andrés Yudiche",
+     "artist": {
+      "id": "7c1dd6c2-9fe8-4aa5-944f-e7d30aa7b6ff",
+      "name": "Andrés Yudiche",
+      "sort-name": "Yudiche, Andrés"
+     }
+    }
+   ],
+   "first-release-date": "2023-05-30",
+   "releases": [
+    {
+     "id": "b5004b3b-e19f-4d23-8862-ccb42def6319",
+     "status-id": "4e304316-386d-3409-af2e-78857eec5cfe",
+     "artist-credit-id": "ff2694bc-b581-43c9-8110-3ae98d9f0d91",
+     "count": 1,
+     "title": "Soltera codiciada",
+     "status": "Official",
+     "artist-credit": [
+      {
+       "name": "Andrés Yudiche",
+       "artist": {
+        "id": "7c1dd6c2-9fe8-4aa5-944f-e7d30aa7b6ff",
+        "name": "Andrés Yudiche",
+        "sort-name": "Yudiche, Andrés"
+       }
+      }
+     ],
+     "release-group": {
+      "id": "7592e2fb-02ee-438c-8cbc-6e6909a8dd71",
+      "type-id": "d6038452-8ee0-3f68-affc-2de9a1ede0b9",
+      "primary-type-id": "d6038452-8ee0-3f68-affc-2de9a1ede0b9",
+      "title": "Soltera codiciada",
+      "primary-type": "Single"
+     },
+     "date": "2023-05-30",
+     "country": "XW",
+     "track-count": 1,
+     "media": [
+      {
+       "id": "b8b2631c-8bb7-343e-bf16-db2a06d4015a",
+       "position": 1,
+       "format": "Digital Media",
+       "track": [
+        {
+         "id": "9b5cc66c-4e5a-4b30-8f04-ee0bcf93bd3d",
+         "number": "1",
+         "title": "Soltera codiciada",
+         "length": 170000
+        }
+       ],
+       "track-count": 1,
+       "track-offset": 0
+      }
+     ]
+    }
+   ],
+   "isrcs": [
+    "SGB502374236"
+   ]
+  },
+  {
+   "id": "60fa767a-d85d-4991-82bc-4294e0b11ae7",
+   "score": 93,
+   "artist-credit-id": "2ad79928-9236-33a3-830c-cc909d38f0c7",
+   "title": "One More Time",
+   "length": 320746,
+   "video": null,
+   "artist-credit": [
+    {
+     "name": "Daft Punk",
+     "artist": {
+      "id": "056e4f3e-d505-4dad-8ec1-d04f521cbb56",
+      "name": "Daft Punk",
+      "sort-name": "Daft Punk",
+      "disambiguation": "French electronic duo"
+     }
+    }
+   ],
+   "first-release-date": "2000",
+   "releases": [
+    {
+     "id": "02a9c0b3-1ae1-4d45-ac89-d28269c76afd",
+     "status-id": "4e304316-386d-3409-af2e-78857eec5cfe",
+     "artist-credit-id": "2ad79928-9236-33a3-830c-cc909d38f0c7",
+     "count": 1,
+     "title": "Discovery",
+     "status": "Official",
+     "artist-credit": [
+      {
+       "name": "Daft Punk",
+       "artist": {
+        "id": "056e4f3e-d505-4dad-8ec1-d04f521cbb56",
+        "name": "Daft Punk",
+        "sort-name": "Daft Punk",
+        "disambiguation": "French electronic duo"
+       }
+      }
+     ],
+     "release-group": {
+      "id": "48117b90-a16e-34ca-a514-19c702df1158",
+      "type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+      "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+      "title": "Discovery",
+      "primary-type": "Album"
+     },
+     "date": "2001",
+     "country": "US",
+     "track-count": 14,
+     "media": [
+      {
+       "id": "2c2af4e2-6941-4c7f-b76a-8db122c545d1",
+       "position": 1,
+       "format": "Cassette",
+       "track": [
+        {
+         "id": "71141a39-6925-4eee-bfdb-0d6a70744b26",
+         "number": "A1",
+         "title": "One More Time",
+         "length": 321000
+        }
+       ],
+       "track-count": 14,
+       "track-offset": 0
+      }
+     ]
+    },
+    {
+     "id": "4f5be873-aba8-47e3-b09a-d2872f3c5b9e",
+     "status-id": "1156806e-d06a-38bd-83f0-cf2284a808b9",
+     "artist-credit-id": "2ad79928-9236-33a3-830c-cc909d38f0c7",
+     "count": 2,
+     "title": "Greatest Hits",
+     "status": "Bootleg",
+     "artist-credit": [
+      {
+       "name": "Daft Punk",
+       "artist": {
+        "id": "056e4f3e-d505-4dad-8ec1-d04f521cbb56",
+        "name": "Daft Punk",
+        "sort-name": "Daft Punk",
+        "disambiguation": "French electronic duo"
+       }
+      }
+     ],
+     "release-group": {
+      "id": "3ab059bc-281d-4719-90c6-ed130fa2bd20",
+      "type-id": "dd2a21e1-0c00-3729-a7a0-de60b84eb5d1",
+      "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+      "title": "Greatest Hits",
+      "primary-type": "Album",
+      "secondary-types": [
+       "Compilation"
+      ],
+      "secondary-type-ids": [
+       "dd2a21e1-0c00-3729-a7a0-de60b84eb5d1"
+      ]
+     },
+     "date": "2006",
+     "country": "RU",
+     "track-count": 32,
+     "media": [
+      {
+       "id": "8cbf89d4-f180-3a68-bb72-81751a9cb15d",
+       "position": 1,
+       "format": "CD",
+       "track": [
+        {
+         "id": "29353ff6-cf72-4828-8345-486a48572c94",
+         "number": "2",
+         "title": "One More Time",
+         "length": 322853
+        }
+       ],
+       "track-count": 16,
+       "track-offset": 1
+      }
+     ]
+    },
+    {
+     "id": "ea225cf1-0254-481d-86cc-b4e2274a3af1",
+     "status-id": "4e304316-386d-3409-af2e-78857eec5cfe",
+     "artist-credit-id": "2ad79928-9236-33a3-830c-cc909d38f0c7",
+     "count": 2,
+     "title": "Discovery / Human After All",
+     "status": "Official",
+     "artist-credit": [
+      {
+       "name": "Daft Punk",
+       "artist": {
+        "id": "056e4f3e-d505-4dad-8ec1-d04f521cbb56",
+        "name": "Daft Punk",
+        "sort-name": "Daft Punk",
+        "disambiguation": "French electronic duo"
+       }
+      }
+     ],
+     "release-group": {
+      "id": "2dda747c-d6b3-44e6-a1ce-d1dcc15055ff",
+      "type-id": "dd2a21e1-0c00-3729-a7a0-de60b84eb5d1",
+      "primary-type-id": "f529b476-6e62-324f-b0aa-1f3e33d313fc",
+      "title": "Discovery / Human After All",
+      "primary-type": "Album",
+      "secondary-types": [
+       "Compilation"
+      ],
+      "secondary-type-ids": [
+       "dd2a21e1-0c00-3729-a7a0-de60b84eb5d1"
+      ]
+     },
+     "date": "2011",
+     "country": "GB",
+     "track-count": 24,
+     "media": [
+      {
+       "id": "2b527f02-5144-409b-bf90-705458b115e3",
+       "position": 1,
+       "format": "CD",
+       "track": [
+        {
+         "id": "5489c38c-e62f-4313-8fb3-724dada26cc5",
+         "number": "1",
+         "title": "One More Time",
+         "length": 320000
+        }
+       ],
+       "track-count": 14,
+       "track-offset": 0
+      }
+     ]
+    }
+   ],
+   "isrcs": [
+    "GBAHT1305744",
+    "GBDUW0000053"
+   ]
+  }
+ ]
+}

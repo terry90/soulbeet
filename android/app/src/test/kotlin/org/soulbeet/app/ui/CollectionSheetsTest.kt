@@ -645,6 +645,27 @@ class CollectionSheetsTest {
     }
 
     @Test
+    fun editionsThatLookTheSameAreToldApartByDateAndBarcode() {
+        val first = AlbumEditionUi("1", "Night Garden", "1997", "GB", null, 12, "CD", "1997-05-21", "0724")
+        val editions = listOf(
+            first,
+            first.copy(id = "2", barcode = null),
+            first.copy(id = "3", date = "1997-06", barcode = "0731"),
+            first.copy(id = "4", format = "Cassette", barcode = "9"),
+        )
+        show {
+            AlbumEditionsSheet(AlbumEditionsUi("al-1", "Night Garden", "Hollow Pines", editions), {}, {}, {})
+        }
+        compose.saveScreen("editions-alike")
+        for (line in listOf(
+            "May 21, 1997 · United Kingdom · CD · 12 tracks · Barcode 0724",
+            "May 21, 1997 · United Kingdom · CD · 12 tracks",
+            "Jun 1997 · United Kingdom · CD · 12 tracks",
+            "1997 · United Kingdom · Cassette · 12 tracks",
+        )) compose.onNodeWithText(line.dotted(), useUnmergedTree = true).assertExists()
+    }
+
+    @Test
     @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi")
     fun theEditionsSheetKeepsItsPlaceWithLargeText() {
         RuntimeEnvironment.setFontScale(1.5f)
@@ -660,4 +681,7 @@ class CollectionSheetsTest {
         compose.runOnIdle { shown.value = shown.value.copy(editions = listOf(found)) }
         assertEquals("one edition", loading, heading())
     }
+
+    /** The dot stands on the line of the word before it. */
+    private fun String.dotted() = replace(" ·", "\u00A0·")
 }

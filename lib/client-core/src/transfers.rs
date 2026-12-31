@@ -1194,6 +1194,10 @@ mod tests {
                 provider: "deezer".into(),
                 name_key: None,
                 library_key: None,
+                release_group_mbid: None,
+                country: None,
+                format: None,
+                edition: None,
             })
         };
         let found = |album: &FfiOnlineAlbumMatch| known.albums.get(album.name_key.as_ref()?);

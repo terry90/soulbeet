@@ -397,6 +397,16 @@ fn locale_aware_formatters() {
         "3,0 ГБ"
     );
 
+    assert_eq!(
+        format::format_disk_space(Locale::En, 15_000_000_000),
+        "15.0 GB"
+    );
+    assert_eq!(
+        format::format_disk_space(Locale::Fr, 1_636_278_272),
+        "1,6 Go"
+    );
+    assert_eq!(format::format_disk_space(Locale::De, 999), "999 B");
+
     assert_eq!(format::format_duration(Locale::En, 45), "45s");
     assert_eq!(format::format_duration(Locale::Fr, 3720), "1 h 2 min");
     assert_eq!(format::format_duration(Locale::De, 3720), "1 Std. 2 Min.");
@@ -456,4 +466,27 @@ fn locale_aware_formatters() {
     assert_eq!(format::format_relative_days(Locale::Ru, 2), "2 дня назад");
     assert_eq!(format::format_relative_days(Locale::Ru, 5), "5 дней назад");
     assert_eq!(format::format_relative_days(Locale::Ru, 21), "21 день назад");
+    for (locale, months, text) in [
+        (Locale::En, 1, "1 month ago"),
+        (Locale::Fr, 2, "il y a 2 mois"),
+        (Locale::De, 1, "vor 1 Monat"),
+        (Locale::De, 7, "vor 7 Monaten"),
+        (Locale::Es, 1, "hace 1 mes"),
+        (Locale::Ru, 1, "1 месяц назад"),
+        (Locale::Ru, 3, "3 месяца назад"),
+        (Locale::Ru, 11, "11 месяцев назад"),
+    ] {
+        assert_eq!(format::format_relative_months(locale, months), text);
+    }
+}
+
+#[test]
+fn a_date_known_by_its_month_is_written_like_the_others() {
+    let september = |locale| format::format_short_iso_date(locale, "1991-09");
+    assert_eq!(september(Locale::En), format!("{} 1991", format::format_short_month(Locale::En, 9)));
+    assert_eq!(september(Locale::Fr), format!("{} 1991", format::format_short_month(Locale::Fr, 9)));
+    assert_eq!(format::format_short_iso_date(Locale::Ru, "1991-05"), "май 1991");
+    for unreadable in ["1991", "1991-13", "1991-00", "soon-09", ""] {
+        assert_eq!(format::format_short_iso_date(Locale::En, unreadable), unreadable);
+    }
 }

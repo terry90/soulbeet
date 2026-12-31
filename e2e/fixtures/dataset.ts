@@ -846,6 +846,124 @@ const screenshotReleases: FixtureRelease[] = [
   songsFromTheNightGarden,
 ];
 
+export const agentsOfFortune: FixtureRelease = {
+  releaseMbid: 'b0c10000-0a1b-4c2d-8e3f-000000000001',
+  releaseGroupMbid: 'b0c10000-0a1b-4c2d-8e3f-000000000002',
+  title: 'Agents of Fortune',
+  artist: 'Blue Öyster Cult',
+  artistMbid: 'b0c00000-0a1b-4c2d-8e3f-000000000000',
+  date: '1976-05-21',
+  primaryType: 'Album',
+  rating: 90,
+  tracks: [
+    {
+      mbid: 'b0c10001-0a1b-4c2d-8e3f-000000000003',
+      title: "This Ain't the Summer of Love",
+      position: 1,
+      lengthMs: 141000,
+    },
+    {
+      mbid: 'b0c10002-0a1b-4c2d-8e3f-000000000003',
+      title: 'True Confessions',
+      position: 2,
+      lengthMs: 177000,
+    },
+    {
+      mbid: 'b0c10003-0a1b-4c2d-8e3f-000000000003',
+      title: "(Don't Fear) The Reaper",
+      position: 3,
+      lengthMs: 308000,
+    },
+    {
+      mbid: 'b0c10004-0a1b-4c2d-8e3f-000000000003',
+      title: 'E.T.I. (Extra Terrestrial Intelligence)',
+      position: 4,
+      lengthMs: 223000,
+    },
+  ],
+};
+
+export const fireOfUnknownOrigin: FixtureRelease = {
+  releaseMbid: 'b0c20000-0a1b-4c2d-8e3f-000000000001',
+  releaseGroupMbid: 'b0c20000-0a1b-4c2d-8e3f-000000000002',
+  title: 'Fire of Unknown Origin',
+  artist: 'Blue Öyster Cult',
+  artistMbid: agentsOfFortune.artistMbid,
+  date: '1981-06-01',
+  primaryType: 'Album',
+  rating: 82,
+  tracks: [
+    {
+      mbid: 'b0c20001-0a1b-4c2d-8e3f-000000000003',
+      title: 'Fire of Unknown Origin',
+      position: 1,
+      lengthMs: 249000,
+    },
+    {
+      mbid: 'b0c20002-0a1b-4c2d-8e3f-000000000003',
+      title: "Burnin' for You",
+      position: 2,
+      lengthMs: 270000,
+    },
+  ],
+};
+
+export const greatestHits: FixtureRelease = {
+  releaseMbid: 'b0c30000-0a1b-4c2d-8e3f-000000000001',
+  releaseGroupMbid: 'b0c30000-0a1b-4c2d-8e3f-000000000002',
+  title: 'Greatest Hits',
+  artist: 'Blue Öyster Cult',
+  artistMbid: agentsOfFortune.artistMbid,
+  date: '1990-01-01',
+  primaryType: 'Album',
+  secondaryTypes: ['Compilation'],
+  rating: 96,
+  tracks: [
+    {
+      mbid: 'b0c30001-0a1b-4c2d-8e3f-000000000003',
+      title: "(Don't Fear) The Reaper",
+      position: 1,
+      lengthMs: 308000,
+    },
+    {
+      mbid: 'b0c30002-0a1b-4c2d-8e3f-000000000003',
+      title: "Burnin' for You",
+      position: 2,
+      lengthMs: 270000,
+    },
+  ],
+};
+
+export const karaokeClassics: FixtureRelease = {
+  releaseMbid: 'b0c40000-0a1b-4c2d-8e3f-000000000001',
+  releaseGroupMbid: 'b0c40000-0a1b-4c2d-8e3f-000000000002',
+  title: 'Classic Rock Karaoke',
+  artist: 'Sing King Karaoke',
+  artistMbid: 'b0c40000-0a1b-4c2d-8e3f-000000000000',
+  date: '2012-03-01',
+  primaryType: 'Album',
+  rating: 55,
+  tracks: [
+    {
+      mbid: 'b0c40001-0a1b-4c2d-8e3f-000000000003',
+      title: "Don't Fear The Reaper (In the Style of Blue Oyster Cult)",
+      position: 1,
+      lengthMs: 302000,
+    },
+  ],
+};
+
+/**
+ * A song on its studio album and on a better rated compilation, with a karaoke version beside them.
+ * No peer shares any of it.
+ */
+export const reaperReleases: FixtureRelease[] = [
+  agentsOfFortune,
+  fireOfUnknownOrigin,
+  greatestHits,
+  karaokeClassics,
+];
+
 /** Releases peers share but the MusicBrainz stub does not know: beets finds no candidate for their files. */
 export const releasesMusicBrainzLacks: FixtureRelease[] = [wytheChapelCarols];
 
@@ -861,6 +979,7 @@ export const releases: FixtureRelease[] = [
   ...orchidTelegraphReleases,
   fenwickCarols,
   ...screenshotReleases,
+  ...reaperReleases,
 ];
 
 export function findRelease(releaseMbid: string): FixtureRelease | undefined {

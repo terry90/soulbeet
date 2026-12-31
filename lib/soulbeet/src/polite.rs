@@ -57,15 +57,6 @@ impl Pace {
         timeout: Duration::from_secs(15),
     };
 
-    /// Fast interactive pace for user-facing Deezer search so MusicBrainz
-    /// fallback happens promptly on quota or upstream errors instead of stalling.
-    pub const DEEZER_INTERACTIVE: Pace = Pace {
-        min_interval: Duration::from_millis(250),
-        backoff: Duration::from_secs(1),
-        retries: 1,
-        timeout: Duration::from_secs(6),
-    };
-
     /// archive.org publishes no limit and blocks heavy automated traffic, so one request a
     /// second, shared by every user's searches.
     pub const ARCHIVE: Pace = Pace {
@@ -827,20 +818,6 @@ mod tests {
         assert_eq!(
             (Pace::DEEZER.min_interval, Pace::DEEZER.backoff),
             (Duration::from_millis(250), Duration::from_millis(5000))
-        );
-        assert_eq!(
-            (
-                Pace::DEEZER_INTERACTIVE.min_interval,
-                Pace::DEEZER_INTERACTIVE.backoff,
-                Pace::DEEZER_INTERACTIVE.retries,
-                Pace::DEEZER_INTERACTIVE.timeout
-            ),
-            (
-                Duration::from_millis(250),
-                Duration::from_secs(1),
-                1,
-                Duration::from_secs(6)
-            )
         );
         assert_eq!(
             (

@@ -7,3 +7,14 @@ await-holding-invalid-types = [
   { path = "dioxus_signals::WriteLock", reason = "Write should not be held over an await point. This will cause any reads or writes to fail while the await is pending since the write borrow is still active." },
 ]
 large-error-threshold = 256
+disallowed-methods = [
+  { path = "musicbrainz_rs::FetchQuery::execute", reason = "It asks musicbrainz.org unencrypted. Use `Ask::ask`." },
+  { path = "musicbrainz_rs::FetchQuery::execute_with_client", reason = "It asks musicbrainz.org unencrypted. Use `Ask::ask`." },
+  { path = "musicbrainz_rs::SearchQuery::execute", reason = "It asks musicbrainz.org unencrypted. Use `Ask::ask`." },
+  { path = "musicbrainz_rs::SearchQuery::execute_with_client", reason = "It asks musicbrainz.org unencrypted. Use `Ask::ask`." },
+  { path = "musicbrainz_rs::BrowseQuery::execute", reason = "It asks musicbrainz.org unencrypted. Use `Ask::ask`." },
+  { path = "musicbrainz_rs::BrowseQuery::execute_with_client", reason = "It asks musicbrainz.org unencrypted. Use `Ask::ask`." },
+  { path = "musicbrainz_rs::ApiRequest::get", reason = "It asks musicbrainz.org unencrypted. Use `request::get`." },
+  { path = "musicbrainz_rs::ApiRequest::get_json", reason = "It asks musicbrainz.org unencrypted. Use `request::get_json`." },
+  { path = "musicbrainz_rs::ApiRequest::send_raw", reason = "It asks musicbrainz.org unencrypted. Use `request::send`." },
+]

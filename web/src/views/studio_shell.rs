@@ -2010,6 +2010,9 @@ mod tests {
                 duration_s: None,
                 prefer_fast: true,
                 play_now: Some(true),
+                key: None,
+                disc: None,
+                position: None,
             };
             let mut state = AcquireTrackState::pending(request, None, true, None);
             state.badge = badge;

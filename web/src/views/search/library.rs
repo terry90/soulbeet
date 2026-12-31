@@ -7,7 +7,7 @@ use shared::recommendation::ContextualMixSummary;
 use soulbeet_i18n::use_i18n;
 use ui::{
     mixes_for_search, use_favorite_rows, use_player, ArtFallbackKind, ArtistAvatar,
-    CatalogSubheading, CoverImage, DecisionSong, FavoriteRows, IconPlay, PlayerTrack, SearchFilter,
+    CatalogSubheading, CoverImage, DecisionSong, FavoriteRows, IconPlay, NoLibraryRows, PlayerTrack, SearchFilter,
     SearchHeading, SearchMixes, SongDecision, SongRowsLoading, TrackRow, TrackRowState, MIX_NAME,
     SONG_ROWS,
 };
@@ -213,6 +213,7 @@ pub(super) fn LibraryResults(
     albums: Vec<SubsonicAlbumSummary>,
     artists: Vec<SubsonicArtistSummary>,
     on_play_album: EventHandler<String>,
+    on_show_all: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
     let artists_shown = filter.shows_artists() && !artists.is_empty();
@@ -222,6 +223,8 @@ pub(super) fn LibraryResults(
     if kinds == 0 && !offline_only {
         return rsx! {};
     }
+    let has_songs = !pending.is_empty() || !songs.is_empty();
+    let has_more = filter.hides(has_songs, !albums.is_empty(), !artists.is_empty());
     let named = kinds > 1;
     let most = if filter == SearchFilter::Albums { 8 } else { 4 };
 
@@ -233,9 +236,7 @@ pub(super) fn LibraryResults(
                 note: offline_only.then(|| t.modal_offline_only().to_string()),
             }
             if kinds == 0 {
-                p { class: "mt-[8px] text-[13px] leading-[18px] text-beet-text-tertiary",
-                    "{t.search_no_cached_matches()}"
-                }
+                NoLibraryRows { has_more, on_show_all }
             }
             div { class: if !named { "mt-[12px]" },
                 if artists_shown {
@@ -365,6 +366,7 @@ mod tests {
                 albums: Vec::new(),
                 artists: Vec::new(),
                 on_play_album: |_| {},
+                on_show_all: |()| {},
             }
         }
     }

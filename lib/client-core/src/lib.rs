@@ -3,6 +3,7 @@ mod audio_storage;
 pub mod auto_browse;
 pub mod cache;
 pub mod catalog;
+mod catalog_covers;
 mod collections;
 pub mod connect;
 pub mod db;
@@ -42,6 +43,7 @@ pub use crate::ffi::FfiDiscoveryHistory as DiscoveryHistory;
 pub use crate::ffi::FfiDiscoveryPlay as DiscoveryPlay;
 pub use crate::ffi::FfiLibraryPreferences as LibraryPreferences;
 pub use crate::accounts::OpenedLibrary;
+pub use crate::catalog_covers::CatalogCover;
 pub use crate::deletions::{DeletionRefusal, RefusedDeletion};
 pub use crate::hearts::{HeartRefusal, RefusedHeart};
 pub use crate::library_imports::{LibraryImportsClient, Refused as ImportRequestRefused};
@@ -1085,10 +1087,12 @@ impl SoulbeetCore {
         query: &str,
         provider: Option<&str>,
         limit: usize,
+        seen: Option<u32>,
     ) -> CoreResult<RemoteCatalogResults> {
         let parsed_provider = parse_catalog_provider(provider)?;
+        let offline_only = self.is_offline_only();
         self.search
-            .search_remote(query, parsed_provider, limit, self.is_offline_only())
+            .search_remote(query, parsed_provider, limit, offline_only, seen)
             .await
     }
 
@@ -1105,13 +1109,14 @@ impl SoulbeetCore {
         &self,
         artist_id: &str,
         name: Option<&str>,
+        seen: u32,
     ) -> CoreResult<Option<RemoteArtistDetail>> {
         if self.is_offline_only() {
             return Err(CoreError::Offline(
                 "remote artist detail disabled in offline_only mode".into(),
             ));
         }
-        self.search.get_remote_artist(artist_id, name).await
+        self.search.get_remote_artist(artist_id, name, seen).await
     }
 
     pub async fn download_remote_album(&self, album: &RemoteCatalogAlbum) -> CoreResult<String> {

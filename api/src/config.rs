@@ -11,7 +11,10 @@ use crate::auth::RegistrationMode;
 #[cfg(feature = "server")]
 use crate::base_url::{BaseUrl, BaseUrlError};
 #[cfg(feature = "server")]
-use soulbeet::ImportMode;
+use soulbeet::{
+    local_catalog::{manifest::VerifyingKey, schema::SCHEMA_VERSION},
+    ImportMode,
+};
 
 /// Default maximum number of `/api/auth/register` attempts admitted per 5-minute window.
 #[cfg(feature = "server")]
@@ -142,9 +145,9 @@ fn parse_bool(value: &str) -> Option<bool> {
     }
 }
 
-/// Parses `BEETS_CONFIG_OVERLAY`. Unset, empty, or whitespace-only values disable overlays.
+/// Parses a setting that names a file or a folder. Unset, empty and whitespace-only are unset.
 #[cfg(feature = "server")]
-pub(crate) fn parse_beets_config_overlay(value: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+pub(crate) fn parse_optional_path(value: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
     let raw = value?;
     if raw.is_empty() {
         return None;
@@ -567,6 +570,68 @@ impl ProxyAuthConfig {
     }
 }
 
+/// Each layout of the catalog has a release of its own, so that an older Soulbeet keeps finding the
+/// last catalog it can read.
+#[cfg(feature = "server")]
+fn published_catalog() -> String {
+    let release = format!("catalog-{SCHEMA_VERSION}");
+    format!("https://github.com/terry90/soulbeet/releases/download/{release}/manifest.json")
+}
+
+/// Where the optional music catalog is kept and where it comes from.
+#[cfg(feature = "server")]
+#[derive(Debug, Clone)]
+pub(crate) struct CatalogConfig {
+    pub dir: PathBuf,
+    /// Why it cannot be downloaded when `CATALOG_MANIFEST_URL` or `CATALOG_PUBLIC_KEY` is wrong.
+    pub source: Result<CatalogSource, String>,
+}
+
+#[cfg(feature = "server")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CatalogSource {
+    pub manifest_url: url::Url,
+    /// Trusted besides the keys Soulbeet comes with.
+    pub public_key: Option<VerifyingKey>,
+}
+
+#[cfg(feature = "server")]
+impl CatalogConfig {
+    fn from_lookup(get: impl Fn(&str) -> Option<String>, database_url: &str) -> Self {
+        let get = |key: &str| {
+            get(key)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        let data_dir = || {
+            crate::services::data_dir_for_database_url(database_url)
+                .unwrap_or_else(|| PathBuf::from("."))
+        };
+        let source = || {
+            let manifest_url = get("CATALOG_MANIFEST_URL").unwrap_or_else(published_catalog);
+            let manifest_url = url::Url::parse(&manifest_url)
+                .ok()
+                .filter(|url| matches!(url.scheme(), "http" | "https"))
+                .ok_or("CATALOG_MANIFEST_URL is not a web address")?;
+            let public_key = get("CATALOG_PUBLIC_KEY")
+                .map(|key| {
+                    (base64::Engine::decode(&base64::engine::general_purpose::STANDARD, key).ok())
+                        .and_then(|raw| VerifyingKey::from_bytes(&raw.try_into().ok()?).ok())
+                        .ok_or("CATALOG_PUBLIC_KEY is not an Ed25519 public key in base64")
+                })
+                .transpose()?;
+            Ok(CatalogSource {
+                manifest_url,
+                public_key,
+            })
+        };
+        Self {
+            dir: get("CATALOG_DIR").map_or_else(|| data_dir().join("catalog"), PathBuf::from),
+            source: source(),
+        }
+    }
+}
+
 /// Application configuration loaded from environment variables.
 #[cfg(feature = "server")]
 #[derive(Debug, Clone)]
@@ -617,6 +682,7 @@ pub struct AppConfig {
     mcp_off: Option<String>,
     /// Startup permission for audio matching. An admin can pause it separately.
     sonic_enabled: bool,
+    catalog: CatalogConfig,
     /// HTTP server port (default: 9765)
     pub port: u16,
     /// HTTP server bind address (default: "0.0.0.0")
@@ -705,16 +771,22 @@ impl AppConfig {
                 }
             };
 
+        let database_url =
+            std::env::var("DATABASE_URL").unwrap_or_else(|_| "sqlite:soulbeet.db".to_string());
+        let catalog = CatalogConfig::from_lookup(|key| std::env::var(key).ok(), &database_url);
+        if let Err(problem) = &catalog.source {
+            tracing::error!("The music catalog cannot be downloaded: {problem}");
+        }
+
         Self {
-            database_url: std::env::var("DATABASE_URL")
-                .unwrap_or_else(|_| "sqlite:soulbeet.db".to_string()),
+            database_url,
             download_path: PathBuf::from(
                 std::env::var("DOWNLOAD_PATH").unwrap_or_else(|_| "/downloads".to_string()),
             ),
             beets_config: PathBuf::from(
                 std::env::var("BEETS_CONFIG").unwrap_or_else(|_| "beets_config.yaml".to_string()),
             ),
-            beets_config_overlay: parse_beets_config_overlay(
+            beets_config_overlay: parse_optional_path(
                 std::env::var_os("BEETS_CONFIG_OVERLAY").as_deref(),
             ),
             beets_album_mode: parse_beets_album_mode(
@@ -748,6 +820,7 @@ impl AppConfig {
                     .filter(|v| !v.is_empty()),
             ),
             sonic_enabled: parse_sonic_enabled(std::env::var("SONIC").ok().as_deref()),
+            catalog,
             port: std::env::var("PORT")
                 .ok()
                 .and_then(|p| p.parse().ok())
@@ -766,6 +839,10 @@ impl AppConfig {
 
     pub(crate) fn sonic_enabled(&self) -> bool {
         self.sonic_enabled
+    }
+
+    pub(crate) fn catalog(&self) -> &CatalogConfig {
+        &self.catalog
     }
 
     /// OpenID Connect sign-in settings, when configured.
@@ -994,6 +1071,52 @@ mod tests {
         }
         for value in ["false", " FALSE ", "0", "no", "Off"] {
             assert!(!parse_sonic_enabled(Some(value)), "{value}");
+        }
+    }
+
+    #[test]
+    fn the_catalog_lies_next_to_the_database_and_comes_from_the_project() {
+        let unset = CatalogConfig::from_lookup(|_| None, "sqlite:/data/soulbeet.db");
+        assert_eq!(unset.dir, PathBuf::from("/data/catalog"));
+        assert_eq!(
+            unset.source,
+            Ok(CatalogSource {
+                manifest_url:
+                    "https://github.com/terry90/soulbeet/releases/download/catalog-1/manifest.json"
+                        .parse()
+                        .unwrap(),
+                public_key: None,
+            })
+        );
+        let own = |key: &str| {
+            let value = match key {
+                "CATALOG_DIR" => "/mnt/big/catalog",
+                "CATALOG_MANIFEST_URL" => "http://nas.lan/manifest.json",
+                "CATALOG_PUBLIC_KEY" => " 6kpsY+KcUgq+9VB7Ey7F+ZVHdq6+vnuSQh7qaRRG0iw= ",
+                _ => return None,
+            };
+            Some(value.to_string())
+        };
+        let own = CatalogConfig::from_lookup(own, "sqlite:/data/soulbeet.db");
+        assert_eq!(own.dir, PathBuf::from("/mnt/big/catalog"));
+        let source = own.source.unwrap();
+        assert_eq!(source.manifest_url.as_str(), "http://nas.lan/manifest.json");
+        assert!(source.public_key.is_some());
+    }
+
+    #[test]
+    fn a_wrong_catalog_address_or_key_never_falls_back_to_the_default() {
+        for (key, value) in [
+            ("CATALOG_MANIFEST_URL", "nas.lan/manifest.json"),
+            ("CATALOG_MANIFEST_URL", "file:///etc/passwd"),
+            ("CATALOG_PUBLIC_KEY", "abc"),
+            ("CATALOG_PUBLIC_KEY", "AAAA"),
+        ] {
+            let config = CatalogConfig::from_lookup(
+                |asked| (asked == key).then(|| value.to_string()),
+                "sqlite:soulbeet.db",
+            );
+            assert!(config.source.unwrap_err().contains(key), "{value}");
         }
     }
 
@@ -1527,19 +1650,19 @@ mod proxy_auth_config_tests {
     }
 
     #[test]
-    fn beets_config_overlay_ignores_empty_and_trims_paths() {
-        use super::parse_beets_config_overlay;
+    fn a_path_setting_ignores_empty_and_trims_paths() {
+        use super::parse_optional_path;
         use std::ffi::OsStr;
         use std::path::PathBuf;
-        assert_eq!(parse_beets_config_overlay(None), None);
-        assert_eq!(parse_beets_config_overlay(Some(OsStr::new(""))), None);
-        assert_eq!(parse_beets_config_overlay(Some(OsStr::new("   \t "))), None);
+        assert_eq!(parse_optional_path(None), None);
+        assert_eq!(parse_optional_path(Some(OsStr::new(""))), None);
+        assert_eq!(parse_optional_path(Some(OsStr::new("   \t "))), None);
         assert_eq!(
-            parse_beets_config_overlay(Some(OsStr::new("/config/override.yaml"))),
+            parse_optional_path(Some(OsStr::new("/config/override.yaml"))),
             Some(PathBuf::from("/config/override.yaml"))
         );
         assert_eq!(
-            parse_beets_config_overlay(Some(OsStr::new(" /config/override.yaml "))),
+            parse_optional_path(Some(OsStr::new(" /config/override.yaml "))),
             Some(PathBuf::from("/config/override.yaml"))
         );
     }

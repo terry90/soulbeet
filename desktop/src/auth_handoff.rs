@@ -821,6 +821,7 @@ mod tests {
                     multi_listener_guard: true,
                     sonic_analysis: false,
                     navidrome_missing: false,
+                    catalog_covers: true,
                 },
                 promote_threshold: 4,
                 auto_delete_enabled: false,

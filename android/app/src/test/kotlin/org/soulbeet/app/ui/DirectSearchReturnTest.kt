@@ -81,12 +81,12 @@ class DirectSearchReturnTest {
         get().setContent {
             SoulbeetTheme {
                 DirectSearchPage(
-                    direct = DirectSearchUi(isOpen = true, services = listOf(soulseek), isSettled = true),
-                    words = "static harbor",
+                    direct = DirectSearchUi(isOpen = true, words = "static harbor", services = listOf(soulseek), isSettled = true),
                     shown = shown.value,
                     held = null,
+                    offlineOnly = false,
                     isAdmin = false,
-                    actions = DirectSearchActions({}, {}, { searched += "search" }, {}, {}, {}, {}),
+                    actions = DirectSearchActions({ searched += "search" }, {}, {}, {}, {}, {}),
                     pageEnd = 136.dp,
                     takesBack = true,
                     onBarHeight = {},
@@ -102,7 +102,7 @@ class DirectSearchReturnTest {
         Settings.Global.putFloat(settings, Settings.Global.ANIMATOR_DURATION_SCALE, 0f)
         val of = SourcePickFor("direct 1", FfiPickTarget.Words("static harbor", FfiDirectScope.FOLDERS, emptyList()))
         val steps = mapOf(
-            "before a search" to (null to "Search your sources directly"),
+            "before a search" to (null to "Look in your sources"),
             "found" to (pickView(listOf(pickCard(songs = pickSongs(FfiPickSongState.TICKED), best = true))) to "Download (3)"),
             "nobody answered" to (pickView(emptyList()).copy(noAnswer = FfiPickNoAnswer.FAILED) to "Couldn’t reach the sources"),
         )

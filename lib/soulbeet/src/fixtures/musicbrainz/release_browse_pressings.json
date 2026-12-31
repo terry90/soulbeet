@@ -1,0 +1,150 @@
+{
+ "release-count": 9,
+ "release-offset": 0,
+ "releases": [
+  {
+   "id": "00000001-1111-4111-8111-111111111111",
+   "title": "Night Ferry",
+   "status": "Official",
+   "date": "2001-03-12",
+   "country": "GB",
+   "barcode": "0724384960650",
+   "disambiguation": "",
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "track-count": 14
+    }
+   ]
+  },
+  {
+   "id": "00000002-1111-4111-8111-111111111111",
+   "title": "Night Ferry",
+   "status": "Official",
+   "date": "2001-03-12",
+   "country": "FR",
+   "barcode": "0724384960650",
+   "disambiguation": "",
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "track-count": 14
+    }
+   ]
+  },
+  {
+   "id": "00000003-1111-4111-8111-111111111111",
+   "title": "Night Ferry",
+   "status": "Official",
+   "date": "2001-03-12",
+   "country": "GB",
+   "barcode": "0724384960667",
+   "disambiguation": "",
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "track-count": 14
+    }
+   ]
+  },
+  {
+   "id": "00000004-1111-4111-8111-111111111111",
+   "title": "Night Ferry",
+   "status": "Official",
+   "date": "2001-03-12",
+   "country": "GB",
+   "barcode": "0724384960650",
+   "disambiguation": "",
+   "media": [
+    {
+     "position": 1,
+     "format": "Digital Media",
+     "track-count": 14
+    }
+   ]
+  },
+  {
+   "id": "00000005-1111-4111-8111-111111111111",
+   "title": "Night Ferry",
+   "status": "Official",
+   "date": "2001-03-13",
+   "country": "GB",
+   "barcode": "0724384960650",
+   "disambiguation": "",
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "track-count": 14
+    }
+   ]
+  },
+  {
+   "id": "00000006-1111-4111-8111-111111111111",
+   "title": "Night Ferry",
+   "status": "Official",
+   "date": "2001-03-12",
+   "country": "GB",
+   "barcode": "0724384960650",
+   "disambiguation": "remastered",
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "track-count": 14
+    }
+   ]
+  },
+  {
+   "id": "00000007-1111-4111-8111-111111111111",
+   "title": "Night Ferry (Limited)",
+   "status": "Official",
+   "date": "2001-03-12",
+   "country": "GB",
+   "barcode": "0724384960650",
+   "disambiguation": "",
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "track-count": 14
+    }
+   ]
+  },
+  {
+   "id": "00000008-1111-4111-8111-111111111111",
+   "title": "Night Ferry",
+   "status": "Official",
+   "date": "2001-03-12",
+   "country": "GB",
+   "barcode": "0724384960650",
+   "disambiguation": "",
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "track-count": 15
+    }
+   ]
+  },
+  {
+   "id": "00000009-1111-4111-8111-111111111111",
+   "title": "Night Ferry",
+   "status": "Official",
+   "date": "2001-03-12",
+   "country": "GB",
+   "barcode": "0724384960650",
+   "disambiguation": "",
+   "media": [
+    {
+     "position": 1,
+     "format": "CD",
+     "track-count": 14
+    }
+   ]
+  }
+ ]
+}

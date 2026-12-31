@@ -4,9 +4,12 @@ import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -23,11 +26,9 @@ import androidx.compose.ui.test.assertIsNotFocused
 import androidx.compose.ui.test.assertIsOff
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
-import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
-import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasStateDescription
 import androidx.compose.ui.test.hasText
@@ -65,9 +66,10 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.DirectSearchActions
 import org.soulbeet.app.ui.screens.DirectSearchPage
+import org.soulbeet.app.ui.screens.SearchTopBar
+import org.soulbeet.app.ui.screens.SearchView
 import org.soulbeet.core.FfiDirectScope
 import org.soulbeet.core.FfiDirectService
-import org.soulbeet.core.FfiPickLeftOut
 import org.soulbeet.core.FfiPickMissing
 import org.soulbeet.core.FfiPickNoAnswer
 import org.soulbeet.core.FfiPickService
@@ -84,10 +86,10 @@ class DirectSearchPageTest {
 
     private val did = mutableListOf<String>()
     private val pick = FakeSourcePick()
-    private val words = mutableStateOf("static harbor")
     private val direct = mutableStateOf(
         DirectSearchUi(
             isOpen = true,
+            words = "static harbor",
             isSettled = true,
             services = listOf(
                 FfiDirectService("slskd", "Soulseek", false),
@@ -100,38 +102,50 @@ class DirectSearchPageTest {
     private val shown = mutableStateOf<SourcePickUi?>(null)
     private val held = mutableStateOf<Int?>(null)
     private val isAdmin = mutableStateOf(false)
+    private val offlineOnly = mutableStateOf(false)
     private var bar: Dp = 0.dp
+    private var isTyping = false
     private lateinit var back: OnBackPressedDispatcher
 
     /** Stands for the mini player and the tabs. */
     private val front = 136.dp
 
-    private fun show() = compose.setContent {
+    private fun show(byLink: Boolean = false) = compose.setContent {
         SoulbeetTheme {
             back = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
             Box(Modifier.fillMaxSize().background(LocalSoulbeetColors.current.canvas)) {
-                DirectSearchPage(
-                    direct = direct.value,
-                    words = words.value,
-                    shown = shown.value,
-                    held = held.value,
-                    isAdmin = isAdmin.value,
-                    actions = DirectSearchActions(
-                        onWords = { words.value = it },
-                        onClear = {
-                            did += "clear"
-                            words.value = ""
-                        },
-                        onSearch = { did += "search ${words.value}" },
-                        onScope = { direct.value = direct.value.copy(scope = it) },
-                        onService = { did += it },
-                        onViewTransfers = {},
-                        onBack = { did += "back" },
-                    ),
-                    pageEnd = front,
-                    takesBack = true,
-                    onBarHeight = { bar = it },
-                )
+                Column {
+                    SearchTopBar(
+                        query = direct.value.words,
+                        offlineOnly = offlineOnly.value,
+                        busy = shown.value?.view?.searching == true,
+                        onQueryChange = { direct.value = direct.value.copy(words = it) },
+                        onSubmit = { did += "search $it" },
+                        view = SearchView.SOURCES,
+                        onView = { did += it.name },
+                        onTyping = { isTyping = it },
+                    ) { Spacer(Modifier.size(48.dp)) }
+                    DirectSearchPage(
+                        direct = direct.value,
+                        shown = shown.value,
+                        held = held.value,
+                        offlineOnly = offlineOnly.value,
+                        isAdmin = isAdmin.value,
+                        actions = DirectSearchActions(
+                            onSearch = { did += "search ${direct.value.words}" },
+                            onScope = { direct.value = direct.value.copy(scope = it) },
+                            onService = { did += it },
+                            onViewTransfers = {},
+                            onGoOnline = { did += "online" },
+                            onBack = { did += "back" },
+                        ),
+                        pageEnd = front,
+                        takesBack = true,
+                        onBarHeight = { bar = it },
+                        takesFocus = byLink,
+                        isTyping = { isTyping },
+                    )
+                }
                 Box(
                     Modifier
                         .align(Alignment.BottomCenter)
@@ -152,32 +166,79 @@ class DirectSearchPageTest {
     private fun button(text: String) = compose.onNode(hasText(text) and hasClickAction())
     private val field get() = compose.onNode(hasSetTextAction())
 
+    private val search get() = button("Search sources")
+    private fun view(name: String) = compose.onNode(hasText(name) and isSelectable())
+
     @Test
     fun itOpensWithTheWordsAndAsksOnlyWhenTold() {
         show()
         compose.saveScreen("direct")
-        compose.onNodeWithText("Direct search").assertIsFocused()
+        view("Sources").assertHeightIsAtLeast(48.dp).assertIsSelected()
         assertEquals(emptyList<String>(), did)
         compose.onNodeWithText("Folders / Albums").assertHeightIsAtLeast(48.dp).assertIsSelected()
         button("Files / Tracks").performClick().assertIsSelected()
         button("Soulseek").assertHeightIsAtLeast(48.dp).assertIsOn()
         button("Direct Connect").assertIsOff().performClick()
-        compose.onNode(hasContentDescription("Search sources") and hasClickAction()).assertHeightIsAtLeast(48.dp).performClick()
+        assertEquals("nothing of that sends a search", listOf("airdcpp"), did)
+        search.assertHeightIsAtLeast(48.dp).performClick()
         field.performImeAction()
         compose.onNodeWithContentDescription("Clear search").performClick()
         field.assertIsFocused().performTextInput("codes")
-        compose.onNodeWithContentDescription("Back").performClick()
+        view("Sources").performClick()
+        view("Music").performClick()
         compose.runOnIdle { back.onBackPressed() }
-        val search = "search static harbor"
-        assertEquals(listOf("airdcpp", search, search, "clear", "back", "back"), did)
-        assertEquals("codes", words.value)
+        val asked = "search static harbor"
+        assertEquals(listOf("airdcpp", asked, asked, "MUSIC", "back"), did)
+        assertEquals("codes", direct.value.words)
     }
 
     @Test
-    fun withoutWordsTheFieldIsReadyToType() {
-        words.value = ""
+    fun withoutWordsTheButtonWaits() {
+        direct.value = direct.value.copy(words = " ")
         show()
-        field.assertIsFocused()
+        search.assertIsNotEnabled().performClick()
+        assertEquals(emptyList<String>(), did)
+    }
+
+    @Test
+    fun theFocusGoesOnToTheCardWhenALinkLedHere() {
+        show(byLink = true)
+        compose.onNodeWithText("Look in your sources").assertIsFocused()
+    }
+
+    @Test
+    fun theFocusStaysWhenTheViewWasChosen() {
+        show()
+        compose.onNodeWithText("Look in your sources").assertIsNotFocused()
+        field.assertIsNotFocused()
+    }
+
+    @Test
+    fun offlineOnlySaysWhyAndAsksNobody() {
+        offlineOnly.value = true
+        held.value = R.string.modal_offline_refused
+        direct.value = direct.value.copy(services = null, isSettled = false)
+        show()
+        compose.saveScreen("direct-offline")
+        search.assertIsNotEnabled().performClick()
+        compose.onNodeWithText("Offline only is on.", substring = true).assertIsDisplayed()
+        view("Music").performClick()
+        button("Go online").performClick()
+        assertEquals(listOf("MUSIC", "online"), did)
+    }
+
+    @Test
+    fun aServerWithoutSourcesSaysWhoCanSwitchOneOn() {
+        direct.value = direct.value.copy(services = emptyList())
+        isAdmin.value = true
+        show()
+        compose.saveScreen("direct-none-on")
+        compose.onNodeWithText("No source is switched on").assertIsDisplayed()
+        compose.onNodeWithText("Switch one on in the settings.").assertExists()
+        isAdmin.value = false
+        compose.onNodeWithText("An admin can switch one on in the server’s settings.").assertExists()
+        search.assertIsNotEnabled().performClick()
+        assertEquals(emptyList<String>(), did)
     }
 
     @Test
@@ -206,7 +267,7 @@ class DirectSearchPageTest {
         compose.onNodeWithContentDescription("Try again: Internet Archive").performClick()
         assertEquals("only that one is asked", listOf("again archive"), pick.asked)
         compose.saveScreen("direct-unavailable")
-        compose.onNodeWithText("Tidal Memory").assertIsDisplayed()
+        compose.onNodeWithText("Tidal Memory").assertExists()
     }
 
     @Test
@@ -216,15 +277,7 @@ class DirectSearchPageTest {
         for ((name, view, title) in listOf(
             Triple("too-long", none.copy(noAnswer = FfiPickNoAnswer.TIMED_OUT), "Sources took too long"),
             Triple("failed", none.copy(noAnswer = FfiPickNoAnswer.FAILED), "Couldn’t reach the sources"),
-            Triple(
-                "none-on", none.copy(noAnswer = FfiPickNoAnswer.NONE_ON, leftOut = FfiPickLeftOut.NONE_ON),
-                "No source is switched on",
-            ),
         )) {
-            if (name == "none-on") {
-                direct.value = direct.value.copy(services = emptyList())
-                isAdmin.value = true
-            }
             turnTo(view)
             compose.saveScreen("direct-$name")
             compose.onNodeWithText(title).assertExists()
@@ -232,10 +285,7 @@ class DirectSearchPageTest {
             compose.onNodeWithText("0 sources", substring = true).assertDoesNotExist()
             button("Try again").assertHeightIsAtLeast(48.dp).performClick()
         }
-        assertEquals(List(3) { "search" }, pick.asked)
-        compose.onNodeWithText("Switch one on in the settings.").assertExists()
-        isAdmin.value = false
-        compose.onNodeWithText("An admin can switch one on in the server’s settings.").assertExists()
+        assertEquals(List(2) { "search" }, pick.asked)
         assertEquals("no bar without a source", 0.dp, bar)
     }
 
@@ -295,13 +345,13 @@ class DirectSearchPageTest {
         compose.onNodeWithContentDescription("Try again: Internet Archive").performClick()
         turnTo(away.copy(searching = true))
         field.assertIsNotFocused().performClick().assertIsFocused().performTextInput("codes")
-        val written = words.value
+        val written = direct.value.words
         assertTrue("codes" in written)
         turnTo(pickView(listOf(archiveCard), searching = true))
         field.assertIsFocused()
         turnTo(pickView())
         field.assertIsFocused()
-        assertEquals(written, words.value)
+        assertEquals(written, direct.value.words)
         count.assertIsNotFocused()
     }
 
@@ -310,7 +360,7 @@ class DirectSearchPageTest {
         val known = direct.value
         direct.value = known.copy(services = null, isSettled = false)
         show()
-        val card = compose.onNodeWithText("Search your sources directly")
+        val card = compose.onNodeWithText("Look in your sources")
         card.assertDoesNotExist()
         turnTo(pickView())
         compose.onNodeWithText("2 sources").assertDoesNotExist()
@@ -335,9 +385,9 @@ class DirectSearchPageTest {
     }
 
     @Test
-    fun theButtonSaysThatItSearchesAndTheFieldStaysAsWide() {
+    fun theButtonSaysThatItSearchesAndKeepsItsSize() {
         show()
-        val button = compose.onNode(hasContentDescription("Search sources") and hasClickAction())
+        val button = search
         val before = button.getUnclippedBoundsInRoot()
         compose.mainClock.autoAdvance = false
         turnTo(pickView(searching = true))
@@ -369,7 +419,7 @@ class DirectSearchPageTest {
     fun anotherSourceTakesThePlaceOfTheSearchAndBackLeavesItFirst() {
         show()
         turnTo(pickView(otherSource = FfiPickMissing("Rust and Salt", 1u, 2u)))
-        field.assertDoesNotExist()
+        search.assertDoesNotExist()
         compose.runOnIdle { back.onBackPressed() }
         assertEquals(listOf("leave"), pick.asked)
         assertEquals(emptyList<String>(), did)
@@ -377,22 +427,18 @@ class DirectSearchPageTest {
 
     @Test
     @Config(qualifiers = "en-w800dp-h1100dp-xhdpi")
-    fun aTabletHasWordsInTheButton() {
+    fun onATabletTheChoiceStandsBesideTheField() {
         show()
         turnTo(pickView())
         compose.saveScreen("direct-tablet")
-        val name = compose.onNodeWithText("Search sources", useUnmergedTree = true)
-        name.assertDoesNotExist()
-        val button = compose.onNode(hasContentDescription("Search sources") and hasClickAction())
-        val search = button.getUnclippedBoundsInRoot()
-        assertTrue("$search", search.right - search.left > 100.dp)
-        assertEquals("ends with the page", 784.dp, search.right)
+        val words = field.getUnclippedBoundsInRoot()
+        val music = view("Music").getUnclippedBoundsInRoot()
+        assertTrue("$words $music", music.left >= words.right && music.top < words.bottom)
         compose.mainClock.autoAdvance = false
         turnTo(pickView(searching = true))
         compose.mainClock.advanceTimeBy(1_800)
         compose.saveScreen("direct-tablet-searching")
-        button.assert(hasStateDescription("Loading..."))
-        assertEquals(search, button.getUnclippedBoundsInRoot())
+        assertEquals(words, field.getUnclippedBoundsInRoot())
     }
 
     @Test
@@ -415,12 +461,15 @@ class DirectSearchPageTest {
         show()
         compose.saveScreen("direct-de-320")
         val resources = RuntimeEnvironment.getApplication().resources
-        for (words in listOf(R.string.search_direct_empty_title, R.string.search_direct_empty_body)) {
+        for (words in listOf(R.string.search_direct_empty_title, R.string.search_sources_ready_body)) {
             val layouts = mutableListOf<TextLayoutResult>()
             compose.onNodeWithText(resources.getString(words), useUnmergedTree = true)
                 .performSemanticsAction(GetTextLayoutResult) { it(layouts) }
             val layout = layouts.single()
-            assertFalse(layout.layoutInput.text.text, layout.hasVisualOverflow)
+            assertFalse(layout.layoutInput.text.text, layout.didOverflowHeight)
+            // A text of one line always counts as too wide here, so its lines are measured.
+            val widest = (0 until layout.lineCount).maxOf(layout::getLineRight)
+            assertTrue(layout.layoutInput.text.text, widest <= layout.layoutInput.constraints.maxWidth)
             assertTrue("${layout.lineCount} lines", layout.lineCount <= 3)
         }
     }
@@ -434,8 +483,8 @@ class DirectSearchPageTest {
 
     private fun assertScopesBreakBetweenWords() {
         val scopes = compose.onAllNodes(hasAnyAncestor(isSelectable()) and keyIsDefined(GetTextLayoutResult), true)
-        assertEquals(2, scopes.fetchSemanticsNodes().size)
-        repeat(2) { index ->
+        assertEquals("two views and two scopes", 4, scopes.fetchSemanticsNodes().size)
+        repeat(4) { index ->
             val layouts = mutableListOf<TextLayoutResult>()
             scopes[index].performSemanticsAction(GetTextLayoutResult) { it(layouts) }
             val layout = layouts.single()
@@ -447,11 +496,12 @@ class DirectSearchPageTest {
 
     @Test
     @Config(qualifiers = "en-w320dp-h700dp-xhdpi")
-    fun theButtonIsASquareOnASmallPhone() {
+    fun aSmallPhoneHasRoomForTheButtonAndTheFilters() {
         show()
         compose.saveScreen("direct-320")
-        compose.onNode(hasContentDescription("Search sources") and hasClickAction()).assertWidthIsEqualTo(48.dp)
+        val button = search.getUnclippedBoundsInRoot()
         turnTo(pickView())
         compose.saveScreen("direct-320-found")
+        assertEquals("the filters move nothing", button, search.getUnclippedBoundsInRoot())
     }
 }

@@ -274,6 +274,9 @@ mod tests {
             duration: Some(duration.into()),
             mbid: None,
             release_mbid: None,
+            key: None,
+            disc: None,
+            position: None,
         }
     }
 

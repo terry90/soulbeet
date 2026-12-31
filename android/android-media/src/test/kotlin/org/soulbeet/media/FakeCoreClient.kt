@@ -1,5 +1,7 @@
 package org.soulbeet.media
 
+import org.soulbeet.core.CatalogArtistListener
+import org.soulbeet.core.CatalogSearchListener
 import org.soulbeet.core.CoreEventListener
 import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiArtist
@@ -556,12 +558,15 @@ open class FakeCoreClient : CoreClient {
         query: String,
         provider: String?,
         limit: UInt,
+        more: CatalogSearchListener,
     ): FfiRemoteCatalogResults = throw UnsupportedOperationException()
+    override suspend fun catalogCover(releaseMbid: String, releaseGroupMbid: String?): ByteArray? = null
     override suspend fun getRemoteAlbum(albumId: String, title: String): FfiRemoteAlbumDetail =
         throw UnsupportedOperationException()
     override suspend fun getRemoteArtist(
         artistId: String,
         name: String?,
+        more: CatalogArtistListener,
     ): FfiRemoteArtistDetail = throw UnsupportedOperationException()
     override suspend fun downloadRemoteAlbum(album: FfiOnlineAlbumMatch): String =
         throw UnsupportedOperationException()

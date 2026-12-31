@@ -5,11 +5,13 @@ from __future__ import annotations
 import importlib.util
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
 import mediafile
+import requests
 import yaml
 
 HERE = Path(__file__).resolve().parent
@@ -555,6 +557,31 @@ def test_album_preserves_existing_per_track_genre_and_skips_redundant_rg_fetch(
         assert f"/ws/2/release-group/{RG_ID}" not in server.requests
     finally:
         server.close()
+
+
+def test_musicbrainz_is_asked_encrypted_and_a_mirror_as_it_was_set(monkeypatch):
+    asked = []
+
+    def send(adapter, request, **kwargs):
+        asked.append(request.url.split("/ws/2/")[0])
+        raise requests.ConnectionError("no network here")
+
+    monkeypatch.setattr(requests.adapters.HTTPAdapter, "send", send)
+    monkeypatch.setattr(time, "sleep", lambda seconds: None)
+    mod = _load_mbenrich_module()
+    mod.config["musicbrainz"]["https"] = False
+    for host, base in [
+        ("musicbrainz.org", "https://musicbrainz.org"),
+        ("http://musicbrainz.org", "https://musicbrainz.org"),
+        ("beta.musicbrainz.org", "https://beta.musicbrainz.org"),
+        ("mirror.invalid:5000", "http://mirror.invalid:5000"),
+        ("https://mirror.invalid", "https://mirror.invalid"),
+        ("notmusicbrainz.org", "http://notmusicbrainz.org"),
+    ]:
+        mod.config["musicbrainz"]["host"] = host
+        asked.clear()
+        assert mod.MBEnrichPlugin()._mb_get("artist", ARTIST_ID, "genres") is None
+        assert set(asked) == {base}, host
 
 
 def test_transient_500_is_not_poisoned_and_oversized_or_invalid_caa_is_skipped():

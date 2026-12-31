@@ -97,7 +97,7 @@ struct DownloadOptions<Head: View>: View {
     /// What is looked for. Direct search shows its words above.
     private var about: String? {
         switch picks.target {
-        case .song(let title, let artist, _, _, _), .album(_, let title, let artist):
+        case .song(let title, let artist, _, _, _, _, _, _), .album(_, let title, let artist):
             [title, artist].compactMap(\.unlessBlank).joined(separator: " · ")
         case .words, nil: nil
         }

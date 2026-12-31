@@ -7,8 +7,8 @@ use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 use ui::{
     focus_if, use_player, ArtistAvatar, CatalogActions, CatalogSubheading, DecisionSong, IconDisc3,
-    IconPlay, IconRefreshCw, PlayerTrack, SearchBack, SearchFilter, SearchHeading, SongDecision,
-    SongRowsLoading, TrackRow, TrackRowState, SONG_ROWS,
+    IconPlay, IconRefreshCw, NoLibraryRows, PlayerTrack, SearchBack, SearchFilter, SearchHeading,
+    SongDecision, SongRowsLoading, TrackRow, TrackRowState, SONG_ROWS,
 };
 
 use crate::desktop_state::{desktop_cover_art_url, load_artist_detail, use_desktop_studio};
@@ -150,6 +150,7 @@ pub(super) fn LibraryResults(
     artists: Vec<LocalArtist>,
     on_open_artist: EventHandler<(String, String)>,
     on_open_album: EventHandler<LocalAlbum>,
+    on_show_all: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
     let returned = use_context::<CatalogActions>().returned.peek().clone();
@@ -160,6 +161,8 @@ pub(super) fn LibraryResults(
     if kinds == 0 && !offline_only {
         return rsx! {};
     }
+    let has_songs = !songs.is_empty();
+    let has_more = filter.hides(has_songs, !albums.is_empty(), !artists.is_empty());
     let named = kinds > 1;
 
     rsx! {
@@ -169,9 +172,7 @@ pub(super) fn LibraryResults(
                 note: offline_only.then(|| t.modal_offline_only().to_string()),
             }
             if kinds == 0 {
-                p { class: "mt-[8px] text-[13px] leading-[18px] text-beet-text-tertiary",
-                    "{t.search_no_cached_matches()}"
-                }
+                NoLibraryRows { has_more, on_show_all }
             }
             div { class: if !named { "mt-[12px]" },
                 if artists_shown {

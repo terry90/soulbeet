@@ -370,6 +370,8 @@ fn main() {
             api::core::playlists::fill::start();
             api::core::index::start();
             api::core::sonic::start().await;
+            api::core::music_catalog::read_with(api::core::catalog_readers::opener());
+            api::core::music_catalog::start().await;
             // Reads the unfinished jobs before the router below takes a request.
             api::core::reconcile::start().await;
             api::core::library_import::recover_on_startup().await;
@@ -400,6 +402,7 @@ fn main() {
 
             let router = compression::compress(
                 dioxus::server::router(App)
+                    .layer(axum::middleware::from_fn(api::hang_up::notice))
                     .layer(axum::middleware::from_fn(
                         api::ws_diagnostics::log_ws_upgrade_rejection,
                     ))
@@ -410,6 +413,7 @@ fn main() {
                     .merge(api::healthz::router())
                     .merge(pwa_assets_router())
                     .merge(api::cover_art::router())
+                    .merge(api::core::catalog_covers::router())
                     .merge(api::navidrome_proxy::router())
                     .layer(axum::middleware::from_fn(
                         api::csrf::refuse_cross_origin_writes,
@@ -445,6 +449,7 @@ fn main() {
             api::core::sonic::SONIC
                 .wait_for_shutdown(std::time::Duration::from_secs(3))
                 .await;
+            api::core::music_catalog::shutdown().await;
             api::globals::stop_active_backends().await;
 
             match tokio::time::timeout(

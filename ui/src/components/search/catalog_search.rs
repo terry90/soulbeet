@@ -7,15 +7,22 @@ use dioxus::core::Task;
 use dioxus::prelude::*;
 use futures::future::{select, Either};
 use shared::catalog_search::{
-    CatalogAsk, CatalogMiss, CatalogSearch, CatalogTrouble, CATALOG_PAGE_WAIT_SECS,
-    CATALOG_WAIT_SECS,
+    in_stages, CatalogAsk, CatalogMiss, CatalogRows, CatalogSearch, CatalogTrouble, ResultsPage,
+    Staged, CATALOG_PAGE_WAIT_SECS, CATALOG_WAIT_SECS,
 };
 use shared::metadata::CatalogProvider;
 
 use super::Pending;
 use crate::sleep_ms;
 
-type AskCatalog<A> = Callback<CatalogAsk, Pending<Result<A, CatalogMiss>>>;
+/// Call it before rows come above others that are in view. Those keep their place, so that no finger
+/// lands on another row. When the first of them goes away the next one is held, and with all of them
+/// gone their list. After a scroll or a touch the place is the listener's.
+pub async fn hold_rows() {
+    let _ = document::eval(include_str!("hold.js")).await;
+}
+
+type AskCatalog<A> = Callback<(CatalogAsk, u32), Pending<Result<A, CatalogMiss>>>;
 
 async fn within<A>(
     secs: u64,
@@ -43,6 +50,8 @@ pub struct CatalogSearcher<A: 'static> {
     ask: AskCatalog<A>,
     run: Callback<Pending<()>, Task>,
     task: Signal<Option<Task>>,
+    /// Kept while the page of an album or artist stands in the place of the results.
+    page: CopyValue<ResultsPage>,
 }
 
 impl<A> Clone for CatalogSearcher<A> {
@@ -53,20 +62,28 @@ impl<A> Clone for CatalogSearcher<A> {
 
 impl<A> Copy for CatalogSearcher<A> {}
 
-/// `ask` puts one question to the server.
-pub fn use_catalog_search<A: 'static>(ask: AskCatalog<A>) -> CatalogSearcher<A> {
+/// `ask` puts one question to the server, with the stage of the answer that is shown already.
+pub fn use_catalog_search<A: Staged + Clone + 'static>(ask: AskCatalog<A>) -> CatalogSearcher<A> {
     CatalogSearcher {
         state: use_signal(CatalogSearch::default),
         ask,
         run: use_callback(|work: Pending<()>| spawn(work)),
         task: use_signal(|| None),
+        page: use_hook(|| CopyValue::new(ResultsPage::default())),
     }
 }
 
-impl<A: 'static> CatalogSearcher<A> {
+impl<A: Staged + Clone + 'static> CatalogSearcher<A> {
     /// What was asked and what came of it. Redraws whoever reads it.
     pub fn state(self) -> ReadSignal<CatalogSearch<A>> {
         self.state.into()
+    }
+
+    /// The page that shows what is `found` by now of the answer to `question`.
+    pub(super) fn page(mut self, question: u64, found: &CatalogRows) -> ResultsPage {
+        let mut page = self.page.write();
+        page.take(question, found);
+        page.clone()
     }
 
     /// Asks once `wait_ms` are over without another question. Blank words clear instead.
@@ -106,7 +123,21 @@ impl<A: 'static> CatalogSearcher<A> {
             if wait_ms > 0 {
                 sleep_ms(wait_ms).await;
             }
-            let result = within(CATALOG_WAIT_SECS, self.ask.call(ask)).await;
+            let shown = state.peek().answer_to(&ask).cloned();
+            let with_shown = |mut answer: A| {
+                if let Some(shown) = &shown {
+                    answer.keep_rows(shown);
+                }
+                answer
+            };
+            let result = in_stages(
+                |seen| within(CATALOG_WAIT_SECS, self.ask.call((ask.clone(), seen))),
+                |part: &A| {
+                    state.write().show(round, with_shown(part.clone()));
+                },
+            )
+            .await
+            .map(with_shown);
             if state.peek().waits_for(round) {
                 state.write().settle(round, result);
             }
@@ -132,10 +163,32 @@ mod tests {
     use super::*;
     use crate::settle;
 
-    type Answer = Result<&'static str, CatalogMiss>;
+    /// The first part of an answer ends in "…".
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    struct Rows(&'static str);
+
+    impl Staged for Rows {
+        fn stage(&self) -> u32 {
+            1
+        }
+
+        fn is_complete(&self) -> bool {
+            !self.0.ends_with('…')
+        }
+
+        fn give_up(&mut self) {}
+
+        fn keep_rows(&mut self, shown: &Self) {
+            if !self.is_complete() {
+                *self = *shown;
+            }
+        }
+    }
+
+    type Answer = Result<Rows, CatalogMiss>;
 
     thread_local! {
-        static SEARCH: RefCell<Option<CatalogSearcher<&'static str>>> = const { RefCell::new(None) };
+        static SEARCH: RefCell<Option<CatalogSearcher<Rows>>> = const { RefCell::new(None) };
         static ASKED: RefCell<Vec<CatalogAsk>> = const { RefCell::new(Vec::new()) };
         /// Where the answer to each question goes. None once it was dropped by the page.
         static WAITING: RefCell<Vec<Option<oneshot::Sender<Answer>>>> = const { RefCell::new(Vec::new()) };
@@ -152,7 +205,7 @@ mod tests {
 
     #[component]
     fn Search() -> Element {
-        let search = use_catalog_search(use_callback(|ask: CatalogAsk| {
+        let search = use_catalog_search(use_callback(|(ask, _): (CatalogAsk, u32)| {
             let (sender, answer) = oneshot::channel();
             ASKED.with(|asked| asked.borrow_mut().push(ask));
             WAITING.with(|waiting| waiting.borrow_mut().push(Some(sender)));
@@ -185,7 +238,7 @@ mod tests {
             Self { dom, shown }
         }
 
-        fn act<T>(&mut self, act: impl FnOnce(CatalogSearcher<&'static str>) -> T) -> T {
+        fn act<T>(&mut self, act: impl FnOnce(CatalogSearcher<Rows>) -> T) -> T {
             let search = SEARCH.with(|shared| shared.borrow().unwrap());
             let done = self.dom.in_scope(ScopeId::APP, || act(search));
             settle(&mut self.dom);
@@ -209,7 +262,7 @@ mod tests {
             self.act(|search| {
                 let state = search.state.peek();
                 let trouble = state.miss().map(|miss| miss.trouble);
-                (state.answer().copied(), trouble, state.is_running())
+                (state.answer().map(|rows| rows.0), trouble, state.is_running())
             })
         }
     }
@@ -238,8 +291,40 @@ mod tests {
         assert_eq!(asked(), []);
         page.after(200).await;
         assert_eq!(asked(), [("drift".to_string(), None)]);
-        assert!(page.answer(0, Ok("found")));
+        assert!(page.answer(0, Ok(Rows("found"))));
         assert_eq!(page.shows(), (Some("found"), None, false));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_part_is_there_while_the_rest_is_asked_for() {
+        let mut page = Driven::new();
+        page.act(|search| search.search("drift", None, 0));
+        page.answer(0, Ok(Rows("some…")));
+        assert_eq!(page.shows(), (Some("some…"), None, true));
+        assert_eq!(asked().len(), 2);
+        page.answer(1, Ok(Rows("all")));
+        assert_eq!(page.shows(), (Some("all"), None, false));
+
+        page.act(|search| search.search("wood", None, 0));
+        page.answer(2, Ok(Rows("some…")));
+        page.after(CATALOG_WAIT_SECS * 1000 + 1).await;
+        assert_eq!(page.shows(), (Some("some…"), None, false), "it keeps what it has");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_same_words_take_no_row_away_while_the_rest_is_asked_for() {
+        let mut page = Driven::new();
+        page.act(|search| search.search("drift", None, 0));
+        page.answer(0, Ok(Rows("all")));
+        page.act(|search| search.search("drift", None, 0));
+        page.answer(1, Ok(Rows("some…")));
+        assert_eq!(page.shows(), (Some("all"), None, true));
+        page.answer(2, Ok(Rows("all of it")));
+        assert_eq!(page.shows(), (Some("all of it"), None, false));
+
+        page.act(|search| search.search("wood", None, 0));
+        page.answer(3, Ok(Rows("some…")));
+        assert_eq!(page.shows(), (Some("some…"), None, true), "other words start anew");
     }
 
     #[tokio::test(start_paused = true)]
@@ -247,11 +332,11 @@ mod tests {
         let mut page = Driven::new();
         page.act(|search| search.search("one", None, 0));
         page.act(|search| search.search("two", None, 0));
-        assert!(!page.answer(0, Ok("one")), "it is dropped");
+        assert!(!page.answer(0, Ok(Rows("one"))), "it is dropped");
         assert_eq!(page.shows(), (None, None, true));
 
         page.act(|search| search.clear());
-        assert!(!page.answer(1, Ok("two")));
+        assert!(!page.answer(1, Ok(Rows("two"))));
         assert_eq!(page.shows(), (None, None, false));
 
         page.act(|search| search.search("three", None, 250));
@@ -263,7 +348,7 @@ mod tests {
         let mut shown = page.shown;
         page.dom.in_scope(ScopeId::ROOT, || shown.set(false));
         settle(&mut page.dom);
-        assert!(!page.answer(2, Ok("four")), "the page is gone");
+        assert!(!page.answer(2, Ok(Rows("four"))), "the page is gone");
     }
 
     #[tokio::test(start_paused = true)]
@@ -274,7 +359,7 @@ mod tests {
         assert_eq!(page.shows(), (None, None, true));
         page.after(2).await;
         assert_eq!(page.shows(), (None, Some(CatalogTrouble::TimedOut), false));
-        assert!(!page.answer(0, Ok("late")));
+        assert!(!page.answer(0, Ok(Rows("late"))));
     }
 
     #[tokio::test(start_paused = true)]
@@ -312,7 +397,7 @@ mod tests {
                 ("driftwood".to_string(), None)
             ]
         );
-        page.answer(3, Ok("found"));
+        page.answer(3, Ok(Rows("found")));
         assert_eq!(page.shows(), (Some("found"), None, false));
     }
 }

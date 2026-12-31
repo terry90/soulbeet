@@ -400,6 +400,9 @@ impl SourcePick {
                     .map(|secs| format!("{}:{:02}", secs / 60, secs % 60)),
                 mbid: None,
                 release_mbid: None,
+                disc: None,
+                key: None,
+                position: None,
             })
         };
         Some(DownloadQuery::new(missing.iter().map(track).collect()))

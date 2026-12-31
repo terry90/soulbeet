@@ -51,6 +51,7 @@ import java.util.concurrent.atomic.AtomicInteger
 class SoulbeetApplication : Application(), ImageLoaderFactory, SessionMaintenance, PlaybackSessionRecovery, CastLibrary {
     override fun newImageLoader(): ImageLoader = ImageLoader.Builder(this)
         .okHttpClient { SoulbeetHttp.default.newBuilder().build() }
+        .withCatalogCovers(SoulbeetCoreProvider::getOrNull)
         .build()
 
     /**

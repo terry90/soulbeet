@@ -283,11 +283,22 @@ If a shared player is missing, check that it’s online and start a song there. 
 
 ### When the catalog does not answer
 
-Search asks Deezer, and MusicBrainz when Deezer has nothing or is down. One card says how that ended, on the web, in the desktop app and on Android: the catalog could not be reached, it took longer than 12 seconds, the server does not know this device any more, no server is connected, it has no matches, or you already own them all. Songs from your library stay above it and play as usual. When only one kind of result is missing, one line below the others says which one.
+Search looks in the [music catalog](configuration.md#music-catalog) on your server when there is one, and shows what it finds at once. For what that lacks, or without one, it asks MusicBrainz, and those rows come in below the others. The rows you already see stay where they are, so under **All** a kind can have a second heading further down. One card says how that ended, on the web, in the desktop app and on Android: the catalog could not be reached, it took longer than 12 seconds, the server does not know this device any more, no server is connected, it has no matches, or you already own them all. Songs from your library stay above it and play as usual. When only one kind of result is missing, one line below the others says which one.
 
 - **Try again** sends the same words to the same catalog once. An answer that came late is kept, so this can be quick.
 - **Search MusicBrainz** appears only when the last search did not reach MusicBrainz.
-- **Choose a source** opens **Direct search** with your words. It looks for files by artist, album, track or filename without the catalog, in the services you tick, once you press **Search sources**. When some services do not answer, the files of the others stay, and **Try again** asks only the missing ones.
+- Albums and artists that an earlier version saved from Deezer still open when it can tell for sure which one was meant. Otherwise the page says that the album can no longer be opened. Search for it by name to find it again.
+- **Try sources** switches the search page to **Sources** with your words.
+- **Show all** appears when only another tab has something. On the web and in the desktop app, **All** shows the first artists, and **Show all** beside them opens the **Artists** tab with the rest.
+
+### Music and Sources
+
+Beside the search field you choose where Search looks. **Music** is your library and the catalog, and a new session starts there. **Sources** looks for files or folders by artist, album, track or filename without the catalog, in the services you tick.
+
+- Your words come along when you change to **Sources**, and so does what you were looking for: files for songs, folders for albums. Nothing is sent to a service until you press **Search sources** or Enter.
+- When some services do not answer, the results of the others stay, and **Try again** asks only the missing ones.
+- **Music** stays as you left it: words, tab, results, open page and scroll position. Words you change in **Sources** do not change it.
+- With **Offline only** on, or without a service that can be searched, **Sources** says so and asks nobody.
 
 ### 1-Tap Acquire & Play and quality upgrades
 
@@ -298,6 +309,10 @@ Search asks Deezer, and MusicBrainz when Deezer has nothing or is down. One card
 | Play triangle | Plays a song from your library. |
 | Cloud with a triangle | Downloads the song and plays it once it is there. |
 | Arrow | Downloads the album without playing it. |
+
+Albums and songs under **Catalog** show their front cover. The website and the desktop app take it from your server, which keeps a small copy of each one it has shown.
+
+The page of an album lists its songs by disc, with the numbers they have there, and says which edition it is. **Choose album edition** behind the three dots lists the others. Editions that look the same there show their release date or barcode.
 
 Nothing else in Search downloads. A cover, a title or an artist only opens a page with more about it. The three dots offer **Download & play**, **Download only**, which never starts music, and **Choose a source**. While a song is on its way, the same button shows how far it is, and pressing it again does not download the song twice. If you play something else in the meantime, your music keeps playing and the new song just waits in your library.
 
@@ -375,7 +390,7 @@ The desktop client (`desktop/`) is a native offline-first studio player built wi
 
 ### Browsing albums and listening offline
 
-In Search, click an album to see its tracks without changing the queue. Select the artist to explore more releases. **Back** restores your search, and a download goes on while you look around.
+In Search, click an album to see its tracks without changing the queue. Select the artist to explore more releases. When Soulbeet finds albums that were not listed yet, **Show more** beside the heading puts them on top. **Back** restores your search, and a download goes on while you look around.
 
 Desktop and Android have **Offline only** at the top of **Library**. While it is on, the app plays only the music saved on this device and leaves the server alone. If another device is being controlled, or a song, album or share is still on its way from the server, the app says what happens to it and asks before it turns the mode on. A lost connection never turns the mode on or off. On Android, signing out and signing in again starts the next session online so the app can load the library.
 

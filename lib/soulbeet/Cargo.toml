@@ -23,6 +23,9 @@ governor = "0.10.1"
 md5 = "0.7"
 rand = "0.9"
 sha2 = "0.10"
+base64 = "0.22"
+ed25519-dalek = "2"
+zstd = { version = "0.13", features = ["zstdmt"] }
 libc = "0.2.175"
 # Pinned: writes the tags beets reads, which a minor release may change.
 lofty = "=0.25.5"
@@ -32,5 +35,8 @@ uuid = { version = "1.19.0", features = ["v4"] }
 sqlx = { version = "0.8.6", features = ["runtime-tokio-rustls", "sqlite"] }
 
 [dev-dependencies]
+catalog-builder = { path = "../../tools/catalog-builder" }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs"] }
+rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 tempfile = "3"
 tokio = { version = "1", features = ["test-util"] }
