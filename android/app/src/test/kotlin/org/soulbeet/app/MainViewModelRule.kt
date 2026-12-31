@@ -86,8 +86,9 @@ internal suspend fun settingsArrive(model: MainViewModel) {
 /** Robolectric has no Android Keystore. Store only synthetic credentials in its app preferences. */
 internal fun testPreferences() = AppPreferencesStore(ApplicationProvider.getApplicationContext(), { it }, { it })
 
-/** Sign-out remembers the server for the next sign-in. Robolectric shares that address across tests. */
+/** Sign-out keeps the server and the buttons of the lock screen. Robolectric shares both across tests. */
 internal suspend fun AppPreferencesStore.clearTestSession() {
     saveSession(serverUrl = "", authKind = StoredAuthKind.NONE, authToken = "", username = "")
     clearSession()
+    setLibrarySecondaryAction(PersistedAppConfig().librarySecondaryAction)
 }
