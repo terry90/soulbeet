@@ -60,6 +60,13 @@ final class Stage {
         window.isHidden = false
         self.window = window
         try await settle(most: most)
+        // On a slow Mac, two pictures can be the same because the page is not there yet.
+        var waits = 0
+        while waits < 10, try scrollViews().isEmpty {
+            try await Task.sleep(for: .milliseconds(150))
+            waits += 1
+        }
+        if waits > 0 { try await settle(most: most) }
     }
 
     /// As after a restart: in the player, but not playing.
