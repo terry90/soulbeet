@@ -742,6 +742,13 @@ fn handle_command(
             start_paused,
             start_position_secs,
         } => {
+            // Events do not name their song, so none of an earlier song may be left to read.
+            st.has_active_track = false;
+            while let Some(event) = mpv.wait_event(0.0) {
+                if event.is_ok_and(|event| !handle_mpv_event(mpv, event, st, event_tx)) {
+                    return false;
+                }
+            }
             st.load_gen = load_gen;
             st.next = None;
             st.handing_over = false;
@@ -1508,6 +1515,74 @@ pub(crate) mod tests {
             !reports.iter().any(|report| matches!(report, MpvEvent::Failed { .. })),
             "{reports:?}"
         );
+    }
+
+    #[test]
+    fn a_next_song_that_failed_unheard_does_not_count_as_the_song_chosen_instead() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = |name: &str| MpvPlaybackSource::LocalFile {
+            path: tmp.path().join(name).display().to_string(),
+        };
+        write_silent_wav(&tmp.path().join("a.wav"), 1);
+        write_silent_wav(&tmp.path().join("c.wav"), 1);
+        let mpv = init_mpv_handle(&MpvInitOptions {
+            audio_output: Some("null".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut st = WorkerTrackState::new(ReplayGainMode::Off);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let read_one = |st: &mut WorkerTrackState| {
+            assert!(Instant::now() < deadline, "mpv never got there");
+            match mpv.wait_event(0.02) {
+                Some(Ok(event)) => {
+                    handle_mpv_event(&mpv, event, st, &tx);
+                }
+                Some(Err(libmpv2::Error::Raw(code)))
+                    if code <= libmpv2::mpv_error::LoadingFailed =>
+                {
+                    failed_load(&mpv, st, &tx);
+                }
+                _ => {}
+            }
+        };
+        let load = |load_gen, name| MpvCommand::LoadTrack {
+            load_gen,
+            source: source(name),
+            start_paused: false,
+            start_position_secs: None,
+        };
+        handle_command(&mpv, load(4, "a.wav"), &mut st, &tx);
+        while st.awaiting_start {
+            read_one(&mut st);
+        }
+        let next = MpvCommand::PrefetchNext {
+            load_gen: 4,
+            track_id: "b".into(),
+            source: source("missing.wav"),
+        };
+        handle_command(&mpv, next, &mut st, &tx);
+        // mpv ends the first song, starts the next one and gives up on it, all of it unread.
+        while !mpv.get_property::<bool>("idle-active").unwrap() {
+            assert!(Instant::now() < deadline, "mpv never gave up");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        handle_command(&mpv, MpvCommand::RetainPrefetch(None), &mut st, &tx);
+        handle_command(&mpv, load(5, "c.wav"), &mut st, &tx);
+        loop {
+            read_one(&mut st);
+            while let Ok(report) = rx.try_recv() {
+                match report {
+                    MpvEvent::Ready(5) => return,
+                    MpvEvent::Failed { load_gen, failure } => {
+                        panic!("load {load_gen} failed: {failure:?}")
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     #[tokio::test]
