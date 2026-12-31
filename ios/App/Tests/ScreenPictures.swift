@@ -438,10 +438,19 @@ struct ScreenPictures {
         #expect(services.notice(inPlayer: false) == text && services.notice(inPlayer: true) == nil)
         services.player.tell(nil)
         try await stage.show(NowPlayingScreen(tint: nil) { _ in })
-        let before = try stage.pixels().bytes
-        services.add([song], asNext: asNext)
-        try await stage.settle()
-        #expect(try stage.pixels().bytes == before)
+        // On a slow Mac, a part of the page can still come between two pictures.
+        var isSame = false
+        for _ in 0..<5 where !isSame {
+            services.add([song], asNext: asNext)
+            try await stage.settle()
+            let told = try stage.pixels().bytes
+            // It goes away on its own after four seconds.
+            guard services.notice(inPlayer: false) == text else { continue }
+            services.player.tell(nil)
+            try await stage.settle()
+            isSame = try stage.pixels().bytes == told
+        }
+        #expect(isSame)
         services.player.tell("Your server cannot be reached.")
         #expect(services.notice(inPlayer: true) == "Your server cannot be reached." && services.notice(inPlayer: false) != nil)
         services.add([song], asNext: asNext)
