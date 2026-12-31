@@ -24,8 +24,8 @@ internal val FfiWaiting.title: String
         is FfiPickTarget.Words -> of.text
     }
 
-/** With [key] it is found among the songs that are on their way. */
-internal fun FfiPickTarget.Song.asMatch(key: String?) = FfiOnlineTrackMatch(
+/** With [nameKey] it is found among the songs that are on their way. */
+internal fun FfiPickTarget.Song.asMatch(nameKey: String?) = FfiOnlineTrackMatch(
     id = "",
     mbid = recordingMbid.orEmpty(),
     releaseMbid = null,
@@ -39,7 +39,10 @@ internal fun FfiPickTarget.Song.asMatch(key: String?) = FfiOnlineTrackMatch(
     coverUrl = null,
     variantLabel = null,
     provider = "",
-    nameKey = key,
+    nameKey = nameKey,
+    key = key,
+    disc = disc,
+    position = position,
 )
 
 internal fun FfiPickTarget.Album.asMatch(key: String?) = FfiOnlineAlbumMatch(

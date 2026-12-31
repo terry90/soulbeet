@@ -825,6 +825,89 @@ input[type="search"]::-webkit-search-results-decoration {
     }
 }
 
+/* A catalog cover: a small record until the picture is there, and for good when there is none. */
+.beet-art {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    border-radius: inherit;
+    background:
+        radial-gradient(ellipse at 9% 0%, #674470 0%, transparent 73%),
+        linear-gradient(139deg, #4c2b5b, #261635 71%, #42244b);
+}
+
+/* Over the picture too, so that a dark one keeps its edge. */
+.beet-art::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    box-shadow: inset 0 0 0 1px #ffffff1a;
+}
+
+.beet-art-record {
+    position: relative;
+    width: 84%;
+    aspect-ratio: 1;
+    overflow: hidden;
+    border-radius: 50%;
+    background:
+        radial-gradient(closest-side, transparent 90%, #0a0910 93%, #101019 96%, #a28abc66 99%, transparent),
+        repeating-radial-gradient(closest-side, #221b2c22 0 3%, #dac7ee18 4.5%, #00000026 6%, transparent 9%),
+        conic-gradient(from 13deg, #0b0a12 0deg 8deg, #433c50 43deg, #17151e 53deg, #211f2e 59deg, #0b0a11 83deg 165deg, #262431 199deg, #51455e 222deg, #161420 232deg, #393444 240deg, #0a0911 260deg 360deg);
+    box-shadow: 0 1px 3px #0e05186b, 0 0 0 1px #170f22aa;
+}
+
+/* The label. */
+.beet-art-record::after {
+    content: '';
+    position: absolute;
+    inset: 33%;
+    border-radius: 50%;
+    background:
+        radial-gradient(closest-side, #12091c 0 15%, #fdd2ca99 18%, transparent 25%, transparent 89%, #ecb7ee77 93%, transparent),
+        linear-gradient(145deg, #ffd4ac 0%, #f981cd 42%, #b642a9 100%);
+    box-shadow: 0 0 0 1px #0c0812, 0 0 0 2px #332637aa;
+}
+
+.beet-art > img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.beet-art[data-art='loading'] > img {
+    opacity: 0;
+}
+
+.beet-art[data-art='fades'] > .beet-art-record {
+    opacity: 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .beet-art[data-art='fades'] > :is(img, .beet-art-record) {
+        transition: opacity 420ms cubic-bezier(0.28, 0.04, 0.22, 1);
+    }
+
+    /* A glint goes over the record while its picture loads. */
+    .beet-art[data-art='loading'] > .beet-art-record::before {
+        content: '';
+        position: absolute;
+        inset: -25%;
+        background: linear-gradient(116deg, transparent 24%, #f8daff21 42%, #f5e1ff51 48%, #e0c4ef25 54%, transparent 68%);
+        animation: beet-glint 2200ms cubic-bezier(0.36, 0.03, 0.35, 0.98) infinite;
+    }
+}
+
+@keyframes beet-glint {
+    from { transform: translateX(-56%); }
+    to { transform: translateX(64%); }
+}
+
 /* Base Styles: Clean Midnight Violet Canvas (Zero Grid Lines / Zero CRT Scanlines) */
 body {
     background-color: var(--beet-canvas);

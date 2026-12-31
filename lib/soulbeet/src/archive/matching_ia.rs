@@ -1188,6 +1188,9 @@ mod tests {
             duration: Some("3:49".into()),
             mbid: None,
             release_mbid: Some("12b57d46-a192-499e-a91f-7da66790a1c1".into()),
+            key: None,
+            disc: None,
+            position: None,
         };
         let wanted = Wanted::of(&SearchSpec::of(None, vec![track.clone()])).unwrap();
         assert_eq!(

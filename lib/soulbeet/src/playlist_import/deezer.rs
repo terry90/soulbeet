@@ -176,11 +176,7 @@ pub(crate) async fn fetch_album_from(
     let client = DeezerClient::without_redirects(base_url, Pace::DEEZER, Arc::new(NoopCache))
         .map_err(|e| PlaylistImportError::Upstream(e.to_string()))?;
     let album = match client
-        .album_bounded::<serde_json::Value, serde_json::Value>(
-            id,
-            MAX_PLAYLIST_TRACKS,
-            enforce_deezer_host,
-        )
+        .album_bounded(id, MAX_PLAYLIST_TRACKS, enforce_deezer_host)
         .await
     {
         Ok(Some(album)) => album,

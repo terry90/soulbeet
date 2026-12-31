@@ -93,6 +93,61 @@ Use three test accounts on the same server. Give the owner and member different 
 3. Start a seek, then move playback on the owner’s account. Release the slider and verify that neither player seeks. Repeat while removing access. Reconnect both players and check that no command repeats. Remove access with the player offline and verify it stays private when it returns.
 4. Close **Devices**. Check that requests for shared players stop and that ordinary transfers and remote controls still work between devices on the same account.
 
+## Music catalog
+
+The [music catalog](music-catalog.md) is a SQLite file that `tools/catalog-builder` makes from the MusicBrainz export `mbdump.tar.bz2`. Its tables are described in `lib/soulbeet/src/local_catalog/schema.rs`, and the parts and manifest that servers download in `manifest.rs` next to it.
+
+### Building one
+
+The build needs Python 3, GnuPG, tar, bzip2, jq, about 25 GB of free disk and 11 GB of memory. Run it on a disk, not on a `/tmp` that is held in memory.
+
+```bash
+name=$(curl -fsS https://data.metabrainz.org/pub/musicbrainz/data/fullexport/LATEST)
+python3 scripts/catalog/fetch_export.py "$name" export TIMESTAMP SCHEMA_SEQUENCE \
+  $(cd tools/catalog-builder/fixtures && ls -d mbdump/*)
+
+cargo run --release -p catalog-builder -- --export export --out catalog.db \
+  --generation "$name-1" --report --remove-export > report.json
+CATALOG="$PWD/catalog.db" cargo test --release -p soulbeet --test live_search_benchmark \
+  -- --ignored --nocapture catalog_on_disk
+
+cargo run --release -p catalog-builder -- pack --file catalog.db --out pack \
+  --generation "$name-1" --source-date "$(jq -r .meta.source_date report.json)"
+CATALOG_SIGNING_KEY=$(cat catalog.key) \
+  cargo run --release -p catalog-builder -- sign --manifest pack/manifest.json
+```
+
+`fetch_export.py` checks the export against the list of checksums that MetaBrainz signed and unpacks only the tables the builder reads, without keeping the archive. The server sends about 1 MB/s, so this takes about two hours.
+
+A generation is the name of the export and a number that rises with each build of it. `--listeners <file>` adds listener counts, one MusicBrainz ID, a tab and a number per line. [Hosting your own](music-catalog.md#hosting-your-own) explains the key and how to serve the folder `pack`.
+
+With `--additions-to <manifest.json>`, for the build and for `pack`, only the albums are written that are newer than the full catalog of that manifest. `pack` then lists both in one manifest. This needs the manifest alone, not the full catalog, and the export must be later than the one of the full catalog. The sample searches expect older albums and do not fit such a file. `scripts/catalog/new_albums.sh <file>` prints its best known recent albums instead.
+
+### Publishing
+
+[Publishing the music catalog](publishing-music-catalog.md) tells the person who approves what to check and where to click. This is how it works.
+
+The **Music catalog** workflow (`.github/workflows/catalog.yml`) starts by itself every month, and by hand from `master`. It builds a full catalog in January, April, July and October, or when none is published, and additions to the published one in the other months. By hand you can choose either. For additions it reads the published manifest and checks its signature against `scripts/catalog/public-keys`. It builds, checks and packs the catalog and keeps it as an artifact for 30 days. A run of the timer, or one with **publish** on, then waits for approval in the `music-catalog` environment. After that it signs the manifest with openssl and uploads to the release of the layout, `catalog-1`. GitHub ends a run that nobody approved after 30 days. A publication replaces the manifest as a whole. One with additions leaves the full catalog in it unchanged, and is refused when another full catalog or newer additions were published while it waited. The release holds the published catalog and additions, and those before them. In a fork the timer does nothing.
+
+Before the first publication:
+
+1. Create the environment `music-catalog` with a required reviewer, limited to `master`. If it is there already, check that it has the reviewer: GitHub creates a missing one without any protection as soon as a run needs it. Leave **Prevent self-review** off, since the owner approves runs that the owner started. The workflow publishes nothing while no reviewer is set.
+2. Make two key pairs with `catalog-builder keygen --out <file>`: the one to use and a spare.
+3. Add both public keys to `scripts/catalog/public-keys`, in base64, and to `TRUSTED_KEYS` in `lib/soulbeet/src/local_catalog/manifest.rs`, as bytes, the one in use first. A test keeps the two the same, and the workflow does not publish with fewer than two. Servers accept the catalog from the release that contains the keys.
+4. Add the private key in use to the environment as the secret `CATALOG_SIGNING_KEY`, not to the repository. Keep the private half of the spare offline, not on GitHub.
+
+If the key in use is lost, put the private half of the spare in the secret. Servers accept it without an update. If somebody else has the key, also remove it from both lists and release. If they published a catalog with it, list that one as withdrawn too, since servers that installed it take only newer ones. Add a new spare in either case.
+
+To withdraw a published catalog:
+
+1. Add its generation, or that of the additions alone, to `scripts/catalog/withdrawn` on `master`, and leave it there.
+2. Run the workflow with **withdraw** on and approve it. It builds nothing. It signs the published manifest again with the list and a higher number. A run that still waits for approval does not hold it up.
+3. Build a corrected catalog. Every publication includes the list as it is on `master` at that moment.
+
+Raise `SCHEMA_VERSION` in `lib/soulbeet/src/local_catalog/schema.rs` with every change that an older reader cannot read, also one of `FORMAT` in `manifest.rs`. The server's address and the release both follow it. Keep the reader able to read the layout before, since servers have that one installed when they update Soulbeet. A withdrawal reaches the release of one layout: for a catalog of an older one, give its number as **layout**. Entries that are new in the manifest are ignored by older servers and need no new layout.
+
+After changing the builder, the packing or these scripts, run `cargo test --locked -p catalog-builder` and `python3 -m unittest scripts/catalog/test_publishing.py`.
+
 ## Running the server and web UI from source
 
 1. Install Rust, the Dioxus CLI (`dioxus-cli`), Node.js and npm.

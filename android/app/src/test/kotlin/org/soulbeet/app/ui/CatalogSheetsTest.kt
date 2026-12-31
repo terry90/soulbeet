@@ -40,6 +40,7 @@ import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.RemoteArtistDetailUi
 import org.soulbeet.app.catalogAlbum
 import org.soulbeet.app.catalogArtist
+import org.soulbeet.app.catalogEnd
 import org.soulbeet.app.catalogSong
 import org.soulbeet.app.data.FolderCheck
 import org.soulbeet.app.theme.SoulbeetTheme
@@ -48,6 +49,7 @@ import org.soulbeet.app.ui.screens.CatalogPageSheet
 import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
 import org.soulbeet.app.ui.screens.RemoteArtistDetailSheet
 import org.soulbeet.app.ui.screens.RemoteSongSheet
+import org.soulbeet.core.FfiCatalogWhy
 import org.soulbeet.core.FfiRemoteArtistDetail
 
 /** The pages of the catalog only show something until one of the named buttons is pressed. */
@@ -124,6 +126,57 @@ class CatalogSheetsTest {
         val songs = listOf("Tidal Memory", "Rust and Salt").map { catalogSong(it) }
         val page = RemoteAlbumDetailUi(catalogAlbum("Driftwood Codes"), tracks = songs, isLoading = false)
         RemoteAlbumDetailSheet(page, state, actions, onDismiss = {}, onRetry = {}, onSettings = {})
+    }
+
+    /** Two discs as they stand in the catalog: a number is missing, and one begins at 2. */
+    private fun discs() = listOf(
+        Triple("Tidal Memory", 1u, 1u), Triple("Rust and Salt", 1u, 3u), Triple("Lighthouse Arithmetic", 2u, 2u),
+    ).map { (title, disc, position) -> catalogSong(title).copy(disc = disc, position = position) }
+
+    private fun pressing() = catalogAlbum("Driftwood Codes").copy(country = "GB", format = "CD", edition = "Remastered")
+
+    @Test
+    fun anAlbumWithTwoDiscsHasAHeadingForEachAndItsOwnNumbers() {
+        show {
+            val page = RemoteAlbumDetailUi(pressing(), tracks = discs(), isLoading = false)
+            RemoteAlbumDetailSheet(page, state, actions, onDismiss = {}, onRetry = {}, onSettings = {})
+        }
+        compose.focusSheet()
+        compose.saveScreen("album-discs")
+        val top = { text: String -> compose.onNodeWithText(text, useUnmergedTree = true).getUnclippedBoundsInRoot().top }
+        val order = listOf("Disc 1", "Tidal Memory", "Rust and Salt", "Disc 2", "Lighthouse Arithmetic")
+        assertEquals(order, order.sortedBy { top(it).value })
+        for (number in listOf("1", "3", "2")) compose.onNodeWithText(number, useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("May 10, 2019 · United Kingdom · CD · Remastered".dotted()).assertExists()
+    }
+
+    @Test
+    fun oneDiscNeedsNoHeading() {
+        show {
+            val songs = discs().take(2)
+            val page = RemoteAlbumDetailUi(pressing().copy(country = "XE"), tracks = songs, isLoading = false)
+            RemoteAlbumDetailSheet(page, state, actions, onDismiss = {}, onRetry = {}, onSettings = {})
+        }
+        compose.onNodeWithText("Disc", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Europe", substring = true).assertExists()
+    }
+
+    @Test
+    fun anEditionThatIsGoneKeepsItsNamesAndOffersTheOthers() {
+        val pressed = mutableListOf<String>()
+        show {
+            val gone = catalogEnd(FfiCatalogWhy.NOT_THERE, words = "Driftwood Codes")
+            RemoteAlbumDetailSheet(
+                RemoteAlbumDetailUi(pressing(), isLoading = false, miss = gone), state,
+                CatalogActions(chooseEdition = { pressed += it.title }), onDismiss = {}, onRetry = {}, onSettings = {},
+            )
+        }
+        compose.focusSheet()
+        compose.saveScreen("album-gone")
+        compose.onNodeWithText("Static Harbor").assertExists()
+        compose.onNodeWithText("Not in the catalog").assertExists()
+        compose.onNodeWithText("Other editions").performClick()
+        assertEquals(listOf("Driftwood Codes"), pressed)
     }
 
     private fun button(name: String) = compose.onNodeWithContentDescription(name)
@@ -205,6 +258,80 @@ class CatalogSheetsTest {
         row.assertIsFocused()
     }
 
+    /** An artist whose albums [titles] are there while more are looked up. */
+    private fun artistWith(vararg titles: String, songs: Int = 1, pending: Boolean = false): FfiRemoteArtistDetail {
+        val albums = titles.map { catalogAlbum(it).copy(id = it, releaseTypes = listOf("Album")) }
+        return FfiRemoteArtistDetail(
+            artist = catalogArtist("Static Harbor"), provider = "musicbrainz", others = emptyList(),
+            topTracks = List(songs) { catalogSong("Song $it") }, albums = albums, albumsPending = pending,
+        )
+    }
+
+    private fun top(title: String) = compose.onNodeWithText(title).getUnclippedBoundsInRoot().top
+
+    private fun lateAlbums(name: String) {
+        val titles = arrayOf("Driftwood Codes", "Night Ferry Timetable")
+        var page by mutableStateOf(RemoteArtistDetailUi(catalogArtist("Static Harbor"), turn = 1L))
+        show {
+            CatalogPageSheet(
+                listOf(page), state, actions, onBack = {}, onRetry = {}, onSettings = {},
+                onAlbumsSeen = { page = page.copy(hasSeenAlbums = true) },
+                onShowLate = { page = page.withLate() },
+            )
+        }
+        page = page.taking(artistWith(*titles, pending = true))
+        compose.waitForIdle()
+        compose.saveScreen("$name-before")
+        val before = titles.map(::top)
+
+        page = page.taking(artistWith("Undertow", *titles, "Copper Season"))
+        compose.waitForIdle()
+        assertEquals("nothing moves", before, titles.map(::top))
+        compose.onNodeWithText("Undertow").assertDoesNotExist()
+        compose.saveScreen("$name-found")
+
+        compose.onNodeWithText("Show 2 more").assertHeightIsAtLeast(48.dp).performClick()
+        compose.waitForIdle()
+        compose.saveScreen("$name-shown")
+        compose.onNodeWithText("Show 2 more").assertDoesNotExist()
+        val list = compose.onNode(hasScrollToNodeAction())
+        list.performScrollToNode(hasText("Undertow"))
+        compose.onNodeWithText("Undertow").assertIsDisplayed()
+        assertEquals(listOf("Undertow", "Copper Season") + titles, page.detail?.albums?.map { it.title })
+        assertEquals(emptyList<String>(), asked)
+    }
+
+    @Test
+    fun albumsThatComeLateAreOfferedAndMoveNothing() = lateAlbums("artist-late")
+
+    @Test @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun albumsThatComeLateFitASmallGermanPhone() {
+        var page by mutableStateOf(RemoteArtistDetailUi(catalogArtist("Static Harbor"), hasSeenAlbums = true))
+        page = page.taking(artistWith("Driftwood Codes", pending = true))
+        page = page.copy(detail = page.detail).taking(artistWith("Undertow", "Driftwood Codes"))
+        show { CatalogPageSheet(listOf(page), state, actions, onBack = {}, onRetry = {}, onSettings = {}) }
+        compose.onNodeWithText("Noch 1 zeigen").assertIsDisplayed()
+        compose.saveScreen("artist-late-320-de")
+    }
+
+    @Test
+    fun albumsBelowTheScreenJustTakeTheirPlace() {
+        var page by mutableStateOf(RemoteArtistDetailUi(catalogArtist("Static Harbor"), turn = 1L))
+        show {
+            CatalogPageSheet(
+                listOf(page), state, actions, onBack = {}, onRetry = {}, onSettings = {},
+                onAlbumsSeen = { page = page.copy(hasSeenAlbums = true) },
+            )
+        }
+        page = page.taking(artistWith("Driftwood Codes", songs = 30, pending = true))
+        compose.waitForIdle()
+        page = page.taking(artistWith("Undertow", "Driftwood Codes", songs = 30))
+        compose.waitForIdle()
+        assertEquals(0, page.late.size)
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasText("Undertow"))
+        compose.onNodeWithText("Undertow").assertIsDisplayed()
+    }
+
     @Test
     fun aLongPressNamesTheButtonAndDownloadsNothing() {
         showSong()
@@ -261,4 +388,7 @@ class CatalogSheetsTest {
 
     @Test @Config(sdk = [34], qualifiers = "en-w1280dp-h800dp-land-xhdpi")
     fun tablet() = everythingIsInReach("artist-tablet")
+
+    /** The dot stands on the line of the word before it. */
+    private fun String.dotted() = replace(" ·", "\u00A0·")
 }

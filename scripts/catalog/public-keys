@@ -1,0 +1,3 @@
+# Public keys the publishing workflow accepts a signature of, one in base64 per line: the one in
+# use, then the spare one.
+# The same keys as TRUSTED_KEYS in lib/soulbeet/src/local_catalog/manifest.rs.

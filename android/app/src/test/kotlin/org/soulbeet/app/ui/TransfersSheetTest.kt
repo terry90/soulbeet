@@ -311,7 +311,7 @@ class TransfersSheetTest {
     )
 
     private val lanternRoad =
-        waitingGroup("job-1", FfiPickTarget.Song("Lantern Road (Live at the Old Mill)", "Mira Vale", null, null, 231u))
+        waitingGroup("job-1", FfiPickTarget.Song("Lantern Road (Live at the Old Mill)", "Mira Vale", null, null, 231u, null, null, null))
     private val driftwood = waitingGroup("job-2", driftwoodCodes)
 
     private fun listing(vararg groups: FfiTransferGroup): AppUiState {
@@ -569,7 +569,7 @@ class TransfersSheetTest {
     /** As many taps as one likes on the choice of the last row do nothing to the row that takes its place. */
     @Test
     fun aTapOnAChoiceNeverMeetsTheNextOne() {
-        val saltChoir = waitingGroup("job-1", FfiPickTarget.Song("Salt Choir", "Nora Vance", null, null, null))
+        val saltChoir = waitingGroup("job-1", FfiPickTarget.Song("Salt Choir", "Nora Vance", null, null, null, null, null, null))
         show(saltChoir, driftwood, byTouch = true)
         val place = placeOf(compose.onNodeWithContentDescription("Pick source: Driftwood Codes"))
         assertEquals(listOf("pick job-2"), press(place))

@@ -737,6 +737,9 @@ mod tests {
             duration: None,
             mbid: None,
             release_mbid: None,
+            key: None,
+            disc: None,
+            position: None,
         };
         let album = shared::metadata::Album {
             id: "rel-1".into(),
@@ -871,6 +874,9 @@ mod tests {
                 duration: Some(format!("03:{:02}", i)),
                 mbid: None,
                 release_mbid: None,
+                key: None,
+                disc: None,
+                position: None,
             })
             .collect();
         let album = shared::metadata::Album {
@@ -1033,6 +1039,9 @@ mod tests {
             duration: Some(duration.into()),
             mbid: None,
             release_mbid: None,
+            key: None,
+            disc: None,
+            position: None,
         };
         let query = DownloadQuery::new(vec![
             track("t1", "One", "04:00"),
@@ -1147,7 +1156,7 @@ mod tests {
             .await
             .unwrap();
 
-        // Step 2: hydration populates 16 tracks and persists them via update_search_query.
+        // Step 2: hydration populates 16 tracks and persists them via keep_tracklist.
         let tracks: Vec<shared::metadata::Track> = (1..=16)
             .map(|i| shared::metadata::Track {
                 id: format!("t{i}"),
@@ -1159,11 +1168,14 @@ mod tests {
                 duration: Some("03:30".into()),
                 mbid: None,
                 release_mbid: None,
+                key: None,
+                disc: None,
+                position: None,
             })
             .collect();
         let hydrated_query = DownloadQuery::new(tracks).album(album.clone());
         ledger
-            .update_search_query("s-hydrated", hydrated_query)
+            .keep_tracklist("s-hydrated", &hydrated_query)
             .await
             .unwrap();
 

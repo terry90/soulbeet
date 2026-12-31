@@ -1156,16 +1156,23 @@ impl Ledger {
         .await
     }
 
-    /// Persists an updated (e.g. track-hydrated) query back into `searches.query`.
-    pub async fn update_search_query(
+    /// Keeps the tracklist that was read for the album in `query` with its search and with the
+    /// jobs that wait for it. One that has a tracklist, or asks for another edition, keeps what
+    /// it has.
+    pub async fn keep_tracklist(
         &self,
         search_id: &str,
-        query: DownloadQuery,
+        query: &DownloadQuery,
     ) -> Result<(), LedgerError> {
-        let search_id = search_id.to_string();
-        self.write(|reply| Write::UpdateSearchQuery {
+        let Some(album) = query.album.as_ref().filter(|_| !query.tracks.is_empty()) else {
+            return Ok(());
+        };
+        let (search_id, album_id) = (search_id.to_string(), album.id.clone());
+        let tracks = query.tracks.clone();
+        self.write(|reply| Write::KeepTracklist {
             search_id,
-            query: Box::new(query),
+            album_id,
+            tracks,
             reply,
         })
         .await
@@ -1549,6 +1556,54 @@ mod tests {
             (found.candidates, found.stats, found.failure),
             (Some(groups), Some(stats), None)
         );
+    }
+
+    #[tokio::test]
+    async fn an_album_keeps_the_first_whole_tracklist_of_its_own_edition() {
+        let (ledger, db, alice, _) = ledger().await;
+        let of = |id: &str, songs: &[&str]| {
+            let album = shared::metadata::Album {
+                id: id.into(),
+                title: "Winter Songs".into(),
+                artist: "Marrow Choir".into(),
+                release_date: None,
+                mbid: None,
+                cover_url: None,
+                release_types: None,
+                first_release_date: None,
+            };
+            let songs = songs.iter().flat_map(|song| wanted_track("Marrow Choir", song, None).tracks);
+            DownloadQuery::new(songs.collect()).album(album)
+        };
+        let waiting = NewJob {
+            wanted: of("r1", &[]),
+            kind: JobKind::Album,
+            ..job("j1", "alice", &alice, JobState::Searching, Some("s1"))
+        };
+        let asked = NewSearch {
+            query: of("r1", &[]),
+            ..search("s1", "alice")
+        };
+        ledger.create(waiting, Some(asked)).await.unwrap();
+        let kept = || async {
+            let user = UserId::new("alice");
+            let job = store::job_record(&db, "j1", &user).await.unwrap().unwrap();
+            let search = store::search_of(&db, "s1", &user).await.unwrap().unwrap();
+            assert_eq!(job.wanted, search.query);
+            job.wanted
+        };
+
+        // Another edition, then none at all.
+        ledger.keep_tracklist("s1", &of("r2", &["Night"])).await.unwrap();
+        ledger.keep_tracklist("s1", &of("r1", &[])).await.unwrap();
+        assert_eq!(kept().await, of("r1", &[]));
+
+        let whole = of("r1", &["Night", "Snow", "Night"]);
+        ledger.keep_tracklist("s1", &whole).await.unwrap();
+        assert_eq!(kept().await, whole);
+
+        ledger.keep_tracklist("s1", &of("r1", &["Night"])).await.unwrap();
+        assert_eq!(kept().await, whole);
     }
 
     #[tokio::test]
@@ -2467,6 +2522,9 @@ mod tests {
             duration: Some("4:23".into()),
             mbid: mbid.map(str::to_string),
             release_mbid: None,
+            key: None,
+            disc: None,
+            position: None,
         }])
     }
 

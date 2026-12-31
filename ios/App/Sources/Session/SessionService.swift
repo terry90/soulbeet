@@ -28,6 +28,8 @@ final class SessionService {
     private(set) var core: (any SessionCore)?
     /// Whether the core has the account's details and its Navidrome address. It keeps them only in memory.
     private(set) var isConnected = false
+    /// Whether the server has the covers of its catalog. Nil until it was asked.
+    private(set) var servesCovers: Bool?
 
     /// Runs before the library closes for good, for example to stop the music.
     @ObservationIgnored var beforeClosing: (@MainActor () async -> Void)?
@@ -89,6 +91,7 @@ final class SessionService {
         } catch {
             core = nil
             isConnected = false
+            servesCovers = nil
             try? await opened.shutdown()
             try? cores.deleteEverything()
             throw error
@@ -105,7 +108,9 @@ final class SessionService {
     /// Fetches what the core needs from the server and does not keep.
     func connect() async throws {
         guard let core else { return }
-        guard let music = try await core.fetchBootstrap()?.navidrome else { throw SignInError.noMusicServer }
+        let known = try await core.fetchBootstrap()
+        guard let music = known?.navidrome else { throw SignInError.noMusicServer }
+        servesCovers = known?.catalogCovers
         try await core.setNavidromeCredentials(creds: music)
         isConnected = true
     }
@@ -179,6 +184,7 @@ final class SessionService {
         if let core {
             self.core = nil
             isConnected = false
+            servesCovers = nil
             await within(stepLimit) { try await core.drainOutboxLast() }
             let client = client(leaving.account.server)
             let token = leaving.token

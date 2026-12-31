@@ -247,7 +247,7 @@ class SourcePicksTest {
         album as AlbumDownloadState.InFlight
         assertEquals(setOf("t1", "t2", "t3"), album.trackedTransferKeys)
 
-        val song = SourcePickFor("song", FfiPickTarget.Song("Rust and Salt", "Static Harbor", null, "mbid", 245u))
+        val song = SourcePickFor("song", FfiPickTarget.Song("Rust and Salt", "Static Harbor", null, "mbid", 245u, null, null, null))
         val track = AppUiState().downloading(song, allQueued).trackAcquireStates["song"]
         track as TrackAcquireState.InFlight
         assertEquals("Rust and Salt", track.title)

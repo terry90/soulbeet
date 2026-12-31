@@ -1884,12 +1884,12 @@
     "android": "app"
   },
   "search.catalog_show_all": {
-    "context": "Link that opens the tab All",
+    "context": "Opens the tab All, or the tab Artists when it stands beside the first artists",
     "android": "app"
   },
   "search.sources_btn": {
     "slot": "button",
-    "context": "Starts the search on the page Direct search. Only an icon on a narrow phone",
+    "context": "Starts the search in the view Sources",
     "android": "app"
   },
   "search.placeholder_direct": {
@@ -1902,12 +1902,25 @@
     "android": "app"
   },
   "search.clear_search": {
-    "context": "Spoken name of the cross in the field",
+    "context": "Spoken name of the cross in the field"
+  },
+  "search.in_aria": {
+    "context": "Spoken name of the choice between Music and Sources beside the search field"
+  },
+  "search.view_music": {
+    "slot": "button",
+    "max_chars": 12,
+    "context": "Left half of that choice: the library and the catalog",
+    "android": "app"
+  },
+  "search.view_sources": {
+    "slot": "button",
+    "max_chars": 12,
+    "context": "Right half of that choice: the services that music is downloaded from",
     "android": "app"
   },
   "search.direct_scope_aria": {
-    "context": "Spoken name of the choice between folders and files",
-    "android": "app"
+    "context": "Spoken name of the choice between folders and files"
   },
   "search.scope_folders": {
     "slot": "button",
@@ -1920,8 +1933,7 @@
     "android": "app"
   },
   "search.direct_sources_aria": {
-    "context": "Spoken name of the row of services that can be ticked",
-    "android": "app"
+    "context": "Spoken name of the row of services that can be ticked"
   },
   "search.dc_rate_note": {
     "slot": "status",
@@ -1935,6 +1947,16 @@
   "search.direct_empty_body": {
     "context": "Under it",
     "android": "app"
+  },
+  "search.sources_ready_body": {
+    "context": "Under that title once there are words in the field",
+    "android": "app"
+  },
+  "search.sources_offline": {
+    "context": "Title in Sources while there is no connection"
+  },
+  "search.sources_no_server": {
+    "context": "Under that title when the server cannot be reached"
   },
   "search.select_one_source": {
     "slot": "status",
@@ -1990,9 +2012,10 @@
     "context": "The same line for other kinds",
     "android": "app"
   },
-  "search.choose_a_source": {
-    "context": "Link: opens Direct search with what was typed",
-    "android": "app"
+  "search.try_sources": {
+    "context": "Link under a search that found nothing: opens Sources with the same words",
+    "android": "app",
+    "slot": "button"
   },
   "search.direct_failed": {
     "context": "Title of the card in Download options and Direct search: no service answered",
@@ -2182,11 +2205,7 @@
   "search.no_editions_title": {
     "android": "app"
   },
-  "search.no_editions_body": {
-    "protected_terms": [
-      "MusicBrainz"
-    ]
-  },
+  "search.no_editions_body": {},
   "activity.new_import": {
     "slot": "button",
     "max_chars": 24,
@@ -3068,6 +3087,12 @@
     "context": "Beside the heading of the releases of an artist when the catalog left some out",
     "android": "app"
   },
+  "search.releases_more": {
+    "slot": "button",
+    "max_chars": 32,
+    "context": "Beside the heading of the releases of an artist, when more of them were found while the listener was reading",
+    "android": "app"
+  },
   "search.release_album": {
     "context": "Kind of a release of the catalog",
     "android": "app"
@@ -3103,6 +3128,31 @@
   "search.choose_edition_aria": {
     "context": "Entry of the menu of an album of the catalog",
     "android": "app"
+  },
+  "search.other_editions": {
+    "context": "Link on the page of an album whose edition the catalog no longer has: lists the others",
+    "android": "app",
+    "max_length": 32
+  },
+  "search.disc_number": {
+    "context": "Heading over the songs of one disc of an album with several. {number} is 1, 2 and so on",
+    "android": "app",
+    "max_length": 24
+  },
+  "search.released_worldwide": {
+    "context": "Where an edition of an album came out",
+    "android": "app",
+    "max_length": 24
+  },
+  "search.released_in_europe": {
+    "context": "Where an edition of an album came out",
+    "android": "app",
+    "max_length": 24
+  },
+  "search.edition_barcode": {
+    "context": "In the line about an edition of an album, where two of them look the same otherwise",
+    "android": "app",
+    "max_length": 40
   },
   "search.desktop_eps": {
     "context": "Tab over the releases of an artist",
@@ -3151,11 +3201,6 @@
     "context": "Beside the heading Tracks, above Open Settings. One line at 320 px",
     "android": "app"
   },
-  "search.back_to_search": {
-    "slot": "label",
-    "context": "Name for screen readers of the row that leaves Direct search. Begins with the words of search.direct_search, which the row shows",
-    "android": "app"
-  },
   "search.folder_unknown_short": {
     "slot": "status",
     "max_chars": 32,
@@ -3199,12 +3244,6 @@
     "slot": "heading",
     "max_chars": 28,
     "context": "Over the results the listener has",
-    "android": "app"
-  },
-  "search.direct_search": {
-    "slot": "button",
-    "max_chars": 24,
-    "context": "Asks the download services without the catalog",
     "android": "app"
   },
   "search.desktop_downloading": {

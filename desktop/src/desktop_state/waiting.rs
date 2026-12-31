@@ -55,6 +55,10 @@ pub(super) fn song_of(request: &WaitingRequest) -> Option<RemoteCatalogTrack> {
         cover_url: None,
         variant_label: None,
         provider: String::new(),
+        key: track.key.clone(),
+        disc: track.disc,
+        position: track.position,
+        release_group_mbid: None,
     })
 }
 

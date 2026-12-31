@@ -3,15 +3,18 @@ pub mod archive;
 pub mod audio;
 pub mod backend_error;
 pub mod beets;
-pub mod catalog_rank;
+pub mod catalog_track;
 pub mod deezer;
+mod edition_words;
 pub mod engine;
 pub mod error;
 pub mod gdstudio;
 pub mod history;
 pub mod http;
 pub mod knowledge;
+pub mod known_facts;
 pub mod listenbrainz;
+pub mod local_catalog;
 pub mod matching;
 pub mod metadata_error;
 pub mod musicbrainz;
@@ -20,6 +23,7 @@ pub mod partial;
 pub mod playlist_import;
 pub mod polite;
 pub mod process;
+pub mod release_rules;
 pub mod slskd;
 pub mod sonic;
 pub mod tags;
@@ -36,7 +40,7 @@ pub use listenbrainz::models::LabsRecordingNeighbour;
 pub use metadata_error::MetadataError;
 pub use navidrome::{NavidromeClient, NavidromeClientBuilder, NavidromeError};
 pub use traits::{
-    BeetsTrackInfo, CandidateGenerator, DownloadBackend, DriverChoice, DuplicateRun, FailKind,
+    BeetsTrackInfo, CandidateGenerator, CatalogReader, DownloadBackend, DriverChoice, DuplicateRun, FailKind,
     ForgetOutcome, GeneratorOutput, ImportMode, ImportOutcome, ImportPlacement, ImportResult,
     ImportedItem, KnowledgeCache, ListeningHistory, MetadataProvider, MusicImporter,
     MusicKnowledge, PruneOutcome, RegisterDuplicates, RegisterOutcome, Relocation, SkipReason,

@@ -198,7 +198,7 @@ fn link_free(part: &Path, folder: &Path, names: &[String]) -> io::Result<PathBuf
 /// Puts the entries of the folder `dir` on disk: a name linked or removed there survives a
 /// power cut once this returns. Some network and FUSE file systems cannot sync a folder and
 /// answer EINVAL; PostgreSQL takes that answer as done too.
-fn sync_dir(dir: &Path) -> io::Result<()> {
+pub fn sync_dir(dir: &Path) -> io::Result<()> {
     match File::open(dir)?.sync_all() {
         Err(e)
             if matches!(

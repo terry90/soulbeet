@@ -283,6 +283,22 @@ class CatalogDownloadsViewModelTest {
     }
 
     @Test
+    fun aSongKeepsItsPlaceInTheCatalogWhileItWaits() = runTest(main) {
+        val vm = viewModel()
+        val wanted = FfiPickTarget.Song(song.title, song.artist, song.album, null, 214u, "mb:track:r:t", 2u, 7u)
+        vm.lists(waits(waitingGroup("job-1", wanted)))
+        vm.askAgain(vm.uiState.value.transferSnapshot.waiting.single())
+        waitFor("it was never asked") { requests.isNotEmpty() }
+        val sent = requests.single()
+        assertEquals(listOf("mb:track:r:t", 2, 7), listOf("key", "disc", "position").map { sent.opt(it) })
+
+        vm.openDownloadOptions(catalogSong("Salt Lines").copy(key = "mb:track:r:u", disc = 1u, position = 3u))
+        testScheduler.advanceUntilIdle()
+        val looked = core.picks.opened.single().target as FfiPickTarget.Song
+        assertEquals(Triple("mb:track:r:u", 1u, 3u), Triple(looked.key, looked.disc, looked.position))
+    }
+
+    @Test
     fun aSongThatWasAskedForWithPlayPlaysOnceItIsThere() = runTest(main) {
         val vm = viewModel()
         val before = vm.musicChoice()
@@ -439,7 +455,7 @@ class CatalogDownloadsViewModelTest {
         assertEquals(CatalogSlot.Getting(12), vm.albumSlot())
     }
 
-    private val songWanted = FfiPickTarget.Song(song.title, song.artist, song.album, null, 214u)
+    private val songWanted = FfiPickTarget.Song(song.title, song.artist, song.album, null, 214u, null, null, null)
     private val albumWanted = FfiPickTarget.Album(album.id, album.title, album.artist)
     private val source = FfiAcquireChoiceCandidate(
         source = "peer", groupId = "g1", title = song.title, artist = song.artist, backend = "slskd",

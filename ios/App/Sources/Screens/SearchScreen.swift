@@ -1,10 +1,9 @@
 import SoulbeetCore
 import SwiftUI
 
-/// Finds music in the library and in the online catalog. With Offline Only, in the downloads.
+/// Finds music in the library and in the online catalog, or files in the download services. With Offline Only, in the downloads.
 struct SearchScreen: View {
     @Environment(AppServices.self) private var services
-    @Environment(Navigator.self) private var navigator
     @FocusState private var isTyping: Bool
     @State private var edition: EditionChoice?
 
@@ -17,23 +16,20 @@ struct SearchScreen: View {
     private var isOfflineOnly: Bool { services.connection.settings.isOfflineOnly }
 
     var body: some View {
-        let catalog = services.catalog
+        let (catalog, direct) = (services.catalog, services.direct)
         ZStack {
-            if catalog.words.unlessBlank == nil {
-                Message(
-                    title: isOfflineOnly ? "Search Your Downloads" : "Search for Music", icon: "magnifyingglass",
-                    text: isOfflineOnly ? offlineText : "Finds songs, albums and artists in your library and online.")
-            } else if isOfflineOnly, let library = catalog.library, library.isEmpty {
-                Message(title: "Not in Your Downloads", icon: "wifi.slash", text: offlineText)
-            } else {
-                // Another tab starts at its top.
-                results(catalog).id(catalog.tab)
-            }
+            // Stays behind the sources, so that it is where it was on the way back.
+            music(catalog)
+                .opacity(direct.isOpen ? 0 : 1).allowsHitTesting(!direct.isOpen).accessibilityHidden(direct.isOpen)
+            if direct.isOpen { SourceSearch(search: searchSources) }
         }
         .pinnedAtTop {
-            VStack(spacing: 4) {
+            VStack(spacing: 8) {
                 field
-                if catalog.words.unlessBlank != nil {
+                CardChoice(
+                    title: "Search In", selection: Binding { direct.isOpen } set: { $0 ? openSources() : direct.leave() },
+                    options: [(false, "Music", "music.note"), (true, "Sources", "tray.and.arrow.down")])
+                if !direct.isOpen, catalog.words.unlessBlank != nil {
                     TextTabs(
                         tabs: [(.all, "All"), (.tracks, "Tracks"), (.albums, "Albums"), (.artists, "Artists")],
                         chosen: Bindable(catalog).tab
@@ -45,8 +41,7 @@ struct SearchScreen: View {
         .pageTop("Search", .first) {
             ActionMenu("More", systemImage: "ellipsis") {
                 Button("Search MusicBrainz", systemImage: "globe") { catalog.searchMusicBrainz() }
-                    .disabled(isOfflineOnly || catalog.words.unlessBlank == nil)
-                Button("Direct Search", systemImage: "folder.badge.gearshape", action: searchDirectly).disabled(isOfflineOnly)
+                    .disabled(isOfflineOnly || direct.isOpen || catalog.words.unlessBlank == nil)
             }
         }
         .catalogPage(songs: catalog.found?.tracks ?? [])
@@ -56,27 +51,52 @@ struct SearchScreen: View {
         ) { catalog.search() }
     }
 
-    private func searchDirectly() {
+    private func openSources() {
         isTyping = false
-        services.direct.open()
-        navigator.open(.directSearch)
+        services.direct.open(with: services.catalog.words, tab: services.catalog.tab)
+    }
+
+    private func searchSources() {
+        isTyping = false
+        services.direct.search()
     }
 
     private var offlineText: String { "Offline Only is on, so search finds only downloaded music." }
 
+    @ViewBuilder private func music(_ catalog: CatalogStore) -> some View {
+        if catalog.words.unlessBlank == nil {
+            Message(
+                title: isOfflineOnly ? "Search Your Downloads" : "Search for Music", icon: "magnifyingglass",
+                text: isOfflineOnly ? offlineText : "Finds songs, albums and artists in your library and online.")
+        } else if isOfflineOnly, let library = catalog.library, library.isEmpty {
+            Message(title: "Not in Your Downloads", icon: "wifi.slash", text: offlineText)
+        } else {
+            // Another tab starts at its top.
+            results(catalog).id(catalog.tab)
+        }
+    }
+
     private var field: some View {
-        let words = Bindable(services.catalog).words
+        let direct = services.direct
+        let words = direct.isOpen ? Bindable(direct).words : Bindable(services.catalog).words
+        let prompt = direct.isOpen ? "Artist, album, track or file name" : "Songs, albums and artists"
         return HStack(spacing: 10) {
             Image(systemName: "magnifyingglass").font(.system(size: 17)).foregroundStyle(Palette.textSecondary)
                 .accessibilityHidden(true)
-            TextField("Search", text: words, prompt: Text("Songs, albums and artists").foregroundStyle(Palette.textMuted))
+            TextField(direct.isOpen ? "Search sources" : "Search", text: words, prompt: Text(prompt).foregroundStyle(Palette.textMuted))
                 .role(.body).foregroundStyle(Palette.text)
-                .autocorrectionDisabled()
+                .autocorrectionDisabled().textInputAutocapitalization(direct.isOpen ? TextInputAutocapitalization.never : nil)
                 .submitLabel(.search)
+                .onSubmit { if direct.isOpen { searchSources() } }
                 .focused($isTyping)
                 .accessibilityAddTraits(.isSearchField)
             if !words.wrappedValue.isEmpty {
-                Button { words.wrappedValue = "" } label: {
+                Button {
+                    words.wrappedValue = ""
+                    guard direct.isOpen else { return }
+                    direct.search()
+                    isTyping = true
+                } label: {
                     Image(systemName: "xmark.circle.fill").font(.system(size: 17)).foregroundStyle(Palette.textSecondary)
                         .frame(width: 44, height: 44).contentShape(.rect)
                 }
@@ -124,7 +144,7 @@ struct SearchScreen: View {
                 Text(providerName(found.provider)).role(.small).foregroundStyle(Palette.textMuted).textCase(nil)
             }
             Spacer()
-            if catalog.isAsking, catalog.notice == nil {
+            if catalog.isAsking, catalog.notice?.isAsking != true {
                 ProgressView().controlSize(.small).accessibilityLabel("Searching")
                     // In the middle of the letters, so that the heading does not grow.
                     .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 6 }
@@ -133,21 +153,18 @@ struct SearchScreen: View {
     }
 
     @ViewBuilder private func catalogRows(_ catalog: CatalogStore) -> some View {
-        let found = catalog.inCatalog
-        let isAll = catalog.tab == .all
-        if !found.isEmpty { FolderNote() }
-        if !found.artists.isEmpty { CatalogArtists(artists: found.artists).listRowSeparator(.hidden) }
-        if !found.songs.isEmpty {
-            if isAll { CatalogSubheading("Tracks") }
-            ForEach(Array(found.songs.enumerated()), id: \.offset) { CatalogSongRow(song: $1) }
-        }
-        if !found.albums.isEmpty {
-            if isAll { CatalogSubheading("Albums") }
-            ForEach(Array(found.albums.enumerated()), id: \.offset) { _, album in
-                CatalogAlbumRow(album: album) { edition = EditionChoice(album: $0) }
+        let parts = catalog.parts
+        if catalog.hasRows { FolderNote() }
+        ForEach(parts) { part in
+            if catalog.tab == .all { CatalogSubheading(headingText(part.kind)) }
+            if !part.rows.artists.isEmpty { CatalogArtists(artists: part.rows.artists).listRowSeparator(.hidden) }
+            ForEach(named(part.rows.songs, by: { $0.key ?? $0.id })) { CatalogSongRow(song: $0.row) }
+            ForEach(named(part.rows.albums, by: \.id)) { album in
+                CatalogAlbumRow(album: album.row) { edition = EditionChoice(album: $0) }
             }
+            if part.isPending { PendingRows(kind: part.kind) }
         }
-        if let gap = catalog.gap, !found.isEmpty {
+        if let gap = catalog.gap, catalog.hasRows {
             WrappingRow(spacing: 12) {
                 Text(gapText(gap)).role(.small).foregroundStyle(Palette.textSecondary).frame(minHeight: 44)
                 Button { catalog.tryAgain() } label: {
@@ -159,8 +176,8 @@ struct SearchScreen: View {
             .listRowSeparator(.hidden)
         }
         if let notice = catalog.notice {
-            CatalogNotice(notice: notice, searchDirectly: searchDirectly).listRowSeparator(.hidden)
-        } else if found.isEmpty, catalog.isAsking {
+            CatalogNotice(notice: notice, trySources: openSources).listRowSeparator(.hidden)
+        } else if parts.isEmpty, catalog.isAsking {
             Text("Searching the catalog…").role(.body).foregroundStyle(Palette.textSecondary).listRowSeparator(.hidden)
         }
         if catalog.offersMusicBrainz {

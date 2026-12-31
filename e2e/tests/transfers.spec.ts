@@ -569,10 +569,10 @@ test('why a song could not be asked for is read on its row, with the words of th
   page,
 }) => {
   const track = {
-    id: 't1', title: 'Low Water', artist: 'Mira Vale', provider: 'deezer', duration_secs: 214, album_title: 'Harbor',
+    id: 't1', title: 'Low Water', artist: 'Mira Vale', provider: 'musicbrainz', duration_secs: 214, album_title: 'Harbor',
   };
   await page.route('**/api/metadata/search/unified', (route) =>
-    route.fulfill({ json: { query: 'low water', provider: 'deezer', fallback_used: false, tracks: [track] } }));
+    route.fulfill({ json: { query: 'low water', provider: 'musicbrainz', fallback_used: false, tracks: [track] } }));
   await page.route('**/api/acquire-and-play', (route) =>
     route.fulfill({ status: 409, json: refusal('backend_not_configured', 'No download backend is set up') }));
   await freshSession(context, page, 'refused-play');

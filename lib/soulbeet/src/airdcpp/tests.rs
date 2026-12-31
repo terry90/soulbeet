@@ -93,6 +93,9 @@ fn track(artist: &str, title: &str) -> Track {
         duration: None,
         mbid: None,
         release_mbid: None,
+        key: None,
+        disc: None,
+        position: None,
     }
 }
 

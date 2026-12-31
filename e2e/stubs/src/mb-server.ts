@@ -82,8 +82,13 @@ function weakHit(hit: RecordingHit): RecordingHit {
  */
 const RELEASE_TO_SHOW = 'NOT (status:* AND NOT status:official)';
 
+/** Lower case and without accents, as MusicBrainz compares words. */
+function folded(text: string): string {
+  return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+}
+
 function unescapeLucene(value: string): string {
-  return value.replace(/\\(.)/g, '$1').toLowerCase().trim();
+  return folded(value.replace(/\\(.)/g, '$1')).trim();
 }
 
 /**
@@ -204,7 +209,7 @@ function matchesText(haystack: string, needle: string | undefined): boolean {
   if (needle === undefined || needle.length === 0) {
     return true;
   }
-  return haystack.toLowerCase().includes(needle);
+  return folded(haystack).includes(needle);
 }
 
 /** The fixture artists whose name holds the query's `artist` field. */
@@ -392,6 +397,34 @@ function releaseJson(release: FixtureRelease): Record<string, unknown> {
   };
 }
 
+function trackId(track: FixtureTrack): string {
+  return `00000000-0000-4000-8000-${track.mbid.slice(0, 8)}${track.mbid.slice(-4)}`;
+}
+
+/** A recording search names the release with the one track that holds the recording. */
+function releaseOfHitJson({ release, track }: RecordingHit): Record<string, unknown> {
+  return {
+    ...releaseJson(release),
+    'track-count': release.tracks.length,
+    media: [
+      {
+        position: 1,
+        format: 'Digital Media',
+        'track-count': release.tracks.length,
+        'track-offset': track.position - 1,
+        track: [
+          {
+            id: trackId(track),
+            number: String(track.position),
+            title: track.title,
+            length: track.lengthMs,
+          },
+        ],
+      },
+    ],
+  };
+}
+
 function recordingJson(hit: RecordingHit, withReleases: boolean): Record<string, unknown> {
   return {
     id: hit.track.mbid,
@@ -404,7 +437,7 @@ function recordingJson(hit: RecordingHit, withReleases: boolean): Record<string,
     aliases: [],
     isrcs: [],
     relations: [],
-    ...(withReleases ? { releases: [releaseJson(hit.release)] } : {}),
+    ...(withReleases ? { releases: [releaseOfHitJson(hit)] } : {}),
     rating: { 'votes-count': 12, value: hit.release.rating / 20 },
     score: 100,
   };
@@ -425,6 +458,17 @@ function releaseGroupJson(release: FixtureRelease): Record<string, unknown> {
   };
 }
 
+function artistJson(release: FixtureRelease): Record<string, unknown> {
+  return {
+    id: release.artistMbid,
+    type: 'Group',
+    'type-id': 'e431f5f6-b5d2-343d-8b36-72607fffb74b',
+    name: release.artist,
+    'sort-name': release.artist,
+    'life-span': { ended: null },
+  };
+}
+
 function releaseWithRecordingsJson(release: FixtureRelease): Record<string, unknown> {
   return {
     ...releaseJson(release),
@@ -437,7 +481,7 @@ function releaseWithRecordingsJson(release: FixtureRelease): Record<string, unkn
         'track-count': release.tracks.length,
         'track-offset': 0,
         tracks: release.tracks.map((track) => ({
-          id: `00000000-0000-4000-8000-${track.mbid.slice(0, 12)}`,
+          id: trackId(track),
           position: track.position,
           number: String(track.position),
           title: track.title,
@@ -565,16 +609,23 @@ export function createMusicBrainzServer(control: MbControl): Server {
             created: new Date().toISOString(),
             count: found.length,
             offset: 0,
-            artists: found.slice(0, limit).map((release) => ({
-              id: release.artistMbid,
-              type: 'Group',
-              'type-id': 'e431f5f6-b5d2-343d-8b36-72607fffb74b',
-              score: 100,
-              name: release.artist,
-              'sort-name': release.artist,
-              'life-span': { ended: null },
-            })),
+            artists: found
+              .slice(0, limit)
+              .map((release) => ({ ...artistJson(release), score: 100 })),
           });
+        }),
+      },
+      {
+        method: 'GET',
+        pattern: '/ws/2/artist/:id',
+        handler: served(control, ({ res, params }) => {
+          const release = releases.find(({ artistMbid }) => artistMbid === params.id);
+          console.log(`[mb] artist lookup ${params.id} -> ${release ? 'hit' : 'miss'}`);
+          if (!release) {
+            sendJson(res, 404, { error: 'Not Found' });
+            return;
+          }
+          sendJson(res, 200, artistJson(release));
         }),
       },
       {
@@ -606,15 +657,25 @@ export function createMusicBrainzServer(control: MbControl): Server {
             });
             return;
           }
-          // A release browse by recording (GET /ws/2/release?recording=...&inc=release-groups):
+          // A release browse by recording or by release group
+          // (GET /ws/2/release?recording=...&inc=release-groups, ?release-group=...&inc=media):
           // {release-count, release-offset, releases}, each release with its release group.
+          const group = url.searchParams.get('release-group');
           const recording = url.searchParams.get('recording') ?? '';
-          const found = releasesOfRecording(recording);
-          console.log(`[mb] releases of recording ${recording} -> ${found.length}`);
+          const found =
+            group === null
+              ? releasesOfRecording(recording)
+              : releases.filter(({ releaseGroupMbid }) => releaseGroupMbid === group);
+          console.log(
+            `[mb] releases of ${group === null ? `recording ${recording}` : `group ${group}`} -> ${found.length}`,
+          );
           sendJson(res, 200, {
             'release-count': found.length,
             'release-offset': offset,
-            releases: found.slice(offset, offset + limit).map((release) => releaseJson(release)),
+            releases: found.slice(offset, offset + limit).map((release) => ({
+              ...releaseJson(release),
+              media: [{ position: 1, format: 'Digital Media', 'track-count': release.tracks.length }],
+            })),
           });
         }),
       },

@@ -504,6 +504,9 @@ pub(crate) mod tests {
             duration: duration.map(str::to_string),
             mbid: Some(format!("rec-{title}")),
             release_mbid: None,
+            key: None,
+            disc: None,
+            position: None,
         }
     }
 

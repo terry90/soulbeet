@@ -18,6 +18,7 @@ use crate::{
 pub enum NoticeButton {
     TryAgain { working: bool, onclick: Callback },
     OpenSettings(Callback),
+    OtherEditions(Callback),
 }
 
 /// Another way to go on.
@@ -126,12 +127,16 @@ pub fn NoticeCard(
                             "{t.downloads_try_again()}"
                         }
                     },
-                    Some(NoticeButton::OpenSettings(onclick)) => rsx! {
+                    Some(NoticeButton::OpenSettings(onclick) | NoticeButton::OtherEditions(onclick)) => rsx! {
                         button {
                             r#type: "button",
                             class: "{button_class}",
                             onclick: move |_| onclick.call(()),
-                            "{t.search_open_settings()}"
+                            if matches!(button, Some(NoticeButton::OtherEditions(_))) {
+                                "{t.search_other_editions()}"
+                            } else {
+                                "{t.search_open_settings()}"
+                            }
                         }
                     },
                     None => rsx! {},
@@ -275,8 +280,8 @@ pub fn CatalogNotice(
     on_musicbrainz: Callback,
     /// Asks the usual catalog again after MusicBrainz alone was asked.
     on_default: Callback,
-    /// Opens Direct search with the words, without searching.
-    on_choose_source: Callback,
+    /// Turns to Sources with the words, without searching.
+    on_try_sources: Callback,
     on_settings: Callback,
     on_show_all: Callback,
 ) -> Element {
@@ -287,7 +292,7 @@ pub fn CatalogNotice(
         asking_musicbrainz,
     } = card;
     let (title, detail) = catalog_words(end, tab, &query, t);
-    let choose = NoticeLink::new(t.search_choose_a_source(), on_choose_source);
+    let sources = NoticeLink::new(t.search_try_sources(), on_try_sources);
     let show_all = NoticeLink::new(t.search_catalog_show_all(), on_show_all);
     let (button, links) = match end.why {
         CatalogWhy::Missed(CatalogTrouble::NotConnected | CatalogTrouble::SignedOut) => {
@@ -300,17 +305,21 @@ pub fn CatalogNotice(
             };
             let word = t.search_musicbrainz();
             let musicbrainz = NoticeLink::asking(word, on_musicbrainz, asking_musicbrainz);
-            let links = (end.offers_musicbrainz.then_some(musicbrainz)).into_iter();
-            (Some(again), links.chain([choose]).collect())
+            let links = [
+                end.offers_all.then_some(show_all),
+                end.offers_musicbrainz.then_some(musicbrainz),
+                Some(sources),
+            ];
+            (Some(again), links.into_iter().flatten().collect())
         }
-        CatalogWhy::Empty(CatalogOutcome::OtherTab) => (None, vec![show_all]),
+        CatalogWhy::Empty(CatalogOutcome::OtherTab) => (None, vec![show_all, sources]),
         CatalogWhy::Empty(_) => {
             let word = t.search_desktop_return_default();
             let back = NoticeLink::asking(word, on_default, false);
             let links = [
                 end.offers_all.then_some(show_all),
                 end.was_musicbrainz.then_some(back),
-                Some(choose),
+                Some(sources),
             ];
             (None, links.into_iter().flatten().collect())
         }
@@ -355,6 +364,9 @@ pub fn CatalogPageNotice(
     name: String,
     on_try_again: Callback,
     on_settings: Callback,
+    /// Leads to the other editions of an album that is not there any more.
+    #[props(default)]
+    on_editions: Option<Callback>,
 ) -> Element {
     let t = use_i18n();
     let words = miss.map(|miss| catalog_page_words(miss.trouble, &name, t));
@@ -369,7 +381,7 @@ pub fn CatalogPageNotice(
         on_try_again.call(());
     });
     let button = miss.and_then(|miss| match miss.trouble {
-        CatalogTrouble::NotThere => None,
+        CatalogTrouble::NotThere => on_editions.map(NoticeButton::OtherEditions),
         CatalogTrouble::NotConnected | CatalogTrouble::SignedOut => {
             Some(NoticeButton::OpenSettings(on_settings))
         }
@@ -499,7 +511,7 @@ mod tests {
                 on_try_again: note("again"),
                 on_musicbrainz: note("musicbrainz"),
                 on_default: note("default"),
-                on_choose_source: note("choose"),
+                on_try_sources: note("sources"),
                 on_settings: note("settings"),
                 on_show_all: note("all"),
             }
@@ -570,7 +582,7 @@ mod tests {
                 "Try “driftwood” again or search another source.",
                 "Try again",
                 "Search MusicBrainz",
-                "Choose a source",
+                "Try sources",
             ]
         );
         let slow = texts(missed(CatalogTrouble::TimedOut), None);
@@ -593,13 +605,13 @@ mod tests {
         let nothing = [
             "No catalog matches",
             "Check “driftwood” or search another source.",
-            "Choose a source",
+            "Try sources",
         ];
         assert_eq!(texts(empty(Nothing), None), nothing);
         let owned = [
             "Already in your library",
             "The catalog has nothing else for “driftwood”.",
-            "Choose a source",
+            "Try sources",
         ];
         assert_eq!(texts(empty(AllOwned), None), owned);
         let more_elsewhere = CatalogEnd {
@@ -608,7 +620,7 @@ mod tests {
         };
         assert_eq!(
             texts(more_elsewhere, Some(CatalogSection::Tracks)),
-            ["Already in your library", "Show all", "Choose a source"]
+            ["Already in your library", "Show all", "Try sources"]
         );
         let albums = Some(CatalogSection::Albums);
         assert_eq!(
@@ -617,6 +629,7 @@ mod tests {
                 "No albums in the catalog",
                 "There are other matches for “driftwood”.",
                 "Show all",
+                "Try sources",
             ]
         );
     }
@@ -629,7 +642,7 @@ mod tests {
         };
         assert_eq!(
             texts(asked, None)[2..],
-            ["Try again", "Choose a source"].map(String::from)
+            ["Try again", "Try sources"].map(String::from)
         );
     }
 
@@ -638,17 +651,17 @@ mod tests {
         let pressed = |end| pressed(still(end));
         assert_eq!(
             pressed(missed(CatalogTrouble::Failed)),
-            ["again", "choose", "musicbrainz"]
+            ["again", "musicbrainz", "sources"]
         );
         assert_eq!(pressed(missed(CatalogTrouble::NotConnected)), ["settings"]);
         assert_eq!(pressed(missed(CatalogTrouble::SignedOut)), ["settings"]);
-        assert_eq!(pressed(empty(CatalogOutcome::Nothing)), ["choose"]);
+        assert_eq!(pressed(empty(CatalogOutcome::Nothing)), ["sources"]);
         let deeper = CatalogEnd {
             was_musicbrainz: true,
             ..empty(CatalogOutcome::Nothing)
         };
-        assert_eq!(pressed(deeper), ["choose", "default"]);
-        assert_eq!(pressed(empty(CatalogOutcome::OtherTab)), ["all"]);
+        assert_eq!(pressed(deeper), ["default", "sources"]);
+        assert_eq!(pressed(empty(CatalogOutcome::OtherTab)), ["all", "sources"]);
     }
 
     #[test]
@@ -657,7 +670,7 @@ mod tests {
             asking: true,
             ..still(missed(CatalogTrouble::Failed))
         };
-        assert_eq!(pressed(card), ["choose"], "it asks nobody");
+        assert_eq!(pressed(card), ["sources"], "it asks nobody");
         let mut dom = page(card, None);
         dom.rebuild_in_place();
         let html = dioxus_ssr::render(&dom);

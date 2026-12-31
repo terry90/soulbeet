@@ -47,6 +47,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.AppUiState
 import org.soulbeet.app.CatalogAsk
 import org.soulbeet.app.CatalogSearch
+import org.soulbeet.app.answered
 import org.soulbeet.app.MUSICBRAINZ
 import org.soulbeet.app.RemoteAlbumDetailUi
 import org.soulbeet.app.RemoteArtistDetailUi
@@ -120,7 +121,7 @@ class CatalogOutageTest {
                         SearchMore(
                             offline = state.value.offlineShown, unreadNotifications = 0, activeTransfers = 0,
                             needsAttentionTransfers = 0, showConnectAction = false, isRemoteControlling = false,
-                            onDirectSearch = {}, onOpenConnect = {}, onOpenNotifications = {}, onOpenTransfers = {},
+                            onOpenConnect = {}, onOpenNotifications = {}, onOpenTransfers = {},
                             onGoOnline = {}, onOpenSettings = {},
                         )
                     }
@@ -138,7 +139,7 @@ class CatalogOutageTest {
                             onTryAgain = { pressed += "again" },
                             onMusicBrainz = { pressed += "musicbrainz" },
                             onDefault = { pressed += "default" },
-                            onChooseSource = { pressed += "source" },
+                            onTrySources = { pressed += "source" },
                             onSettings = { pressed += "settings" },
                             onShowAll = { pressed += "all" },
                         ),
@@ -176,7 +177,7 @@ class CatalogOutageTest {
         compose.onNodeWithText("Catalog took too long").assertExists()
         compose.onNodeWithText("Catalog").assertDoesNotExist()
         compose.onNodeWithText("No matches", substring = true).assertDoesNotExist()
-        for (word in listOf("Try again", "Search MusicBrainz", "Choose a source")) {
+        for (word in listOf("Try again", "Search MusicBrainz", "Try sources")) {
             button(word).assertHeightIsAtLeast(48.dp).performClick()
         }
         compose.onNodeWithText("Tidal Memory").performClick()
@@ -200,9 +201,9 @@ class CatalogOutageTest {
         assertEquals(before, button("Try again").getUnclippedBoundsInRoot())
         button("Try again").assert(hasStateDescription("Loading...")).performClick()
         button("Search MusicBrainz").assertIsNotEnabled().performClick()
-        button("Choose a source").assertIsEnabled().performClick()
+        button("Try sources").assertIsEnabled().performClick()
 
-        val link = button("Choose a source").getUnclippedBoundsInRoot()
+        val link = button("Try sources").getUnclippedBoundsInRoot()
         val word = button("Search MusicBrainz").getUnclippedBoundsInRoot()
         assertEquals("nothing turns yet", 0, drawnBetween(word.right, link.left, word))
         turnTo { copy(catalog = slow.askMusicBrainz()!!) }
@@ -211,7 +212,7 @@ class CatalogOutageTest {
         assertTrue("no sign of the search beside the word", drawnBetween(word.right, link.left, word) > 20)
         button("Search MusicBrainz").assert(hasStateDescription("Loading...")).performClick()
         button("Try again").assertIsNotEnabled()
-        assertEquals("the words move", link, button("Choose a source").getUnclippedBoundsInRoot())
+        assertEquals("the words move", link, button("Try sources").getUnclippedBoundsInRoot())
         compose.runOnIdle { assertEquals("it asks nobody", listOf("source"), pressed) }
     }
 
@@ -375,7 +376,8 @@ class CatalogOutageTest {
         button("Try again").assert(hasStateDescription("Loading...")).performClick()
         assertEquals(row, compose.onNodeWithText("Driftwood Codes").getUnclippedBoundsInRoot())
         assertEquals(musicBrainz, button("Search MusicBrainz").getUnclippedBoundsInRoot())
-        assertEquals(listOf("again"), pressed)
+        button("Try sources").assertIsEnabled().performClick()
+        assertEquals(listOf("again", "source"), pressed)
         compose.mainClock.autoAdvance = true
         turnTo { copy(catalog = asked.answered(catalogTabs())) }
         button("Try again").assertDoesNotExist()
@@ -409,10 +411,10 @@ class CatalogOutageTest {
         sentence.performSemanticsAction(GetTextLayoutResult) { it(layouts) }
         assertFalse("cut after ${layouts.single().lineCount} lines", layouts.single().hasVisualOverflow)
         val list = compose.onNode(hasScrollToIndexAction())
-        list.performScrollToNode(hasText("Choose a source"))
+        list.performScrollToNode(hasText("Try sources"))
         list.performTouchInput { swipeUp() }
         compose.saveScreen("outage-320-large-end")
-        button("Choose a source").assertIsDisplayed().performClick()
+        button("Try sources").assertIsDisplayed().performClick()
         assertEquals(listOf("source"), pressed)
     }
 
@@ -460,7 +462,7 @@ class CatalogOutageTest {
         compose.focusSheet()
         compose.saveScreen("outage-album")
         compose.onNodeWithText("Couldn’t reach the catalog").assertExists()
-        compose.onNodeWithText("Choose a source").assertDoesNotExist()
+        compose.onNodeWithText("Try sources").assertDoesNotExist()
         button("Try again").performClick()
         compose.runOnIdle { detail.value = detail.value.copy(isLoading = true) }
         compose.waitForIdle()

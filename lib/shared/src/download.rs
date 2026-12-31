@@ -1624,6 +1624,13 @@ pub struct AcquireAndPlayRequest {
     pub release_mbid: Option<String>,
     #[serde(default)]
     pub duration_s: Option<u32>,
+    /// Those of the catalog row, so that a song that waits can still be told apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disc: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<u32>,
     /// Prefer fast secondary backends before falling back to archival P2P (Soulseek).
     #[serde(default = "default_prefer_fast")]
     pub prefer_fast: bool,
@@ -1933,6 +1940,19 @@ mod tests {
     }
 
     #[test]
+    fn a_download_kept_by_the_previous_build_still_reads_and_stays_the_same() {
+        let old = concat!(
+            r#"{"album":null,"tracks":[{"id":"deezer:track:1","title":"Tin Roof","#,
+            r#""artist":"Hollow Pines","album_id":null,"album_title":null,"release_date":null,"#,
+            r#""duration":"3:20"}],"backend":null,"direct":null}"#,
+        );
+        let query: DownloadQuery = serde_json::from_str(old).unwrap();
+        let song = &query.tracks[0];
+        assert_eq!((&song.key, song.disc, song.position), (&None, None, None));
+        assert_eq!(serde_json::to_string(&query).unwrap(), old);
+    }
+
+    #[test]
     fn a_fallback_says_why_and_one_sent_before_it_did_reads_as_no_confident_match() {
         let old = r#"{"FallbackToManual": {"batch_id": "b1", "results": [], "best_score": 0.4, "threshold": 0.7}}"#;
         let AutoDownloadEvent::FallbackToManual { reason, .. } = serde_json::from_str(old).unwrap()
@@ -2120,6 +2140,9 @@ mod tests {
             duration: None,
             mbid: None,
             release_mbid: None,
+            disc: None,
+            key: None,
+            position: None,
         };
         let album = |title: &str| Album {
             id: "a1".into(),

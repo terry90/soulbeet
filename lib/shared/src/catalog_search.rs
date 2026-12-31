@@ -1,10 +1,12 @@
 //! What became of a question to the catalog, told the same way on every client.
 
+use std::future::Future;
+
 use serde::{Deserialize, Serialize};
 use unicode_segmentation::UnicodeSegmentation;
 
 use crate::failure::{Failure, FailureCode, Service};
-use crate::metadata::{CatalogProvider, UnifiedCatalogSearch};
+use crate::metadata::{ArtistCatalog, CatalogAlbum, CatalogProvider, UnifiedCatalogSearch};
 
 /// How long a client waits for the catalog before it says that it took too long.
 pub const CATALOG_WAIT_SECS: u64 = 12;
@@ -106,6 +108,8 @@ pub struct CatalogRows {
     pub owned_tracks: usize,
     pub owned_albums: usize,
     pub unanswered: Vec<CatalogSection>,
+    /// Still being looked up.
+    pub pending: Vec<CatalogSection>,
 }
 
 /// What an answer of the catalog comes to under one of the tabs.
@@ -118,6 +122,8 @@ pub enum CatalogOutcome {
     OtherTab,
     /// The catalog said nothing about this kind.
     Unanswered,
+    /// More of the answer is on its way.
+    Pending,
 }
 
 /// The kinds of rows that are missing beside those that were found. Never all of them.
@@ -143,6 +149,8 @@ impl CatalogRows {
         };
         if self.of(tab) > 0 {
             CatalogOutcome::Found
+        } else if self.is_pending(tab) {
+            CatalogOutcome::Pending
         } else if tab.map_or(self.has_unanswered(), |tab| self.unanswered.contains(&tab)) {
             CatalogOutcome::Unanswered
         } else if owned_here > 0 {
@@ -158,6 +166,11 @@ impl CatalogRows {
         }
     }
 
+    /// Whether `tab` can still get rows. None asks for every kind.
+    pub fn is_pending(&self, tab: Option<CatalogSection>) -> bool {
+        tab.map_or(!self.pending.is_empty(), |tab| self.pending.contains(&tab))
+    }
+
     fn has_unanswered(&self) -> bool {
         !self.unanswered.is_empty()
     }
@@ -165,7 +178,9 @@ impl CatalogRows {
     /// What a page that shows every kind has to say beside its rows.
     pub fn gap(&self) -> Option<CatalogGap> {
         use CatalogSection::*;
-        let is_missing = |section| self.unanswered.contains(&section);
+        // One that has rows was only not looked for any further.
+        let is_missing =
+            |section| self.unanswered.contains(&section) && self.of(Some(section)) == 0;
         if self.of(None) == 0 {
             return None;
         }
@@ -232,7 +247,301 @@ impl CatalogAnswer {
             owned_tracks: self.owned_tracks + self.found.tracks.len().saturating_sub(tracks),
             owned_albums: self.owned_albums + self.found.albums.len().saturating_sub(albums),
             unanswered: self.found.unanswered.clone(),
+            pending: self.found.pending.clone(),
         }
+    }
+}
+
+/// An answer that can come in stages, see `UnifiedCatalogSearch`.
+pub trait Staged {
+    fn stage(&self) -> u32;
+    fn is_complete(&self) -> bool;
+    /// What was still looked up goes unanswered.
+    fn give_up(&mut self);
+    /// `shown` is an earlier answer to the same question. Its rows stay where this one could not look
+    /// for them, or not yet.
+    fn keep_rows(&mut self, _shown: &Self) {}
+}
+
+impl Staged for UnifiedCatalogSearch {
+    fn stage(&self) -> u32 {
+        self.stage
+    }
+
+    fn is_complete(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    fn give_up(&mut self) {
+        give_up(&mut self.pending, &mut self.unanswered);
+    }
+}
+
+/// Its albums are all that can come later. Without them the page is whole all the same.
+impl Staged for ArtistCatalog {
+    fn stage(&self) -> u32 {
+        self.stage
+    }
+
+    fn is_complete(&self) -> bool {
+        self.pending.is_empty()
+    }
+
+    fn give_up(&mut self) {
+        self.pending.clear();
+    }
+}
+
+/// The page of an artist while its stages come in. No album that the listener can see moves: those
+/// that come after are offered, and shown over the others when the listener asks for them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct ArtistPage {
+    catalog: Option<ArtistCatalog>,
+    has_seen_albums: bool,
+    late: Vec<CatalogAlbum>,
+}
+
+impl ArtistPage {
+    pub fn catalog(&self) -> Option<&ArtistCatalog> {
+        self.catalog.as_ref()
+    }
+
+    /// The albums on offer.
+    pub fn late(&self) -> &[CatalogAlbum] {
+        &self.late
+    }
+
+    pub fn take(&mut self, stage: ArtistCatalog) {
+        let shown = match &mut self.catalog {
+            Some(shown) if self.has_seen_albums => shown,
+            shown => {
+                *shown = Some(stage);
+                return;
+            }
+        };
+        shown.pending = stage.pending;
+        let is_new = |album: &CatalogAlbum| {
+            let group = album.release_group_mbid.as_ref();
+            let is_it = |row: &CatalogAlbum| {
+                row.id == album.id || group.is_some() && row.release_group_mbid.as_ref() == group
+            };
+            !shown.albums.iter().any(is_it)
+        };
+        self.late = stage.albums.into_iter().filter(is_new).collect();
+    }
+
+    pub fn see_albums(&mut self) {
+        self.has_seen_albums = true;
+    }
+
+    pub fn show_late(&mut self) {
+        if let Some(shown) = &mut self.catalog {
+            shown.albums.splice(0..0, self.late.drain(..));
+        }
+    }
+}
+
+/// Rows of one kind that came together: those from `from` up to `until` among all of that kind.
+/// Without any it says that nothing was found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CatalogBlock {
+    kind: CatalogSection,
+    from: usize,
+    until: usize,
+}
+
+/// A part of the page of a search.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogPart {
+    pub kind: CatalogSection,
+    pub shows: PartShows,
+    /// False when the part above has the heading of this kind.
+    pub is_named: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PartShows {
+    /// Each by its place among all of its kind in the answer.
+    Rows(Vec<usize>),
+    /// They are still looked up.
+    Pending,
+    /// They could not be looked up.
+    Missed,
+    /// They were waited for, and there are none.
+    Nothing,
+}
+
+/// The page of a search while its stages come in. No row that the listener can see moves: those
+/// that come later stand below everything that is shown.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ResultsPage {
+    question: u64,
+    blocks: Vec<CatalogBlock>,
+    /// The kinds that were looked up after others were shown, in the order in which they were asked.
+    waited: Vec<CatalogSection>,
+}
+
+impl ResultsPage {
+    /// `found` counts all that is there of the answer to `question`, also what the library has.
+    pub fn take(&mut self, question: u64, found: &CatalogRows) {
+        use CatalogSection::*;
+        if self.question != question {
+            *self = Self {
+                question,
+                ..Self::default()
+            };
+        }
+        let count = |kind| found.of(Some(kind));
+        let is_none = |kind| {
+            count(kind) == 0 && !found.is_pending(Some(kind)) && !found.unanswered.contains(&kind)
+        };
+        // The same question can have fewer rows when it is asked again.
+        self.blocks.retain_mut(|block| {
+            let had_rows = block.until > 0;
+            block.until = block.until.min(count(block.kind));
+            block.from < block.until || !had_rows && is_none(block.kind)
+        });
+        // The last block goes on, then the places fill in their order. A new page has none yet.
+        let last = self.blocks.last().map(|block| block.kind);
+        let kinds = last.into_iter().chain(self.waited.clone());
+        for kind in kinds.chain([Artists, Tracks, Albums]) {
+            let shown = self.blocks.iter().rfind(|block| block.kind == kind);
+            let from = shown.map_or(0, |block| block.until);
+            let until = count(kind);
+            let says_none = shown.is_none() && is_none(kind) && self.waited.contains(&kind);
+            match self.blocks.last_mut() {
+                Some(last) if last.kind == kind && from < until => last.until = until,
+                _ if from < until || says_none => {
+                    self.blocks.push(CatalogBlock { kind, from, until })
+                }
+                _ => {}
+            }
+        }
+        self.waited.retain(|kind| !found.pending.contains(kind));
+        for kind in found.pending.iter().chain(&found.unanswered) {
+            if !self.waited.contains(kind) {
+                self.waited.push(*kind);
+            }
+        }
+    }
+
+    /// What stands under `tab`, from the top. `rows` counts what `is_shown` of the answer.
+    pub fn parts(
+        &self,
+        tab: Option<CatalogSection>,
+        rows: &CatalogRows,
+        is_shown: impl Fn(CatalogSection, usize) -> bool,
+    ) -> Vec<CatalogPart> {
+        let is_under = |kind| tab.is_none_or(|tab| tab == kind);
+        let mut parts: Vec<CatalogPart> = Vec::new();
+        for &CatalogBlock { kind, from, until } in &self.blocks {
+            let shown: Vec<usize> = (from..until).filter(|at| is_shown(kind, *at)).collect();
+            if !is_under(kind) || shown.is_empty() && (until > 0 || tab.is_some()) {
+                continue;
+            }
+            match parts.last_mut() {
+                Some(CatalogPart {
+                    kind: above,
+                    shows: PartShows::Rows(rows),
+                    ..
+                }) if *above == kind => rows.extend(shown),
+                _ => parts.push(CatalogPart {
+                    kind,
+                    shows: match shown.is_empty() {
+                        true => PartShows::Nothing,
+                        false => PartShows::Rows(shown),
+                    },
+                    is_named: true,
+                }),
+            }
+        }
+        for &kind in self.waited.iter().filter(|kind| is_under(**kind)) {
+            let is_missed = rows.unanswered.contains(&kind) && rows.of(Some(kind)) == 0;
+            if !is_missed && !rows.is_pending(Some(kind)) {
+                continue;
+            }
+            parts.push(CatalogPart {
+                kind,
+                // Try again never moves, so it comes when no more rows can come above it.
+                shows: match rows.pending.is_empty() {
+                    true => PartShows::Missed,
+                    false => PartShows::Pending,
+                },
+                is_named: parts.last().is_none_or(|above| above.kind != kind),
+            });
+        }
+        parts
+    }
+}
+
+impl Staged for CatalogAnswer {
+    fn stage(&self) -> u32 {
+        self.found.stage()
+    }
+
+    fn is_complete(&self) -> bool {
+        self.found.is_complete()
+    }
+
+    fn give_up(&mut self) {
+        self.found.give_up();
+    }
+
+    fn keep_rows(&mut self, shown: &Self) {
+        use CatalogSection::*;
+        let (found, old) = (&mut self.found, &shown.found);
+        let is_open = |kind| found.pending.contains(&kind) || found.unanswered.contains(&kind);
+        let tracks = (&mut found.tracks, &mut self.owned_tracks);
+        keep_rows(is_open(Tracks), tracks, (&old.tracks, shown.owned_tracks));
+        let albums = (&mut found.albums, &mut self.owned_albums);
+        keep_rows(is_open(Albums), albums, (&old.albums, shown.owned_albums));
+        let artists = (&mut found.artists, &mut 0);
+        keep_rows(is_open(Artists), artists, (&old.artists, 0));
+    }
+}
+
+/// One kind of row, each time with how many were left out because the library has them.
+pub fn keep_rows<T: Clone>(
+    is_open: bool,
+    (rows, owned): (&mut Vec<T>, &mut usize),
+    (old, old_owned): (&[T], usize),
+) {
+    if is_open && rows.len() + *owned < old.len() + old_owned {
+        *rows = old.to_vec();
+        *owned = old_owned;
+    }
+}
+
+pub fn give_up(pending: &mut Vec<CatalogSection>, unanswered: &mut Vec<CatalogSection>) {
+    for section in pending.drain(..) {
+        if !unanswered.contains(&section) {
+            unanswered.push(section);
+        }
+    }
+}
+
+/// Asks with the stage that is shown, 0 at first, until the answer is complete, and shows each
+/// stage before it. A later stage that fails takes nothing away.
+pub async fn in_stages<A: Staged, E, F: Future<Output = Result<A, E>>>(
+    mut ask: impl FnMut(u32) -> F,
+    mut show: impl FnMut(&A),
+) -> Result<A, E> {
+    let mut shown: Option<A> = None;
+    loop {
+        let seen = shown.as_ref().map_or(0, Staged::stage);
+        let mut last = match (ask(seen).await, shown) {
+            (Ok(answer), _) if answer.is_complete() => return Ok(answer),
+            (Ok(answer), _) if answer.stage() > seen => {
+                show(&answer);
+                shown = Some(answer);
+                continue;
+            }
+            (Ok(answer), None) => answer,
+            (_, Some(shown)) => shown,
+            (Err(error), None) => return Err(error),
+        };
+        last.give_up();
+        return Ok(last);
     }
 }
 
@@ -254,7 +563,7 @@ pub struct CatalogAsk {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CatalogWhy {
     Missed(CatalogTrouble),
-    /// It answered. Never `Found` or `Unanswered`.
+    /// It answered. Never `Found`, `Unanswered` or `Pending`.
     Empty(CatalogOutcome),
 }
 
@@ -289,11 +598,12 @@ impl CatalogAsk {
     /// How it ended under `tab`. None with rows to show there.
     pub fn answered(&self, rows: &CatalogRows, tab: Option<CatalogSection>) -> Option<CatalogEnd> {
         let outcome = rows.outcome(tab);
-        let has_more = rows.of(None) > 0 || rows.has_unanswered();
+        let has_more = rows.of(None) > 0 || rows.has_unanswered() || rows.is_pending(None);
         let is_missed = outcome == CatalogOutcome::Unanswered;
         let by_musicbrainz =
             self.is_musicbrainz() || rows.provider == Some(CatalogProvider::Musicbrainz);
-        (outcome != CatalogOutcome::Found).then_some(CatalogEnd {
+        let has_end = !matches!(outcome, CatalogOutcome::Found | CatalogOutcome::Pending);
+        has_end.then_some(CatalogEnd {
             why: match is_missed {
                 true => CatalogWhy::Missed(CatalogTrouble::Failed),
                 false => CatalogWhy::Empty(outcome),
@@ -323,6 +633,12 @@ pub struct CatalogSearch<A> {
     running: Option<CatalogAsk>,
     /// What runs was asked before.
     is_repeat: bool,
+    /// `answer` is the first part of what runs.
+    is_partly_there: bool,
+    /// The round that asked for `answer` first.
+    question: u64,
+    /// What `answer` is to.
+    answered: Option<CatalogAsk>,
     answer: Option<A>,
     miss: Option<CatalogMiss>,
 }
@@ -334,6 +650,9 @@ impl<A> Default for CatalogSearch<A> {
             ask: None,
             running: None,
             is_repeat: false,
+            is_partly_there: false,
+            question: 0,
+            answered: None,
             answer: None,
             miss: None,
         }
@@ -367,7 +686,7 @@ impl<A> CatalogSearch<A> {
     }
 
     fn recover(&mut self, ask: CatalogAsk) -> Option<(u64, CatalogAsk)> {
-        if self.is_running() || (self.miss.is_none() && self.answer.is_none()) {
+        if self.is_waiting() || (self.miss.is_none() && self.answer.is_none()) {
             return None;
         }
         Some((self.start(ask.clone(), true), ask))
@@ -377,7 +696,21 @@ impl<A> CatalogSearch<A> {
         self.round += 1;
         self.running = Some(ask);
         self.is_repeat = is_repeat;
+        self.is_partly_there = false;
         self.round
+    }
+
+    /// Shows the first part of the answer of `round`, which goes on. False when it came too late.
+    pub fn show(&mut self, round: u64, answer: A) -> bool {
+        let Some(asked) = self.running.clone().filter(|_| self.round == round) else {
+            return false;
+        };
+        self.note_question(&asked);
+        self.answer = Some(answer);
+        self.miss = None;
+        self.ask = Some(asked);
+        self.is_partly_there = true;
+        true
     }
 
     /// Takes the answer of `round`. False when it came too late to count.
@@ -390,6 +723,7 @@ impl<A> CatalogSearch<A> {
         };
         match result {
             Ok(answer) => {
+                self.note_question(&asked);
                 self.answer = Some(answer);
                 self.miss = None;
                 self.ask = Some(asked);
@@ -399,6 +733,14 @@ impl<A> CatalogSearch<A> {
             Err(miss) => self.miss = Some(miss),
         }
         true
+    }
+
+    /// The next answer takes the place of the one before, unless it is to the same question.
+    fn note_question(&mut self, asked: &CatalogAsk) {
+        if self.answer_to(asked).is_none() {
+            self.question = self.round;
+            self.answered = Some(asked.clone());
+        }
     }
 
     /// Forgets the question and whatever is still on its way.
@@ -422,6 +764,11 @@ impl<A> CatalogSearch<A> {
         self.running.is_some()
     }
 
+    /// Nothing of the answer is there yet, so asking again would change nothing.
+    pub fn is_waiting(&self) -> bool {
+        self.is_running() && !self.is_partly_there
+    }
+
     /// The words of a miss are on their way to MusicBrainz.
     pub fn is_asking_musicbrainz(&self) -> bool {
         self.is_running() && self.running != self.ask
@@ -435,13 +782,24 @@ impl<A> CatalogSearch<A> {
         self.answer.as_ref()
     }
 
+    /// What is shown, when it is an answer to `ask`.
+    pub fn answer_to(&self, ask: &CatalogAsk) -> Option<&A> {
+        let is_same = self.answered.as_ref() == Some(ask);
+        self.answer.as_ref().filter(|_| is_same)
+    }
+
+    /// Which question the answer is to. It stays the same when it was asked again.
+    pub fn question(&self) -> u64 {
+        self.question
+    }
+
     pub fn miss(&self) -> Option<CatalogMiss> {
         self.miss
     }
 
     /// A new question, whose answer takes the place of everything that was said.
     fn is_new_question(&self) -> bool {
-        self.is_running() && !self.is_repeat
+        self.is_waiting() && !self.is_repeat
     }
 
     /// None while there is nothing to say: rows to show, or no answer yet. `rows` is what is left
@@ -458,7 +816,7 @@ impl<A> CatalogSearch<A> {
         };
         end.map(|end| CatalogCard {
             end,
-            asking: self.is_running(),
+            asking: self.is_waiting(),
             asking_musicbrainz: self.is_asking_musicbrainz(),
         })
     }
@@ -842,5 +1200,464 @@ mod tests {
             (read.query.as_str(), read.provider),
             ("x", CatalogProvider::Deezer)
         );
+    }
+
+    fn staged(stage: u32, tracks: usize, pending: &[CatalogSection]) -> UnifiedCatalogSearch {
+        let track = serde_json::json!({
+            "id": "1", "title": "Salt Choir", "artist": "Nora Vance", "provider": "musicbrainz"
+        });
+        serde_json::from_value(serde_json::json!({
+            "query": "salt", "provider": "musicbrainz", "tracks": vec![track; tracks],
+            "albums": [], "artists": [], "stage": stage, "pending": pending,
+        }))
+        .unwrap()
+    }
+
+    type Asked = (Result<UnifiedCatalogSearch, &'static str>, Vec<u32>, Vec<u32>);
+
+    /// What came of it, the stages that were asked with, and the stages that were shown.
+    fn asked_in_stages(answers: Vec<Result<UnifiedCatalogSearch, &'static str>>) -> Asked {
+        let (mut seen, mut shown) = (Vec::new(), Vec::new());
+        let mut answers = answers.into_iter();
+        let done = {
+            let done = std::pin::pin!(in_stages(
+                |stage| {
+                    seen.push(stage);
+                    std::future::ready(answers.next().expect("no more questions"))
+                },
+                |answer| shown.push(answer.stage),
+            ));
+            let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+            match done.poll(&mut context) {
+                std::task::Poll::Ready(done) => done,
+                std::task::Poll::Pending => panic!("every answer is there"),
+            }
+        };
+        (done, seen, shown)
+    }
+
+    #[test]
+    fn an_answer_is_shown_stage_by_stage_until_it_is_complete() {
+        use CatalogSection::*;
+        let (done, seen, shown) = asked_in_stages(vec![
+            Ok(staged(1, 0, &[Tracks, Albums])),
+            Ok(staged(3, 2, &[Albums])),
+            Ok(staged(4, 2, &[])),
+        ]);
+        assert_eq!((seen, shown), (vec![0, 1, 3], vec![1, 3]));
+        assert_eq!(done.unwrap().stage, 4);
+
+        let (done, seen, shown) = asked_in_stages(vec![Ok(staged(0, 2, &[]))]);
+        assert_eq!((seen, shown), (vec![0], vec![]), "an older server");
+        assert_eq!(done.unwrap().tracks.len(), 2);
+    }
+
+    #[test]
+    fn a_later_stage_that_fails_takes_nothing_away() {
+        use CatalogSection::*;
+        let first = || Ok(staged(1, 2, &[Albums, Artists]));
+        for second in [Err("down"), Ok(staged(1, 0, &[Albums]))] {
+            let (done, _, shown) = asked_in_stages(vec![first(), second]);
+            let done = done.unwrap();
+            assert_eq!((shown, done.tracks.len()), (vec![1], 2));
+            assert_eq!((done.pending, done.unanswered), (vec![], vec![Albums, Artists]));
+        }
+        let (done, seen, _) = asked_in_stages(vec![Err("down")]);
+        assert_eq!((done, seen), (Err("down"), vec![0]));
+    }
+
+    #[test]
+    fn an_answer_to_the_same_question_keeps_the_rows_it_does_not_know_about() {
+        use CatalogSection::*;
+        let shown = CatalogAnswer {
+            owned_tracks: 2,
+            ..staged(2, 3, &[]).into()
+        };
+        let asked_again = |mut answer: CatalogAnswer| {
+            answer.keep_rows(&shown);
+            (answer.found.tracks.len(), answer.owned_tracks)
+        };
+        assert_eq!(asked_again(staged(1, 1, &[Tracks]).into()), (3, 2));
+        assert_eq!(asked_again(staged(1, 6, &[Tracks]).into()), (6, 0), "there are more");
+        assert_eq!(asked_again(staged(2, 1, &[Albums]).into()), (1, 0), "it knows");
+        let mut failed = CatalogAnswer::from(staged(2, 0, &[Tracks]));
+        failed.give_up();
+        assert_eq!(asked_again(failed), (3, 2));
+    }
+
+    #[test]
+    fn a_kind_that_is_still_looked_up_is_neither_empty_nor_missing() {
+        use CatalogSection::*;
+        let rows = CatalogRows {
+            pending: vec![Tracks],
+            ..Default::default()
+        };
+        assert_eq!(rows.outcome(None), CatalogOutcome::Pending);
+        assert_eq!(rows.outcome(Some(Tracks)), CatalogOutcome::Pending);
+        assert_eq!(ask("salt").answered(&rows, Some(Tracks)), None);
+        assert_eq!(rows.gap(), None);
+
+        let albums = ask("salt").answered(&rows, Some(Albums)).unwrap();
+        assert_eq!(albums.why, CatalogWhy::Empty(CatalogOutcome::Nothing));
+        assert!(albums.offers_all, "the songs can still come");
+    }
+
+    #[test]
+    fn the_first_stage_is_shown_while_the_rest_is_on_its_way() {
+        use CatalogSection::*;
+        let mut search = CatalogSearch::default();
+        let round = search.begin(ask("salt"));
+        assert!(search.show(round, "first"));
+        assert!(search.is_running());
+        assert_eq!(search.answer(), Some(&"first"));
+
+        let rows = CatalogRows {
+            unanswered: vec![Albums],
+            pending: vec![Artists],
+            ..Default::default()
+        };
+        let card = search.end(Some(&rows), Some(Albums)).unwrap();
+        assert!(!card.asking, "nobody pressed Try again");
+        assert!(search.end(Some(&rows), Some(Artists)).is_none());
+
+        assert!(search.settle(round, Ok("all")));
+        assert!(!search.is_running());
+        assert_eq!(search.answer(), Some(&"all"));
+        assert!(!search.show(round, "late"));
+
+        let old = search.begin(ask("salt"));
+        search.show(old, "first");
+        let (new, _) = search.again().expect("what could not be asked can be tried at once");
+        assert!(!search.show(old, "late") && search.waits_for(new));
+    }
+
+    #[test]
+    fn a_question_that_is_asked_again_is_the_same_until_another_one_is_answered() {
+        let mut search = CatalogSearch::<&str>::default();
+        let first = search.begin(ask("salt"));
+        search.show(first, "some");
+        assert_eq!(search.question(), first);
+        search.settle(first, Ok("all"));
+        let (again, _) = search.again().unwrap();
+        search.settle(again, Ok("all of it"));
+        assert_eq!(search.question(), first);
+
+        let pressed = search.begin(ask("salt"));
+        search.show(pressed, "some");
+        let pressed = search.begin(ask("salt"));
+        search.settle(pressed, Ok("all"));
+        assert_eq!(search.question(), first, "the same words were sent again");
+
+        let deeper = CatalogAsk {
+            provider: Some(CatalogProvider::Musicbrainz),
+            ..ask("salt")
+        };
+        let missed = search.begin(deeper.clone());
+        assert_eq!(search.question(), first, "its rows are still there");
+        search.settle(missed, Err(CatalogMiss::new(CatalogTrouble::Failed)));
+        assert_eq!(search.question(), first, "and stay");
+        let deeper = search.begin(deeper);
+        search.show(deeper, "some");
+        assert_eq!(search.question(), deeper);
+        search.settle(deeper, Ok("all"));
+        assert_eq!(search.question(), deeper);
+
+        let missed = search.begin(ask("codes"));
+        search.settle(missed, Err(CatalogMiss::new(CatalogTrouble::Failed)));
+        let (again, _) = search.again().unwrap();
+        search.settle(again, Ok("found"));
+        assert_eq!(search.question(), again, "nothing was shown before");
+    }
+
+    /// A page of results, and what is there of the answer.
+    #[derive(Default)]
+    struct Results {
+        page: ResultsPage,
+        question: u64,
+        found: CatalogRows,
+        owned: Vec<(CatalogSection, usize)>,
+    }
+
+    impl Results {
+        /// The next stage has this many songs, albums and artists, with `pending` still to come.
+        fn stage(&mut self, rows: [usize; 3], pending: &[CatalogSection]) -> Vec<String> {
+            self.ends(rows, pending, &[])
+        }
+
+        fn ends(
+            &mut self,
+            [tracks, albums, artists]: [usize; 3],
+            pending: &[CatalogSection],
+            unanswered: &[CatalogSection],
+        ) -> Vec<String> {
+            self.found = CatalogRows {
+                tracks,
+                albums,
+                artists,
+                pending: pending.to_vec(),
+                unanswered: unanswered.to_vec(),
+                ..Default::default()
+            };
+            self.page.take(self.question, &self.found);
+            self.under(None)
+        }
+
+        /// Each part in a line. One without a heading begins with a plus.
+        fn under(&self, tab: Option<CatalogSection>) -> Vec<String> {
+            let is_shown = |kind, at| !self.owned.contains(&(kind, at));
+            let owned = |kind| self.owned.iter().filter(|(of, _)| *of == kind).count();
+            let shown = CatalogRows {
+                tracks: self.found.tracks - owned(CatalogSection::Tracks),
+                albums: self.found.albums - owned(CatalogSection::Albums),
+                ..self.found.clone()
+            };
+            let parts = self.page.parts(tab, &shown, is_shown).into_iter();
+            let lines = parts.map(|CatalogPart { kind, shows, is_named }| {
+                let plus = if is_named { "" } else { "+" };
+                match shows {
+                    PartShows::Rows(rows) => format!("{plus}{kind:?} {rows:?}"),
+                    shows => format!("{plus}{kind:?} {shows:?}"),
+                }
+            });
+            lines.collect()
+        }
+    }
+
+    #[test]
+    fn the_kinds_stand_in_the_order_in_which_they_come() {
+        use CatalogSection::*;
+        for order in [
+            [Tracks, Albums, Artists],
+            [Tracks, Artists, Albums],
+            [Albums, Tracks, Artists],
+            [Albums, Artists, Tracks],
+            [Artists, Tracks, Albums],
+            [Artists, Albums, Tracks],
+        ] {
+            let mut results = Results::default();
+            let mut rows = [0; 3];
+            for came in 0..=3usize {
+                if let Some(at) = came.checked_sub(1) {
+                    rows[order[at] as usize] = 2;
+                }
+                let lines = |(at, kind)| match at < came {
+                    true => format!("{kind:?} [0, 1]"),
+                    false => format!("{kind:?} Pending"),
+                };
+                let page: Vec<_> = order.iter().enumerate().map(lines).collect();
+                assert_eq!(results.stage(rows, &order[came..]), page, "{order:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rows_that_come_later_stand_below_all_that_are_shown() {
+        use CatalogSection::*;
+        let mut results = Results::default();
+        assert_eq!(
+            results.stage([2, 3, 0], &[Tracks, Artists]),
+            ["Tracks [0, 1]", "Albums [0, 1, 2]", "Tracks Pending", "Artists Pending"]
+        );
+        assert_eq!(
+            results.stage([4, 3, 0], &[Artists]),
+            ["Tracks [0, 1]", "Albums [0, 1, 2]", "Tracks [2, 3]", "Artists Pending"]
+        );
+        let whole = ["Tracks [0, 1]", "Albums [0, 1, 2]", "Tracks [2, 3]", "Artists [0]"];
+        assert_eq!(results.stage([4, 3, 1], &[]), whole);
+        assert_eq!(results.stage([4, 3, 1], &[]), whole, "it is only drawn again");
+    }
+
+    #[test]
+    fn rows_that_follow_their_own_kind_go_on_without_another_heading() {
+        use CatalogSection::*;
+        let mut results = Results::default();
+        assert_eq!(
+            results.stage([2, 0, 0], &[Tracks, Albums]),
+            ["Tracks [0, 1]", "+Tracks Pending", "Albums Pending"]
+        );
+        assert_eq!(results.stage([3, 0, 0], &[Albums]), ["Tracks [0, 1, 2]", "Albums Pending"]);
+        assert_eq!(results.stage([3, 1, 0], &[]), ["Tracks [0, 1, 2]", "Albums [0]"]);
+
+        let mut results = Results::default();
+        results.stage([1, 1, 0], &[Albums, Artists]);
+        let both = results.stage([1, 2, 1], &[]);
+        assert_eq!(both, ["Tracks [0]", "Albums [0, 1]", "Artists [0]"]);
+    }
+
+    #[test]
+    fn what_is_there_at_once_begins_with_artists_and_each_question_begins_anew() {
+        use CatalogSection::*;
+        let at_once = ["Artists [0]", "Tracks [0]", "Albums [0]"];
+        let mut results = Results::default();
+        assert_eq!(results.stage([1, 1, 1], &[]), at_once);
+
+        results.question = 1;
+        results.stage([1, 0, 0], &[Albums, Artists]);
+        let late = results.stage([1, 1, 1], &[]);
+        assert_eq!(late, ["Tracks [0]", "Albums [0]", "Artists [0]"]);
+        assert_eq!(results.stage([1, 1, 1], &[]), late, "asked again");
+        results.question = 2;
+        assert_eq!(results.stage([1, 1, 1], &[]), at_once);
+        assert_eq!(results.stage([1, 0, 0], &[]), ["Tracks [0]"], "nobody waited for the others");
+    }
+
+    #[test]
+    fn a_kind_without_rows_says_so_in_its_place_and_later_rows_stand_below() {
+        use CatalogSection::*;
+        let mut results = Results::default();
+        results.stage([1, 0, 0], &[Albums, Artists]);
+        assert_eq!(
+            results.stage([1, 0, 0], &[Artists]),
+            ["Tracks [0]", "Albums Nothing", "Artists Pending"]
+        );
+        assert_eq!(
+            results.stage([1, 0, 2], &[]),
+            ["Tracks [0]", "Albums Nothing", "Artists [0, 1]"]
+        );
+
+        let mut results = Results::default();
+        results.stage([1, 0, 0], &[Artists, Albums]);
+        assert_eq!(
+            results.stage([1, 1, 0], &[]),
+            ["Tracks [0]", "Artists Nothing", "Albums [0]"]
+        );
+    }
+
+    #[test]
+    fn what_could_not_be_loaded_is_told_below_all_rows_once_no_more_can_come() {
+        use CatalogSection::*;
+        let mut results = Results::default();
+        results.stage([1, 0, 0], &[Albums, Artists]);
+        assert_eq!(
+            results.ends([1, 0, 0], &[Artists], &[Albums]),
+            ["Tracks [0]", "Albums Pending", "Artists Pending"],
+            "Try again would move when the artists come"
+        );
+        let missed = ["Tracks [0]", "Artists [0]", "Albums Missed"];
+        assert_eq!(results.ends([1, 0, 1], &[], &[Albums]), missed);
+        let more = results.ends([1, 0, 1], &[], &[Albums, Tracks]);
+        assert_eq!(more, missed, "songs that are there are not missed");
+
+        // Asked again, and it answers now.
+        assert_eq!(
+            results.stage([1, 0, 1], &[Tracks, Albums]),
+            ["Tracks [0]", "Artists [0]", "Tracks Pending", "Albums Pending"]
+        );
+        let asked = results.page.clone();
+        assert_eq!(
+            results.stage([1, 2, 1], &[]),
+            ["Tracks [0]", "Artists [0]", "Albums [0, 1]"]
+        );
+        results.page = asked;
+        assert_eq!(
+            results.stage([1, 0, 1], &[]),
+            ["Tracks [0]", "Artists [0]", "Albums Nothing"]
+        );
+    }
+
+    #[test]
+    fn the_tab_of_one_kind_has_one_block() {
+        use CatalogSection::*;
+        let mut results = Results::default();
+        results.stage([2, 1, 0], &[Tracks, Artists]);
+        assert_eq!(results.under(Some(Tracks)), ["Tracks [0, 1]", "+Tracks Pending"]);
+        assert_eq!(results.under(Some(Albums)), ["Albums [0]"]);
+        assert_eq!(results.under(Some(Artists)), ["Artists Pending"]);
+        results.stage([4, 1, 0], &[]);
+        assert_eq!(results.under(Some(Tracks)), ["Tracks [0, 1, 2, 3]"]);
+        assert_eq!(results.under(Some(Artists)), [""; 0], "its card says it");
+        assert_eq!(
+            results.under(None),
+            ["Tracks [0, 1]", "Albums [0]", "Tracks [2, 3]", "Artists Nothing"]
+        );
+    }
+
+    #[test]
+    fn what_the_library_has_leaves_neither_a_heading_nor_another_order() {
+        use CatalogSection::*;
+        let mut results = Results {
+            owned: vec![(Tracks, 0), (Albums, 0)],
+            ..Default::default()
+        };
+        assert_eq!(results.stage([2, 1, 0], &[Tracks]), ["Tracks [1]", "+Tracks Pending"]);
+        assert_eq!(results.stage([3, 1, 0], &[]), ["Tracks [1, 2]"]);
+        results.owned.pop();
+        assert_eq!(results.under(None), ["Tracks [1]", "Albums [0]", "Tracks [2]"]);
+        results.owned.push((Tracks, 1));
+        assert_eq!(results.under(None), ["Albums [0]", "Tracks [2]"]);
+    }
+
+    #[test]
+    fn the_same_question_can_have_fewer_rows_when_it_is_asked_again() {
+        use CatalogSection::*;
+        let mut results = Results::default();
+        results.stage([2, 2, 0], &[Tracks]);
+        results.stage([4, 2, 0], &[]);
+        assert_eq!(results.stage([3, 0, 0], &[]), ["Tracks [0, 1, 2]"]);
+        assert_eq!(results.stage([1, 2, 0], &[]), ["Tracks [0]", "Albums [0, 1]"]);
+    }
+
+    fn artist_page(stage: u32, pending: &[&str], albums: &[&str]) -> ArtistCatalog {
+        let row = |id: &&str| {
+            serde_json::json!({ "id": id, "title": id, "artist": "Marrow Choir", "provider": "musicbrainz" })
+        };
+        let albums: Vec<_> = albums.iter().map(row).collect();
+        let artist = serde_json::json!({ "id": "a", "name": "Marrow Choir", "provider": "musicbrainz" });
+        serde_json::from_value(serde_json::json!({
+            "artist": artist, "provider": "musicbrainz", "albums": albums,
+            "stage": stage, "pending": pending,
+        }))
+        .unwrap()
+    }
+
+    fn titles(albums: &[CatalogAlbum]) -> Vec<&str> {
+        albums.iter().map(|album| album.title.as_str()).collect()
+    }
+
+    #[test]
+    fn late_albums_take_their_place_until_the_listener_got_to_the_others() {
+        let first = artist_page(1, &["albums"], &["1994", "2001"]);
+        assert!(!first.is_complete());
+        let later = artist_page(2, &[], &["1994", "1997", "2001", "2026"]);
+
+        let mut page = ArtistPage::default();
+        page.take(first.clone());
+        page.take(later.clone());
+        let shown = |page: &ArtistPage| titles(&page.catalog().unwrap().albums).join(" ");
+        assert_eq!(shown(&page), "1994 1997 2001 2026");
+        assert!(page.late().is_empty());
+
+        let mut page = ArtistPage::default();
+        page.take(first);
+        page.see_albums();
+        page.take(later);
+        assert_eq!(shown(&page), "1994 2001", "nothing moves");
+        assert_eq!(titles(page.late()), ["1997", "2026"]);
+        assert!(page.catalog().unwrap().is_complete());
+        page.show_late();
+        assert_eq!(shown(&page), "1997 2026 1994 2001");
+        assert!(page.late().is_empty());
+    }
+
+    #[test]
+    fn an_album_that_another_catalog_shows_by_another_edition_is_not_offered_again() {
+        let of_group = |stage, id: &str| {
+            let mut page = artist_page(stage, &[], &[id]);
+            page.albums[0].release_group_mbid = Some("group".into());
+            page
+        };
+        let mut page = ArtistPage::default();
+        page.take(of_group(1, "cd"));
+        page.see_albums();
+        page.take(of_group(2, "vinyl"));
+        assert_eq!(page.late(), []);
+    }
+
+    #[test]
+    fn a_page_stays_as_it_is_when_the_rest_does_not_come() {
+        let mut page = artist_page(1, &["albums"], &["1994"]);
+        page.give_up();
+        assert!(page.is_complete());
+        assert_eq!(titles(&page.albums), ["1994"]);
     }
 }

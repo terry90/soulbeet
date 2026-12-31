@@ -691,27 +691,14 @@ impl Runner<'_> {
             Some(stored) => {
                 let mut query = stored.query.clone();
                 if self.job.kind == JobKind::Album && query.tracks.is_empty() {
-                    self.acquire.effects.hydrate(&mut query).await?;
-                    if !query.tracks.is_empty() {
-                        if let Err(e) = self
-                            .acquire
-                            .ledger
-                            .update_search_query(id, query.clone())
-                            .await
-                        {
-                            warn!(
-                                "Job {}: could not persist hydrated query for search '{}': {}",
-                                self.job.id, id, e
-                            );
-                        }
-                    }
+                    self.hydrate(id, &mut query).await?;
                 }
                 (query, stored.spec.clone().unwrap_or_else(spec))
             }
             None => {
                 let mut query = self.job.wanted.clone();
                 if self.job.kind == JobKind::Album {
-                    self.acquire.effects.hydrate(&mut query).await?;
+                    self.hydrate(id, &mut query).await?;
                 }
                 (query, spec())
             }
@@ -736,6 +723,14 @@ impl Runner<'_> {
             warn!("The search of job {} stopped: {e}", self.job.id);
             search_unanswered()
         })
+    }
+
+    /// Reads the tracklist of the album in `query` and keeps it with the job and its `search_id`.
+    async fn hydrate(&self, search_id: &str, query: &mut DownloadQuery) -> Result<(), Failure> {
+        self.acquire.effects.hydrate(query).await?;
+        // The writer logs a failed write; the search goes on without it.
+        let _ = self.acquire.ledger.keep_tracklist(search_id, query).await;
+        Ok(())
     }
 
     /// `groups` of search `search_id` as the job sees them: its filters, the sources it
@@ -965,8 +960,8 @@ mod test_effects {
     use crate::services::{BackendLookupError, DEFAULT_DOWNLOAD_BACKEND};
     use shared::backends::{BackendMeta, SLSKD};
     use shared::download::EnqueueStatus;
-    use shared::metadata::{AlbumWithTracks, SearchResult, Track};
-    use soulbeet::{MetadataError, MetadataProvider};
+    use shared::metadata::Track;
+    use soulbeet::MetadataError;
     use std::sync::Mutex;
 
     impl Acquire {
@@ -1015,9 +1010,8 @@ mod test_effects {
 
     /// Looks up the `StubBackend` it holds under the default backend id, blocks imports as its
     /// `StubImporter`'s health says (ready until `importer().set_health`), the importer the queue
-    /// imports through, and hydrates through `hydrate_in` on a provider whose album has the tracks
-    /// `set_tracks` gave (none until then), or whose `get_album` answers the error `fail_hydrate`
-    /// gave. Keeps every enqueue and answers it with each item enqueued, recording only its send
+    /// imports through, and hydrates an album with the tracks `set_tracks` gave (none until then),
+    /// or fails as `hydrate_in` does on the error `fail_hydrate` gave. Keeps every enqueue and answers it with each item enqueued, recording only its send
     /// (Enqueued), as enqueue_and_watch records it before the backend hears of it.
     pub(crate) struct TestEffects {
         ledger: Ledger,
@@ -1099,11 +1093,15 @@ mod test_effects {
         }
 
         async fn hydrate(&self, query: &mut DownloadQuery) -> Result<(), Failure> {
-            let album = match self.hydrate_error.lock().unwrap().clone() {
-                Some(e) => Err(e),
-                None => Ok(self.tracks.lock().unwrap().clone()),
+            let Some(album) = query.album.as_ref().filter(|_| query.tracks.is_empty()) else {
+                return Ok(());
             };
-            metadata::hydrate_in(&Tracklist(album), query).await
+            if let Some(e) = &*self.hydrate_error.lock().unwrap() {
+                let failure = metadata::provider_failure(e);
+                return Err(metadata::no_tracklist(&album.title, failure));
+            }
+            query.tracks = self.tracks.lock().unwrap().clone();
+            Ok(())
         }
 
         async fn enqueue(
@@ -1135,45 +1133,6 @@ mod test_effects {
                 .map_err(|e| database_failure(Stage::Enqueue, e))?;
             self.enqueued.lock().unwrap().push((fresh, acquisition));
             Ok(answers)
-        }
-    }
-
-    /// A provider whose every album has these tracks, or which answers this error.
-    struct Tracklist(Result<Vec<Track>, MetadataError>);
-
-    #[async_trait]
-    impl MetadataProvider for Tracklist {
-        async fn search_albums(
-            &self,
-            _: Option<&str>,
-            _: &str,
-            _: usize,
-        ) -> Result<Vec<SearchResult>, MetadataError> {
-            Ok(vec![])
-        }
-        async fn search_tracks(
-            &self,
-            _: Option<&str>,
-            _: &str,
-            _: usize,
-        ) -> Result<Vec<SearchResult>, MetadataError> {
-            Ok(vec![])
-        }
-        async fn get_album(&self, id: &str) -> Result<AlbumWithTracks, MetadataError> {
-            let tracks = self.0.clone()?;
-            Ok(AlbumWithTracks {
-                album: shared::metadata::Album {
-                    id: id.to_string(),
-                    title: String::new(),
-                    artist: String::new(),
-                    release_date: None,
-                    mbid: Some(id.to_string()),
-                    cover_url: None,
-                    release_types: None,
-                    first_release_date: None,
-                },
-                tracks,
-            })
         }
     }
 }

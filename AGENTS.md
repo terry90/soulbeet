@@ -102,6 +102,7 @@ complexity of the application.
 | Offline library, sync and cache for native clients | `lib/client-core/` |
 | Request and response types shared across builds | `lib/shared/` |
 | Translations and generated resources | `locales/`, `lib/i18n/`, `tools/i18n-sync/` |
+| Local music catalog: file format and builder | `lib/soulbeet/src/local_catalog/`, `tools/catalog-builder/` |
 | Server functions and MCP tools | `api/src/server_fns/`, `api/src/mcp/` and their shared logic in `api/src/core/` |
 | SQLx models, authentication and runtime configuration | `api/src/models/`, `api/src/auth.rs`, `api/src/models/app_config.rs` |
 | Downloads and imports | `api/src/core/acquire/`, `api/src/server_fns/download/`, `api/src/import_queue/` |

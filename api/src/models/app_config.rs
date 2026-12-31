@@ -8,6 +8,33 @@ use sqlx::{Executor, Sqlite};
 pub mod keys {
     /// Admin pause survives restarts independently of the SONIC startup switch.
     pub const SONIC_PAUSED: &str = "sonic_paused";
+    /// Generations of the installed music catalog, of the one before it, and of one whose
+    /// installation has not ended yet.
+    pub const CATALOG_ACTIVE: &str = "catalog_active";
+    pub const CATALOG_PREVIOUS: &str = "catalog_previous";
+    pub const CATALOG_INSTALLING: &str = "catalog_installing";
+    /// Of the small file with newer albums that belongs to the installed one.
+    pub const CATALOG_ADDITIONS: &str = "catalog_additions";
+    /// A generation that failed its checks. Only an administrator tries it again.
+    pub const CATALOG_REFUSED: &str = "catalog_refused";
+    /// Absent means on.
+    pub const CATALOG_UPDATES_ITSELF: &str = "catalog_updates_itself";
+    /// Unix seconds of the last change of the active generation.
+    pub const CATALOG_SWITCHED_AT: &str = "catalog_switched_at";
+    /// Set from the first installation until the administrator removes the catalog.
+    pub const CATALOG_WANTED: &str = "catalog_wanted";
+    /// "true" when an update may remove the installed catalog before it downloads the new one.
+    pub const CATALOG_REPLACES_FIRST: &str = "catalog_replaces_first";
+    /// The last published manifest, what it withdraws and where it came from, as JSON.
+    pub const CATALOG_PUBLISHED: &str = "catalog_published";
+    /// When the published catalog is downloaded, as JSON.
+    pub const CATALOG_DUE: &str = "catalog_due";
+    /// The `CatalogSnapshot` that was in use when it was withdrawn, as JSON.
+    pub const CATALOG_WITHDRAWN: &str = "catalog_withdrawn";
+    /// Unix seconds.
+    pub const CATALOG_CHECKED_AT: &str = "catalog_checked_at";
+    /// The `Failure` of the last installation, as JSON.
+    pub const CATALOG_FAILURE: &str = "catalog_failure";
     pub const SLSKD_API_KEY: &str = "slskd_api_key";
     pub const SLSKD_URL: &str = "slskd_url";
     /// This install's id, made on first use: what tells two installs sharing a downloads

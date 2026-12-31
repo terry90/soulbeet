@@ -1455,6 +1455,10 @@ fn catalog_song() -> RemoteCatalogTrack {
         id: "deezer:track:1".into(), mbid: String::new(), release_mbid: None, title: "Song".into(),
         artist: "Band".into(), artist_id: None, album: "LP".into(), album_id: None, duration_secs: 60,
         year: None, cover_url: None, variant_label: None, provider: "deezer".into(),
+        key: None,
+        disc: None,
+        position: None,
+        release_group_mbid: None,
     }
 }
 

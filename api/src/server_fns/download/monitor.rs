@@ -6632,6 +6632,9 @@ mod tests {
                 duration_s: Some(120),
                 prefer_fast: false,
                 play_now,
+                key: None,
+                disc: None,
+                position: None,
             };
             let user = UserId::new(&format!("monitor-cut-off-{play_now:?}"));
             let (mut m, base, _imports, _recorded) =

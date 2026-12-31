@@ -128,7 +128,8 @@ struct TransferStoreTests {
     private var waiting: FfiTransferGroup {
         var group = FfiTransferGroup.fake("w", .needsSource)
         group.waiting = FfiWaiting(
-            jobId: "j1", target: .song(title: "Tide", artist: "Harbor", album: nil, recordingMbid: nil, seconds: nil), nameKey: "k")
+            jobId: "j1", target: .song(title: "Tide", artist: "Harbor", album: nil, recordingMbid: nil, seconds: nil,
+                key: nil, disc: nil, position: nil), nameKey: "k")
         group.main = .pickSource
         group.menu = [.tryAgain, .removeFromList]
         return group

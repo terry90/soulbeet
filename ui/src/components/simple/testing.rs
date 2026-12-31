@@ -8,8 +8,8 @@ use dioxus::core::{
 };
 use dioxus::html::{
     geometry::PixelsSize, Code, Location, PlatformEventData, SerializedFocusData,
-    SerializedFormData, SerializedFormObject, SerializedKeyboardData, SerializedMouseData,
-    SerializedPointerData, SerializedResizeData,
+    SerializedFormData, SerializedFormObject, SerializedImageData, SerializedKeyboardData,
+    SerializedMouseData, SerializedPointerData, SerializedResizeData, SerializedVisibleData,
 };
 use dioxus::prelude::*;
 use futures::FutureExt;
@@ -117,6 +117,43 @@ fn fire(dom: &mut VirtualDom, name: &str, data: PlatformEventData, target: Eleme
 pub(crate) fn click(dom: &mut VirtualDom, target: ElementId) -> bool {
     let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
     fire(dom, "click", data, target)
+}
+
+/// Tells the picture `target` that it has loaded.
+pub(crate) fn load(dom: &mut VirtualDom, target: ElementId) {
+    fire(dom, "load", image(false), target);
+}
+
+pub(crate) fn fail_to_load(dom: &mut VirtualDom, target: ElementId) {
+    fire(dom, "error", image(true), target);
+}
+
+fn image(load_error: bool) -> PlatformEventData {
+    let data = serde_json::json!({ "load_error": load_error });
+    let data: SerializedImageData = serde_json::from_value(data).unwrap();
+    PlatformEventData::new(Box::new(data))
+}
+
+/// Tells `target` that it was scrolled into view.
+pub(crate) fn come_into_view(dom: &mut VirtualDom, target: ElementId) {
+    fire(dom, "visible", visible(true), target);
+}
+
+pub(crate) fn leave_view(dom: &mut VirtualDom, target: ElementId) {
+    fire(dom, "visible", visible(false), target);
+}
+
+fn visible(is_intersecting: bool) -> PlatformEventData {
+    let place = || serde_json::json!({
+        "x": 0.0, "y": 0.0, "width": 44.0, "height": 44.0,
+        "top": 0.0, "right": 44.0, "bottom": 44.0, "left": 0.0,
+    });
+    let data: SerializedVisibleData = serde_json::from_value(serde_json::json!({
+        "bounding_client_rect": place(), "intersection_ratio": 1.0, "intersection_rect": place(),
+        "is_intersecting": is_intersecting, "root_bounds": place(), "time_ms": 0,
+    }))
+    .unwrap();
+    PlatformEventData::new(Box::new(data))
 }
 
 /// Tells `target` that it is in the page, or that the keyboard focus came into it.

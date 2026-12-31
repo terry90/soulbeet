@@ -82,12 +82,12 @@ pub fn use_source_picks() -> SourcePicks {
         }
     });
     let album = use_source_pick(session, false);
-    let direct = use_direct_search(use_source_pick(session, true), server.services);
     let held = use_pick_held(
         move || player.offline_only(),
         // A page older than the server gets no list any more, which says nothing of its connection.
         move || !(studio.outdated)() && studio.list_freshness.get().holds_requests(),
     );
+    let direct = use_direct_search(use_source_pick(session, true), server.services, held.into());
     let searched = use_signal(SearchRouteQuery::default);
     use_context_provider(|| SourcePicks {
         album,

@@ -7,7 +7,8 @@ import Testing
 @MainActor
 struct SourcePicksTests {
     private let core = FakeCore()
-    private let song = FfiPickTarget.song(title: "Tide", artist: "Harbor", album: nil, recordingMbid: nil, seconds: nil)
+    private let song = FfiPickTarget.song(title: "Tide", artist: "Harbor", album: nil, recordingMbid: nil, seconds: nil,
+        key: nil, disc: nil, position: nil)
     private let album = FfiPickTarget.album(id: "a1", title: "Morning", artist: "Harbor")
 
     private final class Heard {

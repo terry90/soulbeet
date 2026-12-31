@@ -113,6 +113,16 @@ final class SessionServiceTests {
             try store.load() == SavedSession(account: account(), token: "new", renewedAt: now, isLeaving: false))
     }
 
+    @Test func knowsWhetherTheServerHasCovers() async throws {
+        core.answers.bootstrap = .success(.with(navidrome: .fake, covers: true))
+        await service.start()
+        #expect(service.servesCovers == nil)
+        try await service.finish(SignedIn(account: account(), token: "new"))
+        #expect(service.servesCovers == true)
+        try await service.signOut()
+        #expect(service.servesCovers == nil)
+    }
+
     @Test func leavesNothingBehindWhenSigningInFails() async throws {
         await service.start()
         for bootstrap in [FfiClientBootstrap.with(navidrome: nil), nil] {

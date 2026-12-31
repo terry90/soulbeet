@@ -226,7 +226,7 @@ const FILTER_TABS: Record<SearchFilterType, string> = {
 
 /**
  * Opens the unified Studio search view (/search), which hosts the single-box
- * Deezer + MusicBrainz catalog search and the multi-backend source picker.
+ * catalog search and the multi-backend source picker.
  */
 export async function openSoulseekSearch(page: Page): Promise<void> {
   if (new URL(page.url()).pathname !== '/search') {
@@ -270,7 +270,7 @@ export async function performSearch(
 
 /** The card that says why there are no rows of the catalog, or no files. */
 export function noticeCard(page: Page): Locator {
-  return page.locator('[data-notice-card]');
+  return page.locator('[data-notice-card]').filter({ visible: true });
 }
 
 /** What the catalogs have, below what stands in the library. */

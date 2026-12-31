@@ -1295,7 +1295,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                     edition_detail_req_id.set(next_req);
                                     spawn(async move {
                                         let res = auth
-                                            .call(api::find_catalog_album(api::AlbumQuery { id: edition_id }))
+                                            .call(api::find_catalog_album(api::AlbumQuery { id: edition_id, artist: None, title: None }))
                                             .await;
                                         if *edition_detail_req_id.peek() != next_req {
                                             return;

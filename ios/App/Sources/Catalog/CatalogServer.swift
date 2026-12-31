@@ -6,7 +6,13 @@ struct SongRequest: Equatable, Sendable {
     var title: String
     var album: String?
     var recordingID: String?
+    /// The edition of the album.
+    var releaseID: String?
     var seconds: UInt32?
+    /// Those of the row of the catalog, so that a song that waits can still be told apart.
+    var catalogKey: String?
+    var disc: UInt32?
+    var position: UInt32?
     /// Somebody waits to hear it, so the fastest source goes first.
     var plays: Bool
 }
@@ -25,6 +31,9 @@ struct Edition: Decodable, Identifiable, Equatable, Sendable {
     let disambiguation: String?
     let format: String?
     let trackCount: Int
+    /// As far as it is known: YYYY, YYYY-MM or YYYY-MM-DD.
+    var date: String?
+    var barcode: String?
 }
 
 /// The server will not download it.
@@ -39,7 +48,8 @@ protocol CatalogAsking {
     func ask(for song: SongRequest) async throws -> SongAnswer
     /// Whether the account has a folder for new music.
     func hasFolder() async throws -> Bool
-    func editions(artist: String, title: String) async throws -> [Edition]
+    /// The names are for an album whose group is not known.
+    func editions(group: String?, artist: String, title: String) async throws -> [Edition]
 }
 
 /// What the core has no functions for.
@@ -52,8 +62,10 @@ struct CatalogServer: CatalogAsking {
             struct Song: Encodable {
                 let artist, title: String
                 let prefer_fast, play_now: Bool
-                let album, recording_mbid: String?
+                let album, recording_mbid, release_mbid: String?
                 let duration_s: UInt32?
+                let key: String?
+                let disc, position: UInt32?
             }
             let req: Song
         }
@@ -69,7 +81,8 @@ struct CatalogServer: CatalogAsking {
             req: .init(
                 artist: song.artist, title: song.title, prefer_fast: song.plays, play_now: song.plays,
                 album: song.album?.unlessBlank, recording_mbid: song.recordingID?.unlessBlank,
-                duration_s: song.seconds.flatMap { $0 > 0 ? $0 : nil }))
+                release_mbid: song.releaseID?.unlessBlank, duration_s: song.seconds.flatMap { $0 > 0 ? $0 : nil }, key: song.catalogKey, disc: song.disc,
+                position: song.position))
         do {
             let answer = try await post(Answer.self, "api/acquire-and-play", fields)
             if answer.status.kind == "already_owned", let id = answer.status.navidromeSongId?.unlessBlank {
@@ -90,9 +103,11 @@ struct CatalogServer: CatalogAsking {
         return try await ServerReader(session: session, connection: connection).read(Folder?.self, "api/folder") != nil
     }
 
-    func editions(artist: String, title: String) async throws -> [Edition] {
+    func editions(group: String?, artist: String, title: String) async throws -> [Edition] {
+        var album = ["artist": artist, "title": title]
+        album["id"] = group?.unlessBlank
         do {
-            return try await post([Edition].self, "api/metadata/editions", ["input": ["artist": artist, "title": title]])
+            return try await post([Edition].self, "api/metadata/editions", ["input": album])
         } catch let refusal as ServerRefusal {
             throw SignInError.server(refusal.status)
         }

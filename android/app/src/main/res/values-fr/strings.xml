@@ -1642,7 +1642,6 @@
         <item quantity="other">%1$d titres sont déjà en cours de téléchargement</item>
     </plurals>
     <string name="search_already_in_library">%1$s est déjà dans votre bibliothèque</string>
-    <string name="search_back_to_search">Recherche directe, retour à la recherche</string>
     <string name="search_bar_aria">Rechercher de la musique</string>
     <string name="search_best_match">Meilleur résultat</string>
     <string name="search_catalog_connect">Connectez votre serveur dans les paramètres pour chercher dans le catalogue.</string>
@@ -1667,11 +1666,9 @@
     <string name="search_catalog_show_all">Tout afficher</string>
     <string name="search_catalog_too_long">Le catalogue a mis trop de temps</string>
     <string name="search_checking_folder">Vérification…</string>
-    <string name="search_choose_a_source">Choisir une source</string>
     <string name="search_choose_edition_aria">Choisir une édition d\'album</string>
     <string name="search_choose_other_source">Choisir une autre source</string>
     <string name="search_choose_source_named">Choisir une source pour %1$s</string>
-    <string name="search_clear_search">Effacer la recherche</string>
     <plurals name="search_coverage_of_tracks">
         <item quantity="one">%2$s/%1$d titre</item>
         <item quantity="other">%2$s/%1$d titres</item>
@@ -1682,14 +1679,12 @@
     <string name="search_desktop_return_default">Revenir au catalogue par défaut</string>
     <string name="search_desktop_singles">Singles</string>
     <string name="search_direct_empty_body">Saisissez ci-dessus un artiste, un album, un titre ou un fichier, puis choisissez quoi chercher.</string>
-    <string name="search_direct_empty_title">Cherchez directement dans vos sources</string>
+    <string name="search_direct_empty_title">Cherchez dans vos sources</string>
     <string name="search_direct_failed">Impossible de joindre les sources</string>
     <string name="search_direct_input_aria">Rechercher dans les sources par artiste, album, titre ou fichier</string>
     <string name="search_direct_retry">Réessayez maintenant ou plus tard.</string>
-    <string name="search_direct_scope_aria">Portée de la recherche directe</string>
-    <string name="search_direct_search">Recherche directe</string>
-    <string name="search_direct_sources_aria">Sources de recherche directe</string>
     <string name="search_direct_too_long">Les sources ont mis trop de temps</string>
+    <string name="search_disc_number">Disque %1$s</string>
     <string name="search_dismiss_notice">Fermer l\'avis</string>
     <string name="search_download_aria">Télécharger</string>
     <string name="search_download_failed">Non téléchargé</string>
@@ -1701,6 +1696,7 @@
     <string name="search_download_play_song">Télécharger et lire %1$s</string>
     <string name="search_downloading_named">Téléchargement de %1$s</string>
     <string name="search_downloading_named_percent">Téléchargement de %1$s, %2$s %%</string>
+    <string name="search_edition_barcode">Code-barres %1$s</string>
     <string name="search_editions_btn">Éditions</string>
     <plurals name="search_fans_count">
         <item quantity="one">%1$d fan</item>
@@ -1728,7 +1724,7 @@
     <string name="search_held_connecting">Connexion à votre bibliothèque en cours. Réessayez dans un instant.</string>
     <string name="search_held_no_connection">Pas de connexion au serveur. Vous pourrez télécharger dès son retour.</string>
     <string name="search_in_your_library">Dans votre bibliothèque</string>
-    <string name="search_loading_editions">Chargement des éditions audio officielles...</string>
+    <string name="search_loading_editions">Chargement des éditions…</string>
     <string name="search_lossy_from">Avec perte, de %1$s</string>
     <string name="search_lossy_hidden_note">La qualité de téléchargement choisie dans Paramètres &gt; Ma bibliothèque masque les sources qui proposent uniquement la qualité standard.</string>
     <string name="search_musicbrainz">Chercher dans MusicBrainz</string>
@@ -1736,8 +1732,8 @@
         <item quantity="one">%1$d source</item>
         <item quantity="other">%1$d sources</item>
     </plurals>
-    <string name="search_no_direct_source">Aucune source de téléchargement activée ne prend en charge la recherche directe.</string>
-    <string name="search_no_editions_title">Aucune autre édition audio trouvée</string>
+    <string name="search_no_direct_source">Aucune de vos sources ne permet cette recherche.</string>
+    <string name="search_no_editions_title">Aucune autre édition trouvée</string>
     <string name="search_no_folder_download">Avant de télécharger, choisissez un dossier de musique dans Paramètres &gt; Ma bibliothèque.</string>
     <string name="search_no_other_source_song">Aucune autre source ne propose ce titre</string>
     <string name="search_no_other_source_songs">Aucune autre source ne propose ces titres</string>
@@ -1749,6 +1745,7 @@
     <string name="search_not_downloaded_named">%1$s n’a pas été téléchargé</string>
     <string name="search_open_settings">Ouvrir les paramètres</string>
     <string name="search_other_artists_named">Autres artistes nommés %1$s</string>
+    <string name="search_other_editions">Autres éditions</string>
     <plurals name="search_others_queued">
         <item quantity="one">L\'autre titre est en file.</item>
         <item quantity="other">Les %1$d autres titres sont en file.</item>
@@ -1807,7 +1804,13 @@
     <string name="search_release_remix">Remix</string>
     <string name="search_release_single">Single</string>
     <string name="search_release_soundtrack">Bande originale</string>
+    <string name="search_released_in_europe">Europe</string>
+    <string name="search_released_worldwide">Monde entier</string>
     <string name="search_releases_incomplete">Liste incomplète</string>
+    <plurals name="search_releases_more">
+        <item quantity="one">En afficher %1$d de plus</item>
+        <item quantity="other">En afficher %1$d de plus</item>
+    </plurals>
     <plurals name="search_result_needs_source">
         <item quantity="one">%2$s en file, %1$d sans source</item>
         <item quantity="other">%2$s en file, %1$d sans source</item>
@@ -1853,14 +1856,18 @@
     <string name="search_sort_recommended">Recommandé</string>
     <string name="search_source_no_answer">N\'a pas répondu</string>
     <string name="search_source_page">Page source</string>
-    <string name="search_sources_btn">Chercher des sources</string>
+    <string name="search_sources_btn">Chercher dans les sources</string>
     <string name="search_sources_prefix">Sources : %1$s</string>
+    <string name="search_sources_ready_body">Choisissez quoi chercher et où, puis lancez la recherche. Rien n’est envoyé avant.</string>
     <string name="search_state_already_downloading">Déjà en cours</string>
     <string name="search_state_busy">Source occupée</string>
     <string name="search_state_not_confirmed">Non confirmé</string>
     <string name="search_state_not_sent">Non envoyé</string>
     <string name="search_state_not_shared">Plus partagé</string>
     <string name="search_toast_no_match">Aucune correspondance fiable pour %1$s.</string>
+    <string name="search_try_sources">Essayer les sources</string>
+    <string name="search_view_music">Musique</string>
+    <string name="search_view_sources">Sources</string>
     <string name="search_view_transfer">Voir le transfert</string>
     <string name="search_view_transfers">Voir les transferts</string>
     <string name="settings_advanced_changed">Afficher les paramètres modifiés</string>
