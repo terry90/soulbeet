@@ -7,7 +7,7 @@
 "android_onboarding_sign_in_address" = "Connexion par adresse du serveur";
 "android_onboarding_server_address" = "Adresse du serveur";
 "android_qr_code_label" = "Code d'association";
-"android_qr_link_device" = "Relier l'appareil";
+"android_qr_link_device" = "Associer l’appareil";
 "android_tv_continue" = "Continuer";
 "android_onboarding_continue_sso" = "Continuer avec {provider}";
 "android_common_cancel" = "Annuler";
@@ -24,7 +24,7 @@
 "auth.sso_denied" = "La connexion a été annulée ou refusée par le fournisseur.";
 "auth.browser_stopped" = "La connexion dans le navigateur a été interrompue ou a expiré. Recommencez.";
 "ios.sign_in.where_code" = "Sur le site Soulbeet, ouvrez Paramètres > Compte et choisissez « Associer un appareil ».";
-"ios.sign_in.link_title" = "Relier cet iPhone";
+"ios.sign_in.link_title" = "Associer cet iPhone";
 "ios.scan.no_camera" = "Pas d’appareil photo";
 "ios.scan.refused" = "Soulbeet n’a pas accès à l’appareil photo. Autorisez-le dans Réglages ou saisissez le code d’association.";
 "ios.scan.missing" = "Cet appareil ne peut pas scanner de code. Saisissez plutôt le code d’association.";

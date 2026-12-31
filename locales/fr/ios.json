@@ -1,6 +1,6 @@
 {
   "ios.sign_in.where_code": "Sur le site Soulbeet, ouvrez Paramètres > Compte et choisissez « Associer un appareil ».",
-  "ios.sign_in.link_title": "Relier cet iPhone",
+  "ios.sign_in.link_title": "Associer cet iPhone",
   "ios.scan.no_camera": "Pas d’appareil photo",
   "ios.scan.refused": "Soulbeet n’a pas accès à l’appareil photo. Autorisez-le dans Réglages ou saisissez le code d’association.",
   "ios.scan.missing": "Cet appareil ne peut pas scanner de code. Saisissez plutôt le code d’association.",

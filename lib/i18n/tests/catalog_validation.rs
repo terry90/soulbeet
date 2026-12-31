@@ -161,6 +161,19 @@ fn the_same_entry_of_a_menu_reads_the_same_on_every_client() {
 }
 
 #[test]
+fn french_pairing_instructions_keep_quotes_attached_to_the_menu_labels() {
+    let fr = Translator(Locale::Fr);
+    let quoted = |label: &str| format!("«\u{a0}{label}\u{a0}»");
+    let link = quoted(fr.settings_link_device_title());
+    assert!(fr.ios_sign_in_where_code().contains(&link));
+    assert!(fr.android_onboarding_link_instructions().contains(&link));
+    assert!(fr.android_tv_link_code().contains(&link));
+    let steps = fr.android_tv_link_steps();
+    assert!(steps.contains(&quoted(fr.settings_title())));
+    assert!(steps.contains(&quoted(fr.settings_tab_account())));
+}
+
+#[test]
 fn french_pluralization_treats_zero_and_one_as_singular() {
     assert_eq!(plural_category(Locale::Fr, 0), PluralCategory::One);
     assert_eq!(plural_category(Locale::Fr, 1), PluralCategory::One);
