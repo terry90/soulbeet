@@ -179,9 +179,12 @@ test('healthy service status has even margins before and after showing details',
     expect(margins.right).toBeCloseTo(margins.left, 0);
   };
   await checkSpacing();
+  const width = await show.evaluate((button) => button.getBoundingClientRect().width);
   await show.click();
   await expect(status.getByText('Music Downloads')).toBeVisible();
-  await status.getByRole('button', { name: 'Hide details' }).click();
+  const hide = status.getByRole('button', { name: 'Hide details' });
+  expect(await hide.evaluate((button) => button.getBoundingClientRect().width)).toBe(width);
+  await hide.click();
   await checkSpacing();
 });
 

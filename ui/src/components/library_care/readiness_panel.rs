@@ -5,8 +5,8 @@ use shared::system::{ReadinessCheckItem, ReadinessSeverity, SystemReadiness};
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    friendly_error, use_auth, IconArrowRight, IconCheck, IconChevronDown, IconChevronUp,
-    IconLoader, IconRefreshCw, IconShieldAlert, IconShieldCheck, IconSparkles,
+    friendly_error, use_auth, ChangingWords, IconArrowRight, IconCheck, IconChevronDown,
+    IconChevronUp, IconLoader, IconRefreshCw, IconShieldAlert, IconShieldCheck, IconSparkles,
 };
 
 fn severity_badge(t: Translator, severity: ReadinessSeverity) -> (&'static str, &'static str) {
@@ -185,10 +185,12 @@ fn ReadinessReport(
                             onclick: move |_| show_all.toggle(),
                             if show_all() {
                                 IconChevronUp { size: 14 }
-                                span { "{t.settings_common_hide_details()}" }
                             } else {
                                 IconChevronDown { size: 14 }
-                                span { "{t.settings_common_show_details()}" }
+                            }
+                            ChangingWords {
+                                words: vec![t.settings_common_show_details().into(), t.settings_common_hide_details().into()],
+                                showing: if show_all() { t.settings_common_hide_details() } else { t.settings_common_show_details() },
                             }
                         }
                     }
