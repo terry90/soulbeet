@@ -154,9 +154,8 @@ impl Credits {
         let rows = self.of(id).iter();
         rows.map(|row| CreditedArtist {
             mbid: row.mbid.as_deref().map(mbid_text).unwrap_or_default(),
-            own_name: row.own.as_deref().unwrap_or(row.name()).to_string(),
             name: row.name().to_string(),
-            own_name: row.own.clone().unwrap_or_default(),
+            own_name: row.own.as_deref().unwrap_or(row.name()).to_string(),
             join_phrase: row.join_phrase.clone().unwrap_or_default(),
         })
         .collect()
