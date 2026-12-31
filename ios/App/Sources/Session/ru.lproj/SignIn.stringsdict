@@ -1,0 +1,86 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>ios.loss.changes</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>Будет потеряно %ld изменение, не отправленное на сервер.</string>
+			<key>few</key>
+			<string>Будут потеряны %ld изменения, не отправленные на сервер.</string>
+			<key>many</key>
+			<string>Будет потеряно %ld изменений, не отправленных на сервер.</string>
+			<key>other</key>
+			<string>Будет потеряно %ld изменения, не отправленного на сервер.</string>
+		</dict>
+	</dict>
+	<key>ios.loss.downloads</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>С этого iPhone будет удалён %ld загруженный трек.</string>
+			<key>few</key>
+			<string>С этого iPhone будут удалены %ld загруженных трека.</string>
+			<key>many</key>
+			<string>С этого iPhone будет удалено %ld загруженных треков.</string>
+			<key>other</key>
+			<string>С этого iPhone будет удалено %ld загруженного трека.</string>
+		</dict>
+	</dict>
+	<key>ios.sign_in.wait_seconds</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>Слишком много попыток. Попробуйте снова через %ld секунду.</string>
+			<key>few</key>
+			<string>Слишком много попыток. Попробуйте снова через %ld секунды.</string>
+			<key>many</key>
+			<string>Слишком много попыток. Попробуйте снова через %ld секунд.</string>
+			<key>other</key>
+			<string>Слишком много попыток. Попробуйте снова через %ld секунды.</string>
+		</dict>
+	</dict>
+	<key>ios.sign_in.wait_minutes</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>Слишком много попыток. Попробуйте снова через %ld минуту.</string>
+			<key>few</key>
+			<string>Слишком много попыток. Попробуйте снова через %ld минуты.</string>
+			<key>many</key>
+			<string>Слишком много попыток. Попробуйте снова через %ld минут.</string>
+			<key>other</key>
+			<string>Слишком много попыток. Попробуйте снова через %ld минуты.</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

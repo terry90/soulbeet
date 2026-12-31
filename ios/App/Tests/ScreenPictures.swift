@@ -176,6 +176,18 @@ final class Stage {
         }
     }
 
+    /// How many bright points this picture has from the first row that differs in the other one.
+    func brightPointsFromTheFirstChange(to other: [UInt8]) throws -> Int {
+        let (bytes, width, _) = try pixels()
+        let row = width * 4
+        guard bytes.count == other.count,
+            let first = stride(from: 0, to: bytes.count, by: row).first(where: { bytes[$0..<$0 + row] != other[$0..<$0 + row] })
+        else { throw NothingChanged() }
+        return stride(from: first, to: bytes.count, by: 4).count { bytes[$0..<$0 + 3].allSatisfy { $0 > 120 } }
+    }
+
+    struct NothingChanged: Error {}
+
     /// Text of controls that iOS draws, in a font that is not the app's.
     func otherFonts() throws -> [String] {
         func labels(in view: UIView) -> [UILabel] { (view as? UILabel).map { [$0] } ?? view.subviews.flatMap(labels) }
@@ -1603,7 +1615,9 @@ struct SheetPictures {
             ("queue", AnyView(QueueScreen())), ("settings", AnyView(SettingsScreen(account: stage.account))),
             ("signin", AnyView(SignInScreen(model: signIn))), ("signin-error", AnyView(SignInScreen(model: lost))),
             ("who", AnyView(NavigationStack { SignInForm(model: signIn) })),
-            ("scanner", AnyView(CodeScannerSheet { _ in })), ("broken", AnyView(CannotOpenScreen(text: "The file is damaged."))),
+            ("scanner", AnyView(LinkSheet(model: signIn, address: .constant(""), way: .scan) { _ in })),
+            ("pairing", AnyView(LinkSheet(model: signIn, address: .constant("music.example.com"), way: .type) { _ in })),
+            ("again", AnyView(NavigationStack { SignInForm(model: signIn) {} })), ("broken", AnyView(CannotOpenScreen(text: "The file is damaged."))),
             ("changes", AnyView(NavigationStack { WaitingChangesScreen(changes: changes) {} })),
             ("sent", AnyView(NavigationStack { WaitingChangesScreen(changes: []) {} })),
         ]
@@ -1612,6 +1626,51 @@ struct SheetPictures {
             #expect(try stage.overflow().width <= 0.5, "\(name)")
             try stage.save("\(name)-\(look)-\(size)")
         }
+    }
+
+    /// Nothing to read or tap stands where an error comes, so nothing moves when it does.
+    @Test(arguments: Look.allCases)
+    func aSignInErrorMovesNothing(look: Look) async throws {
+        let stage = try await Stage(look: look)
+        let lost = SignInModel(session: stage.services.session) {
+            SignInClient(server: $0, configuration: StubServer.configuration)
+        }
+        await lost.choose(typed: "nobody.example.com")
+        func page(_ name: String, _ model: SignInModel) -> AnyView {
+            name == "signin" ? AnyView(SignInScreen(model: model)) : AnyView(NavigationStack { SignInForm(model: model) })
+        }
+        for name in ["signin", "who"] {
+            try await stage.show(page(name, lost))
+            try stage.save("\(name)-error-\(look)")
+            let withError = try stage.pixels().bytes
+            try await stage.show(page(name, stage.services.signIn))
+            #expect(try stage.brightPointsFromTheFirstChange(to: withError) == 0, "\(name)")
+        }
+    }
+
+    /// The simulator has no camera, so the scanner offers to type the code.
+    @Test(arguments: Look.allCases)
+    func typingTheCodeSlidesIn(look: Look) async throws {
+        let stage = try await Stage(look: look)
+        try await stage.show(LinkSheet(model: stage.services.signIn, address: .constant("music.example.com"), way: .scan) { _ in })
+        func stack(in controller: UIViewController?) -> UINavigationController? {
+            controller as? UINavigationController ?? controller?.children.lazy.compactMap(stack).first
+        }
+        func button(in element: NSObject) -> NSObject? {
+            if element.accessibilityLabel == SignInWord.enterCodeInstead.text { return element }
+            let inside = (element.accessibilityElements as? [NSObject] ?? []) + ((element as? UIView)?.subviews ?? [])
+            return inside.lazy.compactMap(button).first
+        }
+        let window = try #require(stage.window)
+        let scanner = try #require(stack(in: window.rootViewController))
+        #expect(scanner.viewControllers.count == 1)
+        let enterCode = try #require(button(in: window))
+        #expect(enterCode.accessibilityActivate())
+        for _ in 0..<100 where scanner.transitionCoordinator == nil { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(scanner.transitionCoordinator?.isAnimated == true)
+        try await stage.settle()
+        #expect(stack(in: window.rootViewController) === scanner && scanner.viewControllers.count == 2)
+        try stage.save("scanner-pairing-\(look)")
     }
 
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])

@@ -54,9 +54,9 @@ struct SettingsScreen: View {
             await loadChanges()
             favorites = (try? await services.library.favorites().count) ?? 0
         }
-        .question("Sign Out?", isPresented: $isAskingToLeave) {
-            Button("Cancel", role: .cancel) {}
-            Button("Sign Out", role: .destructive) { Task { await leave() } }
+        .question(SignInWord.signOutTitle.text, isPresented: $isAskingToLeave) {
+            Button(SignInWord.cancel.text, role: .cancel) {}
+            Button(SignInWord.signOut.text, role: .destructive) { Task { await leave() } }
         } message: {
             Text(lossText(loss))
         }
