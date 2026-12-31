@@ -10,7 +10,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -119,7 +118,6 @@ class LeavingViewModelTest {
     @After
     fun tearDown() {
         store.clear()
-        runBlocking { AppPreferencesStore(app).clearSession() }
         SoulbeetMediaRepository.shared.setPendingDropTrackIds(emptySet())
         SoulbeetCoreProvider.clear()
     }

@@ -234,7 +234,6 @@ class LockScreenDecisionTest {
             SoulbeetCoreProvider.clear()
             repository.reset()
             SoulbeetApplication.setForegroundForTesting(false)
-            if (signedIn) runBlocking { account.clearSession() }
         }
     }
 
