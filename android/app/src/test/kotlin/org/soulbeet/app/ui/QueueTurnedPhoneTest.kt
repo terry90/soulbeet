@@ -58,6 +58,7 @@ import org.soulbeet.app.data.AppPreferencesStore
 import org.soulbeet.app.data.DeleteGuardPreviewUi
 import org.soulbeet.app.queueState
 import org.soulbeet.app.queueTrack
+import org.soulbeet.app.settingsArrive
 import org.soulbeet.core.FfiOutboxMutation
 import org.soulbeet.corebindings.SoulbeetCoreProvider
 import org.soulbeet.media.SoulbeetMediaLibraryService
@@ -100,7 +101,7 @@ class QueueTurnedPhoneTest(private val letters: Float) {
     @After
     fun tearDown() {
         ReflectionHelpers.setStaticField(windows, "sWindowManagerService", null)
-        store("the sign-out") { clearSession() }
+        stored("the sign-out") { AppPreferencesStore(app).clearSession() }
         SoulbeetMediaRepository.shared.setPendingDropTrackIds(emptySet())
         SoulbeetCoreProvider.clear()
     }
@@ -120,8 +121,8 @@ class QueueTurnedPhoneTest(private val letters: Float) {
     }
 
     /** Blocking this thread would wait for ever when the app is in the middle of a write, which ends here. */
-    private fun store(what: String, write: suspend AppPreferencesStore.() -> Unit) {
-        val written = CoroutineScope(Dispatchers.IO).async { AppPreferencesStore(app).write() }
+    private fun stored(what: String, write: suspend () -> Unit) {
+        val written = CoroutineScope(Dispatchers.IO).async { write() }
         waitUntil(what) { written.isCompleted }
         runBlocking { written.await() }
     }
@@ -165,9 +166,7 @@ class QueueTurnedPhoneTest(private val letters: Float) {
             vm.apiClient = server.client(200, """{"can_delete":true}""")
             waitUntil("the start") { !vm.uiState.value.isBooting }
             // The stored settings arrive later and would replace the account.
-            val mark = System.nanoTime()
-            store("the mark") { setCacheMaxAudioBytes(mark) }
-            waitUntil("the settings") { vm.uiState.value.config.cacheMaxAudioBytes == mark }
+            stored("the settings") { settingsArrive(vm) }
             showQueue(titles)
             compose.focusSheet()
             test { check ->

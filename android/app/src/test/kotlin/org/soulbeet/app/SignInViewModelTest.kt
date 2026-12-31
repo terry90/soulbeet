@@ -145,7 +145,7 @@ class SignInViewModelTest {
         api = SoulbeetApiClient(server)
         val model = models.own(MainViewModel(app, api, store))
         model.openCoreAction = { core }
-        model.uiState.first { !it.isBooting }
+        models.started(model)
         return model
     }
 
