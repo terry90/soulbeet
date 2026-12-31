@@ -8,7 +8,6 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.job
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
@@ -97,7 +96,6 @@ class SignOutTest {
     @After
     fun tearDown() {
         held.values.forEach(CountDownLatch::countDown)
-        runBlocking { prefs.clearSession() }
         ControlledPlayer.show(null)
         controlled.edit().clear().commit()
         SoulbeetMediaRepository.shared.reset()
