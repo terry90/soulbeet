@@ -62,12 +62,12 @@ test.afterEach(async () => {
   await resetStubs();
 });
 
-/** The release's files on collector_01, the source auto-select picks. */
+/** The release's files on the source auto-select picks. */
 function sharesOf(release: FixtureRelease): PeerShare[] {
   const mbids = new Set(release.tracks.map((track) => track.mbid));
-  return (findPeer('collector_01')?.shares ?? []).filter((share) =>
-    mbids.has(share.recordingMbid),
-  );
+  return ['collector_01', 'collector_02']
+    .flatMap((peer) => findPeer(peer)?.shares ?? [])
+    .filter((share) => mbids.has(share.recordingMbid));
 }
 
 /**
@@ -178,10 +178,10 @@ test('every song of an album ends in the library', async ({ context, page }) => 
 });
 
 test('two albums to one library wait for each other and end in it', async ({ context, page }) => {
-  // Every beets lookup takes 6 s (under beets' 10 s HTTP timeout, so each 2-call
-  // album import holds the library for ~12 s). Searching the shared artist lets
-  // us start both album downloads back-to-back so the second queues behind the
-  // first in Waiting instead of arriving after it finished.
+  // The one lookup of each import takes 6 s (under beets' 10 s HTTP timeout) and
+  // holds the library as long. Searching the shared artist lets us start both
+  // downloads back-to-back, and they come from two peers, so the second arrives
+  // while the first is still imported.
   await setMbMode('normal', 6000);
   const { folder } = await freshSession(context, page, 'imports-wait');
 

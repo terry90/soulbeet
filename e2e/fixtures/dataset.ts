@@ -1067,10 +1067,20 @@ export const peers: Peer[] = [
       ...albumShares('Music\\FLAC', senders, 'flac', null, 44100, 16),
       ...albumShares('Music\\FLAC', foglight, 'flac', null, 44100, 16),
       ...albumShares('Music\\FLAC', maritime, 'flac', null, 44100, 16),
-      ...importReleases.flatMap((release) =>
-        albumShares('Music\\FLAC', release, 'flac', null, 44100, 16),
-      ),
+      ...importReleases
+        .filter((release) => release !== saltRoads)
+        .flatMap((release) => albumShares('Music\\FLAC', release, 'flac', null, 44100, 16)),
     ],
+  },
+  // Shares one album alone: a peer sends one file at a time, so only an album from another peer
+  // can arrive together with one of collector_01.
+  {
+    username: 'collector_02',
+    uploadSpeed: 8000,
+    queueLength: 0,
+    hasFreeUploadSlot: true,
+    defaultBehavior: 'happy',
+    shares: albumShares('Music\\FLAC', saltRoads, 'flac', null, 44100, 16),
   },
   // Lower-quality alternative for the same album: ranks below collector_01.
   {
