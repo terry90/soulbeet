@@ -152,6 +152,39 @@ test('listeners can reach personal settings and service status without opening a
   expect(writes).toHaveLength(0);
 });
 
+test('healthy service status has even margins before and after showing details', async ({ page }) => {
+  const report = {
+    overall: 'ready',
+    checked_at: '2026-01-01T00:00:00Z',
+    checks: [{ id: 'downloads', title: 'Music Downloads', severity: 'ready', summary: 'Online' }],
+  };
+  await page.route('**/api/system/readiness', (route) => route.fulfill({ json: report }));
+  await page.getByRole('tab', { name: 'Account' }).click();
+  const status = page.getByRole('region', { name: 'Service status' });
+  const show = status.getByRole('button', { name: 'Show details' });
+  const recheck = status.getByRole('button', { name: 'Re-check' });
+  const checkSpacing = async () => {
+    await expect(show).toBeVisible();
+    const margins = await recheck.evaluate((button) => {
+      const card = button.closest('section')!;
+      const frame = card.getBoundingClientRect();
+      const title = card.querySelector('h2')!.getBoundingClientRect();
+      const label = button.querySelector('span')!.getBoundingClientRect();
+      return {
+        top: title.top - frame.top, bottom: frame.bottom - title.bottom,
+        left: title.left - frame.left, right: frame.right - label.right,
+      };
+    });
+    expect(margins.bottom).toBeCloseTo(margins.top, 0);
+    expect(margins.right).toBeCloseTo(margins.left, 0);
+  };
+  await checkSpacing();
+  await show.click();
+  await expect(status.getByText('Music Downloads')).toBeVisible();
+  await status.getByRole('button', { name: 'Hide details' }).click();
+  await checkSpacing();
+});
+
 test('switching settings sections keeps the navigation in place and starts at the top', async ({ page }) => {
   const main = page.getByRole('main');
   const tabs = page.getByRole('tablist');

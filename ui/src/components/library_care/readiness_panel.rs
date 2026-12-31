@@ -159,13 +159,13 @@ fn ReadinessReport(
             .is_some_and(|r| r.checks.iter().any(|c| c.technical_detail.is_some()));
 
     rsx! {
-        section { class: "rounded-[14px] bg-beet-surface-low border border-beet-border-subtle px-4 py-2 sm:px-5 space-y-3",
-            div { class: "flex flex-wrap items-center justify-between gap-x-3 gap-y-1",
-                div { class: "flex flex-wrap items-center gap-x-3 gap-y-1 min-w-0",
+        section { class: "flex flex-col gap-[12px] rounded-[14px] bg-beet-surface-low border border-beet-border-subtle p-[16px] sm:px-[20px]",
+            div { class: "flex flex-wrap items-center justify-between gap-[12px]",
+                div { class: "flex flex-wrap items-center gap-x-[12px] gap-y-[4px] min-w-0",
                     h2 { class: "text-[16px] font-semibold tracking-[-0.015em] text-beet-text-primary",
                         "{t.care_readiness_title()}"
                     }
-                    span { role: "status", class: "inline-flex items-center gap-1.5 text-[13px] {overall_cls}",
+                    span { role: "status", class: "inline-flex items-center gap-[8px] text-[13px] {overall_cls}",
                         if loading {
                             IconLoader { size: 14 }
                         } else if current.is_none() || overall.is_some_and(|s| s >= ReadinessSeverity::Attention) {
@@ -176,12 +176,12 @@ fn ReadinessReport(
                         "{overall_title}"
                     }
                 }
-                div { class: "flex flex-wrap items-center gap-x-3",
+                div { class: "flex flex-wrap items-center -m-[12px]",
                     if has_details {
                         button {
                             r#type: "button",
                             aria_expanded: if show_all() { "true" } else { "false" },
-                            class: "inline-flex items-center gap-1.5 min-h-[44px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
+                            class: "inline-flex items-center gap-[8px] min-h-[44px] px-[12px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary cursor-pointer",
                             onclick: move |_| show_all.toggle(),
                             if show_all() {
                                 IconChevronUp { size: 14 }
@@ -195,9 +195,9 @@ fn ReadinessReport(
                     button {
                         r#type: "button",
                         disabled: loading,
-                        class: "inline-flex items-center gap-1.5 min-h-[44px] px-3 rounded-[8px] hover:bg-beet-surface-high text-[13px] font-medium text-beet-text-primary disabled:opacity-50 transition-colors cursor-pointer",
+                        class: "inline-flex items-center gap-[8px] min-h-[44px] px-[12px] rounded-[8px] hover:bg-beet-surface-high text-[13px] font-medium text-beet-text-primary disabled:opacity-50 transition-colors cursor-pointer",
                         onclick: move |_| on_recheck.call(()),
-                        IconRefreshCw { size: 13 }
+                        IconRefreshCw { size: 14 }
                         span { "{t.care_readiness_recheck()}" }
                     }
                 }

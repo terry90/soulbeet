@@ -640,6 +640,9 @@
       max-width: 96rem;
     }
   }
+  .-m-\[12px\] {
+    margin: calc(12px * -1);
+  }
   .m-0 {
     margin: 0px;
   }
@@ -2734,6 +2737,9 @@
   }
   .gap-y-3 {
     row-gap: calc(var(--spacing) * 3);
+  }
+  .gap-y-\[4px\] {
+    row-gap: 4px;
   }
   .gap-y-\[7px\] {
     row-gap: 7px;
@@ -7021,6 +7027,9 @@
     }
     .sm\:px-\[17px\] {
       padding-inline: 17px;
+    }
+    .sm\:px-\[20px\] {
+      padding-inline: 20px;
     }
     .sm\:py-\[16px\] {
       padding-block: 16px;
