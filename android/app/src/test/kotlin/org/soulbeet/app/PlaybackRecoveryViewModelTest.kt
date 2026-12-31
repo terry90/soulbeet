@@ -150,6 +150,11 @@ class PlaybackRecoveryViewModelTest {
         }
     }
 
+    /** The player of the test runs through a song in no time, and could be done with it between two looks. */
+    private fun MainViewModel.repeatSong() = waitFor("the same song over and over") {
+        (uiState.value.repeatMode == Player.REPEAT_MODE_ONE).also { if (!it) cycleRepeatMode() }
+    }
+
     private fun MainViewModel.fail(cause: PlaybackFailure) {
         repository.setNotice(PlaybackNotice.Failed(cause))
         waitFor("the message") { uiState.value.playback.notice == PlaybackNotice.Failed(cause) }
@@ -310,6 +315,7 @@ class PlaybackRecoveryViewModelTest {
     fun removingTheSongThatWaitsStartsTheNextOne() = withPausedSong("first", "second", "third") { vm ->
         val song = savedFile("second", wav(40))
         source = { id -> if (id == "first") throw unreachable else song }
+        vm.repeatSong()
         vm.togglePlayPause()
         waitFor("trying") { notice == PlaybackNotice.Trying }
         vm.removeQueueItemAt(0)
@@ -339,10 +345,7 @@ class PlaybackRecoveryViewModelTest {
         connectController.launchConnectWsDial(checkNotNull(SoulbeetCoreProvider.getOrNull()), uiState.value.config)
         val room = checkNotNull(stub.capturedEventListener)
         room.onConnectStateChanged(FfiConnectState(true, listOf(phone), "phone", mapOf("phone" to here)))
-        // The player of the test runs through a song in no time.
-        waitFor("the same song over and over") {
-            (uiState.value.repeatMode == Player.REPEAT_MODE_ONE).also { if (!it) cycleRepeatMode() }
-        }
+        repeatSong()
         return { action ->
             room.onConnectEvent(FfiConnectEvent.MemberCommand(FfiMemberCommand("first", 0uL, music().isPlaying, action)))
             shadowOf(Looper.getMainLooper()).idle()
@@ -638,6 +641,7 @@ class PlaybackRecoveryViewModelTest {
     fun aBrokenSavedSongIsNotCalledUnsaved() = withOfflineOnly { vm ->
         val files = mapOf("first" to savedFile("first", "broken".toByteArray()), "second" to savedFile("second", wav(40)))
         source = { id -> files.getValue(id) }
+        vm.repeatSong()
         vm.togglePlayPause()
         waitFor("the notice") { vm.uiState.value.notice?.message?.contains("first") == true }
         assertEquals("Couldn't play first. Playing a saved song.", vm.uiState.value.notice?.message)
