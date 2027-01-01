@@ -139,9 +139,6 @@ pub fn MoodCard(
             }
             if selected {
                 div { class: "absolute -inset-px rounded-[14px] border-[3px] border-beet-accent-text pointer-events-none" }
-                span { class: "absolute left-[11px] top-[11px] size-[24px] rounded-full bg-beet-accent-text text-beet-canvas inline-flex items-center justify-center pointer-events-none",
-                    IconCheck { size: 14 }
-                }
             }
             p { class: "absolute inset-x-[11px] bottom-[11px] text-[15px] max-[359px]:text-[14px] font-bold leading-[18px] text-beet-text-primary line-clamp-2 hyphens-manual pointer-events-none",
                 "{title}"

@@ -926,7 +926,10 @@ mod tests {
         let selected = |filter| {
             let html = html(Some(AudioAnalysisTier::FullAudio), filter, FOUND);
             let card = html.split("data-testid=\"mood-card\"").nth(1).unwrap().to_string();
-            card.contains("aria-pressed=\"true\"")
+            let selected = card.contains("aria-pressed=\"true\"");
+            assert_eq!(card.contains("border-beet-accent-text"), selected);
+            assert!(!card.contains("M20 6 9 17l-5-5"), "the border alone indicates selection");
+            selected
         };
         assert!(selected(calm));
         assert!(selected(reordered));

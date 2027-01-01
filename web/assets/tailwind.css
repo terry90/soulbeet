@@ -398,9 +398,6 @@
   .top-\[10px\] {
     top: 10px;
   }
-  .top-\[11px\] {
-    top: 11px;
-  }
   .top-\[13px\] {
     top: 13px;
   }
@@ -538,9 +535,6 @@
   }
   .left-\[8px\] {
     left: 8px;
-  }
-  .left-\[11px\] {
-    left: 11px;
   }
   .left-\[12px\] {
     left: 12px;
@@ -4671,9 +4665,6 @@
   }
   .text-beet-border-strong {
     color: var(--color-beet-border-strong);
-  }
-  .text-beet-canvas {
-    color: var(--color-beet-canvas);
   }
   .text-beet-crimson-text {
     color: var(--color-beet-crimson-text);

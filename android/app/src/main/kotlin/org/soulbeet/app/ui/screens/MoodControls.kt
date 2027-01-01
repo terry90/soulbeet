@@ -171,12 +171,6 @@ internal fun MoodCard(mood: Mood, modifier: Modifier = Modifier) {
         )
         if (mood.selected) {
             Box(Modifier.fillMaxSize().border(3.dp, colors.accentText, CardShape))
-            Box(
-                Modifier.padding(12.dp).size(24.dp).background(colors.accentText, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Filled.Check, contentDescription = null, tint = colors.canvas, modifier = Modifier.size(14.dp))
-            }
         }
         Box(Modifier.align(Alignment.BottomStart).padding(CardInset).clearAndSetSemantics {}) {
             Text(mood.title, style = moodCardTitleStyle(), color = colors.textPrimary)
