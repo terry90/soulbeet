@@ -35,6 +35,11 @@ final class AppSettings {
         get { balance != .off }
         set { if newValue != keepsVolume { balance = newValue ? lastBalance : .off } }
     }
+    /// In decibels, on top of what keeps the volume consistent.
+    var volumeAdjustment: Double { didSet { defaults?.set(volumeAdjustment, forKey: "volumeAdjustment") } }
+    static let adjustments = -6.0...6
+    var hasUsualVolume: Bool { balance == .automatic && volumeAdjustment == 0 }
+    func restoreVolume() { (balance, volumeAdjustment) = (.automatic, 0) }
     /// Nothing leaves the phone. For checks, the launch argument "-offlineOnly YES" does the same until the next start.
     var isOfflineOnly: Bool { didSet { defaults?.set(isOfflineOnly, forKey: "offlineOnly") } }
     var lookChoice: Look { didSet { defaults?.set(lookChoice.rawValue, forKey: "look") } }
@@ -59,6 +64,8 @@ final class AppSettings {
         self.balance = balance
         // Before this was kept, only the choice itself is known.
         lastBalance = defaults?.string(forKey: "lastBalance").flatMap(Balance.init) ?? (balance == .off ? .automatic : balance)
+        let adjustment = defaults?.double(forKey: "volumeAdjustment") ?? 0
+        volumeAdjustment = Self.adjustments.contains(adjustment) ? adjustment : 0
         isOfflineOnly = defaults.map(Self.isOfflineOnly) ?? false
         lookChoice = defaults?.string(forKey: "look").flatMap(Look.init) ?? .glass
         theme = defaults?.string(forKey: "theme").flatMap(Theme.init) ?? .midnight

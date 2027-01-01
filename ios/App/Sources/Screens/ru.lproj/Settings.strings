@@ -50,6 +50,11 @@
 "settings.appearance.theme" = "Тема";
 "settings.appearance.midnight_default" = "Полночь";
 "settings.appearance.oled_label" = "Чистый чёрный";
+"android_settings_preamp_gain" = "Настройка громкости";
+"settings.advanced.reset" = "Вернуть исходные настройки";
+"android_settings_volume_reset" = "Сбросить настройки громкости на этом телефоне?";
+"android_common_save" = "Сохранить";
+"android_common_cancel" = "Отмена";
 "ios.settings.about" = "О приложении";
 "ios.settings.about_summary" = "Версия и лицензия";
 "ios.settings.look" = "Стиль";

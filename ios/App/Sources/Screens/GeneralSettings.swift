@@ -67,6 +67,7 @@ struct GeneralSettings: View {
 /// How the volume is kept consistent.
 struct VolumeSettings: View {
     @Environment(AppServices.self) private var services
+    @State private var isAskingToRestore = false
 
     var body: some View {
         @Bindable var settings = services.connection.settings
@@ -77,12 +78,69 @@ struct VolumeSettings: View {
                         title: SettingsWord.volumeMethod.text, selection: $settings.balance, options: Balance.allCases.map { ($0, $0.name) })
                     Text(settings.balance.detail).role(.small).foregroundStyle(Palette.textSecondary)
                 }
+                AdjustmentSlider(decibels: $settings.volumeAdjustment).disabled(settings.balance == .off)
             } header: {
                 ScopeHeading(SettingsWord.thisDevice.text)
             }
+            if !settings.hasUsualVolume {
+                Button(SettingsWord.restore.text) { isAskingToRestore = true }
+                    .foregroundStyle(Palette.green).frame(maxWidth: .infinity)
+            }
         }
         .pageTop(SettingsPage.volume.title)
+        .question(SettingsWord.askRestore.text, isPresented: $isAskingToRestore) {
+            Button(SettingsWord.cancel.text, role: .cancel) {}
+            Button(SettingsWord.save.text) { settings.restoreVolume() }
+        } message: {
+            Text("\(SettingsWord.volumeMethod.text) · \(Balance.automatic.name)\n\(SettingsWord.adjustment.text) · 0 dB")
+        }
     }
+}
+
+/// In steps of half a decibel.
+private struct AdjustmentSlider: View {
+    @Binding var decibels: Double
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        let range = AppSettings.adjustments
+        let width = range.upperBound - range.lowerBound
+        VStack(alignment: .leading, spacing: 4) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    Text(SettingsWord.adjustment.text)
+                    Spacer(minLength: 0)
+                    value
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(SettingsWord.adjustment.text)
+                    value
+                }
+            }
+            LevelSlider(
+                value: Binding { (decibels - range.lowerBound) / width } set: { place in
+                    let chosen = ((range.lowerBound + place * width) * 2).rounded() / 2
+                    if chosen != decibels { decibels = chosen }
+                })
+        }
+        .opacity(isEnabled ? 1 : 0.5)
+        // The slider itself would read out a percentage.
+        .accessibilityElement()
+        .accessibilityLabel(SettingsWord.adjustment.text)
+        .accessibilityValue(decibelText(decibels))
+        .accessibilityAdjustableAction { direction in
+            guard isEnabled else { return }
+            decibels = min(max(decibels + (direction == .increment ? 0.5 : -0.5), range.lowerBound), range.upperBound)
+        }
+    }
+
+    private var value: some View {
+        Text(decibelText(decibels)).role(.small).monospacedDigit().foregroundStyle(Palette.textSecondary)
+    }
+}
+
+func decibelText(_ decibels: Double) -> String {
+    "\(decibels.formatted(.number.precision(.fractionLength(1)).sign(strategy: .always(includingZero: true)))) dB"
 }
 
 /// When and how many songs are added, and which.

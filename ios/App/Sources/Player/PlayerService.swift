@@ -116,6 +116,7 @@ final class PlayerService {
         engine.onEvent = { [weak self] in self?.received($0) }
         follow({ [weak self] in self?.isOffline }) { [weak self] _ in self?.prepareNext() }
         follow({ connection.settings.balance }) { [weak self] _ in self?.balanceVolume() }
+        follow({ connection.settings.volumeAdjustment }) { [weak self] _ in self?.balanceVolume() }
         follow({ connection.settings.isOfflineOnly }) { [weak self] isOn in if isOn { self?.leaveStream() } }
         follow({ [weak self] in self?.library.hidden }) { [weak self] _ in self?.passOverHidden() }
         follow({ [weak self] in self?.library.version }) { [weak self] _ in Task { await self?.refreshSongs() } }
@@ -648,7 +649,9 @@ final class PlayerService {
     }
 
     private func volume(of song: FfiTrack, _ entry: PlayQueue.Entry) -> Float {
-        Soulbeet.volume(of: song, connection.settings.balance, isAlbum: queue.isAlbum(entry) { songs[$0]?.albumId })
+        let settings = connection.settings
+        return Soulbeet.volume(
+            of: song, settings.balance, adjustment: settings.volumeAdjustment, isAlbum: queue.isAlbum(entry) { songs[$0]?.albumId })
     }
 
     /// The setting has changed.

@@ -50,6 +50,11 @@
 "settings.appearance.theme" = "Theme";
 "settings.appearance.midnight_default" = "Midnight";
 "settings.appearance.oled_label" = "Pure black";
+"android_settings_preamp_gain" = "Volume adjustment";
+"settings.advanced.reset" = "Restore defaults";
+"android_settings_volume_reset" = "Reset volume on this phone?";
+"android_common_save" = "Save";
+"android_common_cancel" = "Cancel";
 "ios.settings.about" = "About";
 "ios.settings.about_summary" = "Version and license";
 "ios.settings.look" = "Look";

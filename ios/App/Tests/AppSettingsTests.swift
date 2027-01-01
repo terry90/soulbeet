@@ -52,6 +52,20 @@ struct AppSettingsTests {
         #expect(next.balance == .album)
     }
 
+    @Test(arguments: [(-4.5, -4.5), (6, 6), (9, 0), (.nan, 0)] as [(Double, Double)])
+    func remembersAnAdjustmentInRange(saved: Double, used: Double) throws {
+        let name = "AppSettingsTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        #expect(AppSettings(defaults: defaults).hasUsualVolume)
+        AppSettings(defaults: defaults).volumeAdjustment = saved
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.volumeAdjustment == used && settings.hasUsualVolume == (used == 0))
+        settings.balance = .off
+        settings.restoreVolume()
+        #expect(settings.hasUsualVolume && AppSettings(defaults: defaults).hasUsualVolume)
+    }
+
     /// Who turned it off before the switch came gets the usual method.
     @Test func anOldOffHasAMethodToo() throws {
         let name = "AppSettingsTests-\(UUID().uuidString)"

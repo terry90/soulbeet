@@ -1509,6 +1509,13 @@ struct SheetPictures {
                 try stage.save("settings-\(page)-\(name)-\(look)-\(size)")
             }
         }
+        for (name, balance) in [("adjusted", Balance.album), ("off", .off)] {
+            stage.services.connection.settings.balance = balance
+            stage.services.connection.settings.volumeAdjustment = 2.5
+            try await stage.show(NavigationStack { VolumeSettings() }, size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-volume-\(name)-\(look)-\(size)")
+        }
     }
 
     /// Each row leads to its own page, also after a search.
