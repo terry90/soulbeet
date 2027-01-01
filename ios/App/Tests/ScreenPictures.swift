@@ -20,9 +20,9 @@ final class Stage {
     private let folder = URL.temporaryDirectory.appending(path: "Stage-\(UUID().uuidString)")
     private(set) var window: UIWindow?
 
-    /// With `keepsNotices`, a message and Undo are still there after a slow Mac has drawn the page.
     init(
-        look: Look = .glass, pages: [String: String] = [:], keepsNotices: Bool = false, prepare: (inout FakeCore.Answers) -> Void = { _ in }
+        look: Look = .glass, pages: [String: String] = [:], noticeTime: Duration = .seconds(4), deleteUndoTime: Duration = .seconds(5),
+        prepare: (inout FakeCore.Answers) -> Void = { _ in }
     ) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var answers = core.answers
@@ -44,8 +44,7 @@ final class Stage {
                 stepLimit: .milliseconds(200)), settings: settings, choices: nil,
             engine: engine, finder: CastFinder(looks: false),
             speaker: { [speaker] _ in speaker }, route: AudioRoute(outputs: { [outputs] in outputs.now }, again: .zero), picked: PickedLyrics(), past: TransferMemory(), phone: phone, silence: silence,
-            clipOutput: clipOutput, network: StubServer.configuration, noticeTime: .seconds(keepsNotices ? 600 : 4),
-            undoTime: .seconds(keepsNotices ? 600 : 5))
+            clipOutput: clipOutput, network: StubServer.configuration, noticeTime: noticeTime, deleteUndoTime: deleteUndoTime)
         core.answers.streams = website.url
         await services.session.start()
         // A sync that is held never ends.
@@ -433,27 +432,20 @@ struct ScreenPictures {
     /// What was added to the queue is said on the pages only, and everything else in the player too.
     @Test(arguments: [true, false])
     func addingSaysNothingInThePlayer(asNext: Bool) async throws {
-        let stage = try await Stage(look: .glass, keepsNotices: true)
-        stage.load(song: 1)
+        let stage = try await Stage(noticeTime: .seconds(600))
+        stage.load(song: 2) // A short title stays still between pictures.
         let services = stage.services
+        defer { services.player.tell(nil) }
         let song = try #require(services.shown.currentSong)
         let text = asNext ? "Plays next." : "Added to the queue."
+        try await stage.show(NowPlayingScreen(tint: nil) { _ in })
         services.add([song], asNext: asNext)
+        try await stage.settle()
+        let withNotice = try stage.pixels().bytes
         #expect(services.notice(inPlayer: false) == text && services.notice(inPlayer: true) == nil)
         services.player.tell(nil)
-        try await stage.show(NowPlayingScreen(tint: nil) { _ in })
-        // On a slow Mac, a part of the page can still come between two pictures.
-        var isSame = false
-        for _ in 0..<5 where !isSame {
-            services.add([song], asNext: asNext)
-            try await stage.settle()
-            let told = try stage.pixels().bytes
-            #expect(services.notice(inPlayer: false) == text)
-            services.player.tell(nil)
-            try await stage.settle()
-            isSame = try stage.pixels().bytes == told
-        }
-        #expect(isSame)
+        try await stage.settle()
+        #expect(try stage.pixels().bytes == withNotice)
         services.player.tell("Your server cannot be reached.")
         #expect(services.notice(inPlayer: true) == "Your server cannot be reached." && services.notice(inPlayer: false) != nil)
         services.add([song], asNext: asNext)
@@ -1166,7 +1158,7 @@ struct SheetPictures {
             pages: [
                 "/api/curation/album-guard-preview/album0": DeletingTests.album(free: 8, shared: 2),
                 "/api/curation/guard-preview/s1": DeletingTests.shared,
-            ], keepsNotices: true)
+            ], deleteUndoTime: .seconds(600))
         let song = try #require(stage.core.answers.songs.first { $0.id == "s1" })
         let album = try #require(stage.core.answers.albums.first)
         let deleting = stage.services.deleting
@@ -1187,6 +1179,7 @@ struct SheetPictures {
         try await page("undo")
         #expect(deleting.leaving != nil)
         deleting.undo()
+        #expect(deleting.leaving == nil)
         deleting.ask(song)
         try await question()
         try await page("hide")
