@@ -50,5 +50,21 @@
 			<string>%ld days to decide</string>
 		</dict>
 	</dict>
+	<key>settings.link_device.expired_desc</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>Codes expire after %ld second. Generate a new one to sign in as &lt;strong&gt;{username}&lt;/strong&gt; on another device.</string>
+			<key>other</key>
+			<string>Codes expire after %ld seconds. Generate a new one to sign in as &lt;strong&gt;{username}&lt;/strong&gt; on another device.</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

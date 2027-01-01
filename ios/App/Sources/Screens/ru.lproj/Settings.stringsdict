@@ -62,5 +62,25 @@
 			<string>%ld дня на решение</string>
 		</dict>
 	</dict>
+	<key>settings.link_device.expired_desc</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>Код действует %ld секунду. Создайте новый, чтобы войти как &lt;strong&gt;{username}&lt;/strong&gt; на другом устройстве.</string>
+			<key>few</key>
+			<string>Код действует %ld секунды. Создайте новый, чтобы войти как &lt;strong&gt;{username}&lt;/strong&gt; на другом устройстве.</string>
+			<key>many</key>
+			<string>Код действует %ld секунд. Создайте новый, чтобы войти как &lt;strong&gt;{username}&lt;/strong&gt; на другом устройстве.</string>
+			<key>other</key>
+			<string>Код действует %ld секунды. Создайте новый, чтобы войти как &lt;strong&gt;{username}&lt;/strong&gt; на другом устройстве.</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

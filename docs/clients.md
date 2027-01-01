@@ -423,7 +423,7 @@ When Discovery is off for your account, **Discover** explains why **Refresh Disc
 You can connect the desktop player in three ways.
 
 1. **Browser Sign-In (native loopback SSO):** Opens your system browser to your server's OIDC login flow and listens on an ephemeral IPv4 loopback socket (`http://127.0.0.1:<port>/callback`) with S256 PKCE verification and single-use handoff code exchange. Requires **zero** additional redirect URIs in your identity provider (see [sso.md](sso.md#native-browser-sso-and-qr-device-pairing)).
-2. For a **pairing code**, open **Settings > Account > Link a Device** on any device that is already signed in: a browser, the desktop app or the Android app. On desktop, paste the complete pairing link or enter the server address and the eight-character code.
+2. For a **pairing code**, open **Settings > Account > Link a Device** on any device that is already signed in: a browser, the desktop app, the Android app or the iPhone app. On desktop, paste the complete pairing link or enter the server address and the eight-character code.
 3. **Password:** Sign in with your Soulbeet or Navidrome username and password (or paste a session token).
 
 Desktop saves credentials in its configuration directory with `0600` permissions on Unix. Pin music to keep it on this device. Pinned songs count toward the [audio limit](#offline-storage-limits). If the address of your server changes, sign in with the new one and your pinned songs and waiting changes are still there, as long as Desktop and the server were both up to date when they last connected.

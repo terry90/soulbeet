@@ -50,5 +50,21 @@
 			<string>%ld jours pour choisir</string>
 		</dict>
 	</dict>
+	<key>settings.link_device.expired_desc</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>Un code expire après %ld seconde. Générez-en un nouveau pour vous connecter en tant que &lt;strong&gt;{username}&lt;/strong&gt; sur un autre appareil.</string>
+			<key>other</key>
+			<string>Un code expire après %ld secondes. Générez-en un nouveau pour vous connecter en tant que &lt;strong&gt;{username}&lt;/strong&gt; sur un autre appareil.</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

@@ -4,7 +4,7 @@ import SwiftUI
 enum SettingsPage: CaseIterable {
     case general, library, discovery, account, advanced, about
     /// Inside another one. Only a search leads straight to it.
-    case downloads, volume, queue, taste, history, password
+    case downloads, volume, queue, taste, history, password, link
 
     static let first = allCases.filter { $0.outer == nil }
 
@@ -14,7 +14,7 @@ enum SettingsPage: CaseIterable {
         case .downloads: .library
         case .volume, .queue: .advanced
         case .taste, .history: .discovery
-        case .password: .account
+        case .password, .link: .account
         default: nil
         }
     }
@@ -33,6 +33,7 @@ enum SettingsPage: CaseIterable {
         case .taste: SettingsWord.taste.text
         case .history: SettingsWord.history.text
         case .password: SettingsWord.changePassword.text
+        case .link: SettingsWord.linkDevice.text
         }
     }
 
@@ -45,7 +46,7 @@ enum SettingsPage: CaseIterable {
         case .account: SettingsWord.aboutAccount.text
         case .advanced: SettingsWord.aboutAdvanced.text
         case .about: SettingsWord.aboutAbout.text
-        case .downloads, .volume, .queue, .taste, .history, .password: outer?.title ?? ""
+        case .downloads, .volume, .queue, .taste, .history, .password, .link: outer?.title ?? ""
         }
     }
 
@@ -71,6 +72,7 @@ enum SettingsPage: CaseIterable {
         case .taste: [SettingsWord.homeCountry, .weatherCity, .liveLocation, .localBalance].map(\.text)
         case .history: [SettingsWord.previews.text]
         case .password: [SettingsWord.currentPassword, .newPassword, .confirmPassword].map(\.text)
+        case .link: [SettingsWord.newCode.text]
         }
     }
 
@@ -81,6 +83,7 @@ enum SettingsPage: CaseIterable {
         case .volume: ["ReplayGain"]
         case .queue: ["Endless"]
         case .account: ["Log Out", "Sign Out"]
+        case .link: ["QR Code", "Pair"]
         case .advanced: ["Scrobble"]
         default: []
         }
@@ -100,6 +103,7 @@ enum SettingsPage: CaseIterable {
         case .taste: "cloud.sun"
         case .history: "clock.arrow.circlepath"
         case .password: "key"
+        case .link: "qrcode"
         }
     }
 }
@@ -163,6 +167,7 @@ struct SettingsScreen: View {
                 case .taste: TasteSettingsPage()
                 case .history: HistorySettings()
                 case .password: PasswordScreen()
+                case .link: LinkDeviceScreen(username: account.username)
                 }
             }
         }

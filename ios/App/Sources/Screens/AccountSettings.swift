@@ -14,8 +14,16 @@ struct AccountSettings: View {
                 LabeledContent(SettingsWord.user.text, value: account.username)
                 LabeledContent(SettingsWord.server.text, value: account.server.host() ?? "")
             }
-            if !services.connection.settings.isOfflineOnly {
-                Section { NavigationLink(SettingsPage.password.title, value: SettingsPage.password) }
+            let isOfflineOnly = services.connection.settings.isOfflineOnly
+            Section {
+                if !isOfflineOnly { NavigationLink(SettingsPage.password.title, value: SettingsPage.password) }
+                NavigationLink(value: SettingsPage.link) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(SettingsPage.link.title)
+                        SettingNote(text: isOfflineOnly ? SettingsWord.accountOffline.text : SettingsWord.aboutLinkDevice.text(["username": account.username]))
+                    }
+                }
+                .disabled(isOfflineOnly)
             }
             Section {
                 Button(SettingsWord.disconnect.text, role: .destructive) { Task { await askToLeave() } }

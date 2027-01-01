@@ -22,7 +22,7 @@ final class Stage {
     let alerts = FakeAlerts()
     let places = FakePlaces()
 
-    init(look: Look = .glass, pages: [String: String] = [:], prepare: (inout FakeCore.Answers) -> Void = { _ in }) async throws {
+    init(look: Look = .glass, pages: [String: String] = [:], refusals: [String: StubServer.Reply] = [:], prepare: (inout FakeCore.Answers) -> Void = { _ in }) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         var answers = core.answers
         try Self.addMusic(to: &answers, covers: folder)
@@ -35,7 +35,7 @@ final class Stage {
         try store.save(SavedSession(account: account, token: "old", renewedAt: .now, isLeaving: false))
         let settings = AppSettings()
         settings.lookChoice = look
-        let website = StubServer { .init(body: pages[$0.url.path()] ?? "<html></html>") }
+        let website = StubServer { refusals[$0.url.path()] ?? .init(body: pages[$0.url.path()] ?? "<html></html>") }
         services = AppServices(
             session: SessionService(
                 store: store, cores: FakeCores(core),
@@ -1591,6 +1591,32 @@ struct SheetPictures {
         stage.services.sync.setOfflineOnly(true)
         try await stage.show(NavigationStack { AccountSettings(account: stage.account) }, size: size)
         try stage.save("settings-account-offline-\(look)-\(size)")
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func linkDevice(look: Look, size: DynamicTypeSize) async throws {
+        typealias Tests = DeviceLinkTests
+        let pending = #"{"state":"pending"}"#
+        let states: [(String, [String: String], [String: StubServer.Reply])] = [
+            ("live", [Tests.create: Tests.code(), Tests.status: pending], [:]),
+            ("warnings", [Tests.create: Tests.code(server: "http://localhost:9765", lasts: 20, isOpen: true), Tests.status: pending], [:]),
+            ("linked", [Tests.create: Tests.code(), Tests.status: #"{"state":"redeemed","redeemed_device_name":"Living room TV"}"#], [:]),
+            ("expired", [Tests.create: Tests.code(lasts: 1), Tests.status: #"{"state":"expired"}"#], [:]),
+            ("cancelled", [Tests.create: Tests.code(), Tests.status: #"{"state":"revoked"}"#], [:]),
+            ("wait", [:], [Tests.create: .init(status: 429, body: #"{"data":{"ServerError":{"details":{"reason":"wait","seconds":300}}}}"#)]),
+        ]
+        for (name, pages, refusals) in states {
+            let stage = try await Stage(look: look, pages: pages.merging([Tests.revoke: "null"]) { $1 }, refusals: refusals)
+            let link = stage.services.deviceLink
+            link.open()
+            let isThere = { switch name { case "live", "warnings": link.code != nil; default: link.code == nil && link.phase != .creating } }
+            for _ in 0..<300 where !isThere() { try await Task.sleep(for: .milliseconds(10)) }
+            try await stage.show(NavigationStack { LinkDeviceScreen(username: "alice") }, size: size, most: 8)
+            #expect(isThere(), "\(name)")
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-link-\(name)-\(look)-\(size)")
+            link.close()
+        }
     }
 
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])

@@ -31,6 +31,7 @@ final class AppServices {
     let care: CareStore
     let discoveryPlays: DiscoveryPlays
     let taste: TasteSettings
+    let deviceLink: DeviceLink
     let weather: WeatherPlace
     let libraryPreferences: LibraryPreferences
     let mixSettings: MixSettings
@@ -203,6 +204,7 @@ final class AppServices {
         ) { session.core }
         self.requests = requests
         taste = TasteSettings(reader: reader, writer: writer, connection: connection, sync: { await sync.syncNow() })
+        deviceLink = DeviceLink(reader: reader, writer: writer)
         let weather = WeatherPlace(settings: settings, finder: places, sync: { await sync.syncNow() }) { session.core }
         self.weather = weather
         sync.beforeSync = { weather.prepare() }
