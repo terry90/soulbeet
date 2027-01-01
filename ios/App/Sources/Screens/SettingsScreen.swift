@@ -51,28 +51,27 @@ enum SettingsPage: CaseIterable {
     }
 
     /// The names of the settings on it, as the page shows them.
-    var settings: [String] {
+    var settings: [SettingsWord] {
         switch self {
-        case .general:
-            [SettingsWord.keepVolume, .keepPlaying, .variety, .language].map(\.text) + (Look.supportsGlass ? [SettingsWord.look.text] : [])
-                + [SettingsWord.theme.text, SettingsWord.alerts.text]
+        case .general: [.keepVolume, .keepPlaying, .variety, .language] + (Look.supportsGlass ? [.look] : []) + [.theme, .alerts]
         case .library:
-            [SettingsWord.offlineOnly, .receiveShares, .shareHistory, .oneStar, .wordTiming, .refreshLibrary, .lastSynced, .pendingChanges].map(\.text)
-        case .discovery: [SettingsWord.mixes, .seasonal, .skipLive].map(\.text)
-        case .account: [SettingsWord.user, .server, .disconnect].map(\.text)
-        case .advanced: [SettingsWord.changedOnly, .followDevices].map(\.text)
-        case .about: [SettingsWord.version, .privacyPolicy, .license].map(\.text)
+            [.offlineOnly, .receiveShares, .shareHistory, .oneStar, .lyrics, .wordTiming, .refreshLibrary, .lastSynced, .pendingChanges]
+        case .discovery:
+            [.mixes, .seasonal, .skipLive, .songCount, .playlistName, .reviewDays, .comfortZone, .freshPicks, .deepCuts]
+        case .account: [.user, .server, .disconnect]
+        case .advanced: [.changedOnly, .followDevices]
+        case .about: [.version, .privacyPolicy, .license]
         case .downloads:
             [
-                SettingsWord.limit, .concurrentDownloads, .playbackQuality, .wifi, .mobileData, .automaticDownloads, .favorites, .driveMix,
+                .limit, .concurrentDownloads, .playbackQuality, .wifi, .mobileData, .automaticDownloads, .favorites, .driveMix,
                 .weeklyRadar, .seasonalMixes,
-            ].map(\.text)
-        case .volume: [SettingsWord.volumeMethod, .adjustment].map(\.text)
-        case .queue: [SettingsWord.songsToAdd, .addWhenLeft, .previews].map(\.text)
-        case .taste: [SettingsWord.homeCountry, .weatherCity, .liveLocation, .localBalance].map(\.text)
-        case .history: [SettingsWord.previews.text]
-        case .password: [SettingsWord.currentPassword, .newPassword, .confirmPassword].map(\.text)
-        case .link: [SettingsWord.newCode.text]
+            ]
+        case .volume: [.volumeMethod, .adjustment]
+        case .queue: [.songsToAdd, .addWhenLeft, .previews]
+        case .taste: [.homeCountry, .weatherCity, .liveLocation, .localBalance]
+        case .history: [.previews]
+        case .password: [.currentPassword, .newPassword, .confirmPassword]
+        case .link: [.newCode]
         }
     }
 
@@ -114,12 +113,12 @@ struct SettingsHit: Equatable {
     var setting: String?
 }
 
-/// Without words, the first pages. Otherwise a page that leads to another one comes after it.
-func settingsFound(by words: String) -> [SettingsHit] {
+/// Without words, the first pages. Otherwise a page that leads to another one comes after it. What is not there now is left out.
+func settingsFound(by words: String, without: Set<SettingsWord> = [], withoutPages: Set<SettingsPage> = []) -> [SettingsHit] {
     guard let words = words.unlessBlank else { return SettingsPage.first.map { SettingsHit(page: $0) } }
     let fits = { (name: String) in name.localizedStandardContains(words) }
-    return SettingsPage.allCases.reversed().compactMap { page in
-        if let setting = page.settings.first(where: fits) { return SettingsHit(page: page, setting: setting) }
+    return SettingsPage.allCases.reversed().filter { !withoutPages.contains($0) }.compactMap { page in
+        if let setting = page.settings.filter({ !without.contains($0) }).map(\.text).first(where: fits) { return SettingsHit(page: page, setting: setting) }
         return fits(page.title) || SettingsPage.first.contains(page) && fits(page.summary) || page.otherNames.contains(where: fits) ? SettingsHit(page: page) : nil
     }
 }
@@ -134,7 +133,7 @@ struct SettingsScreen: View {
     var body: some View {
         NavigationStack {
             CardList {
-                let hits = settingsFound(by: words)
+                let hits = services.settingsFound(by: words)
                 ForEach(hits, id: \.page) { hit in
                     Section {
                         NavigationLink(value: hit.page) { SettingsRow(page: hit.page, detail: detail(of: hit)) }
@@ -172,6 +171,24 @@ struct SettingsScreen: View {
                 }
             }
         }
+        .task(id: words.isEmpty) { if !words.isEmpty, services.connection.isOnline { await services.loadForSearch() } }
+    }
+}
+
+extension AppServices {
+    /// Without the settings that the server or the phone does not offer now.
+    func settingsFound(by words: String) -> [SettingsHit] {
+        var pages: Set<SettingsPage> = connection.settings.isOfflineOnly ? [.password] : []
+        if !advancedPages(changedOnly: false).contains(.history) { pages.insert(.history) }
+        return Soulbeet.settingsFound(
+            by: words, without: libraryPreferences.isOn(.wordTiming) == nil ? [.lyrics, .wordTiming] : [], withoutPages: pages)
+    }
+
+    /// Asks what the server offers.
+    func loadForSearch() async {
+        async let preferences: Void = libraryPreferences.load()
+        async let plays: Void = discoveryPlays.load()
+        _ = await (preferences, plays)
     }
 }
 
