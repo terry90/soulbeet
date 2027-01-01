@@ -91,7 +91,7 @@ struct DownloadSettings: View {
                         : "Downloads your \(favorites == 1 ? "favorite" : "\(favorites) favorites") now, and new ones as you add them. On Wi-Fi only.")
             }
         }
-        .pageTop("Downloads")
+        .pageTop(SettingsPage.downloads.title)
         .task(id: services.moment) { favorites = (try? await services.library.favorites().count) ?? 0 }
     }
 }

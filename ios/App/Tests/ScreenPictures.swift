@@ -1487,6 +1487,8 @@ struct SheetPictures {
         }
         let pages: [(String, AnyView)] = [
             ("home", AnyView(SettingsScreen(account: stage.account))),
+            ("search", AnyView(SettingsScreen(account: stage.account, words: "down"))),
+            ("nothing", AnyView(SettingsScreen(account: stage.account, words: "xylophone"))),
             ("general", AnyView(NavigationStack { GeneralSettings() })), ("library", AnyView(NavigationStack { LibrarySettings() })),
             ("downloads", AnyView(NavigationStack { DownloadSettings() })),
             ("discovery", AnyView(NavigationStack { DiscoverySettings() })),
@@ -1498,6 +1500,24 @@ struct SheetPictures {
             #expect(try stage.overflow().width <= 0.5, "\(name)")
             try stage.save("settings-\(name)-\(look)-\(size)")
         }
+    }
+
+    /// Each row leads to its own page, also after a search.
+    @Test(arguments: [("", 0, SettingsPage.general), ("", 1, .library), ("", 2, .discovery), ("", 3, .account), ("", 4, .advanced), ("", 5, .about), ("down", 0, .downloads)])
+    func aSettingsRowOpensItsPage(words: String, row: Int, page: SettingsPage) async throws {
+        let stage = try await Stage()
+        try await stage.show(SettingsScreen(account: stage.account, words: words))
+        func stack(in controller: UIViewController?) -> UINavigationController? {
+            controller as? UINavigationController ?? controller?.children.lazy.compactMap(stack).first
+        }
+        func list(in view: UIView) -> UICollectionView? { view as? UICollectionView ?? view.subviews.lazy.compactMap(list).first }
+        let pages = try #require(stack(in: stage.window?.rootViewController))
+        let rows = try #require(list(in: pages.view))
+        let place = IndexPath(item: 0, section: row)
+        rows.selectItem(at: place, animated: false, scrollPosition: [])
+        rows.delegate?.collectionView?(rows, didSelectItemAt: place)
+        try await stage.settle()
+        #expect(pages.viewControllers.count == 2 && pages.topViewController?.navigationItem.title == page.title)
     }
 
     /// A line that wraps needs the same room above and below as a short one.
