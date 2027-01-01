@@ -160,5 +160,9 @@
 "discover.weather_city_label" = "Weather City (optional)";
 "android_discover_weather_city_placeholder" = "e.g. Lyon";
 "ios.settings.city_not_found" = "Soulbeet couldn’t find this city. Check the name.";
+"android_discover_live_location" = "Live Approximate Location";
+"android_discover_live_location_sub" = "Updates Rainy, Snow, Storm, and Sunny mixes as you move";
+"android_discover_location_denied" = "Location permission denied. Using saved city or IP for weather mixes.";
+"discover.live_weather_unavailable" = "Location unavailable; using saved city or IP weather";
 "discover.local_music_balance" = "Local Music Balance";
 "ios.settings.local_share" = "{local}% Local · {intl}% Intl";

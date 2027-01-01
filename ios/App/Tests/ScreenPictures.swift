@@ -20,6 +20,7 @@ final class Stage {
     private let folder = URL.temporaryDirectory.appending(path: "Stage-\(UUID().uuidString)")
     private(set) var window: UIWindow?
     let alerts = FakeAlerts()
+    let places = FakePlaces()
 
     init(look: Look = .glass, pages: [String: String] = [:], prepare: (inout FakeCore.Answers) -> Void = { _ in }) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -42,7 +43,7 @@ final class Stage {
                 stepLimit: .milliseconds(200)), settings: settings, choices: nil,
             engine: engine, finder: CastFinder(looks: false),
             speaker: { [speaker] _ in speaker }, route: AudioRoute(outputs: { [outputs] in outputs.now }, again: .zero), picked: PickedLyrics(), past: TransferMemory(), phone: phone, silence: silence,
-            clipOutput: clipOutput, network: StubServer.configuration, alerts: alerts)
+            clipOutput: clipOutput, network: StubServer.configuration, alerts: alerts, places: places)
         core.answers.streams = website.url
         await services.session.start()
         // A sync that is held never ends.
@@ -1580,6 +1581,15 @@ struct SheetPictures {
         }
         await stage.services.taste.load()
         try await show("taste", TasteSettingsPage())
+        await stage.services.weather.turn(on: true)
+        try await show("taste-live", TasteSettingsPage())
+        stage.places.isAllowed = false
+        try await show("taste-blocked", TasteSettingsPage())
+        stage.places.isAllowed = true
+        stage.places.place = nil
+        stage.services.weather.close()
+        await stage.services.weather.turn(on: true)
+        try await show("taste-no-place", TasteSettingsPage())
         try await show("countries", CountryList(chosen: .constant("FR")))
         try await show("history-old-server", HistorySettings())
         stage.core.answers.history = FfiDiscoveryHistory(server: "", userId: "u1", sessionId: "s", enabled: true, generation: 1)

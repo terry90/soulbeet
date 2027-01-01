@@ -160,5 +160,9 @@
 "discover.weather_city_label" = "Город для погоды (необязательно)";
 "android_discover_weather_city_placeholder" = "напр. Казань";
 "ios.settings.city_not_found" = "Soulbeet не нашёл этот город. Проверьте название.";
+"android_discover_live_location" = "Примерная геолокация";
+"android_discover_live_location_sub" = "Обновляет погодные миксы при смене местоположения";
+"android_discover_location_denied" = "Доступ к геолокации запрещён. Используется сохранённый город или IP.";
+"discover.live_weather_unavailable" = "Геолокация недоступна; используется сохраненный город или погода по IP";
 "discover.local_music_balance" = "Баланс локальной музыки";
 "ios.settings.local_share" = "{local}% местн. · {intl}% мир";

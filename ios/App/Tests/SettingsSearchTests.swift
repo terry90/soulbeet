@@ -18,7 +18,7 @@ struct SettingsSearchTests {
         ("licen", .about, "License"), ("receive", .library, "Receive shared music"), ("word", .library, "Look up word timing"),
         ("limit", .downloads, "Music storage limit"), ("favorites", .downloads, "Favorites"), ("radar", .downloads, "Weekly Radar"),
         ("skip live", .discovery, "Skip live recordings"), ("discovery mix", .discovery, "Discovery mixes"),
-        ("city", .taste, "Weather City (optional)"), ("balance", .taste, "Local Music Balance"), ("country", .taste, "Home Country"),
+        ("city", .taste, "Weather City (optional)"), ("live a", .taste, "Live Approximate Location"), ("balance", .taste, "Local Music Balance"), ("country", .taste, "Home Country"),
         ("one star", .library, "Delete library songs I rate one star"),
     ])
     func findsThePageOfASetting(words: String, page: SettingsPage, setting: String) {

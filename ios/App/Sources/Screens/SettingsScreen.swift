@@ -66,7 +66,7 @@ enum SettingsPage: CaseIterable {
             ].map(\.text)
         case .volume: [SettingsWord.volumeMethod, .adjustment].map(\.text)
         case .queue: [SettingsWord.songsToAdd, .addWhenLeft, .previews].map(\.text)
-        case .taste: [SettingsWord.homeCountry, .weatherCity, .localBalance].map(\.text)
+        case .taste: [SettingsWord.homeCountry, .weatherCity, .liveLocation, .localBalance].map(\.text)
         case .history: [SettingsWord.previews.text]
         }
     }

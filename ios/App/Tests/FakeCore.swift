@@ -714,6 +714,10 @@ final class FakeCore: SessionCore {
 
     func oneStarDeletionRead() -> Bool? { answers.oneStarRead }
 
+    func setWeatherCoordinates(lat: Double?, lon: Double?) {
+        journal.add("weather " + (lat.flatMap { lat in lon.map { "\(lat) \($0)" } } ?? "none"))
+    }
+
     func setOneStarDeletion(on: Bool) async throws {
         journal.add("one star deletes \(on)")
         while answers.holdsPreferences { try? await Task.sleep(for: .milliseconds(5)) }

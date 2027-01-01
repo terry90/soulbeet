@@ -59,6 +59,7 @@
   "ios.error.file": "A file on the phone could not be read or written.",
   "ios.permission.camera": "Scan the code shown on the Soulbeet website to sign in.",
   "ios.permission.local_network": "Soulbeet connects to your music server at home and finds speakers on your Wi-Fi.",
+  "ios.permission.location": "Soulbeet uses your approximate location to choose mixes for your weather.",
   "ios.settings.about": "About",
   "ios.settings.about_summary": "Version and license",
   "ios.settings.look": "Look",

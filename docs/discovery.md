@@ -60,7 +60,7 @@ Built-in **Moment Mixes** (such as Drive, Morning, Focus, Late Night, and weathe
 
 To match current conditions without blocking Discover, local weather resolution uses a strict 2.5-second timeout, rounds coordinates to `0.1` degrees for privacy and cache sharing, caches forecasts for 30 minutes, and resolves location in this priority order:
 
-1. **Opt-in live coarse client coordinates** (when enabled on Android or Web), following a moving listener without using IP geolocation.
+1. **Opt-in live coarse client coordinates** (when enabled on Android, iPhone or Web), following a moving listener without using IP geolocation.
 2. **Saved city** under **Settings > Discovery > Region, languages and weather**. Open-Meteo looks up the coordinates, so the server can skip IP geolocation.
 3. **IP geolocation fallback** via GeoJS (`https://get.geojs.io`), using the client's public IP from reverse-proxy headers (or server egress IP on a private LAN), paired with live weather from **Open-Meteo** (`https://api.open-meteo.com`).
 

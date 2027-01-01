@@ -59,6 +59,7 @@
   "ios.error.file": "Eine Datei auf dem Telefon konnte nicht gelesen oder geschrieben werden.",
   "ios.permission.camera": "Scanne zum Anmelden den Code auf der Soulbeet-Website.",
   "ios.permission.local_network": "Soulbeet verbindet sich mit deinem Musikserver zu Hause und findet Lautsprecher in deinem WLAN.",
+  "ios.permission.location": "Soulbeet nutzt deinen ungefähren Standort, um Mixe passend zu deinem Wetter auszuwählen.",
   "ios.settings.about": "Info",
   "ios.settings.about_summary": "Version und Lizenz",
   "ios.settings.look": "Stil",

@@ -160,5 +160,9 @@
 "discover.weather_city_label" = "Ville météo (facultatif)";
 "android_discover_weather_city_placeholder" = "ex. Lyon";
 "ios.settings.city_not_found" = "Soulbeet n'a pas trouvé cette ville. Vérifiez le nom.";
+"android_discover_live_location" = "Position approximative en direct";
+"android_discover_live_location_sub" = "Actualise les mix Pluie, Neige, Orage et Soleil selon vos déplacements";
+"android_discover_location_denied" = "Accès à la position refusé. Météo basée sur la ville enregistrée ou l'IP.";
+"discover.live_weather_unavailable" = "Position indisponible ; utilisation de la ville enregistrée ou de la météo IP";
 "discover.local_music_balance" = "Équilibre musical local";
 "ios.settings.local_share" = "{local}% local · {intl}% intl.";

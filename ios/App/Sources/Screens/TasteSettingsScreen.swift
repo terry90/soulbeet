@@ -4,6 +4,7 @@ import SwiftUI
 struct TasteSettingsPage: View {
     @Environment(AppServices.self) private var services
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var phase
     @State private var choices: TasteChoices?
 
     var body: some View {
@@ -23,6 +24,7 @@ struct TasteSettingsPage: View {
                             SettingsWord.homeCountry.text, value: chosen.country.isEmpty ? SettingsWord.countryNotSet.text : countryName(chosen.country))
                     }
                     CityField(city: binding.city, isUnknown: taste.cityIsUnknown)
+                    LiveWeather()
                     BalanceSlider(balance: binding.balance)
                 }
                 Section {
@@ -42,6 +44,8 @@ struct TasteSettingsPage: View {
                 }
             } else {
                 Section { TasteNote().listRowBackground(Color.clear) }
+                // It belongs to this iPhone, so it works without the account.
+                Section { LiveWeather() }
             }
         }
         .pageTop(SettingsPage.taste.title)
@@ -49,6 +53,8 @@ struct TasteSettingsPage: View {
             if let old, let now { choices = choices?.joining(now.choices, since: old.choices) }
         }
         .task(id: services.connection.isOnline) { await taste.load() }
+        // Also on the way back from the settings of iOS.
+        .task(id: phase) { services.weather.checkPermission() }
     }
 }
 
@@ -129,6 +135,20 @@ private struct CityField: View {
             .role(.body).foregroundStyle(Palette.text).autocorrectionDisabled().textContentType(.addressCity).submitLabel(.done)
             if isUnknown { SettingNote(text: SettingsWord.cityNotFound.text, isProblem: true, hasSign: true) }
         }
+    }
+}
+
+/// Works at once, because iOS may have to ask.
+private struct LiveWeather: View {
+    @Environment(AppServices.self) private var services
+
+    var body: some View {
+        let weather = services.weather
+        Switch(
+            SettingsWord.liveLocation.text,
+            detail: (weather.needsPermission ? SettingsWord.locationDenied : weather.isMissing ? .locationMissing : .aboutLiveLocation).text,
+            isOn: Binding { weather.isOn } set: { on in Task { await weather.turn(on: on) } })
+        if weather.needsPermission { PhoneSettingsButton() }
     }
 }
 

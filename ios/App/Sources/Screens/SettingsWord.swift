@@ -168,6 +168,10 @@ enum SettingsWord: String, CaseIterable {
     case weatherCity = "discover.weather_city_label"
     case cityExample = "android_discover_weather_city_placeholder"
     case cityNotFound = "ios.settings.city_not_found"
+    case liveLocation = "android_discover_live_location"
+    case aboutLiveLocation = "android_discover_live_location_sub"
+    case locationDenied = "android_discover_location_denied"
+    case locationMissing = "discover.live_weather_unavailable"
     case localBalance = "discover.local_music_balance"
     case localShare = "ios.settings.local_share"
 

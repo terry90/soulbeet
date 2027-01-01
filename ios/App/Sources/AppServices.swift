@@ -31,6 +31,7 @@ final class AppServices {
     let care: CareStore
     let discoveryPlays: DiscoveryPlays
     let taste: TasteSettings
+    let weather: WeatherPlace
     let libraryPreferences: LibraryPreferences
     let mixSettings: MixSettings
     let recorder: ListenRecorder
@@ -70,7 +71,8 @@ final class AppServices {
         picked: PickedLyrics = PickedLyrics(file: CoreStore().lyrics),
         past: TransferMemory = TransferMemory(file: CoreStore().transfers), phone: any PhoneVolume = SystemVolume(),
         silence: any Silence = SystemSilence(), clipOutput: any ClipOutput = ClipPlayer(), network: URLSessionConfiguration = .ephemeral,
-        storage: DownloadStorage = CoreStore().storage, alerts center: any AlertCenter = SystemAlerts()
+        storage: DownloadStorage = CoreStore().storage, alerts center: any AlertCenter = SystemAlerts(),
+        places: any PlaceFinder = SystemPlaces()
     ) {
         self.session = session
         self.route = route
@@ -201,6 +203,9 @@ final class AppServices {
         ) { session.core }
         self.requests = requests
         taste = TasteSettings(reader: reader, writer: writer, connection: connection, sync: { await sync.syncNow() })
+        let weather = WeatherPlace(settings: settings, finder: places, sync: { await sync.syncNow() }) { session.core }
+        self.weather = weather
+        sync.beforeSync = { weather.prepare() }
         moods = MoodStore(
             server: MoodServer(reader: reader, writer: writer), library: library, connection: connection,
             choices: { arriving.turn + remote.starts }, tell: { [player] in player.tell($0) })
@@ -244,7 +249,7 @@ final class AppServices {
         }
         player.isDownloaded = { downloads.songIDs.contains($0) }
         follow({ connection.isOnline }) { isOnline in if isOnline { sync.syncSoon() } }
-        session.beforeClosing = { [weak self, radio, keeper, edits, deleting, recorder, playlists, importer, imports, care, library, endless, moods, mixSettings, discoveryPlays, taste, clips, alerts] in
+        session.beforeClosing = { [weak self, radio, keeper, edits, deleting, recorder, playlists, importer, imports, care, library, endless, moods, mixSettings, discoveryPlays, taste, weather, clips, alerts] in
             clips.close()
             cast.close()
             remote.close()
@@ -272,6 +277,7 @@ final class AppServices {
             mixSettings.close()
             discoveryPlays.close()
             taste.close()
+            weather.close()
             self?.openedSong = nil
             // The last changes can still go out, and the next account must be able to sign in.
             if connection.settings.isOfflineOnly { sync.setOfflineOnly(false) }
@@ -470,6 +476,7 @@ final class AppServices {
         edits.isOnScreen = isOnScreen
         outside.isOnScreen = isOnScreen
         alerts.isOnScreen = isOnScreen
+        weather.isOnScreen = isOnScreen
         if isOnScreen, !AVAudioSession.sharedInstance().isOtherAudioPlaying { silent.cameToFront() }
         guard !isOnScreen else { return }
         alerts.planCheck()

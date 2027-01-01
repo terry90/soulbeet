@@ -152,6 +152,8 @@ protocol SessionCore: AnyObject, Sendable {
     func refreshOneStarDeletion() async throws -> Bool?
     /// For the setting itself: the last answer, also while nobody would tell of a change.
     func oneStarDeletionRead() -> Bool?
+    /// Nil for both forgets the place. The next sync asks for the mixes that suit the weather there.
+    func setWeatherCoordinates(lat: Double?, lon: Double?)
     /// After an error, `oneStarDeletionRead` tells a refusal from a change nobody knows about.
     func setOneStarDeletion(on: Bool) async throws
     /// Each of these tells every refused change once.

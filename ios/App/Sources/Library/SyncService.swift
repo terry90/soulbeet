@@ -20,6 +20,7 @@ final class SyncService {
     var isPlaying = false { didSet { updateConnection() } }
     /// After a sync, when the changes that waited were sent.
     @ObservationIgnored var onSent: () async -> Void = {}
+    @ObservationIgnored var beforeSync: () -> Void = {}
 
     /// What the server downloads has changed.
     @ObservationIgnored var onTransfers: (FfiTransferSnapshot) -> Void = { _ in }
@@ -98,6 +99,7 @@ final class SyncService {
         let result: Status
         do {
             if !session.isConnected { try await connect() }
+            beforeSync()
             do {
                 _ = try await core.syncNow(forceFull: false)
             } catch where isRefusal(error) {

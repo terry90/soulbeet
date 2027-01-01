@@ -160,5 +160,9 @@
 "discover.weather_city_label" = "Wetter-Stadt (optional)";
 "android_discover_weather_city_placeholder" = "z. B. Berlin";
 "ios.settings.city_not_found" = "Soulbeet hat diese Stadt nicht gefunden. Prüfe den Namen.";
+"android_discover_live_location" = "Ungefährer Live-Standort";
+"android_discover_live_location_sub" = "Aktualisiert Regen-, Schnee-, Sturm- und Sonnen-Mixe unterwegs";
+"android_discover_location_denied" = "Standortzugriff verweigert. Nutze gespeicherte Stadt oder IP für Wetter-Mixe.";
+"discover.live_weather_unavailable" = "Standort nicht verfügbar; gespeicherte Stadt oder IP-Wetter wird genutzt";
 "discover.local_music_balance" = "Lokale Musikbalance";
 "ios.settings.local_share" = "{local}% lokal · {intl}% intl.";

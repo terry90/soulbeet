@@ -17,7 +17,8 @@ struct SignInWordTests {
         let prompts = try Translations.table("InfoPlist", "strings", language)
         #expect(prompts["NSCameraUsageDescription"] as? String == catalog["ios.permission.camera"] as? String)
         #expect(prompts["NSLocalNetworkUsageDescription"] as? String == catalog["ios.permission.local_network"] as? String)
-        #expect(prompts.count == 2)
+        #expect(prompts["NSLocationWhenInUseUsageDescription"] as? String == catalog["ios.permission.location"] as? String)
+        #expect(prompts.count == 3)
     }
 
     /// iOS shows the ones in the project file when it has no translation.

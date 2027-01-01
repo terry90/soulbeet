@@ -222,6 +222,12 @@
       "Soulbeet"
     ]
   },
+  "ios.permission.location": {
+    "context": "iOS shows this when it asks for the location",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
   "ios.settings.about": {
     "max_chars": 24,
     "context": "Settings group and title of its page: the app version and its license"
