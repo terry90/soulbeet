@@ -66,6 +66,9 @@
 "android_settings_share_notifs_sub" = "Показывать уведомления, когда близкие делятся музыкой";
 "ios.settings.about" = "О приложении";
 "ios.settings.about_summary" = "Версия и лицензия";
+"ios.settings.version" = "Версия";
+"ios.settings.privacy_policy" = "Политика конфиденциальности";
+"ios.settings.license" = "Лицензия";
 "ios.settings.look" = "Стиль";
 "ios.settings.look_classic" = "Классический";
 "ios.settings.alerts_blocked" = "iOS блокирует уведомления Soulbeet.";

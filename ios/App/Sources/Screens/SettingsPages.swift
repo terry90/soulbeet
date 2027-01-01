@@ -1,11 +1,21 @@
 import SwiftUI
 
 struct AboutPage: View {
+    static let privacyPolicy = URL(string: "https://github.com/terry90/soulbeet/blob/master/ios/PRIVACY.md")!
+
     var body: some View {
         CardList {
             Section {
-                LabeledContent("Version", value: version)
-                NavigationLink("License") { LicenseScreen() }
+                LabeledContent(SettingsWord.version.text, value: version)
+                Link(destination: Self.privacyPolicy) {
+                    HStack(spacing: 8) {
+                        Text(SettingsWord.privacyPolicy.text).frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "arrow.up.forward").font(.footnote.weight(.semibold)).foregroundStyle(Palette.textMuted)
+                            .accessibilityHidden(true)
+                    }
+                    .foregroundStyle(Palette.text)
+                }
+                NavigationLink(SettingsWord.license.text) { LicenseScreen() }
             }
         }
         .pageTop(SettingsPage.about.title)
@@ -52,6 +62,6 @@ struct LicenseScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
         }
-        .pageTop("License")
+        .pageTop(SettingsWord.license.text)
     }
 }

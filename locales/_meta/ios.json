@@ -310,5 +310,17 @@
   "ios.settings.disconnect_body": {
     "max_chars": 160,
     "context": "Question before disconnecting. The first sentence of android_settings_disconnect_body: the iPhone app has no shared folders"
+  },
+  "ios.settings.version": {
+    "max_chars": 24,
+    "context": "About page, row label: the version of the iPhone app"
+  },
+  "ios.settings.privacy_policy": {
+    "max_chars": 40,
+    "context": "About page, row that opens the privacy policy in the browser"
+  },
+  "ios.settings.license": {
+    "max_chars": 24,
+    "context": "About page, row and title of its page: the licenses of the app, its libraries and its fonts"
   }
 }

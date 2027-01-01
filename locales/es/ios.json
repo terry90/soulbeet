@@ -80,5 +80,8 @@
   "ios.settings.country_not_set": "Sin definir",
   "ios.settings.city_not_found": "Soulbeet no encontró esta ciudad. Comprueba el nombre.",
   "ios.settings.local_share": "{local}% local · {intl}% intl.",
-  "ios.settings.disconnect_body": "Al desconectarte se borran tus datos de acceso, descargas privadas y cambios sin enviar."
+  "ios.settings.disconnect_body": "Al desconectarte se borran tus datos de acceso, descargas privadas y cambios sin enviar.",
+  "ios.settings.version": "Versión",
+  "ios.settings.privacy_policy": "Política de privacidad",
+  "ios.settings.license": "Licencia"
 }

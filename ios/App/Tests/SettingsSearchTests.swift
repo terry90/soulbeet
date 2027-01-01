@@ -15,7 +15,7 @@ struct SettingsSearchTests {
         ("quality", SettingsPage.downloads, "Playback quality"), (" THEME ", .general, "Theme"), ("offline", .library, "Offline only"),
         ("concurrent", .downloads, "Concurrent downloads"), ("confirm", .password, "Confirm new password"), ("new code", .link, "Generate new code"), ("disconnect", .account, "Disconnect from server"), ("songs to", .queue, "Songs to add"),
         ("method", .volume, "Volume method"), ("changed", .advanced, "Show changed settings"), ("follow", .advanced, "Follow other devices"),
-        ("licen", .about, "License"), ("receive", .library, "Receive shared music"), ("word t", .library, "Look up word timing"),
+        ("licen", .about, "License"), ("privacy", .about, "Privacy policy"), ("receive", .library, "Receive shared music"), ("word t", .library, "Look up word timing"),
         ("limit", .downloads, "Music storage limit"), ("favorites", .downloads, "Favorites"), ("radar", .downloads, "Weekly Radar"),
         ("skip live", .discovery, "Skip live recordings"), ("discovery mix", .discovery, "Discovery mixes"),
         ("city", .taste, "Weather City (optional)"), ("live a", .taste, "Live Approximate Location"), ("balance", .taste, "Local Music Balance"), ("country", .taste, "Home Country"),
@@ -37,6 +37,12 @@ struct SettingsSearchTests {
         #expect(found("previews").map(\.page) == [.history, .queue])
         #expect(found("listening h").map(\.page) == [.history])
         #expect(found("volume").map(\.page) == [.volume, .advanced, .general])
+    }
+
+    @Test func thePrivacyPolicyIsInTheRepository() throws {
+        let path = try #require(AboutPage.privacyPolicy.path().split(separator: "/blob/master/").last)
+        let repository = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../..")
+        #expect(FileManager.default.fileExists(atPath: repository.appending(path: path).standardizedFileURL.path()))
     }
 
     @Test func findsNothing() { #expect(found("xylophone") == []) }

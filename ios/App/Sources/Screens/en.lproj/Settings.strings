@@ -66,6 +66,9 @@
 "android_settings_share_notifs_sub" = "Show alerts when household members share music with you";
 "ios.settings.about" = "About";
 "ios.settings.about_summary" = "Version and license";
+"ios.settings.version" = "Version";
+"ios.settings.privacy_policy" = "Privacy policy";
+"ios.settings.license" = "License";
 "ios.settings.look" = "Look";
 "ios.settings.look_classic" = "Classic";
 "ios.settings.alerts_blocked" = "iOS is blocking alerts from Soulbeet.";

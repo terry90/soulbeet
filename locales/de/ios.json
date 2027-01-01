@@ -80,5 +80,8 @@
   "ios.settings.country_not_set": "Nicht festgelegt",
   "ios.settings.city_not_found": "Soulbeet hat diese Stadt nicht gefunden. Prüfe den Namen.",
   "ios.settings.local_share": "{local}% lokal · {intl}% intl.",
-  "ios.settings.disconnect_body": "Beim Trennen werden Anmeldedaten, private Downloads und ungesendete Änderungen gelöscht."
+  "ios.settings.disconnect_body": "Beim Trennen werden Anmeldedaten, private Downloads und ungesendete Änderungen gelöscht.",
+  "ios.settings.version": "Version",
+  "ios.settings.privacy_policy": "Datenschutzerklärung",
+  "ios.settings.license": "Lizenz"
 }

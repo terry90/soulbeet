@@ -80,5 +80,8 @@
   "ios.settings.country_not_set": "Not set",
   "ios.settings.city_not_found": "Soulbeet couldn’t find this city. Check the name.",
   "ios.settings.local_share": "{local}% Local · {intl}% Intl",
-  "ios.settings.disconnect_body": "Disconnecting removes your sign-in details, private downloads and unsent changes."
+  "ios.settings.disconnect_body": "Disconnecting removes your sign-in details, private downloads and unsent changes.",
+  "ios.settings.version": "Version",
+  "ios.settings.privacy_policy": "Privacy policy",
+  "ios.settings.license": "License"
 }

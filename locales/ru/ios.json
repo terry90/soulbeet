@@ -88,5 +88,8 @@
   "ios.settings.country_not_set": "Не указана",
   "ios.settings.city_not_found": "Soulbeet не нашёл этот город. Проверьте название.",
   "ios.settings.local_share": "{local}% местн. · {intl}% мир",
-  "ios.settings.disconnect_body": "При отключении удалятся данные для входа, личные загрузки и неотправленные изменения."
+  "ios.settings.disconnect_body": "При отключении удалятся данные для входа, личные загрузки и неотправленные изменения.",
+  "ios.settings.version": "Версия",
+  "ios.settings.privacy_policy": "Политика конфиденциальности",
+  "ios.settings.license": "Лицензия"
 }
