@@ -246,7 +246,9 @@ test('what the listener does in the queue while a mix starts stays', async ({ co
   await (await startMix(page, asks)).reply(142, 'Moth Lantern', 'Wisteria', 'Quiet Antenna');
   await expect(player(page)).toContainText('Moth Lantern');
   await page.keyboard.press('q');
-  const inQueue = (name: string) => page.getByRole('list').getByRole('button', { name }).last();
+  // Endless can suggest a different song with the same title as one in this mix.
+  const upNext = page.getByRole('list', { name: 'Up next', exact: true });
+  const inQueue = (name: string) => upNext.getByRole('button', { name, exact: true });
   await expect(inQueue('Play Quiet Antenna')).toBeVisible();
 
   let late = await startMix(page, asks);
@@ -258,8 +260,9 @@ test('what the listener does in the queue while a mix starts stays', async ({ co
   await expect(player(page)).toContainText('Wisteria');
 
   late = await startMix(page, asks);
-  await inQueue('Remove Quiet Antenna from queue').click({ force: true });
-  await expect(page.getByRole('list').getByRole('button', { name: 'Play Quiet Antenna' })).toHaveCount(0);
+  await inQueue('Play Quiet Antenna').hover();
+  await inQueue('Remove Quiet Antenna from queue').click();
+  await expect(inQueue('Play Quiet Antenna')).toHaveCount(0);
   await late.reply(142, 'Paper Boats');
   await expect(main(page)).toHaveAccessibleName('Play mix');
   await pause(page);
