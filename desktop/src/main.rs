@@ -70,11 +70,25 @@ fn main() {
         .with_window(
             WindowBuilder::new()
                 .with_title("Soulbeet")
+                .with_visible(!cfg!(target_os = "linux"))
                 .with_inner_size(LogicalSize::new(1360.0, 860.0))
                 .with_min_inner_size(LogicalSize::new(960.0, 640.0))
                 .with_decorations(false),
         )
         .with_background_color((15, 5, 24, 255));
+    // Dioxus 0.7 selects immediate DOM edits for initially hidden windows.
+    // Show ours as soon as it's built. Otherwise a missing Wayland frame can
+    // block the next edit acknowledgement and stall the player's futures.
+    #[cfg(target_os = "linux")]
+    let cfg = cfg.with_on_window(|window, _| window.set_visible(true));
+
+    // Simulate a compositor withholding frames in the Linux MPRIS smoke test.
+    #[cfg(all(target_os = "linux", feature = "linux-smoke"))]
+    let cfg = if std::env::var_os("SOULBEET_SMOKE_NO_FRAMES").is_some() {
+        cfg.with_custom_head("<script>window.requestAnimationFrame = () => 0;</script>".into())
+    } else {
+        cfg
+    };
     // A left click on the menu bar status item opens its menu; it must not also raise the
     // window ("Show Soulbeet" in that menu does that).
     #[cfg(target_os = "macos")]

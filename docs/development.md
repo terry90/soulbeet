@@ -227,6 +227,10 @@ cargo test -p desktop
 cargo run -p desktop
 ```
 
+On Linux, run `xvfb-run -a bash desktop/packaging/test-linux-media-controls.sh` with Xvfb, xauth, xdotool, dbus-run-session and gdbus installed. The test starts the app with its own session bus and empty profile, withholds animation frames and checks that the main window opens and two MPRIS volume changes reach the player.
+
+To check playback on Wayland, play a song, switch to another workspace and wait a few seconds. Pause, resume and skip with the media keys. Each action should take effect while the player is still hidden. Return to the player and check that the song and playback state stay the same. Use a compositor that stops sending frames to hidden windows, such as niri 26.12 with its default window rules.
+
 Build a self-contained Linux AppImage (bundles audio-only `libmpv.so.2`, `libxdo.so.3`, GTK 3, and WebKitGTK 4.1 via `linuxdeploy` + `linuxdeploy-plugin-gtk.sh`):
 
 ```bash
