@@ -70,7 +70,7 @@ struct GeneralSettings: View {
                     isOn: Binding { services.alerts.isOn } set: { on in Task { await services.alerts.turn(on: on) } })
                 if services.alerts.needsPermission {
                     Button {
-                        if let page = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(page) }
+                        if let page = URL(string: UIApplication.openSettingsURLString) { openURL(page) }
                     } label: {
                         HStack(spacing: 8) {
                             Text(SettingsWord.openPhoneSettings.text).frame(maxWidth: .infinity, alignment: .leading)
