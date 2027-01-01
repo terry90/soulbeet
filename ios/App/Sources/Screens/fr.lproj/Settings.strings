@@ -58,6 +58,7 @@
 "android_settings_preamp_gain" = "Réglage du volume";
 "settings.advanced.reset" = "Rétablir les valeurs par défaut";
 "android_settings_volume_reset" = "Réinitialiser le volume sur ce téléphone ?";
+"android_settings_queue_reset" = "Réinitialiser le rythme d'ajout à la file pour votre compte ?";
 "android_common_save" = "Enregistrer";
 "android_common_cancel" = "Annuler";
 "settings.language.label" = "Langue d'affichage";

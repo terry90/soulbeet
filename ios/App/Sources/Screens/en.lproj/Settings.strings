@@ -58,6 +58,7 @@
 "android_settings_preamp_gain" = "Volume adjustment";
 "settings.advanced.reset" = "Restore defaults";
 "android_settings_volume_reset" = "Reset volume on this phone?";
+"android_settings_queue_reset" = "Reset queue timing for your account?";
 "android_common_save" = "Save";
 "android_common_cancel" = "Cancel";
 "settings.language.label" = "Display language";

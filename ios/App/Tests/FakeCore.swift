@@ -167,6 +167,7 @@ final class FakeCore: SessionCore {
         /// What the account says. A change is taken over.
         var endlessState = FfiEndlessState(settings: EndlessSettings.unknown, sync: .current)
         var endlessError: FfiError?
+        var holdsEndlessSettings = false
         var endlessChanges: [EndlessChange] = []
     }
 
@@ -356,7 +357,8 @@ final class FakeCore: SessionCore {
     func syncEndlessSettings(
         previous: FfiEndlessSettings, edit: FfiEndlessSettings?, replay: Bool, useLocal: Bool?
     ) async throws -> FfiEndlessState {
-        try state.withLock {
+        while answers.holdsEndlessSettings { try? await Task.sleep(for: .milliseconds(5)) }
+        return try state.withLock {
             $0.endlessChanges.append(EndlessChange(edit: edit, replay: replay, useLocal: useLocal))
             if let error = $0.endlessError { throw error }
             if let edit { $0.endlessState.settings = edit }

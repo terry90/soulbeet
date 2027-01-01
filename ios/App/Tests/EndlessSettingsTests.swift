@@ -88,6 +88,18 @@ struct EndlessSettingsTests {
         #expect(settings.now.batchSize == 9 && settings.now.triggerRemaining == 2 && settings.isNotSaved)
     }
 
+    @Test func theTimingCanBeRestored() async {
+        core.answers.endlessState.settings.includeDiscovery = true
+        await settings.load()
+        #expect(settings.hasUsualTiming)
+        await settings.change { ($0.batchSize, $0.triggerRemaining) = (9, 4) }.value
+        #expect(!settings.hasUsualTiming)
+        await settings.restoreTiming().value
+        // What is added is another choice.
+        #expect(settings.now.batchSize == 5 && settings.now.triggerRemaining == 2 && settings.now.includeDiscovery && settings.hasUsualTiming)
+        #expect(asked.last?.edit?.batchSize == 5)
+    }
+
     @Test func saysThatItLoads() async {
         #expect(settings.isLoading)
         await settings.load()

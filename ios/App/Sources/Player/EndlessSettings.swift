@@ -16,7 +16,10 @@ final class EndlessSettings {
     private(set) var isNotSaved = false
     var isKnown: Bool { now != Self.unknown }
     /// How much is added, when and from what, as at first. Every app has the same numbers.
-    var hasUsualQueue: Bool { now.batchSize == 5 && now.triggerRemaining == 2 && !now.includeDiscovery }
+    var hasUsualQueue: Bool { hasUsualTiming && !now.includeDiscovery }
+    var hasUsualTiming: Bool { now.batchSize == Self.usualBatch && now.triggerRemaining == Self.usualRemaining }
+    nonisolated static let usualBatch: UInt32 = 5
+    nonisolated static let usualRemaining: UInt32 = 2
 
     /// Nobody knows yet what the account has.
     var isLoading: Bool { !isKnown && state == .loading }
@@ -44,6 +47,12 @@ final class EndlessSettings {
         now = new
         isNotSaved = false
         return sync(before: before, edit: new)
+    }
+
+    /// How much is added and when. From what stays as it is.
+    @discardableResult
+    func restoreTiming() -> Task<Void, Never> {
+        change { ($0.batchSize, $0.triggerRemaining) = (Self.usualBatch, Self.usualRemaining) }
     }
 
     /// After a change here and another one elsewhere.

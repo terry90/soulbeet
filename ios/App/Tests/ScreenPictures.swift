@@ -1733,6 +1733,25 @@ struct SheetPictures {
         try stage.save("settings-home-full-\(look)-\(size)")
     }
 
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func queueSettingsThatAreNotAsAtFirst(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look) {
+            $0.holdsEndlessSettings = true
+            $0.endlessState = FfiEndlessState(
+                settings: FfiEndlessSettings(enabled: true, feel: .balanced, batchSize: 9, triggerRemaining: 4, includeDiscovery: false), sync: .current)
+        }
+        func show(_ name: String, _ page: QueueSettings) async throws {
+            try await stage.show(NavigationStack { page }, size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-queue-\(name)-\(look)-\(size)")
+        }
+        try await show("loading", QueueSettings())
+        stage.core.answers.holdsEndlessSettings = false
+        await stage.services.endlessSettings.load()
+        try await show("changed", QueueSettings())
+        try await show("restore", QueueSettings(isAskingToRestore: true))
+    }
+
     /// Without the account's answer there is nothing to choose, only Retry.
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
     func queueSettingsThatCannotLoad(look: Look, size: DynamicTypeSize) async throws {

@@ -63,6 +63,7 @@ enum SettingsWord: String, CaseIterable {
     case adjustment = "android_settings_preamp_gain"
     case restore = "settings.advanced.reset"
     case askRestore = "android_settings_volume_reset"
+    case askRestoreQueue = "android_settings_queue_reset"
     case save = "android_common_save"
     case cancel = "android_common_cancel"
     case language = "settings.language.label"

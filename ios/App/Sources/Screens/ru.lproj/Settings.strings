@@ -58,6 +58,7 @@
 "android_settings_preamp_gain" = "Настройка громкости";
 "settings.advanced.reset" = "Вернуть исходные настройки";
 "android_settings_volume_reset" = "Сбросить настройки громкости на этом телефоне?";
+"android_settings_queue_reset" = "Сбросить настройки пополнения очереди для всего аккаунта?";
 "android_common_save" = "Сохранить";
 "android_common_cancel" = "Отмена";
 "settings.language.label" = "Язык интерфейса";

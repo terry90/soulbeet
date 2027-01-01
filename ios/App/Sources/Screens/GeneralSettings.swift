@@ -117,8 +117,7 @@ struct VolumeSettings: View {
                 ScopeHeading(SettingsWord.thisDevice.text)
             }
             if !settings.hasUsualVolume {
-                Button(SettingsWord.restore.text) { isAskingToRestore = true }
-                    .foregroundStyle(Palette.green).frame(maxWidth: .infinity)
+                RestoreButton(isAsking: $isAskingToRestore)
             }
         }
         .pageTop(SettingsPage.volume.title)
@@ -180,6 +179,7 @@ func decibelText(_ decibels: Double) -> String {
 /// When and how many songs are added, and which.
 struct QueueSettings: View {
     @Environment(AppServices.self) private var services
+    @State var isAskingToRestore = false
 
     var body: some View {
         let endless = services.endlessSettings
@@ -221,9 +221,19 @@ struct QueueSettings: View {
                 } header: {
                     if endless.note == nil { ScopeHeading(SettingsWord.yourAccount.text) }
                 }
+                if !endless.hasUsualTiming {
+                    RestoreButton(isAsking: $isAskingToRestore).disabled(!endless.canChange)
+                }
             }
         }
         .pageTop(SettingsPage.queue.title)
+        .question(SettingsWord.askRestoreQueue.text, isPresented: $isAskingToRestore) {
+            Button(SettingsWord.cancel.text, role: .cancel) {}
+            Button(SettingsWord.save.text) { endless.restoreTiming() }
+        } message: {
+            Text(
+                "\(SettingsWord.songsToAdd.text) · \(EndlessSettings.usualBatch)\n\(SettingsWord.addWhenLeft.text) · \(EndlessSettings.usualRemaining)")
+        }
         .task(id: services.connection.isOnline) { await endless.load() }
     }
 }
@@ -244,6 +254,17 @@ private struct ConflictAnswers: View {
         let settings = services.endlessSettings
         Button { Task { await settings.settle(keepsMine: true) } } label: { Text(SettingsWord.keepMine.text).frame(maxWidth: width) }
         Button { Task { await settings.settle(keepsMine: false) } } label: { Text(SettingsWord.useAccount.text).frame(maxWidth: width) }
+    }
+}
+
+/// Below settings that are not as at first.
+private struct RestoreButton: View {
+    @Binding var isAsking: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button(SettingsWord.restore.text) { isAsking = true }
+            .foregroundStyle(isEnabled ? Palette.green : Palette.textMuted).frame(maxWidth: .infinity)
     }
 }
 

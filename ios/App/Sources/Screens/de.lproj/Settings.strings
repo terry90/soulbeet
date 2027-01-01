@@ -58,6 +58,7 @@
 "android_settings_preamp_gain" = "Lautstärkeanpassung";
 "settings.advanced.reset" = "Standardwerte wiederherstellen";
 "android_settings_volume_reset" = "Lautstärke auf diesem Telefon zurücksetzen?";
+"android_settings_queue_reset" = "Automatisches Auffüllen der Warteschlange für dein Konto zurücksetzen?";
 "android_common_save" = "Speichern";
 "android_common_cancel" = "Abbrechen";
 "settings.language.label" = "Anzeigesprache";
