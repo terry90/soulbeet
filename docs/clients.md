@@ -108,7 +108,7 @@ Some choices follow you when you change players. Others stay where you made them
 - **Each player** keeps its own theme, volume adjustments, notification permissions and offline downloads. Receiving a shared song and showing an alert for it are separate choices.
 - **Language** in **General** follows your account. Choose **Auto (System)** to use each device’s language. On Android and desktop, both selecting a language and returning to Auto work offline. If your server lacks language support, the change stays local until you reconnect to a compatible server. Disconnecting the account clears the local choice. On iPhone, the choice applies to that iPhone only and matches the language iOS has for Soulbeet in its own settings.
 
-**Advanced** contains **Listening history**, **Volume** and **Queue and radio**. Android phones also have [Follow other devices](#soulbeet-connect). The [web app](configuration.md#settings-in-the-web-ui) adds **Ratings from other apps**. Desktop adds **Device details** for playback and file locations.
+**Advanced** contains **Listening history**, **Volume** and **Queue and radio**. Android phones and iPhones also have [Follow other devices](#soulbeet-connect). The [web app](configuration.md#settings-in-the-web-ui) adds **Ratings from other apps**. Desktop adds **Device details** for playback and file locations.
 
 ## Discovery previews in listening history
 
@@ -244,7 +244,7 @@ Soulbeet Connect uses a live connection (`WS /api/ws/connect`) to show your play
 
 On Android, reopening the app brings back the phone's queue and your place in the song. If Android stopped the player, the queue comes back paused. If the widget or notification showed another device while the app was closed, the app keeps controlling it.
 
-By default, the phone automatically controls the device playing music only when its own queue is empty. To use your phone as a remote even with a paused queue, turn on **Settings > Advanced > Follow other devices**. This setting applies only to this phone. To return to your saved position without moving the music, open **Devices**, tap **This phone** and choose your paused song.
+By default, an Android phone automatically controls the device playing music only when its own queue is empty, and an iPhone only when you choose the device. To use your phone as a remote even with a paused queue, turn on **Settings > Advanced > Follow other devices**. This setting applies only to this phone. An iPhone follows while Soulbeet is open, and not while a Cast speaker is connected or another app plays sound. To return to your saved position without moving the music, open **Devices**, tap **This phone** and choose your paused song. On iPhone, choose **Stop Controlling** in the menu of the device.
 
 **Devices** shows where the music is and every other place to listen:
 

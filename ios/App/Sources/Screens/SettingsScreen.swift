@@ -60,7 +60,7 @@ enum SettingsPage: CaseIterable {
             [SettingsWord.offlineOnly, .receiveShares, .shareHistory, .oneStar, .wordTiming, .refreshLibrary, .lastSynced, .pendingChanges].map(\.text)
         case .discovery: [SettingsWord.mixes, .seasonal, .skipLive].map(\.text)
         case .account: [SettingsWord.user, .server, .disconnect].map(\.text)
-        case .advanced: [SettingsWord.changedOnly.text]
+        case .advanced: [SettingsWord.changedOnly, .followDevices].map(\.text)
         case .about: ["Version", "License"]
         case .downloads:
             [

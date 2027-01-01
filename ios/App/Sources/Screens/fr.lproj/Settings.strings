@@ -16,6 +16,8 @@
 "android_settings_advanced_summary" = "Historique, volume et file d'attente";
 "settings.advanced.changed" = "Afficher les paramètres modifiés";
 "android_settings_no_changes" = "Aucun paramètre avancé modifié";
+"android_settings_follow_devices" = "Suivre les autres appareils";
+"android_settings_follow_devices_sub" = "Quand la musique est en pause sur ce téléphone, contrôler automatiquement l’appareil qui la joue.";
 "settings.queue.summary" = "En ajouter {batch} quand il en reste {remaining}";
 "settings.scope.device" = "Cet appareil";
 "settings.scope.account" = "Votre compte";

@@ -21,6 +21,8 @@ enum SettingsWord: String, CaseIterable {
     case aboutAdvanced = "android_settings_advanced_summary"
     case changedOnly = "settings.advanced.changed"
     case noChanges = "android_settings_no_changes"
+    case followDevices = "android_settings_follow_devices"
+    case aboutFollowDevices = "android_settings_follow_devices_sub"
     case queueChoice = "settings.queue.summary"
     case thisDevice = "settings.scope.device"
     case yourAccount = "settings.scope.account"

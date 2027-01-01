@@ -14,7 +14,7 @@ struct SettingsSearchTests {
     @Test(arguments: [
         ("quality", SettingsPage.downloads, "Playback quality"), (" THEME ", .general, "Theme"), ("offline", .library, "Offline only"),
         ("concurrent", .downloads, "Concurrent downloads"), ("confirm", .password, "Confirm new password"), ("new code", .link, "Generate new code"), ("disconnect", .account, "Disconnect from server"), ("songs to", .queue, "Songs to add"),
-        ("method", .volume, "Volume method"), ("changed", .advanced, "Show changed settings"),
+        ("method", .volume, "Volume method"), ("changed", .advanced, "Show changed settings"), ("follow", .advanced, "Follow other devices"),
         ("licen", .about, "License"), ("receive", .library, "Receive shared music"), ("word t", .library, "Look up word timing"),
         ("limit", .downloads, "Music storage limit"), ("favorites", .downloads, "Favorites"), ("radar", .downloads, "Weekly Radar"),
         ("skip live", .discovery, "Skip live recordings"), ("discovery mix", .discovery, "Discovery mixes"),

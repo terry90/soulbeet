@@ -16,6 +16,8 @@
 "android_settings_advanced_summary" = "Hörverlauf, Lautstärke und Warteschlange";
 "settings.advanced.changed" = "Geänderte Einstellungen anzeigen";
 "android_settings_no_changes" = "Keine Änderungen unter „Erweitert“";
+"android_settings_follow_devices" = "Anderen Geräten folgen";
+"android_settings_follow_devices_sub" = "Wenn die Musik auf diesem Handy pausiert, automatisch das Gerät steuern, auf dem sie spielt.";
 "settings.queue.summary" = "{remaining} Titel übrig → {batch} hinzufügen";
 "settings.scope.device" = "Dieses Gerät";
 "settings.scope.account" = "Dein Konto";

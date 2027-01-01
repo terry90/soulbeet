@@ -52,6 +52,7 @@ final class AppServices {
     let picks: SourcePicks
     let direct: DirectSearch
     let remote: RemotePlayer
+    private let follower: DeviceFollower
     let route: AudioRoute
     let cast: CastService
     private let arriving: ArrivingMusic
@@ -184,6 +185,9 @@ final class AppServices {
             offers: { session.offersClips }, isElsewhere: { [player] in remote.device != nil || player.isElsewhere },
             isOutputTaken: { silent.ownsSession }
         ) { session.core }
+        follower = DeviceFollower(devices: devices, remote: remote, mover: mover, player: player, settings: connection.settings) { [weak clips] in
+            cast.state != .none || clips?.isHeard == true || AVAudioSession.sharedInstance().isOtherAudioPlaying
+        }
         devices.isPreviewHeard = { [weak clips] in clips?.isHeard ?? false }
         let outside = OutsidePress(player: player, cast: cast, devices: devices, remote: remote, silent: silent)
         self.outside = outside
@@ -475,6 +479,7 @@ final class AppServices {
         downloads.screenChanged(isOnScreen: isOnScreen)
         cast.screenChanged(isOnScreen: isOnScreen)
         devices.screenChanged(isOnScreen: isOnScreen)
+        follower.isOnScreen = isOnScreen
         edits.isOnScreen = isOnScreen
         outside.isOnScreen = isOnScreen
         alerts.isOnScreen = isOnScreen

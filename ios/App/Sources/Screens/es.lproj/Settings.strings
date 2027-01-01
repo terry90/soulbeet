@@ -16,6 +16,8 @@
 "android_settings_advanced_summary" = "Historial, volumen y cola";
 "settings.advanced.changed" = "Mostrar ajustes modificados";
 "android_settings_no_changes" = "Sin cambios en Avanzados";
+"android_settings_follow_devices" = "Seguir otros dispositivos";
+"android_settings_follow_devices_sub" = "Si la música está en pausa en este teléfono, controla automáticamente el dispositivo que la reproduce.";
 "settings.queue.summary" = "Añadir {batch} al quedar {remaining}";
 "settings.scope.device" = "Este dispositivo";
 "settings.scope.account" = "Tu cuenta";

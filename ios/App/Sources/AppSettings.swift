@@ -46,6 +46,8 @@ final class AppSettings {
     var usesPlaceForWeather: Bool { didSet { defaults?.set(usesPlaceForWeather, forKey: "usesPlaceForWeather") } }
     /// Nothing leaves the phone. For checks, the launch argument "-offlineOnly YES" does the same until the next start.
     var isOfflineOnly: Bool { didSet { defaults?.set(isOfflineOnly, forKey: "offlineOnly") } }
+    /// While nothing plays here, the iPhone controls the device that plays.
+    var followsDevices: Bool { didSet { defaults?.set(followsDevices, forKey: "followsDevices") } }
     var lookChoice: Look { didSet { defaults?.set(lookChoice.rawValue, forKey: "look") } }
     /// The look that applies on this phone.
     var look: Look { .shown(choice: lookChoice, supportsGlass: Look.supportsGlass) }
@@ -76,6 +78,7 @@ final class AppSettings {
         showsShareAlerts = defaults?.bool(forKey: "showsShareAlerts") ?? false
         usesPlaceForWeather = defaults?.bool(forKey: "usesPlaceForWeather") ?? false
         isOfflineOnly = defaults.map(Self.isOfflineOnly) ?? false
+        followsDevices = defaults?.bool(forKey: "followsDevices") ?? false
         lookChoice = defaults?.string(forKey: "look").flatMap(Look.init) ?? .glass
         theme = defaults?.string(forKey: "theme").flatMap(Theme.init) ?? .midnight
         deviceName = defaults.map(Self.deviceName) ?? "iPhone"

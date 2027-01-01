@@ -16,6 +16,8 @@
 "android_settings_advanced_summary" = "History, volume and queue";
 "settings.advanced.changed" = "Show changed settings";
 "android_settings_no_changes" = "No changes in Advanced";
+"android_settings_follow_devices" = "Follow other devices";
+"android_settings_follow_devices_sub" = "If music is paused on this phone, automatically control the device that’s playing.";
 "settings.queue.summary" = "Add {batch} with {remaining} left";
 "settings.scope.device" = "This device";
 "settings.scope.account" = "Your account";

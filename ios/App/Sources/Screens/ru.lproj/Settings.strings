@@ -16,6 +16,8 @@
 "android_settings_advanced_summary" = "История, громкость и очередь";
 "settings.advanced.changed" = "Показать изменённые настройки";
 "android_settings_no_changes" = "В разделе «Дополнительно» нет изменений";
+"android_settings_follow_devices" = "Следовать за музыкой";
+"android_settings_follow_devices_sub" = "Если музыка на телефоне на паузе, автоматически управлять устройством, на котором она играет.";
 "settings.queue.summary" = "Добавлять {batch}, когда останется {remaining}";
 "settings.scope.device" = "Это устройство";
 "settings.scope.account" = "Ваш аккаунт";

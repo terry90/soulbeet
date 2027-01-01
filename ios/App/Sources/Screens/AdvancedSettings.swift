@@ -5,7 +5,9 @@ struct AdvancedSettings: View {
     @State var changedOnly = false
 
     var body: some View {
+        @Bindable var settings = services.connection.settings
         let pages = services.advancedPages(changedOnly: changedOnly)
+        let showsFollow = !changedOnly || settings.followsDevices
         CardList {
             Section {
                 Switch(SettingsWord.changedOnly.text, isOn: $changedOnly)
@@ -16,7 +18,13 @@ struct AdvancedSettings: View {
                         NavigationLink(value: page) { SettingsRow(page: page, detail: services.choice(on: page)) }
                     }
                 }
-            } else {
+            }
+            if showsFollow {
+                Section {
+                    Switch(SettingsWord.followDevices.text, detail: SettingsWord.aboutFollowDevices.text, isOn: $settings.followsDevices)
+                }
+            }
+            if pages.isEmpty, !showsFollow {
                 Text(SettingsWord.noChanges.text).role(.body).foregroundStyle(Palette.textSecondary)
                     .listRowBackground(Color.clear)
             }
