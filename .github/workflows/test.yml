@@ -112,6 +112,7 @@ jobs:
         run: >
           sudo apt-get update && sudo apt-get install -y --no-install-recommends
           pkg-config libssl-dev libmpv-dev libwebkit2gtk-4.1-dev libgtk-3-dev libdbus-1-dev libxdo-dev
+          dbus-daemon libglib2.0-bin xvfb xauth xdotool
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
@@ -124,8 +125,11 @@ jobs:
       - name: Test desktop crate (including headless libmpv smoke tests)
         run: cargo test -p desktop --locked
 
+      - name: Check Linux media controls without animation frames
+        run: xvfb-run -a bash desktop/packaging/test-linux-media-controls.sh
+
       - name: Lint desktop crate
-        run: cargo clippy -p desktop --all-targets --locked -- -D warnings
+        run: cargo clippy -p desktop --all-targets --features linux-smoke --locked -- -D warnings
 
   # The macOS-only code (app menu, menu bar status item) does not build on Linux.
   desktop-macos:
