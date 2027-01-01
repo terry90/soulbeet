@@ -14,6 +14,9 @@
 "android_settings_discovery_summary" = "Mixes, taste and weather";
 "android_settings_account_summary" = "Server and sign-out";
 "android_settings_advanced_summary" = "History, volume and queue";
+"settings.advanced.changed" = "Show changed settings";
+"android_settings_no_changes" = "No changes in Advanced";
+"settings.queue.summary" = "Add {batch} with {remaining} left";
 "settings.scope.device" = "This device";
 "settings.scope.account" = "Your account";
 "android_settings_volume_switch" = "Keep volume consistent";

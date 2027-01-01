@@ -14,6 +14,9 @@
 "android_settings_discovery_summary" = "Mix, goûts et météo";
 "android_settings_account_summary" = "Serveur et déconnexion";
 "android_settings_advanced_summary" = "Historique, volume et file d'attente";
+"settings.advanced.changed" = "Afficher les paramètres modifiés";
+"android_settings_no_changes" = "Aucun paramètre avancé modifié";
+"settings.queue.summary" = "En ajouter {batch} quand il en reste {remaining}";
 "settings.scope.device" = "Cet appareil";
 "settings.scope.account" = "Votre compte";
 "android_settings_volume_switch" = "Garder un volume constant";

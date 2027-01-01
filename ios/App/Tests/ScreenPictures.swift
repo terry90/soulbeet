@@ -1577,6 +1577,14 @@ struct SheetPictures {
                 try stage.save("settings-\(page)-\(name)-\(look)-\(size)")
             }
         }
+        try await stage.show(NavigationStack { AdvancedSettings(changedOnly: true) }, size: size)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("settings-advanced-unchanged-\(look)-\(size)")
+        stage.services.connection.settings.balance = .album
+        try await stage.show(NavigationStack { AdvancedSettings(changedOnly: true) }, size: size)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("settings-advanced-changed-\(look)-\(size)")
+        stage.services.connection.settings.balance = .automatic
         stage.alerts.allows = false
         await stage.services.alerts.turn(on: true)
         try await stage.show(NavigationStack { GeneralSettings() }, size: size)

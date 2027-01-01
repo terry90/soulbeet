@@ -15,6 +15,8 @@ final class EndlessSettings {
     /// The last change was refused, and the old choice is back.
     private(set) var isNotSaved = false
     var isKnown: Bool { now != Self.unknown }
+    /// How much is added, when and from what, as at first. Every app has the same numbers.
+    var hasUsualQueue: Bool { now.batchSize == 5 && now.triggerRemaining == 2 && !now.includeDiscovery }
 
     /// Only the answer to the latest question counts.
     @ObservationIgnored private var turn = 0

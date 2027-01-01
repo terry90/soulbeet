@@ -14,7 +14,7 @@ struct SettingsSearchTests {
     @Test(arguments: [
         ("quality", SettingsPage.downloads, "Playback quality"), (" THEME ", .general, "Theme"), ("offline", .library, "Offline only"),
         ("concurrent", .downloads, "Concurrent downloads"), ("confirm", .password, "Confirm new password"), ("new code", .link, "Generate new code"), ("disconnect", .account, "Disconnect from server"), ("songs to", .queue, "Songs to add"),
-        ("method", .volume, "Volume method"),
+        ("method", .volume, "Volume method"), ("changed", .advanced, "Show changed settings"),
         ("licen", .about, "License"), ("receive", .library, "Receive shared music"), ("word t", .library, "Look up word timing"),
         ("limit", .downloads, "Music storage limit"), ("favorites", .downloads, "Favorites"), ("radar", .downloads, "Weekly Radar"),
         ("skip live", .discovery, "Skip live recordings"), ("discovery mix", .discovery, "Discovery mixes"),
@@ -26,7 +26,7 @@ struct SettingsSearchTests {
     }
 
     /// Words people know from other apps.
-    @Test(arguments: [("replaygain", SettingsPage.volume), ("endless", .queue), ("scrobble", .advanced), ("qr", .link), ("log out", .account), ("sign out", .account)])
+    @Test(arguments: [("replaygain", SettingsPage.volume), ("endless", .queue), ("scrobble", .history), ("count plays", .history), ("qr", .link), ("log out", .account), ("sign out", .account)])
     func knowsOtherNames(words: String, page: SettingsPage) { #expect(found(words) == [SettingsHit(page: page)]) }
 
     @Test func findsAPageByItsName() { #expect(found("discovery").contains { $0.page == .discovery }) }
@@ -44,7 +44,7 @@ struct SettingsSearchTests {
     /// Otherwise a search would lead to a page without the setting.
     @Test func everySettingIsInThePages() throws {
         let screens = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../Sources/Screens")
-        let source = try ["SettingsPages", "AccountSettings", "PasswordScreen", "LinkDeviceScreen", "GeneralSettings", "LibrarySettings", "MixSettingsScreen", "TasteSettingsScreen"]
+        let source = try ["SettingsPages", "AccountSettings", "AdvancedSettings", "PasswordScreen", "LinkDeviceScreen", "GeneralSettings", "LibrarySettings", "MixSettingsScreen", "TasteSettingsScreen"]
             .map { try String(contentsOf: screens.appending(path: "\($0).swift"), encoding: .utf8) }.joined()
         for page in SettingsPage.allCases {
             #expect(!page.settings.isEmpty)

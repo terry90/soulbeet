@@ -60,7 +60,7 @@ enum SettingsPage: CaseIterable {
             [SettingsWord.offlineOnly, .receiveShares, .shareHistory, .oneStar, .wordTiming, .refreshLibrary, .lastSynced, .pendingChanges].map(\.text)
         case .discovery: [SettingsWord.mixes, .seasonal, .skipLive].map(\.text)
         case .account: [SettingsWord.user, .server, .disconnect].map(\.text)
-        case .advanced: ["Count Plays"]
+        case .advanced: [SettingsWord.changedOnly.text]
         case .about: ["Version", "License"]
         case .downloads:
             [
@@ -84,7 +84,7 @@ enum SettingsPage: CaseIterable {
         case .queue: ["Endless"]
         case .account: ["Log Out", "Sign Out"]
         case .link: ["QR Code", "Pair"]
-        case .advanced: ["Scrobble"]
+        case .history: ["Count Plays", "Scrobble"]
         default: []
         }
     }
@@ -174,7 +174,7 @@ struct SettingsScreen: View {
     }
 }
 
-private struct SettingsRow: View {
+struct SettingsRow: View {
     let page: SettingsPage
     let detail: String
     @Environment(\.dynamicTypeSize) private var size

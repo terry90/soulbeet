@@ -14,6 +14,9 @@
 "android_settings_discovery_summary" = "Миксы, вкусы и погода";
 "android_settings_account_summary" = "Сервер и выход из аккаунта";
 "android_settings_advanced_summary" = "История, громкость и очередь";
+"settings.advanced.changed" = "Показать изменённые настройки";
+"android_settings_no_changes" = "В разделе «Дополнительно» нет изменений";
+"settings.queue.summary" = "Добавлять {batch}, когда останется {remaining}";
 "settings.scope.device" = "Это устройство";
 "settings.scope.account" = "Ваш аккаунт";
 "android_settings_volume_switch" = "Выравнивать громкость";

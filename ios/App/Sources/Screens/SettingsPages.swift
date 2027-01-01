@@ -1,44 +1,5 @@
 import SwiftUI
 
-struct AdvancedSettings: View {
-    @Environment(AppServices.self) private var services
-    @State private var playsError: String?
-
-    var body: some View {
-        let plays = services.discoveryPlays
-        CardList {
-            Section {
-                NavigationLink(value: SettingsPage.volume) {
-                    LabeledContent(SettingsPage.volume.title, value: services.connection.settings.balance.name)
-                }
-                NavigationLink(SettingsPage.queue.title, value: SettingsPage.queue)
-            }
-            Section {
-                Switch("Count Plays", isOn: Binding { plays.isOn ?? false } set: { countPlays($0) })
-                    .disabled(plays.isOn == nil || plays.isSaving || !services.connection.isOnline)
-                if let playsError { Text(playsError).role(.small).foregroundStyle(Palette.gold) }
-            } header: {
-                ListHeading("Listening History")
-            } footer: {
-                ListNote("Counts Discovery songs, even if you drop them later. For your whole account, on every device.")
-            }
-        }
-        .pageTop(SettingsPage.advanced.title)
-        .task(id: services.connection.isOnline) { await plays.load() }
-    }
-
-    private func countPlays(_ on: Bool) {
-        playsError = nil
-        Task {
-            do {
-                try await services.discoveryPlays.set(on)
-            } catch {
-                playsError = "Not changed. \(plainText(error))"
-            }
-        }
-    }
-}
-
 struct AboutPage: View {
     var body: some View {
         CardList {

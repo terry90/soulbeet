@@ -112,7 +112,7 @@ Some choices follow you when you change players. Others stay where you made them
 
 ## Discovery previews in listening history
 
-To count songs you try even if you drop them later, go online and turn on **Settings > Advanced > Listening history > Include Discovery previews in listening history**. On iPhone, it is under **Settings > Discovery > Listening history**. This account setting starts off. It applies to new plays of rolling and seasonal previews, including ones you queue yourself. It does not keep a song, change its rating or send a live Now Playing announcement to Navidrome.
+To count songs you try even if you drop them later, go online and turn on **Settings > Advanced > Listening history > Include Discovery previews in listening history**. On iPhone, it is also under **Settings > Discovery > Listening history**. This account setting starts off. It applies to new plays of rolling and seasonal previews, including ones you queue yourself. It does not keep a song, change its rating or send a live Now Playing announcement to Navidrome.
 
 **Check sharing first.** Even if you stream directly, Soulbeet sends qualifying previews through its server. The server’s player in Navidrome may share plays with linked services even if sharing is off for your browser or phone. [Public feedback](discovery.md#soulbeet-configuration) and including previews in **Queue and radio** are separate choices.
 

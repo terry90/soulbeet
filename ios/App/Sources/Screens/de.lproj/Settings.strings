@@ -14,6 +14,9 @@
 "android_settings_discovery_summary" = "Mixe, Musikgeschmack und Wetter";
 "android_settings_account_summary" = "Server und Abmeldung";
 "android_settings_advanced_summary" = "Hörverlauf, Lautstärke und Warteschlange";
+"settings.advanced.changed" = "Geänderte Einstellungen anzeigen";
+"android_settings_no_changes" = "Keine Änderungen unter „Erweitert“";
+"settings.queue.summary" = "{remaining} Titel übrig → {batch} hinzufügen";
 "settings.scope.device" = "Dieses Gerät";
 "settings.scope.account" = "Dein Konto";
 "android_settings_volume_switch" = "Lautstärke angleichen";
