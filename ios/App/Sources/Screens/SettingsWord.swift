@@ -157,6 +157,19 @@ enum SettingsWord: String, CaseIterable {
     case historyFailed = "android_settings_history_failed"
     case previewsIncluded = "android_settings_history_on"
     case previewsExcluded = "android_settings_history_off"
+    case taste = "android_discover_taste_weather"
+    case tasteLoading = "android_discover_taste_loading"
+    case tasteFailed = "android_discover_taste_error"
+    case tasteOffline = "android_discover_taste_offline"
+    case musicOrigins = "android_discover_music_origins"
+    case homeCountry = "ios.settings.home_country"
+    case countryNotSet = "ios.settings.country_not_set"
+    case searchList = "nav.search"
+    case weatherCity = "discover.weather_city_label"
+    case cityExample = "android_discover_weather_city_placeholder"
+    case cityNotFound = "ios.settings.city_not_found"
+    case localBalance = "discover.local_music_balance"
+    case localShare = "ios.settings.local_share"
 
     var text: String { text(in: AppLanguage.shared.bundle) }
 

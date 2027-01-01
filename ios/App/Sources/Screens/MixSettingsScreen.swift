@@ -44,6 +44,7 @@ struct DiscoverySettings: View {
                 .disabled(!mixes.canChange)
             }
             Section {
+                NavigationLink(SettingsPage.taste.title, value: SettingsPage.taste)
                 NavigationLink(value: SettingsPage.history) {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(SettingsPage.history.title)

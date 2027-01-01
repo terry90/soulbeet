@@ -149,3 +149,16 @@
 "android_settings_history_failed" = "Deine Einstellung zum Hörverlauf ließ sich nicht bestätigen. Stell die Verbindung wieder her und versuch es erneut.";
 "android_settings_history_on" = "Mit Vorschau aus „Entdecken“";
 "android_settings_history_off" = "Ohne Vorschau aus „Entdecken“";
+"android_discover_taste_weather" = "Geschmack & Wetter";
+"android_discover_taste_loading" = "Musikherkunft und Wettereinstellungen werden geladen...";
+"android_discover_taste_error" = "Geschmack- & Wettereinstellungen konnten gerade nicht geladen werden.";
+"android_discover_taste_offline" = "Geh online, um Geschmack & Wetter zu ändern.";
+"android_discover_music_origins" = "Deine Musikherkunft";
+"ios.settings.home_country" = "Heimatland";
+"ios.settings.country_not_set" = "Nicht festgelegt";
+"nav.search" = "Suchen";
+"discover.weather_city_label" = "Wetter-Stadt (optional)";
+"android_discover_weather_city_placeholder" = "z. B. Berlin";
+"ios.settings.city_not_found" = "Soulbeet hat diese Stadt nicht gefunden. Prüfe den Namen.";
+"discover.local_music_balance" = "Lokale Musikbalance";
+"ios.settings.local_share" = "{local}% lokal · {intl}% intl.";

@@ -1571,6 +1571,29 @@ struct SheetPictures {
     }
 
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func tasteAndHistory(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look, pages: ["/api/discovery/culture-profile": TasteSettingsTests.profile()])
+        func show(_ name: String, _ page: some View) async throws {
+            try await stage.show(NavigationStack { page }, size: size, most: 12)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-\(name)-\(look)-\(size)")
+        }
+        await stage.services.taste.load()
+        try await show("taste", TasteSettingsPage())
+        try await show("countries", CountryList(chosen: .constant("FR")))
+        try await show("history-old-server", HistorySettings())
+        stage.core.answers.history = FfiDiscoveryHistory(server: "", userId: "u1", sessionId: "s", enabled: true, generation: 1)
+        try await show("history-on", HistorySettings())
+        stage.core.answers.historyReadError = .Http(detail: "")
+        try await show("history-failed", HistorySettings())
+        try await show("discovery-failed", DiscoverySettings())
+        stage.services.sync.setOfflineOnly(true)
+        try await show("taste-offline", TasteSettingsPage())
+        stage.services.taste.close()
+        try await show("taste-away", TasteSettingsPage())
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
     func librarySettingsWithProblems(look: Look, size: DynamicTypeSize) async throws {
         let stage = try await Stage(look: look) { $0.oneStarRead = true }
         func show(_ name: String) async throws {

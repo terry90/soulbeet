@@ -289,5 +289,21 @@
   "ios.settings.limit_too_low": {
     "max_chars": 110,
     "context": "Below the music storage limit, when a lower one was refused. Like android_settings_limit_too_low, without the download folder"
+  },
+  "ios.settings.home_country": {
+    "max_chars": 32,
+    "context": "Settings row in Taste & Weather, with the chosen country beside it. Like android_discover_home_country_label, without the code"
+  },
+  "ios.settings.country_not_set": {
+    "max_chars": 24,
+    "context": "Beside Home Country and in the list of countries: no country is chosen"
+  },
+  "ios.settings.city_not_found": {
+    "max_chars": 80,
+    "context": "Below the weather city, when Save did not find it"
+  },
+  "ios.settings.local_share": {
+    "max_chars": 36,
+    "context": "Beside Local Music Balance. The end of android_discover_local_balance"
   }
 }

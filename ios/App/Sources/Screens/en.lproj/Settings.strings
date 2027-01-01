@@ -149,3 +149,16 @@
 "android_settings_history_failed" = "Couldn’t confirm your history setting. Reconnect and try again.";
 "android_settings_history_on" = "Discovery previews included";
 "android_settings_history_off" = "Discovery previews excluded";
+"android_discover_taste_weather" = "Taste & Weather";
+"android_discover_taste_loading" = "Loading your music origins and weather preferences...";
+"android_discover_taste_error" = "Could not load your Taste & Weather settings right now.";
+"android_discover_taste_offline" = "Go online to change Taste & Weather.";
+"android_discover_music_origins" = "Your Music Origins";
+"ios.settings.home_country" = "Home Country";
+"ios.settings.country_not_set" = "Not set";
+"nav.search" = "Search";
+"discover.weather_city_label" = "Weather City (optional)";
+"android_discover_weather_city_placeholder" = "e.g. Lyon";
+"ios.settings.city_not_found" = "Soulbeet couldn’t find this city. Check the name.";
+"discover.local_music_balance" = "Local Music Balance";
+"ios.settings.local_share" = "{local}% Local · {intl}% Intl";

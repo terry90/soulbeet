@@ -149,3 +149,16 @@
 "android_settings_history_failed" = "Impossible de confirmer votre choix pour l'historique. Reconnectez-vous et réessayez.";
 "android_settings_history_on" = "Aperçus Découverte inclus";
 "android_settings_history_off" = "Aperçus Découverte exclus";
+"android_discover_taste_weather" = "Goûts et météo";
+"android_discover_taste_loading" = "Chargement de vos origines musicales et préférences météo...";
+"android_discover_taste_error" = "Impossible de charger vos réglages Goûts et météo pour le moment.";
+"android_discover_taste_offline" = "Repassez en ligne pour modifier Goûts et météo.";
+"android_discover_music_origins" = "Vos origines musicales";
+"ios.settings.home_country" = "Pays d'origine";
+"ios.settings.country_not_set" = "Non défini";
+"nav.search" = "Recherche";
+"discover.weather_city_label" = "Ville météo (facultatif)";
+"android_discover_weather_city_placeholder" = "ex. Lyon";
+"ios.settings.city_not_found" = "Soulbeet n'a pas trouvé cette ville. Vérifiez le nom.";
+"discover.local_music_balance" = "Équilibre musical local";
+"ios.settings.local_share" = "{local}% local · {intl}% intl.";

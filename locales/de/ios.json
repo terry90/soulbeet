@@ -75,5 +75,9 @@
   "ios.settings.wifi_only": "Nur im WLAN.",
   "ios.settings.storage_used": "{used} belegt · {tracks}",
   "ios.settings.storage_free": "{free} frei",
-  "ios.settings.limit_too_low": "Zu wenig Platz für deine Downloads. Entferne gespeicherte Musik oder wähle ein höheres Limit."
+  "ios.settings.limit_too_low": "Zu wenig Platz für deine Downloads. Entferne gespeicherte Musik oder wähle ein höheres Limit.",
+  "ios.settings.home_country": "Heimatland",
+  "ios.settings.country_not_set": "Nicht festgelegt",
+  "ios.settings.city_not_found": "Soulbeet hat diese Stadt nicht gefunden. Prüfe den Namen.",
+  "ios.settings.local_share": "{local}% lokal · {intl}% intl."
 }

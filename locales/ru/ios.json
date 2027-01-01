@@ -83,5 +83,9 @@
   "ios.settings.wifi_only": "Только по Wi-Fi.",
   "ios.settings.storage_used": "Занято {used} · {tracks}",
   "ios.settings.storage_free": "свободно {free}",
-  "ios.settings.limit_too_low": "Для загрузок мало места. Удалите часть музыки или увеличьте лимит."
+  "ios.settings.limit_too_low": "Для загрузок мало места. Удалите часть музыки или увеличьте лимит.",
+  "ios.settings.home_country": "Основная страна",
+  "ios.settings.country_not_set": "Не указана",
+  "ios.settings.city_not_found": "Soulbeet не нашёл этот город. Проверьте название.",
+  "ios.settings.local_share": "{local}% местн. · {intl}% мир"
 }

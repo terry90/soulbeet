@@ -149,3 +149,16 @@
 "android_settings_history_failed" = "Не удалось подтвердить настройку истории. Подключитесь к сети и повторите попытку.";
 "android_settings_history_on" = "Превью из Обзора учитываются";
 "android_settings_history_off" = "Превью из Обзора не учитываются";
+"android_discover_taste_weather" = "Вкус и погода";
+"android_discover_taste_loading" = "Загрузка настроек вкуса и погоды...";
+"android_discover_taste_error" = "Не удалось загрузить настройки вкуса и погоды.";
+"android_discover_taste_offline" = "Выйдите в сеть, чтобы изменить вкус и погоду.";
+"android_discover_music_origins" = "Ваша география музыки";
+"ios.settings.home_country" = "Основная страна";
+"ios.settings.country_not_set" = "Не указана";
+"nav.search" = "Поиск";
+"discover.weather_city_label" = "Город для погоды (необязательно)";
+"android_discover_weather_city_placeholder" = "напр. Казань";
+"ios.settings.city_not_found" = "Soulbeet не нашёл этот город. Проверьте название.";
+"discover.local_music_balance" = "Баланс локальной музыки";
+"ios.settings.local_share" = "{local}% местн. · {intl}% мир";

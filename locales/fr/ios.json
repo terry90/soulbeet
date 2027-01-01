@@ -75,5 +75,9 @@
   "ios.settings.wifi_only": "Uniquement en Wi-Fi.",
   "ios.settings.storage_used": "{used} utilisés · {tracks}",
   "ios.settings.storage_free": "{free} disponibles",
-  "ios.settings.limit_too_low": "Espace insuffisant pour vos téléchargements. Supprimez des titres ou augmentez la limite."
+  "ios.settings.limit_too_low": "Espace insuffisant pour vos téléchargements. Supprimez des titres ou augmentez la limite.",
+  "ios.settings.home_country": "Pays d'origine",
+  "ios.settings.country_not_set": "Non défini",
+  "ios.settings.city_not_found": "Soulbeet n'a pas trouvé cette ville. Vérifiez le nom.",
+  "ios.settings.local_share": "{local}% local · {intl}% intl."
 }

@@ -119,7 +119,8 @@ struct WrappingRow: Layout {
         var (x, y, height, widest) = (CGFloat.zero, CGFloat.zero, CGFloat.zero, CGFloat.zero)
         for view in views {
             let size = view.sizeThatFits(ProposedViewSize(width: width, height: nil))
-            if x > 0, x + size.width > width {
+            // The widths do not add up exactly.
+            if x > 0, x + size.width > width + 0.01 {
                 (x, y) = (0, y + height + lineSpacing)
                 height = 0
             }

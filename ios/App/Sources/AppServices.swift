@@ -30,6 +30,7 @@ final class AppServices {
     let imports: ImportActions
     let care: CareStore
     let discoveryPlays: DiscoveryPlays
+    let taste: TasteSettings
     let libraryPreferences: LibraryPreferences
     let mixSettings: MixSettings
     let recorder: ListenRecorder
@@ -199,6 +200,7 @@ final class AppServices {
             choices: { arriving.turn + remote.starts }
         ) { session.core }
         self.requests = requests
+        taste = TasteSettings(reader: reader, writer: writer, connection: connection, sync: { await sync.syncNow() })
         moods = MoodStore(
             server: MoodServer(reader: reader, writer: writer), library: library, connection: connection,
             choices: { arriving.turn + remote.starts }, tell: { [player] in player.tell($0) })
@@ -242,7 +244,7 @@ final class AppServices {
         }
         player.isDownloaded = { downloads.songIDs.contains($0) }
         follow({ connection.isOnline }) { isOnline in if isOnline { sync.syncSoon() } }
-        session.beforeClosing = { [weak self, radio, keeper, edits, deleting, recorder, playlists, importer, imports, care, library, endless, moods, mixSettings, discoveryPlays, clips, alerts] in
+        session.beforeClosing = { [weak self, radio, keeper, edits, deleting, recorder, playlists, importer, imports, care, library, endless, moods, mixSettings, discoveryPlays, taste, clips, alerts] in
             clips.close()
             cast.close()
             remote.close()
@@ -269,6 +271,7 @@ final class AppServices {
             moods.close()
             mixSettings.close()
             discoveryPlays.close()
+            taste.close()
             self?.openedSong = nil
             // The last changes can still go out, and the next account must be able to sign in.
             if connection.settings.isOfflineOnly { sync.setOfflineOnly(false) }
