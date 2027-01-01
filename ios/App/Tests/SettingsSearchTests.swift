@@ -17,6 +17,7 @@ struct SettingsSearchTests {
         ("method", .volume, "Volume method"), ("previews", .queue, "Include Discovery previews"),
         ("licen", .about, "License"), ("receive", .library, "Receive shared music"), ("word", .library, "Look up word timing"),
         ("limit", .downloads, "Music storage limit"), ("favorites", .downloads, "Favorites"), ("radar", .downloads, "Weekly Radar"),
+        ("skip live", .discovery, "Skip live recordings"), ("discovery mix", .discovery, "Discovery mixes"),
         ("one star", .library, "Delete library songs I rate one star"),
     ])
     func findsThePageOfASetting(words: String, page: SettingsPage, setting: String) {

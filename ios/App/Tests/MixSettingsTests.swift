@@ -37,41 +37,66 @@ struct MixSettingsTests {
     func limitsAreChecked(count: Int, days: Int, name: String) async throws {
         var new = try mix()
         (new.trackCount, new.days, new.name) = (UInt32(count), UInt32(days), name)
-        #expect(await !mixes.save(new) && mixes.problem != nil && core.answers.sentMixes.isEmpty)
+        #expect(!mixes.canSave(new))
+        #expect(await !mixes.save(new) && core.answers.sentMixes.isEmpty)
     }
 
-    @Test func fewerDaysWarn() throws {
-        var new = try mix()
+    /// Songs that were not kept can then go sooner, also while the mix is off.
+    @Test(arguments: ["conservative", "adventurous"]) func fewerDaysWarn(profile: String) throws {
+        var new = try mix(profile)
         new.days -= 1
-        #expect(mixes.risks(of: new) == [.fewerDays])
+        #expect(mixes.shortens(new))
         new.days += 2
-        #expect(mixes.risks(of: new).isEmpty)
-    }
-
-    @Test func turningOffWarns() throws {
-        var new = try mix()
-        new.enabled = false
-        #expect(mixes.risks(of: new) == [.turnsOff])
-        #expect(mixes.risks(of: try mix("balanced")).isEmpty)
+        #expect(!mixes.shortens(new))
     }
 
     @Test func theLastMixStaysOn() async throws {
-        var new = try mix()
-        new.enabled = false
-        // The second one is on, too.
-        #expect(mixes.objection(to: new) == nil)
-        #expect(await mixes.save(new))
-        var last = try mix("balanced")
-        last.enabled = false
-        #expect(await !mixes.save(last) && mixes.problem == "To stop all mixes, turn off Discovery Mixes.")
-        #expect(core.answers.sentMixes.count == 1)
+        #expect(mixes.last == nil)
+        #expect(await mixes.turn(.mix("conservative"), on: false))
+        #expect(mixes.last == "balanced")
+        #expect(await !mixes.turn(.mix("balanced"), on: false))
+        #expect(try mix("balanced").enabled && core.answers.sentMixes.count == 1)
     }
 
-    @Test func theSwitchSendsOnlyItself() async throws {
-        let old = try #require(mixes.known)
-        #expect(await mixes.setOn(false))
-        let sent = try #require(core.answers.sentMixes.first?.updated)
-        #expect(!sent.enabled && sent.mixes == old.mixes && mixes.known?.enabled == false)
+    @Test(arguments: [MixSettings.Part.all, .seasonal, .mix("balanced")], [false, true])
+    func aSwitchSendsOnlyItself(part: MixSettings.Part, on: Bool) async throws {
+        var old = FfiDiscoveryMixSettings.fake(isOn: !on)
+        old.seasonal = !on
+        old.mixes[1].enabled = !on
+        core.answers.mixSettings = old
+        await mixes.load()
+        #expect(await mixes.turn(part, on: on))
+        switch part {
+        case .all: old.enabled = on
+        case .seasonal: old.seasonal = on
+        case .mix: old.mixes[1].enabled = on
+        }
+        #expect(core.answers.sentMixes.map(\.updated) == [old] && mixes.known == old)
+    }
+
+    @Test func liveRecordingsCanBeSkipped() async throws {
+        var new = try #require(mixes.known)
+        #expect(await mixes.skipLive(false))
+        new.skipLive = false
+        #expect(core.answers.sentMixes.map(\.updated) == [new])
+    }
+
+    /// The question before turning something off names what goes.
+    @Test func saysWhatStops() async throws {
+        #expect(mixes.stopped(by: .all) == ["Comfort Zone", "Fresh Mix"])
+        #expect(mixes.stopped(by: .mix("balanced")) == ["Fresh Mix"])
+        #expect(mixes.stopped(by: .seasonal) == ["Seasonal mixes"])
+        core.answers.mixSettings = .fake(isOn: false)
+        await mixes.load()
+        #expect(mixes.stopped(by: .mix("balanced")) == [])
+    }
+
+    /// The switch must not jump back while the server thinks.
+    @Test func showsTheChoiceOnItsWay() async throws {
+        async let saved = mixes.turn(.seasonal, on: false)
+        while !mixes.isSaving { await Task.yield() }
+        #expect(mixes.now?.seasonal == false && mixes.known?.seasonal == true)
+        #expect(await saved)
     }
 
     @Test func nothingChangedSendsNothing() async throws {
@@ -85,7 +110,7 @@ struct MixSettingsTests {
         var new = try mix()
         new.trackCount = 25
         #expect(await !mixes.save(new))
-        #expect(mixes.problem == "Changed on another device. Check it and save again.")
+        #expect(mixes.problem == .mixesFailed)
         #expect(try mix("balanced").days == 30 && core.answers.sentMixes.count == 1 && !mixes.isSaving)
     }
 
@@ -111,23 +136,46 @@ struct MixSettingsTests {
         connection.settings.isOfflineOnly = true
         defer { connection.settings.isOfflineOnly = false }
         #expect(!mixes.canChange)
-        #expect(await !mixes.setOn(false))
+        #expect(await !mixes.turn(.all, on: false))
+        #expect(mixes.note?.word == .mixesOffline)
         #expect(core.answers.sentMixes.isEmpty)
     }
 
     @Test func anOlderServerHasNone() async {
         core.answers.mixSettings = nil
         await mixes.load()
-        #expect(!mixes.isOffered && mixes.known == nil && mixes.problem == nil)
+        #expect(!mixes.isOffered && mixes.known == nil && mixes.note?.word == .updateServer)
+    }
+
+    /// A note says what stands in the way, and Refresh asks again.
+    @Test func saysWhatIsWrong() async {
+        #expect(mixes.note == nil)
+        core.answers.mixError = .Http(detail: "")
+        #expect(await !mixes.turn(.all, on: false))
+        #expect(mixes.note?.word == .mixesFailed && mixes.note?.isProblem == true)
+        core.answers.mixSettings?.playlistRepairNeeded = true
+        await mixes.load()
+        #expect(mixes.problem == nil && mixes.note?.word == .playlistFailed)
+        core.answers.mixReadError = .Http(detail: "")
+        await mixes.load()
+        #expect(mixes.note?.word == .mixesFailed && mixes.known != nil)
+        mixes.close()
+        #expect(mixes.note?.word == .loadingChoice)
     }
 
     @Test func textsAreShort() throws {
         var new = try mix()
         (new.trackCount, new.days) = (1, 1)
-        #expect(mixText(new) == "1 song · 1 day")
+        #expect(mixText(new) == "1 song · 1 day to decide")
         (new.trackCount, new.days) = (10, 7)
-        #expect(mixText(new) == "10 songs · 7 days")
-        new.enabled = false
-        #expect(mixText(new) == "Off")
+        #expect(mixText(new) == "10 songs · 7 days to decide")
+    }
+
+    /// Only the names that the server gives by itself are translated.
+    @Test(arguments: [("conservative", "Comfort Zone", "Komfortzone"), ("balanced", "Fresh Picks", "Frische Tipps"),
+        ("adventurous", "Deep Cuts", "Geheimtipps"), ("balanced", "Comfort Zone", "Comfort Zone"), ("balanced", "Mine", "Mine")])
+    func usualNamesAreTranslated(profile: String, name: String, german: String) throws {
+        let mix = FfiDiscoveryMix(profile: profile, enabled: true, name: name, trackCount: 10, days: 7)
+        #expect(mix.shownName(in: try Translations.bundle("de")) == german)
     }
 }

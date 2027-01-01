@@ -22,5 +22,45 @@
 			<string>%ld трека</string>
 		</dict>
 	</dict>
+	<key>vibe.modal.song_count</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld трек</string>
+			<key>few</key>
+			<string>%ld трека</string>
+			<key>many</key>
+			<string>%ld треков</string>
+			<key>other</key>
+			<string>%ld трека</string>
+		</dict>
+	</dict>
+	<key>settings.discovery.review_days</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld день на решение</string>
+			<key>few</key>
+			<string>%ld дня на решение</string>
+			<key>many</key>
+			<string>%ld дней на решение</string>
+			<key>other</key>
+			<string>%ld дня на решение</string>
+		</dict>
+	</dict>
 </dict>
 </plist>

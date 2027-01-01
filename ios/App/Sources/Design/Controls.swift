@@ -9,14 +9,19 @@ struct Switch: View {
     let note: SettingNote?
     /// It can delete something for good.
     let isRisky: Bool
+    /// Only VoiceOver says the title. The words next to the switch have their own action.
+    let hidesTitle: Bool
     @Binding var isOn: Bool
     @Environment(AppServices.self) private var services
 
-    init(_ title: String, detail: String? = nil, note: SettingNote? = nil, isRisky: Bool = false, isOn: Binding<Bool>) {
+    init(
+        _ title: String, detail: String? = nil, note: SettingNote? = nil, isRisky: Bool = false, hidesTitle: Bool = false, isOn: Binding<Bool>
+    ) {
         self.title = title
         self.detail = detail
         self.note = note
         self.isRisky = isRisky
+        self.hidesTitle = hidesTitle
         _isOn = isOn
     }
 
@@ -28,9 +33,11 @@ struct Switch: View {
             }
         }
         if services.connection.settings.look == .classic {
-            toggle.toggleStyle(ClassicSwitch(keepsWords: note != nil || isRisky, isRisky: isRisky))
+            toggle.toggleStyle(ClassicSwitch(keepsWords: note != nil || isRisky, isRisky: isRisky, hidesWords: hidesTitle))
         } else if isRisky {
             toggle.tint(Palette.red)
+        } else if hidesTitle {
+            toggle.labelsHidden()
         } else {
             toggle
         }
@@ -56,6 +63,7 @@ struct SettingNote: View {
 private struct ClassicSwitch: ToggleStyle {
     let keepsWords: Bool
     let isRisky: Bool
+    let hidesWords: Bool
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
 
@@ -63,7 +71,9 @@ private struct ClassicSwitch: ToggleStyle {
         let isOn = configuration.isOn
         Button { configuration.isOn.toggle() } label: {
             HStack(spacing: 10) {
-                configuration.label.frame(maxWidth: .infinity, alignment: .leading).opacity(isEnabled || keepsWords ? 1 : 0.5)
+                if !hidesWords {
+                    configuration.label.frame(maxWidth: .infinity, alignment: .leading).opacity(isEnabled || keepsWords ? 1 : 0.5)
+                }
                 Capsule().fill(isOn ? (isRisky ? Palette.red : Palette.greenSolid) : Palette.surfaceLow)
                     .strokeBorder(isOn ? .clear : Palette.textMuted, lineWidth: 2)
                     .frame(width: 52, height: 32)

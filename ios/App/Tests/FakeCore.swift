@@ -42,6 +42,7 @@ final class FakeCore: SessionCore {
         var history: FfiDiscoveryHistory?
         var mixSettings: FfiDiscoveryMixSettings?
         var mixError: FfiError?
+        var mixReadError: FfiError?
         var sentMixes: [(expected: FfiDiscoveryMixSettings, updated: FfiDiscoveryMixSettings)] = []
         var historyError: FfiError?
         var waiting: [FfiOutboxRow] = []
@@ -458,7 +459,10 @@ final class FakeCore: SessionCore {
         return 0
     }
 
-    func discoveryMixSettings() async throws -> FfiDiscoveryMixSettings? { answers.mixSettings }
+    func discoveryMixSettings() async throws -> FfiDiscoveryMixSettings? {
+        if let error = answers.mixReadError { throw error }
+        return answers.mixSettings
+    }
 
     func setDiscoveryMixSettings(expected: FfiDiscoveryMixSettings, updated: FfiDiscoveryMixSettings) async throws -> FfiDiscoveryMixSettings {
         state.withLock { $0.sentMixes.append((expected, updated)) }

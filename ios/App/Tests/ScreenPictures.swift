@@ -1212,8 +1212,49 @@ struct SheetPictures {
             #expect(try stage.overflow().width <= 0.5, "\(name)")
             try stage.save("mixes-\(name)-\(look)-\(size)")
         }
-        try await page("rows", CardList { Section { MixSettingsRows() } })
         try await page("one", MixPage(mix: mix))
+        var short = mix
+        (short.days, short.name) = (7, " ")
+        try await page("wrong", MixPage(mix: short))
+        await stage.services.mixSettings.turn(.mix("balanced"), on: false)
+        try await page("last", DiscoverySettings())
+        stage.core.answers.mixReadError = .Http(detail: "")
+        try await page("failed", DiscoverySettings())
+        try await page("one-failed", MixPage(mix: mix))
+    }
+
+    /// The words of a mix lead to its page. Its switch asks before it stops the mix.
+    @Test(arguments: Look.allCases)
+    func aMixHasAPageAndASwitch(look: Look) async throws {
+        let stage = try await Stage(look: look) { $0.mixSettings = .fake() }
+        await stage.services.mixSettings.load()
+        try await stage.show(NavigationStack { DiscoverySettings() })
+        func stack(in controller: UIViewController?) -> UINavigationController? {
+            controller as? UINavigationController ?? controller?.children.lazy.compactMap(stack).first
+        }
+        func element(in parent: NSObject, _ fits: @escaping (NSObject) -> Bool) -> NSObject? {
+            if parent.isAccessibilityElement, fits(parent) { return parent }
+            let inside = (parent.accessibilityElements as? [NSObject] ?? []) + ((parent as? UIView)?.subviews ?? [])
+            return inside.lazy.compactMap { element(in: $0, fits) }.first
+        }
+        let window = try #require(stage.window)
+        let pages = try #require(stack(in: window.rootViewController))
+        let words = try #require(element(in: window) { $0.accessibilityLabel?.hasPrefix("Fresh Mix, 10 songs") == true })
+        #expect(words.accessibilityActivate())
+        try await stage.settle()
+        #expect(pages.viewControllers.count == 2 && pages.topViewController?.navigationItem.title == "Fresh Mix")
+        pages.popViewController(animated: false)
+        try await stage.settle()
+        let choice = try #require(element(in: window) { $0.accessibilityLabel == "Fresh Mix" })
+        #expect(choice.accessibilityActivate())
+        try await stage.settle()
+        #expect(pages.viewControllers.count == 1 && stage.core.answers.sentMixes.isEmpty)
+        try stage.save("mixes-question-\(look)")
+        let windows = (window.windowScene?.windows ?? [window]).reversed()
+        let stop = try #require(windows.lazy.compactMap { element(in: $0) { $0.accessibilityLabel == SettingsWord.turnOff.text && $0.accessibilityTraits.contains(.button) } }.first)
+        #expect(stop.accessibilityActivate())
+        for _ in 0..<100 where stage.core.answers.sentMixes.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(stage.core.answers.sentMixes.first?.updated.mixes.map(\.enabled) == [true, false, false])
     }
 
     /// Choosing a playlist for songs, and one with songs that can be taken out.
@@ -1482,6 +1523,7 @@ struct SheetPictures {
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
     func settings(look: Look, size: DynamicTypeSize) async throws {
         let stage = try await Stage(look: look) {
+            $0.mixSettings = .fake()
             $0.endlessState = FfiEndlessState(
                 settings: FfiEndlessSettings(
                     enabled: true, feel: .balanced, batchSize: 5, triggerRemaining: 2, includeDiscovery: false), sync: .conflict)

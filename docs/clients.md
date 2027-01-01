@@ -104,7 +104,7 @@ Open Home on another player signed in to the same Soulbeet account to pick up a 
 
 Some choices follow you when you change players. Others stay where you made them. No single switch changes how all your settings sync.
 
-- **Account settings** include [Discovery mixes](discovery.md#soulbeet-configuration), music variety, queue timing, preview history, lyric timing lookups and whether you accept shared music. Edit a mix directly under **Settings > Discovery** on web, desktop or Android while connected to a compatible Soulbeet server.
+- **Account settings** include [Discovery mixes](discovery.md#soulbeet-configuration), music variety, queue timing, preview history, lyric timing lookups and whether you accept shared music. Edit a mix directly under **Settings > Discovery** on web, desktop, Android or iPhone while connected to a compatible Soulbeet server.
 - **Each player** keeps its own theme, volume adjustments, notification permissions and offline downloads. Receiving a shared song and showing an alert for it are separate choices.
 - **Language** in **General** follows your account. Choose **Auto (System)** to use each device’s language. On Android and desktop, both selecting a language and returning to Auto work offline. If your server lacks language support, the change stays local until you reconnect to a compatible server. Disconnecting the account clears the local choice. On iPhone, the choice applies to that iPhone only and matches the language iOS has for Soulbeet in its own settings.
 

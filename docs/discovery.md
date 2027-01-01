@@ -8,7 +8,7 @@ Your Soulbeet folder paths must point to the same physical directories that Navi
 
 ## Soulbeet configuration
 
-Open **Settings > Discovery** on web, desktop or Android while connected to a compatible Soulbeet server. Discovery downloads songs for you to try in your personal music folder. New accounts start with **Comfort Zone**, **Fresh Picks** and **Deep Cuts** on. Each mix aims for ten songs with seven days to review each pick. **Skip live recordings** starts on for new searches and picks. [Seasonal mixes](#seasonal-packs) start on too. They have their own calendar, and nobody asks you to keep or drop their songs. New seasonal downloads also require Discovery mixes to be on.
+Open **Settings > Discovery** on web, desktop, Android or iPhone while connected to a compatible Soulbeet server. Discovery downloads songs for you to try in your personal music folder. New accounts start with **Comfort Zone**, **Fresh Picks** and **Deep Cuts** on. Each mix aims for ten songs with seven days to review each pick. **Skip live recordings** starts on for new searches and picks. [Seasonal mixes](#seasonal-packs) start on too. They have their own calendar, and nobody asks you to keep or drop their songs. New seasonal downloads also require Discovery mixes to be on.
 
 Discovery stays pending until there is enough listening data. On the web, check your music folder in **My Library** and link Navidrome in **Account**. Then play, favorite or rate some songs. Discovery uses plays, favorites and ratings of four or five stars. One- and two-star songs are excluded. Discover shows which sources contributed or failed.
 

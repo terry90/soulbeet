@@ -1,23 +1,5 @@
 import SwiftUI
 
-struct DiscoverySettings: View {
-    @Environment(AppServices.self) private var services
-
-    var body: some View {
-        let isOffered = services.mixSettings.isOffered
-        CardList {
-            if isOffered { Section { MixSettingsRows() } footer: { ListNote("For your whole account, on every device.") } }
-        }
-        .overlay {
-            if !isOffered {
-                Message(title: "No Discovery Mixes", icon: "safari", text: "Your server needs an update before it can make them.")
-            }
-        }
-        .pageTop(SettingsPage.discovery.title)
-        .task(id: services.connection.isOnline) { await services.mixSettings.load() }
-    }
-}
-
 struct AccountSettings: View {
     let account: Account
     @Environment(AppServices.self) private var services

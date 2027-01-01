@@ -18,5 +18,37 @@
 			<string>%ld canciones</string>
 		</dict>
 	</dict>
+	<key>vibe.modal.song_count</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld canción</string>
+			<key>other</key>
+			<string>%ld canciones</string>
+		</dict>
+	</dict>
+	<key>settings.discovery.review_days</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld día para decidir</string>
+			<key>other</key>
+			<string>%ld días para decidir</string>
+		</dict>
+	</dict>
 </dict>
 </plist>
