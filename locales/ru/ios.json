@@ -66,5 +66,7 @@
   "ios.error.database": "Не удалось использовать базу данных на телефоне.",
   "ios.error.file": "Не удалось прочитать или записать файл на телефоне.",
   "ios.permission.camera": "Сканируйте код на сайте Soulbeet, чтобы войти.",
-  "ios.permission.local_network": "Soulbeet подключается к вашему домашнему музыкальному серверу и находит колонки в сети Wi-Fi."
+  "ios.permission.local_network": "Soulbeet подключается к вашему домашнему музыкальному серверу и находит колонки в сети Wi-Fi.",
+  "ios.settings.about": "О приложении",
+  "ios.settings.about_summary": "Версия и лицензия"
 }

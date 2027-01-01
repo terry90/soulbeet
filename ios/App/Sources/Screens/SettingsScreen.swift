@@ -10,26 +10,26 @@ enum SettingsPage: CaseIterable {
 
     var title: String {
         switch self {
-        case .general: "General"
-        case .library: "My Library"
-        case .discovery: "Discovery"
-        case .account: "Account"
-        case .advanced: "Advanced"
-        case .about: "About"
-        case .downloads: "Downloads"
+        case .general: SettingsWord.general.text
+        case .library: SettingsWord.library.text
+        case .discovery: SettingsWord.discovery.text
+        case .account: SettingsWord.account.text
+        case .advanced: SettingsWord.advanced.text
+        case .about: SettingsWord.about.text
+        case .downloads: SettingsWord.downloads.text
         }
     }
 
     /// What is inside. For a page inside another one, where it is.
     var summary: String {
         switch self {
-        case .general: "Playback and appearance"
-        case .library: "Downloads, sharing and sync"
-        case .discovery: "Mixes and new songs"
-        case .account: "Server and sign-out"
-        case .advanced: "Queue and listening history"
-        case .about: "Version and license"
-        case .downloads: "My Library"
+        case .general: SettingsWord.aboutGeneral.text
+        case .library: SettingsWord.aboutLibrary.text
+        case .discovery: SettingsWord.aboutDiscovery.text
+        case .account: SettingsWord.aboutAccount.text
+        case .advanced: SettingsWord.aboutAdvanced.text
+        case .about: SettingsWord.aboutAbout.text
+        case .downloads: SettingsWord.library.text
         }
     }
 
@@ -90,18 +90,20 @@ func settingsFound(by words: String) -> [SettingsHit] {
 struct SettingsScreen: View {
     let account: Account
     @State var words = ""
-    @Environment(AppServices.self) private var services
     @Environment(\.dismiss) private var dismiss
-    @State private var hasRefusedChanges = false
     @FocusState private var isTyping: Bool
 
     var body: some View {
         NavigationStack {
             CardList {
                 let hits = settingsFound(by: words)
-                ForEach(hits, id: \.page) { hit in Section { NavigationLink(value: hit.page) { row(hit) } } }
+                ForEach(hits, id: \.page) { hit in
+                    Section {
+                        NavigationLink(value: hit.page) { SettingsRow(page: hit.page, detail: hit.setting ?? hit.page.summary) }
+                    }
+                }
                 if hits.isEmpty {
-                    Text("No matching settings").role(.body).foregroundStyle(Palette.textSecondary)
+                    Text(SettingsWord.nothingFound.text).role(.body).foregroundStyle(Palette.textSecondary)
                         .listRowBackground(Color.clear)
                 }
             }
@@ -110,10 +112,10 @@ struct SettingsScreen: View {
             .contentMargins(.top, 2, for: .scrollContent)
             .scrollDismissesKeyboard(.immediately)
             .pinnedAtTop {
-                let search = "Search settings"
-                SearchField(title: search, prompt: search, clear: "Clear search", words: $words, isTyping: $isTyping)
+                let search = SettingsWord.search.text
+                SearchField(title: search, prompt: search, clear: SettingsWord.clearSearch.text, words: $words, isTyping: $isTyping)
             }
-            .pageTop("Settings", .sheet) { Button("Done") { dismiss() } }
+            .pageTop(SettingsWord.settings.text, .sheet) { Button(SettingsWord.done.text) { dismiss() } }
             .navigationDestination(for: SettingsPage.self) { page in
                 switch page {
                 case .general: GeneralSettings()
@@ -126,22 +128,12 @@ struct SettingsScreen: View {
                 }
             }
         }
-        .task(id: services.moment) { hasRefusedChanges = await services.waitingChanges().contains(where: \.hasFailed) }
-    }
-
-    @ViewBuilder private func row(_ hit: SettingsHit) -> some View {
-        if hit.page == .library, hasRefusedChanges {
-            SettingsRow(page: hit.page, detail: "Some changes were not accepted yet.", isProblem: true)
-        } else {
-            SettingsRow(page: hit.page, detail: hit.setting ?? hit.page.summary)
-        }
     }
 }
 
 private struct SettingsRow: View {
     let page: SettingsPage
     let detail: String
-    var isProblem = false
     @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
@@ -153,7 +145,7 @@ private struct SettingsRow: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 Text(page.title).role(.body).foregroundStyle(Palette.text)
-                Text(detail).role(.small).foregroundStyle(isProblem ? Palette.gold : Palette.textSecondary)
+                Text(detail).role(.small).foregroundStyle(Palette.textSecondary)
             }
         }
         .padding(.vertical, 4)

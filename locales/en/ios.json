@@ -58,5 +58,7 @@
   "ios.error.database": "The database on the phone could not be used.",
   "ios.error.file": "A file on the phone could not be read or written.",
   "ios.permission.camera": "Scan the code shown on the Soulbeet website to sign in.",
-  "ios.permission.local_network": "Soulbeet connects to your music server at home and finds speakers on your Wi-Fi."
+  "ios.permission.local_network": "Soulbeet connects to your music server at home and finds speakers on your Wi-Fi.",
+  "ios.settings.about": "About",
+  "ios.settings.about_summary": "Version and license"
 }

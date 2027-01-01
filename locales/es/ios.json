@@ -58,5 +58,7 @@
   "ios.error.database": "No se pudo usar la base de datos del teléfono.",
   "ios.error.file": "No se pudo leer o escribir un archivo del teléfono.",
   "ios.permission.camera": "Escanea el código de la web de Soulbeet para iniciar sesión.",
-  "ios.permission.local_network": "Soulbeet se conecta a tu servidor musical en casa y encuentra altavoces en tu red Wi-Fi."
+  "ios.permission.local_network": "Soulbeet se conecta a tu servidor musical en casa y encuentra altavoces en tu red Wi-Fi.",
+  "ios.settings.about": "Acerca de",
+  "ios.settings.about_summary": "Versión y licencia"
 }
