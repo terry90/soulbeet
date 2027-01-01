@@ -13,7 +13,7 @@ use ui::i18n::{
 };
 use ui::{
     format_daily_mix_tags, format_duration, format_mix_sleeve_tag_localized, friendly_error,
-    mix_sleeve_theme, normalize_mix_slug, render_mix_sleeve_art_for_layout,
+    illustrated_sleeve, mix_sleeve_theme, normalize_mix_slug, render_mix_sleeve_art_for_layout,
     render_mix_sleeve_stage, try_use_player, use_i18n, use_player, ArtFallbackKind, CoverImage,
     IconChevronRight, IconRefreshCw, MixPlay, MixSleeveLayout, Modal, NumberSign,
     PlayPill, PlayerTrack, Translator,
@@ -70,7 +70,7 @@ pub fn SeasonalSpotlightStrip(
     rsx! {
         article {
             "data-mix-sleeve-host": "true",
-            class: "group relative min-h-[112px] rounded-[15px] border flex items-center justify-between gap-4 px-4 sm:px-5 py-3.5 transition-[transform,filter,border-color] duration-150 hover:-translate-y-0.5 hover:brightness-105 active:scale-[0.99]{active_ring}",
+            class: "group relative min-h-[112px] rounded-[15px] border flex items-center justify-between gap-4 px-4 sm:px-5 py-3.5 transition-[filter,border-color] duration-150 hover:brightness-105{active_ring}",
             style: "background:{theme.background};border-color:{theme.border};",
 
             div {
@@ -162,13 +162,15 @@ pub fn MomentSleeveCard(
     rsx! {
         article {
             "data-mix-sleeve-host": "true",
-            class: "group relative h-[144px] rounded-[15px] border flex flex-col justify-between p-3.5 text-left transition-[transform,filter,border-color] duration-150 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.99] min-w-0{active_ring} {class}",
+            class: "group relative h-[144px] rounded-[15px] border flex flex-col justify-between p-3.5 text-left transition-[filter,border-color] duration-150 hover:brightness-110 min-w-0{active_ring} {class}",
             style: "background:{theme.background};border-color:{theme.border};",
 
             div {
                 class: "absolute inset-0 overflow-hidden rounded-[15px] pointer-events-none",
                 aria_hidden: "true",
-                {render_mix_sleeve_stage(&mix.slug, &art_prefix, MixSleeveLayout::Wide, is_active, true)}
+                {illustrated_sleeve(&mix.slug, || {
+                    render_mix_sleeve_stage(&mix.slug, &art_prefix, MixSleeveLayout::Wide, is_active, true)
+                })}
                 div {
                     class: "absolute inset-0",
                     style: "background:linear-gradient(180deg, rgba(11, 4, 20, 0.24) 0%, rgba(11, 4, 20, 0.34) 48%, rgba(11, 4, 20, 0.78) 100%);",
@@ -235,7 +237,7 @@ pub fn DailyMixCard(
 
     rsx! {
         article {
-            class: "group relative rounded-[15px] bg-beet-surface-low border hover:-translate-y-0.5 transition-[transform,border-color] duration-150 overflow-hidden flex flex-col text-left min-w-0{active_ring} {class}",
+            class: "group relative rounded-[15px] bg-beet-surface-low border transition-[border-color] duration-150 overflow-hidden flex flex-col text-left min-w-0{active_ring} {class}",
             style: "border-color:{theme.border};",
 
             button {
@@ -249,7 +251,7 @@ pub fn DailyMixCard(
                 div {
                     class: "absolute inset-0 pointer-events-none",
                     aria_hidden: "true",
-                    {render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Wide)}
+                    {illustrated_sleeve(&mix.slug, || render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Wide))}
                 }
                 div {
                     class: "absolute inset-0 pointer-events-none",
@@ -330,7 +332,7 @@ pub fn RollingMiniSleeve(
 
     rsx! {
         article {
-            class: "group relative min-h-[64px] rounded-[12px] bg-beet-surface-low hover:bg-beet-surface border border-beet-border-default hover:border-beet-border-strong px-3 py-2.5 flex items-center gap-3 transition-[transform,background-color,border-color] duration-150 hover:-translate-y-0.5 min-w-0{active_ring} {class}",
+            class: "group relative min-h-[64px] rounded-[12px] bg-beet-surface-low hover:bg-beet-surface border border-beet-border-default hover:border-beet-border-strong px-3 py-2.5 flex items-center gap-3 transition-[background-color,border-color] duration-150 min-w-0{active_ring} {class}",
 
             button {
                 r#type: "button",
@@ -394,7 +396,7 @@ pub fn VaultSleeveCard(
     rsx! {
         article {
             "data-mix-sleeve-host": "true",
-            class: "group relative min-h-[136px] rounded-[15px] border flex flex-col justify-between p-3.5 text-left transition-[transform,filter,border-color] duration-150 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.99] min-w-0{active_ring}",
+            class: "group relative min-h-[136px] rounded-[15px] border flex flex-col justify-between p-3.5 text-left transition-[filter,border-color] duration-150 hover:brightness-110 min-w-0{active_ring}",
             style: "background:{theme.background};border-color:{theme.border};",
 
             div {
@@ -460,7 +462,7 @@ pub fn TimeCapsulesHubCard(
 
     rsx! {
         article {
-            class: "group relative min-h-[136px] rounded-[15px] border flex flex-col justify-between p-3.5 text-left transition-[transform,filter,border-color] duration-150 hover:-translate-y-0.5 hover:brightness-110 active:scale-[0.99] min-w-0 {class}",
+            class: "group relative min-h-[136px] rounded-[15px] border flex flex-col justify-between p-3.5 text-left transition-[filter,border-color] duration-150 hover:brightness-110 active:scale-[0.99] min-w-0 {class}",
             style: "background:{theme.background};border-color:{theme.border};",
 
             div {
@@ -651,7 +653,7 @@ pub fn MixSheetPreviewModal(
                             let slug_select = mix.slug.clone();
                             let card_min_h = if is_decade_mode { "min-h-[132px]" } else { "min-h-[104px]" };
                             let border_style = if is_selected {
-                                "border-color:var(--beet-leaf-solid);box-shadow:0 0 0 1px var(--beet-leaf-solid);"
+                                "border-color:var(--beet-accent-text);box-shadow:0 0 0 1px var(--beet-accent-text);"
                             } else {
                                 ""
                             };
@@ -660,13 +662,13 @@ pub fn MixSheetPreviewModal(
                             rsx! {
                                 article {
                                     key: "sheet-sleeve-{mix.slug}",
-                                    class: "group relative {card_min_h} rounded-[13px] border flex flex-col justify-between p-3.5 text-left transition-[transform,border-color] duration-150 hover:-translate-y-0.5 min-w-0 overflow-hidden",
+                                    class: "group relative {card_min_h} rounded-[13px] border flex flex-col justify-between p-3.5 text-left transition-[border-color] duration-150 min-w-0 overflow-hidden",
                                     style: "background:{theme.background};border-color:{theme.border};{border_style}",
 
                                     div {
                                         class: "absolute inset-0 overflow-hidden rounded-[13px] pointer-events-none",
                                         aria_hidden: "true",
-                                        {render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Wide)}
+                                        {illustrated_sleeve(&mix.slug, || render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Wide))}
                                         div {
                                             class: "absolute inset-0",
                                             style: "background:linear-gradient(180deg, rgba(11, 4, 20, 0.22) 0%, rgba(11, 4, 20, 0.42) 50%, rgba(11, 4, 20, 0.82) 100%);",
@@ -686,11 +688,7 @@ pub fn MixSheetPreviewModal(
 
                                     div { class: "relative z-10 pointer-events-none flex items-center justify-between gap-2 min-w-0",
                                         span {
-                                            class: if is_selected || is_pinned {
-                                                "inline-flex items-center px-2 py-0.5 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/35 text-beet-leaf-text tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.05em] pointer-events-none truncate"
-                                            } else {
-                                                "inline-flex items-center px-2 py-0.5 rounded-full bg-black/45 border border-white/15 text-beet-text-secondary tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.05em] pointer-events-none truncate"
-                                            },
+                                            class: "inline-flex items-center px-2 py-0.5 rounded-full bg-black/45 border border-white/15 text-beet-text-primary tabular-nums-mono text-[10px] font-semibold uppercase tracking-[0.05em] pointer-events-none truncate",
                                             "{top_badge}"
                                         }
                                         MixPlay {
@@ -975,6 +973,8 @@ mod tests {
         assert!(html.contains("Seasonal Spotlight"), "{html}");
         assert!(html.contains("Christmas Mix"), "{html}");
         assert!(html.contains("Play Christmas Mix"), "{html}");
+        let strip = html.split("</article>").next().unwrap();
+        assert!(!strip.contains("active:scale"), "pressing Play must leave the sleeve in place");
         assert!(html.contains("Time Capsules"), "{html}");
         assert!(html.contains("2 Decades"), "{html}");
         assert!(html.contains(">1990s<"), "{html}");

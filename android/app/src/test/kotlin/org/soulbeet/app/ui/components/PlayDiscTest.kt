@@ -86,11 +86,13 @@ class PlayDiscTest {
             assertColor(tag, disc.compositeOver(colors.canvas), side)
             assertTrue("$tag has its sign", pixels.near(sign.compositeOver(colors.canvas)) > 60)
         }
-        for (tag in listOf("MINI PLAY", "MINI PAUSE", "MINI aimed", "ITEM PAUSE", "ITEM aimed")) {
+        for (tag in listOf("MINI PLAY", "MINI PAUSE", "MINI aimed", "ITEM PAUSE")) {
             assertDisc(tag, colors.leafSolid, colors.leafInk)
         }
-        assertDisc("ITEM PLAY", colors.leafSurface, colors.leafText)
-        assertDisc("cover", colors.leafSurface, colors.leafText)
+        val neutral = Color(0xB30D091B)
+        for (tag in listOf("ITEM PLAY", "ITEM aimed")) assertDisc(tag, neutral, Color(0xFFFFFBFF))
+        assertColor("cover", neutral.compositeOver(Color.White), drawn("cover").first)
+        assertTrue(drawn("cover").second.near(Color(0xFFFFFBFF)) > 60)
         assertColor("disabled", drawn("ITEM off").first, drawn("disabled").first)
         compose.onNodeWithTag("ITEM PLAY").assertWidthIsEqualTo(32.dp).assertHeightIsEqualTo(32.dp)
         assertColor("off", colors.leafSolid.copy(alpha = 0.4f).compositeOver(colors.canvas), drawn("MINI off").first)
@@ -112,12 +114,12 @@ class PlayDiscTest {
                 // Only the disc, not the corners around it.
                 .filter { (x, y) -> (x - pixels.width / 2).let { it * it } + (y - pixels.height / 2).let { it * it } < (pixels.width / 3).let { it * it } }
             return Triple(
-                dark.map { it.first }.average().toFloat() - pixels.width / 2f, dark.map { it.second }.average().toFloat() - pixels.height / 2f,
+                dark.map { it.first + 0.5 }.average().toFloat() - pixels.width / 2f, dark.map { it.second + 0.5 }.average().toFloat() - pixels.height / 2f,
                 dark.maxOf { it.second } - dark.minOf { it.second } + 1,
             )
         }
         val (across, down, high) = ink("PLAY")
-        assertEquals("the weight of the triangle is in the middle", 0f, across, 2f)
+        assertEquals("the weight of the triangle is in the middle", 0f, across, 0.65f)
         assertEquals(0f, down, 1f)
         assertEquals("both signs are equally high", ink("PAUSE").third.toFloat(), high.toFloat(), 2f)
     }

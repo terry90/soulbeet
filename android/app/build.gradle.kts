@@ -104,6 +104,7 @@ android {
         compose = true
     }
 
+    sourceSets["main"].res.srcDir("../../ui/assets/sleeves")
     sourceSets["main"].resources.srcDir("../../lib/shared/resources")
 
     packaging {

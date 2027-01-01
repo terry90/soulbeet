@@ -9,7 +9,7 @@ use crate::{PlaybackStatus, PlayerCommand, PlayerContext, PlayerState, PlayerTra
 
 const PAUSE: &str = "Pause Night Drive";
 const PLAY: &str = "Play Night Drive";
-const TRIANGLE: &str = "6 3 20 12 6 21 6 3";
+const TRIANGLE: &str = "M6.43 4.7Q6.43 2.45";
 const LEAF: &str = "bg-beet-leaf-solid text-beet-leaf-ink";
 
 fn drawn(app: fn() -> Element) -> String {
@@ -28,15 +28,18 @@ fn disc(size: DiscSize, state: DiscState) -> String {
 }
 
 #[test]
-fn a_solid_disc_is_green_and_a_quiet_one_becomes_it_under_mouse_and_keyboard() {
-    let solid = disc(DiscSize::Bar, DiscState::Play);
-    assert!(solid.contains(LEAF) && solid.contains(TRIANGLE), "{solid}");
+fn browsing_stays_neutral_and_the_triangle_needs_no_layout_offset() {
     let quiet = disc(DiscSize::Item, DiscState::Play);
-    assert!(quiet.contains("bg-beet-play-idle text-beet-leaf-text"), "{quiet}");
-    assert!(quiet.contains("group-hover/play:bg-beet-leaf-solid"), "{quiet}");
-    assert!(quiet.contains("group-focus-visible/play:bg-beet-leaf-solid"), "{quiet}");
-    for html in [solid, quiet] {
-        assert!(!html.contains("border") && !html.contains("backdrop") && !html.contains("black"), "{html}");
+    assert!(quiet.contains("play-idle") && !quiet.contains("beet-leaf"), "{quiet}");
+    for size in [DiscSize::Item, DiscSize::Mini, DiscSize::Bar, DiscSize::Finger, DiscSize::Full] {
+        let play = disc(size, DiscState::Play);
+        let pause = disc(size, DiscState::Pause);
+        assert!(play.contains(TRIANGLE) && !play.contains("ml-"), "{play}");
+        assert!(pause.contains(LEAF) && pause.contains("<rect"), "{pause}");
+        for html in [play, pause] {
+            assert!(html.contains(&format!("width=\"{}\"", size.sign())), "{html}");
+            assert_eq!(size.sign() % 2, 0);
+        }
     }
 }
 

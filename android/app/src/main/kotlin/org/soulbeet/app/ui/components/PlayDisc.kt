@@ -1,19 +1,19 @@
 package org.soulbeet.app.ui.components
 
-import androidx.compose.foundation.LocalIndication
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.absoluteOffset
-import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
@@ -24,7 +24,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -61,22 +64,29 @@ internal fun PlayDisc(
     isOff: Boolean = false,
     /** A mouse or the keyboard is on its button. */
     isAimedAt: Boolean = false,
+    pressed: Boolean = false,
     /** A ring turns around the sign while the song loads. */
     isBuffering: Boolean = false,
     /** In place of the sign, where a press does something else. */
     other: ImageVector? = null,
 ) {
     val colors = LocalSoulbeetColors.current
-    val isSolid = size != PlaySize.ITEM || sign != PlaySign.PLAY || (isAimedAt && !isOff)
-    // Keep the same contrast over artwork and plain rows.
-    val fill = if (isSolid) colors.leafSolid else colors.leafSurface.compositeOver(colors.canvas)
-    val ink = if (isSolid) colors.leafInk else colors.leafText
+    val isSolid = size != PlaySize.ITEM || sign != PlaySign.PLAY
+    val fill = if (isSolid) colors.leafSolid else Color(0xB30D091B)
+    val ink = if (isSolid) colors.leafInk else Color(0xFFFFFBFF)
+    val rim = when {
+        isAimedAt && !isOff -> Modifier.border(1.5.dp, Color.White.copy(alpha = 0.6f), CircleShape)
+        !isSolid -> Modifier.border(1.dp, Color.White.copy(alpha = 0.32f), CircleShape)
+        else -> Modifier
+    }
+    val scale by animateFloatAsState(if (pressed) 0.94f else 1f, tween(if (pressed) 65 else 108), label = "Press")
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .alpha(if (isOff) SWITCHED_OFF else 1f)
             .size(size.disc)
-            .background(fill, CircleShape),
+            .background(fill, CircleShape)
+            .then(rim),
     ) {
         if (isBuffering) {
             CircularProgressIndicator(
@@ -86,7 +96,12 @@ internal fun PlayDisc(
                 modifier = Modifier.size(size.disc - 8.dp),
             )
         }
-        PlaySignIcon(sign, size.disc / 2, ink, other)
+        Box(Modifier.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }) {
+            PlaySignIcon(sign, size.disc * (17f / 32f), ink, other)
+        }
     }
 }
 
@@ -95,10 +110,14 @@ internal fun PlayDisc(
 internal fun PlaySignIcon(sign: PlaySign, size: Dp, tint: Color, other: ImageVector? = null) {
     when {
         other != null -> Icon(other, null, Modifier.size(size), tint)
-        // The weight of a triangle lies left of its middle.
-        sign == PlaySign.PLAY -> Icon(PlayTriangle, null, Modifier.absoluteOffset(x = size / 12).size(size), tint)
-        // Drawn smaller in its box than the triangle, so this makes them equally high.
-        sign == PlaySign.PAUSE -> Icon(Icons.Filled.Pause, null, Modifier.requiredSize(size * 1.25f), tint)
+        sign == PlaySign.PLAY -> Icon(PlayTriangle, null, Modifier.size(size), tint)
+        sign == PlaySign.PAUSE -> Canvas(Modifier.size(size)) {
+            val unit = this.size.width / 24f
+            val bar = Size(5.25f * unit, 17.6f * unit)
+            val corner = CornerRadius(1.7f * unit)
+            drawRoundRect(tint, Offset(4.6f * unit, 3.2f * unit), bar, corner)
+            drawRoundRect(tint, Offset(14.15f * unit, 3.2f * unit), bar, corner)
+        }
         else -> CircularProgressIndicator(Modifier.size(size), color = tint, strokeWidth = 2.dp)
     }
 }
@@ -115,15 +134,19 @@ internal fun PlayButton(
     enabled: Boolean = true,
 ) {
     val presses = remember { MutableInteractionSource() }
+    val pressed by presses.collectIsPressedAsState()
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
             .size(size.disc.coerceAtLeast(48.dp))
             .clip(CircleShape)
-            .clickable(presses, LocalIndication.current, enabled = enabled, role = Role.Button, onClick = onClick)
+            .clickable(presses, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
             .semantics { contentDescription = name },
     ) {
-        PlayDisc(size, sign = playSign(isPlaying, isLoading), isOff = !enabled && !isLoading, isAimedAt = presses.isAimedAt())
+        PlayDisc(
+            size, sign = playSign(isPlaying, isLoading), isOff = !enabled && !isLoading,
+            isAimedAt = presses.isAimedAt(), pressed = pressed,
+        )
     }
 }
 

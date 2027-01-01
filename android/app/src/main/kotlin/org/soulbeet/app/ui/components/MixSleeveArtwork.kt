@@ -5,6 +5,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +45,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -59,6 +62,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import org.soulbeet.app.R
 import org.soulbeet.app.ui.localizedCompactPreparationPillLabel
 import org.soulbeet.app.ui.localizedMixSleeveMeta
 import org.soulbeet.app.ui.localizedMixSleeveTag
@@ -774,6 +778,27 @@ fun MixSleeveBackdrop(
     isActive: Boolean = false,
     accentOverride: String? = null,
 ) {
+    if (accentOverride.isNullOrBlank() && !slug.startsWith("mix.custom.", ignoreCase = true)) {
+        val illustration = when (normalizeMixSlug(slug).replace("mix.taste_island.core.", "taste_island_core_")) {
+            "late_night" -> R.drawable.sleeve_late_night
+            "sunny_day" -> R.drawable.sleeve_sunny_day
+            "focus" -> R.drawable.sleeve_focus
+            "deep_cuts", "adventurous" -> R.drawable.sleeve_deep_cuts
+            "drive", "drive_mix" -> R.drawable.sleeve_drive
+            "rainy_day" -> R.drawable.sleeve_rainy_day
+            "taste_island_core_1" -> R.drawable.sleeve_taste_island_core_1
+            "taste_island_core_2" -> R.drawable.sleeve_taste_island_core_2
+            "taste_island_core_3" -> R.drawable.sleeve_taste_island_core_3
+            "taste_island_core_4" -> R.drawable.sleeve_taste_island_core_4
+            "taste_island_core_5" -> R.drawable.sleeve_taste_island_core_5
+            "taste_island_core_6" -> R.drawable.sleeve_taste_island_core_6
+            else -> null
+        }
+        if (illustration != null) {
+            Image(painterResource(illustration), null, modifier, contentScale = ContentScale.Crop)
+            return
+        }
+    }
     val spec = remember(slug, accentOverride) { mixSleeveSpecFor(slug, accentOverride) }
     val hasCustomAccent = !accentOverride.isNullOrBlank()
     val reducedMotion = rememberIsReducedMotionEnabled()

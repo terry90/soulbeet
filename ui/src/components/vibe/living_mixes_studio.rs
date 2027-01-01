@@ -14,10 +14,10 @@ use soulbeet_i18n::{use_i18n, RichSegment, Translator};
 
 use crate::i18n::format_mix_title_by_key_localized;
 use crate::{
-    mix_sleeve_theme, render_mix_sleeve_stage, try_use_player, IconCheck, IconChevronDown,
+    mix_sleeve_theme, render_mix_sleeve_stage, IconCheck, IconChevronDown,
     IconChevronUp, IconClock, IconCloudLightning, IconCloudRain, IconCopy, IconLoader, IconPencil,
     IconPlus, IconRefreshCw, IconSlidersHorizontal, IconSnowflake, IconSun, IconTrash2,
-    MixSleeveLayout, Modal, OfflineMessage, PlayPill,
+    MixPlay, MixSleeveLayout, Modal, OfflineMessage,
 };
 
 use super::{
@@ -494,9 +494,6 @@ fn LivingMixCard(
     let card_opacity = if def.enabled { "" } else { "opacity-65" };
     let slug_toggle = def.slug.clone();
     let next_enabled = !def.enabled;
-    let slug_play = def.slug.clone();
-    let player = try_use_player();
-    let now = player.map(|player| player.mix_in_player(&def.slug)).unwrap_or_default();
     let def_edit = def.clone();
     let def_dup = def.clone();
     let def_del = def.clone();
@@ -508,7 +505,7 @@ fn LivingMixCard(
             // Top row: Mix Sleeve + Info + Switch
             div { class: "flex items-start gap-3.5 min-w-0",
                 div {
-                    class: "w-16 h-16 rounded-[10px] overflow-hidden shrink-0 border border-beet-border-default relative",
+                    class: "size-[64px] rounded-[10px] overflow-hidden shrink-0 border border-beet-border-default relative grid place-items-center",
                     style: "background: {sleeve_bg};",
                     {render_mix_sleeve_stage(
                         &def.slug,
@@ -517,6 +514,12 @@ fn LivingMixCard(
                         false,
                         false,
                     )}
+                    MixPlay {
+                        slug: def.slug.clone(),
+                        name: title.clone(),
+                        class: "relative",
+                        on_play,
+                    }
                 }
 
                 div { class: "flex-1 min-w-0 space-y-1",
@@ -599,13 +602,6 @@ fn LivingMixCard(
             // Footer actions
             div { class: "flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-beet-border-subtle",
                 div { class: "flex flex-wrap items-center gap-[8px]",
-                    PlayPill {
-                        word: t.vibe_studio_play(),
-                        name: title.clone(),
-                        now,
-                        onclick: move |()| now.press(player, || on_play.call(slug_play.clone())),
-                    }
-
                     if can_edit {
                         button {
                             r#type: "button",

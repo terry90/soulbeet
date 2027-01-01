@@ -160,7 +160,7 @@ internal fun MoodCard(mood: Mood, modifier: Modifier = Modifier) {
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0f to Color(0x000B0414), 0.45f to Color(0x1F0B0414), 1f to Color(0xC70B0414),
+                        0f to Color(0x000B0414), 0.4f to Color(0x0F0B0414), 1f to Color(0xE00B0414),
                     ),
                 )
                 .clickable(role = Role.Button, onClick = mood.onSelect)
@@ -170,7 +170,7 @@ internal fun MoodCard(mood: Mood, modifier: Modifier = Modifier) {
                 },
         )
         if (mood.selected) {
-            Box(Modifier.fillMaxSize().border(3.dp, colors.accentText, CardShape))
+            Box(Modifier.fillMaxSize().border(2.dp, colors.accentText, CardShape))
         }
         Box(Modifier.align(Alignment.BottomStart).padding(CardInset).clearAndSetSemantics {}) {
             Text(mood.title, style = moodCardTitleStyle(), color = colors.textPrimary)
@@ -182,7 +182,7 @@ internal fun MoodCard(mood: Mood, modifier: Modifier = Modifier) {
             isPlaying = mood.playing,
             isLoading = mood.starting,
             enabled = mood.canPlay,
-            modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
+            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
         )
     }
 }

@@ -519,7 +519,7 @@ fn Controls(player: MemberPlayer, busy: bool, send: Callback<(String, MemberActi
                 }
                 Button {
                     size: ButtonSize::IconLg, shape: ButtonShape::Pill,
-                    aria_label: toggle, busy,
+                    aria_label: toggle, busy, class: "play-disc",
                     onclick: move |_| press.call(if playing { MemberAction::Pause } else { MemberAction::Play }),
                     DiscSign {
                         state: if playing { DiscState::Pause } else { DiscState::Play },

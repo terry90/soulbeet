@@ -30,6 +30,22 @@ struct MixStyle: Equatable {
 
 func mixStyle(_ slug: String) -> MixStyle { styles[plainSlug(slug)] ?? otherStyle }
 
+/// Some sleeves also have a full-bleed illustration. Keep the mix colors behind it.
+struct MixIllustration: View {
+    let slug: String
+
+    var body: some View {
+        if let image = UIImage(named: "sleeve_\(plainSlug(slug)).jpg") {
+            GeometryReader { bounds in
+                Image(uiImage: image).resizable().scaledToFill()
+                    .frame(width: bounds.size.width, height: bounds.size.height).clipped()
+                    .overlay(LinearGradient(colors: [.black.opacity(0.14), .black.opacity(0.84)], startPoint: .top, endPoint: .bottom))
+            }
+            .accessibilityHidden(true)
+        }
+    }
+}
+
 private let otherStyle = MixStyle(0x24103A, 0x190C2E, 0x110720, middle: 0.56, border: 0x38D8C2F5, tagFill: 0x24F472F4, tag: 0xF472F4)
 
 private let styles: [String: MixStyle] = [

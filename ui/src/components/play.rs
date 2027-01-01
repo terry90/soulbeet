@@ -38,9 +38,9 @@ impl DiscSize {
 
     pub(crate) fn sign(self) -> u32 {
         match self {
-            Self::Item | Self::Mini => 14,
-            Self::Bar | Self::Finger => 18,
-            Self::Full => 26,
+            Self::Item | Self::Mini => 18,
+            Self::Bar | Self::Finger => 22,
+            Self::Full => 34,
         }
     }
 }
@@ -62,13 +62,13 @@ impl From<InPlayer> for DiscState {
     }
 }
 
-/// The sign in a disc. The triangle stands a little to the right, where the eye sees the middle.
+/// The sign in a disc.
 #[component]
 pub(crate) fn DiscSign(state: DiscState, size: u32) -> Element {
     match state {
         DiscState::Pause => rsx! { IconPause { size, filled: true } },
         DiscState::Loading => rsx! { IconLoader { size } },
-        DiscState::Play | DiscState::Off => rsx! { IconPlay { size, filled: true, class: "ml-[2px]" } },
+        DiscState::Play | DiscState::Off => rsx! { IconPlay { size, filled: true } },
     }
 }
 
@@ -80,14 +80,13 @@ pub fn PlayDisc(
     #[props(default)] class: &'static str,
 ) -> Element {
     let colours = match (size, state) {
-        (DiscSize::Item, DiscState::Off) => "bg-beet-play-idle text-beet-leaf-text",
-        (DiscSize::Item, DiscState::Play) => "bg-beet-play-idle text-beet-leaf-text group-hover/play:bg-beet-leaf-solid group-hover/play:text-beet-leaf-ink group-focus-visible/play:bg-beet-leaf-solid group-focus-visible/play:text-beet-leaf-ink",
+        (DiscSize::Item, DiscState::Play | DiscState::Off) => "play-idle",
         _ => SOLID,
     };
     rsx! {
         span {
-            class: "{size.disc()} shrink-0 rounded-full inline-flex items-center justify-center transition-[color,background-color,filter] duration-150 {colours} {class}",
-            class: if state == DiscState::Off { "{OFF}" } else { "group-hover/play:brightness-105" },
+            class: "play-disc {size.disc()} shrink-0 rounded-full inline-flex items-center justify-center {colours} {class}",
+            class: if state == DiscState::Off { "{OFF}" },
             DiscSign { state, size: size.sign() }
         }
     }
@@ -282,7 +281,7 @@ pub fn CoverSign(now: InPlayer, can_play: bool) -> Element {
             if now.is_here() {
                 NowSign { now }
             } else {
-                IconPlay { size: 16, filled: true, class: "text-beet-text-primary ml-[2px]" }
+                IconPlay { size: 16, filled: true, class: "text-beet-text-primary" }
             }
         }
     }

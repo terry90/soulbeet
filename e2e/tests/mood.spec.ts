@@ -662,7 +662,9 @@ for (const size of [{ width: 390, height: 844 }, { width: 320, height: 640 }]) {
       };
       const settled = await places();
       expect(settled.whole!.height).toBeCloseTo(72, 0);
-      expect(settled.button!.height).toBeGreaterThanOrEqual(48);
+      const save = await bar.getByTestId('mood-save').boundingBox();
+      expect(Math.min(save!.height, save!.width)).toBeGreaterThanOrEqual(48);
+      expect(Math.min(settled.button!.height, settled.button!.width)).toBeGreaterThanOrEqual(48);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
 
       await choose(page, 'Upbeat & Sunny');

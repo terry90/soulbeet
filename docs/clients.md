@@ -302,7 +302,7 @@ Beside the search field you choose where Search looks. **Music** is your library
 
 ### Play and pause while browsing
 
-The small green triangle on a song or mix plays it. Its button turns bright green and shows Pause while it plays. Press it to pause, then press again to continue from the same spot. The main Play button on a page and the player controls stay bright green.
+The small white triangle on a song or mix plays it. Its button turns bright green and shows Pause while it plays. Press it to pause, then press again to continue from the same spot. The main Play button on a page and the player controls stay bright green.
 
 In Search, the outlined circle plays a preview. The cloud downloads the song and plays it.
 

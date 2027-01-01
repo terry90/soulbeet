@@ -303,7 +303,7 @@ fn ClipButton(
                 if is_on {
                     span { aria_hidden: "true", class: "w-[10px] h-[10px] rounded-[2px] bg-current" }
                 } else {
-                    IconPlay { size: 13, filled: true, class: "ml-[2px]" }
+                    IconPlay { size: 14, filled: true }
                 }
             }
             if let Some((id, text)) = &hint {

@@ -117,6 +117,7 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.DailyMixSleeveCard
 import org.soulbeet.app.ui.components.GoOnlineWords
+import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.MixSleeveCard
 import org.soulbeet.app.ui.components.MixSleeveLayout
@@ -439,6 +440,11 @@ fun DiscoverScreen(
                     onSelectFilterTab = onSelectLivingMixFilterTab,
                     onNewMix = { onSelectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD) },
                     onPlayMix = onPlayLivingMixDefinition,
+                    isPlaying = { definition ->
+                        val mix = state.contextualMixes.firstOrNull { normalizeMixSlug(it.slug) == normalizeMixSlug(definition.slug) }
+                        if (mix != null) state.playsMix(mix)
+                        else state.playback.playsSong && isActiveMixSlug(state.loadedMixSlug, definition.slug)
+                    },
                     onToggleEnabled = onToggleLivingMixEnabled,
                     onDuplicateMix = onDuplicateLivingMix,
                     onEditMix = onEditLivingMix,
@@ -1353,7 +1359,7 @@ private fun AllMomentsSheet(
                                 color = spec.gradientEnd,
                                 border = BorderStroke(
                                     width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) colors.leafSolid else spec.borderColor,
+                                    color = if (isSelected) colors.accentText else spec.borderColor,
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
@@ -1391,14 +1397,14 @@ private fun AllMomentsSheet(
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Surface(
-                                                color = if (isFeatured) colors.leafSurface else spec.pillBackground,
+                                                color = Color.Black.copy(alpha = 0.45f),
                                                 shape = SoulbeetShapes.full,
                                                 modifier = Modifier.weight(1f, fill = false),
                                             ) {
                                                 Text(
                                                     text = tag,
                                                     style = type.monoXs.copy(fontSize = 9.sp, lineHeight = 11.sp),
-                                                    color = if (isFeatured) colors.leafText else spec.pillForeground,
+                                                    color = colors.textPrimary,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
@@ -1586,7 +1592,7 @@ private fun TimeCapsulesSheet(
                                 color = spec.gradientEnd,
                                 border = BorderStroke(
                                     width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) colors.leafSolid else spec.borderColor,
+                                    color = if (isSelected) colors.accentText else spec.borderColor,
                                 ),
                                 modifier = Modifier
                                     .width(168.dp)
@@ -1624,14 +1630,14 @@ private fun TimeCapsulesSheet(
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Surface(
-                                                color = if (isSelected) colors.leafSurface else spec.pillBackground,
+                                                color = Color.Black.copy(alpha = 0.45f),
                                                 shape = SoulbeetShapes.full,
                                                 modifier = Modifier.weight(1f, fill = false),
                                             ) {
                                                 Text(
                                                     text = pluralStringResource(R.plurals.android_plural_tracks, mix.trackCount, mix.trackCount),
                                                     style = type.monoXs.copy(fontSize = 9.5.sp),
-                                                    color = if (isSelected) colors.leafText else spec.pillForeground,
+                                                    color = colors.textPrimary,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),

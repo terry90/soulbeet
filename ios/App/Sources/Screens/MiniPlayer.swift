@@ -15,6 +15,23 @@ struct PlayPauseButton: View {
     }
 }
 
+private struct Record: View {
+    let playing: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        GeometryReader { bounds in
+            Circle()
+                .fill(AngularGradient(colors: [.black, .gray.opacity(0.8), .black, .gray.opacity(0.8), .black], center: .center))
+                .overlay { Circle().strokeBorder(.white.opacity(0.3)) }
+                .overlay { Circle().fill(Palette.greenSolid).scaleEffect(0.36) }
+                .offset(x: bounds.size.width * (reduced || playing ? 0.54 : 0.4))
+                .animation(reduced ? nil : .easeOut(duration: playing ? 0.21 : 0.17), value: playing)
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 /// The song that plays and its buttons, for the bars of both looks.
 struct PlayerRow: View {
     let coverSide: CGFloat
@@ -63,6 +80,8 @@ struct PlayerRow: View {
             Button(action: open) {
                 HStack(spacing: 10) {
                     CoverView(id: player.currentSong?.coverArtId, side: coverSide)
+                        .background { if !isShort { Record(playing: player.isActive) } }
+                        .padding(.trailing, isShort ? 0 : coverSide * 0.5)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(player.currentSong?.title ?? "").role(.body, weight: .semibold).foregroundStyle(Palette.text)
                         Text(place ?? player.currentSong?.artistName ?? "").role(.small)

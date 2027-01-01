@@ -24,13 +24,13 @@ struct PlayDisc: View {
 
     var body: some View {
         let isSolid = size != .item || sign != .play
-        let ink = isSolid ? Palette.greenInk : Palette.green
+        let ink = isSolid ? Palette.greenInk : Color(rgb: 0xFFFBFF)
         PlaySymbol(isPlaying: sign != .play, side: size.rawValue, isLoading: sign == .loading)
             .foregroundStyle(ink).tint(ink)
             .frame(width: size.rawValue, height: size.rawValue)
-            .background(isSolid ? Palette.greenSolid : Palette.greenSurface, in: .circle)
-            // Keep the triangle legible even over a light cover.
-            .background(Palette.canvas, in: .circle)
+            .background(isSolid ? Palette.greenSolid : Color(rgb: 0x0D091B, opacity: 0.7), in: .circle)
+            .overlay { if !isSolid { Circle().strokeBorder(.white.opacity(0.32)) } }
+            .transaction { $0.animation = nil }
             .opacity(isEnabled ? 1 : 0.4)
     }
 }
@@ -39,8 +39,30 @@ extension ShownPlayer {
     var sign: PlayDisc.Sign { state == .loading ? .loading : isActive ? .pause : .play }
 }
 
-/// Play and pause turn into each other. Loading shows only when it takes a while,
-/// because the player loads for a moment each time it goes on.
+/// The rounded triangle balances around the same point as the two bars.
+private struct PlaybackMark: Shape {
+    let paused: Bool
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        if paused {
+            for x in [4.6, 14.15] {
+                path.addRoundedRect(in: CGRect(x: x, y: 3.2, width: 5.25, height: 17.6), cornerSize: CGSize(width: 1.7, height: 1.7))
+            }
+        } else {
+            path.move(to: CGPoint(x: 6.43, y: 4.7))
+            path.addQuadCurve(to: CGPoint(x: 8.43, y: 3.55), control: CGPoint(x: 6.43, y: 2.45))
+            path.addLine(to: CGPoint(x: 21.03, y: 10.77))
+            path.addQuadCurve(to: CGPoint(x: 21.03, y: 13.23), control: CGPoint(x: 23.08, y: 12))
+            path.addLine(to: CGPoint(x: 8.43, y: 20.45))
+            path.addQuadCurve(to: CGPoint(x: 6.43, y: 19.3), control: CGPoint(x: 6.43, y: 21.55))
+            path.closeSubpath()
+        }
+        return path.applying(CGAffineTransform(scaleX: rect.width / 24, y: rect.height / 24))
+    }
+}
+
+/// Change symbols immediately. A short wait for a song shouldn't flash a spinner.
 struct PlaySymbol: View {
     let isPlaying: Bool
     /// Of the circle around it.
@@ -49,33 +71,24 @@ struct PlaySymbol: View {
     /// A preview stops instead.
     var active = "pause.fill"
     @State private var isSlow = false
-    @Environment(\.accessibilityReduceMotion) private var reducesMotion
-    /// One goes before the other comes, so that they never lie on each other.
-    private let leaving = Animation.easeOut(duration: 0.12)
-    private let coming = Animation.easeIn(duration: 0.12).delay(0.14)
-
     var body: some View {
-        let showsLoading = isLoading && isSlow
-        Image(systemName: isPlaying ? active : "play.fill")
-            .font(.system(size: side * 0.42, weight: .bold))
-            .contentTransition(reducesMotion ? .opacity : .symbolEffect(.replace))
-            // A triangle looks off when it stands in the exact middle.
-            .offset(x: isPlaying ? 0 : side * 0.03)
-            .opacity(showsLoading ? 0 : 1)
-            .animation(showsLoading ? leaving : coming, value: showsLoading)
-            .overlay {
-                if showsLoading {
-                    ProgressView()
-                        .transition(.asymmetric(insertion: .opacity.animation(coming), removal: .opacity.animation(leaving)))
-                }
+        let mark = side * 17 / 32
+        ZStack {
+            if isLoading && isSlow {
+                ProgressView()
+            } else if isPlaying && active != "pause.fill" {
+                Image(systemName: active).font(.system(size: side * 0.42, weight: .bold))
+            } else {
+                PlaybackMark(paused: isPlaying).fill()
             }
-            .animation(.snappy(duration: 0.25), value: isPlaying)
-            .animation(coming, value: showsLoading)
-            .task(id: isLoading) {
-                isSlow = false
-                guard isLoading, (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
-                isSlow = true
-            }
+        }
+        .frame(width: mark, height: mark)
+        .accessibilityHidden(true)
+        .task(id: isLoading) {
+            isSlow = false
+            guard isLoading, (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
+            isSlow = true
+        }
     }
 }
 

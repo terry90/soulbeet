@@ -674,7 +674,9 @@ pub fn TrackRow(
                 }
 
                 // One play sign is enough where the row has its own button.
-                CoverSign { now, can_play: can_primary_click && !play_slot }
+                if !play_slot {
+                    CoverSign { now, can_play: can_primary_click }
+                }
             }
 
             // Track Title, Clickable Artist/Album, and Discovery Reason (generous flex-1 min-w-0)

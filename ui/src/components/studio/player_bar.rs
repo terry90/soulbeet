@@ -990,23 +990,27 @@ pub fn StudioPlayerBar(
                     onclick: move |_| now_playing_open.set(true),
 
                     div {
-                        class: "size-[44px] rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle shrink-0 flex items-center justify-center",
-                        // Without a song the words need the room of the empty cover.
-                        class: if current.is_none() { "max-[416px]:hidden" },
-                        if let Some(ref url) = show_art {
-                            {
-                                let failed_url = url.clone();
-                                rsx! {
-                                    img {
-                                        src: "{url}",
-                                        alt: "",
-                                        class: "w-full h-full object-cover",
-                                        onerror: move |_| failed_art.set(Some(failed_url.clone())),
+                        class: if has_track { "player-sleeve" } else { "contents" },
+                        "data-playing": is_playing,
+                        div {
+                            class: "size-[44px] rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle shrink-0 flex items-center justify-center",
+                            // Without a song the words need the room of the empty cover.
+                            class: if current.is_none() { "max-[416px]:hidden" },
+                            if let Some(ref url) = show_art {
+                                {
+                                    let failed_url = url.clone();
+                                    rsx! {
+                                        img {
+                                            src: "{url}",
+                                            alt: "",
+                                            class: "w-full h-full object-cover",
+                                            onerror: move |_| failed_art.set(Some(failed_url.clone())),
+                                        }
                                     }
                                 }
+                            } else {
+                                IconMusic { size: 20, class: "text-beet-text-disabled".to_string() }
                             }
-                        } else {
-                            IconMusic { size: 20, class: "text-beet-text-disabled".to_string() }
                         }
                     }
 
@@ -1185,40 +1189,44 @@ pub fn StudioPlayerBar(
                     move |evt: KeyboardEvent| pressed_on.begins_by_key(&evt, &song)
                 },
                 // Cover Art (as high as Play on tablet, 52px on desktop)
-                button {
-                    r#type: "button",
-                    aria_label: "{t.player_open_inspector()}",
-                    title: "{t.player_inspect_current()}",
-                    disabled: !has_track,
-                    class: "group relative size-[40px] md:size-[52px] rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle hover:border-beet-border-strong disabled:hover:border-beet-border-subtle disabled:cursor-not-allowed disabled:pointer-events-none shrink-0 flex items-center justify-center cursor-pointer transition-colors",
-                    onclick: move |_| open_inspector(),
-                    if let Some(ref url) = show_art {
-                        {
-                            let failed_url = url.clone();
-                            rsx! {
-                                img {
-                                    src: "{url}",
-                                    alt: "",
-                                    class: "w-full h-full object-cover group-hover:scale-105 transition-transform duration-200",
-                                    onerror: move |_| failed_art.set(Some(failed_url.clone())),
+                div {
+                    class: if has_track { "player-sleeve" } else { "contents" },
+                    "data-playing": is_playing,
+                    button {
+                        r#type: "button",
+                        aria_label: "{t.player_open_inspector()}",
+                        title: "{t.player_inspect_current()}",
+                        disabled: !has_track,
+                        class: "group relative size-[40px] md:size-[52px] rounded-[8px] overflow-hidden bg-beet-surface border border-beet-border-subtle hover:border-beet-border-strong disabled:hover:border-beet-border-subtle disabled:cursor-not-allowed disabled:pointer-events-none shrink-0 flex items-center justify-center cursor-pointer transition-colors",
+                        onclick: move |_| open_inspector(),
+                        if let Some(ref url) = show_art {
+                            {
+                                let failed_url = url.clone();
+                                rsx! {
+                                    img {
+                                        src: "{url}",
+                                        alt: "",
+                                        class: "w-full h-full object-cover group-hover:scale-105 transition-transform duration-200",
+                                        onerror: move |_| failed_art.set(Some(failed_url.clone())),
+                                    }
                                 }
                             }
+                        } else {
+                            IconMusic {
+                                size: 20,
+                                class: if has_track {
+                                    "text-beet-text-disabled transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0".to_string()
+                                } else {
+                                    "text-beet-text-disabled".to_string()
+                                },
+                            }
                         }
-                    } else {
-                        IconMusic {
-                            size: 20,
-                            class: if has_track {
-                                "text-beet-text-disabled transition-opacity duration-150 group-hover:opacity-0 group-focus-visible:opacity-0".to_string()
-                            } else {
-                                "text-beet-text-disabled".to_string()
-                            },
-                        }
-                    }
-                    if has_track {
-                        span {
-                            class: "absolute inset-0 bg-beet-sunken/70 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150 flex items-center justify-center pointer-events-none",
-                            aria_hidden: "true",
-                            IconInfo { size: 16, class: "text-beet-text-primary".to_string() }
+                        if has_track {
+                            span {
+                                class: "absolute inset-0 bg-beet-sunken/70 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity duration-150 flex items-center justify-center pointer-events-none",
+                                aria_hidden: "true",
+                                IconInfo { size: 16, class: "text-beet-text-primary".to_string() }
+                            }
                         }
                     }
                 }

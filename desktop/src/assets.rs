@@ -45,6 +45,16 @@ fn MixSleeveAnimationAsset() -> Element {
 /// variable fonts inside a desktop window document.
 #[component]
 pub fn StudioAssets(#[props(default = true)] include_mix_animations: bool) -> Element {
+    use_asset_handler("studio-sleeves", move |request, responder| {
+        let response = match ui::studio_sleeve(request.uri().path()) {
+            Some(bytes) => HttpResponse::builder()
+                .header(header::CONTENT_TYPE, "image/jpeg")
+                .body(bytes.to_vec()),
+            None => HttpResponse::builder().status(StatusCode::NOT_FOUND).body(Vec::new()),
+        };
+        responder.respond(response.expect("valid sleeve response"));
+    });
+
     use_asset_handler("studio-fonts", move |request, responder| {
         let path = request.uri().path();
         let bytes = if path.ends_with("SpaceGrotesk-Variable.woff2") {

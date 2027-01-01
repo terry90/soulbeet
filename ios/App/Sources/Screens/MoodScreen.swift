@@ -30,6 +30,12 @@ struct MoodScreen: View {
                 part("Quick Moods") {
                     ForEach(lists.quick) { mood in
                         let isChosen = moods.filter == mood.filter
+                        let sleeve = switch mood.id {
+                        case "late_night_calm": "late_night"
+                        case "upbeat_sunny": "sunny_day"
+                        case "focus_instrumental": "focus"
+                        default: mood.id
+                        }
                         Button { moods.choose(mood) } label: {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(mood.title).role(.body, weight: .semibold).foregroundStyle(Palette.text)
@@ -38,7 +44,11 @@ struct MoodScreen: View {
                             .multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(14)
-                            .card(isChosen ? Palette.surfaceHighest : Palette.surface)
+                            .background { MixIllustration(slug: sleeve).opacity(0.50).clipShape(.rect(cornerRadius: Corner.md)) }
+                            .card()
+                            .overlay {
+                                if isChosen { RoundedRectangle(cornerRadius: Corner.md).strokeBorder(Palette.pink, lineWidth: 2) }
+                            }
                             .contentShape(.rect)
                         }
                         .buttonStyle(.plain)

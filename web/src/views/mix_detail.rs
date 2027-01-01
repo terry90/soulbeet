@@ -11,7 +11,7 @@ use ui::i18n::{
 };
 use ui::{
     format_duration, format_mix_sleeve_tag_localized, friendly_error, mix_sleeve_theme,
-    render_mix_sleeve_stage, songs_for_playlist, use_i18n, use_player, CollectionActions, DecisionSong, FactLine,
+    illustrated_sleeve, render_mix_sleeve_stage, songs_for_playlist, use_i18n, use_player, CollectionActions, DecisionSong, FactLine,
     IconListPlus, IconRefreshCw, MixSleeveLayout, PlayerTrack, SongDecision, StudioMenuItem,
     TrackRow, TrackRowState, SONG_ROWS,
 };
@@ -404,13 +404,13 @@ pub fn MixDetailPage(slug: String) -> Element {
                             div {
                                 class: "absolute inset-0 overflow-hidden rounded-[16px] pointer-events-none",
                                 aria_hidden: "true",
-                                {render_mix_sleeve_stage(
+                                {illustrated_sleeve(&summary.slug, || render_mix_sleeve_stage(
                                     &summary.slug,
                                     &format!("mix-hdr-{}", summary.slug),
                                     MixSleeveLayout::Wide,
                                     true,
                                     false,
-                                )}
+                                ))}
                                 div {
                                     class: "absolute inset-0",
                                     style: "background:linear-gradient(95deg, color-mix(in srgb, var(--beet-canvas) 84%, transparent) 0%, color-mix(in srgb, var(--beet-canvas) 54%, transparent) 58%, color-mix(in srgb, var(--beet-canvas) 10%, transparent) 100%);",

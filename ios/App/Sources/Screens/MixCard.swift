@@ -1,7 +1,7 @@
 import SoulbeetCore
 import SwiftUI
 
-/// A mix in its own colors. The green button plays it, the rest opens it.
+/// A mix in its own colors. The round button plays it, the rest opens it.
 struct MixCard: View {
     enum Shape {
         /// From edge to edge.
@@ -25,6 +25,9 @@ struct MixCard: View {
                 .padding(14)
                 .frame(width: width, alignment: .leading)
                 .frame(maxWidth: shape == .strip ? .infinity : nil, maxHeight: shape == .strip ? nil : .infinity, alignment: .leading)
+                .background {
+                    if shape != .strip, let slug = mix.slug { MixIllustration(slug: slug).clipShape(corner) }
+                }
                 .background(style.gradient, in: corner)
                 .overlay { corner.strokeBorder(style.border) }
                 .contentShape(corner)

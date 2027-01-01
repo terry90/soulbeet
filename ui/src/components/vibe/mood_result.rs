@@ -358,9 +358,9 @@ fn SaveButton(
     let t = use_i18n();
     let name = if editing { t.vibe_mood_update_living_mix() } else { t.vibe_mood_save_living_mix() };
     let shape = if wide {
-        "w-full px-[10px] border border-beet-border-default bg-beet-surface-high"
+        "w-full h-[40px] px-[10px] border border-beet-border-default bg-beet-surface-high"
     } else {
-        "w-[44px] md:w-[40px] bg-beet-surface-highest"
+        "size-[48px] bg-beet-surface-highest"
     };
     let look = match (shown, ready) {
         (false, _) => "invisible",
@@ -374,7 +374,7 @@ fn SaveButton(
             aria_label: "{name}",
             title: if wide { None } else { Some(name) },
             aria_disabled: if ready { "false" } else { "true" },
-            class: "h-[44px] md:h-[40px] shrink-0 rounded-full inline-flex items-center justify-center gap-[8px] text-[14px] font-semibold leading-[20px] transition-[color,filter] {shape} {look}",
+            class: "shrink-0 rounded-full inline-flex items-center justify-center gap-[8px] text-[14px] font-semibold leading-[20px] transition-[color,filter] {shape} {look}",
             onclick: move |_| {
                 if place.press() && ready {
                     on_save.call(());
@@ -416,7 +416,7 @@ impl MoodResultProps {
 /// Sides of the bar and the gap before its last button.
 const BAR_AROUND: f32 = 28.0 + 8.0;
 /// The save button and the gap before it.
-const SAVE_ROOM: f32 = 44.0 + 8.0;
+const SAVE_ROOM: f32 = 48.0 + 8.0;
 /// The gap, the spinner or cloud beside a title.
 const BESIDE_TITLE: f32 = 5.0 + 18.0;
 
@@ -535,7 +535,7 @@ pub(super) fn MoodBar(props: MoodResultProps) -> Element {
                     action,
                     held,
                     wide: false,
-                    class: "beet-mood-pill",
+                    class: "beet-mood-pill min-h-[48px] min-w-[48px]",
                     place,
                     on_play: props.on_play,
                     on_retry: props.on_retry,

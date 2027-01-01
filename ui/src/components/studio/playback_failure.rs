@@ -229,7 +229,7 @@ pub fn PlayButton(
             aria_disabled: (stuck || away).then_some("true"),
             title,
             disabled,
-            class: "{size.disc()} shrink-0 rounded-full inline-flex items-center justify-center {SOLID} hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform] {class}",
+            class: "{size.disc()} shrink-0 rounded-full inline-flex items-center justify-center {SOLID} play-disc disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer {class}",
             class: if stuck { "opacity-40 pointer-events-none" },
             class: if away { "opacity-40 aria-disabled:cursor-default" },
             onmounted: move |evt| onmounted.call(evt),

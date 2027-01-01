@@ -881,7 +881,7 @@ mod tests {
         assert_eq!(play.len(), 4);
         for button in play {
             assert!(button.contains(&item), "{button}");
-            assert!(button.contains("size-[44px]"), "{button}");
+            assert!(button.contains("size-[48px]"), "{button}");
         }
     }
 

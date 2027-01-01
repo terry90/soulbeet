@@ -17,6 +17,7 @@ pub mod login;
 pub mod logo;
 pub mod lossy_chip;
 mod mcp_access;
+mod mix_illustrations;
 pub mod mix_sleeve_card;
 pub mod modal;
 pub mod multi_listener_guard_modal;
@@ -68,6 +69,7 @@ pub use login::{
 pub use logo::{Logo, LOGO};
 pub use lossy_chip::LossyChip;
 pub use mcp_access::copy_text_to_clipboard;
+pub use mix_illustrations::*;
 pub use mix_sleeve_card::*;
 pub use modal::*;
 pub use multi_listener_guard_modal::*;

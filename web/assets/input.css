@@ -170,8 +170,6 @@
     --color-beet-leaf-ink: #081410;
     --color-beet-leaf-text: #33ffb0;
     --color-beet-leaf-surface: rgba(0, 255, 157, 0.12);
-    /* The leaf tint over the canvas stays legible on light artwork too. */
-    --color-beet-play-idle: color-mix(in srgb, var(--beet-canvas) 88%, var(--beet-leaf-glow));
 
     --color-beet-gold: #ffd166;
     --color-beet-gold-surface: rgba(255, 209, 102, 0.12);
@@ -1119,4 +1117,75 @@ body {
 
 @keyframes beet-notice-arrive {
     from { opacity: 0; transform: translateY(-8px); }
+}
+
+/* The shared remote button normally scales its entire hit area. */
+button.play-disc:active { scale: 1; }
+
+/* Only a playing item gets the player's mint fill. Keep the rim inside the disc. */
+.play-idle {
+    color: #fffbff;
+    background: #0d091bb3;
+    box-shadow: inset 0 0 0 1px #ffffff52;
+}
+
+.play-disc > svg[width="18"]:not(.animate-spin) {
+    /* 17 px of artwork inside an even, centered 18 px box. */
+    scale: calc(17 / 18);
+}
+
+.group\/play:focus-visible .play-disc, button.play-disc:focus-visible {
+    outline: 2px solid white;
+    outline-offset: 3px;
+}
+
+@media (hover: hover) {
+    .group\/play:enabled:not([aria-disabled=true]):hover .play-disc,
+    button.play-disc:enabled:not([aria-disabled=true]):hover {
+        box-shadow: inset 0 0 0 1.5px #ffffff99;
+    }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .play-disc { transition: box-shadow 110ms ease-out; }
+    .play-disc > svg:not(.animate-spin) { transition: transform 108ms ease-out; }
+    .group\/play:enabled:not([aria-disabled=true]):active .play-disc > svg:not(.animate-spin),
+    button.play-disc:enabled:not([aria-disabled=true]):active > svg:not(.animate-spin) {
+        transform: scale(.94);
+        transition-duration: 65ms;
+    }
+}
+
+/* The jacket and text stay put. Leave room for the record only on wider bars. */
+.player-sleeve {
+    position: relative;
+    isolation: isolate;
+    flex: none;
+    display: flex;
+}
+@media (min-width: 412px) and (max-width: 639px), (min-width: 1280px) {
+    .player-sleeve { margin-right: 24px; }
+    .player-sleeve::before {
+        content: "";
+        position: absolute;
+        z-index: -1;
+        inset: 1px;
+        border: 1px solid #7d778199;
+        border-radius: 50%;
+        background:
+            radial-gradient(circle, #14101b 4%, var(--beet-leaf-solid) 5% 27%, transparent 28%),
+            repeating-radial-gradient(circle, #ffffff14 0 .45px, transparent .6px 1.65px),
+            conic-gradient(#101019, #443f50 42deg, #120f17 82deg, #211f2a 170deg, #494252 218deg, #17151b 254deg, #101019);
+        transform: translateX(54%);
+        pointer-events: none;
+    }
+    @media (prefers-reduced-motion: no-preference) {
+        .player-sleeve::before {
+            transition: transform 210ms cubic-bezier(.22,.74,.28,1);
+        }
+        .player-sleeve[data-playing=false]::before {
+            transition-duration: 170ms;
+            transform: translateX(40%);
+        }
+    }
 }

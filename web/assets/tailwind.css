@@ -79,10 +79,6 @@
     --color-beet-leaf-ink: #081410;
     --color-beet-leaf-text: #33ffb0;
     --color-beet-leaf-surface: rgba(0, 255, 157, 0.12);
-    --color-beet-play-idle: var(--beet-canvas);
-    @supports (color: color-mix(in lab, red, red)) {
-      --color-beet-play-idle: color-mix(in srgb, var(--beet-canvas) 88%, var(--beet-leaf-glow));
-    }
     --color-beet-gold: #ffd166;
     --color-beet-gold-surface: rgba(255, 209, 102, 0.12);
     --color-beet-crimson-text: #ff668c;
@@ -383,14 +379,14 @@
   .top-\[1px\] {
     top: 1px;
   }
+  .top-\[3px\] {
+    top: 3px;
+  }
   .top-\[4px\] {
     top: 4px;
   }
   .top-\[6px\] {
     top: 6px;
-  }
-  .top-\[7px\] {
-    top: 7px;
   }
   .top-\[8px\] {
     top: 8px;
@@ -449,6 +445,9 @@
   .right-\[-3px\] {
     right: -3px;
   }
+  .right-\[3px\] {
+    right: 3px;
+  }
   .right-\[4px\] {
     right: 4px;
   }
@@ -457,9 +456,6 @@
   }
   .right-\[6px\] {
     right: 6px;
-  }
-  .right-\[7px\] {
-    right: 7px;
   }
   .right-\[8px\] {
     right: 8px;
@@ -2050,6 +2046,9 @@
   .min-w-\[44px\] {
     min-width: 44px;
   }
+  .min-w-\[48px\] {
+    min-width: 48px;
+  }
   .min-w-\[60px\] {
     min-width: 60px;
   }
@@ -2911,10 +2910,6 @@
     border-style: var(--tw-border-style);
     border-width: 1.5px;
   }
-  .border-\[3px\] {
-    border-style: var(--tw-border-style);
-    border-width: 3px;
-  }
   .border-x {
     border-inline-style: var(--tw-border-style);
     border-inline-width: 1px;
@@ -3353,9 +3348,6 @@
     @supports (color: color-mix(in lab, red, red)) {
       background-color: color-mix(in oklab, var(--color-beet-leaf-surface) 70%, transparent);
     }
-  }
-  .bg-beet-play-idle {
-    background-color: var(--color-beet-play-idle);
   }
   .bg-beet-sunken {
     background-color: var(--color-beet-sunken);
@@ -4902,6 +4894,11 @@
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
     transition-duration: var(--tw-duration, var(--default-transition-duration));
   }
+  .transition-\[background-color\,border-color\] {
+    transition-property: background-color,border-color;
+    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+    transition-duration: var(--tw-duration, var(--default-transition-duration));
+  }
   .transition-\[background-color\,transform\] {
     transition-property: background-color,transform;
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
@@ -4977,6 +4974,11 @@
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
     transition-duration: var(--tw-duration, var(--default-transition-duration));
   }
+  .transition-\[filter\,border-color\] {
+    transition-property: filter,border-color;
+    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
+    transition-duration: var(--tw-duration, var(--default-transition-duration));
+  }
   .transition-\[filter\,opacity\] {
     transition-property: filter,opacity;
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
@@ -5014,16 +5016,6 @@
   }
   .transition-\[stroke\] {
     transition-property: stroke;
-    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
-    transition-duration: var(--tw-duration, var(--default-transition-duration));
-  }
-  .transition-\[transform\,background-color\,border-color\] {
-    transition-property: transform,background-color,border-color;
-    transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
-    transition-duration: var(--tw-duration, var(--default-transition-duration));
-  }
-  .transition-\[transform\,border-color\] {
-    transition-property: transform,border-color;
     transition-timing-function: var(--tw-ease, var(--default-transition-timing-function));
     transition-duration: var(--tw-duration, var(--default-transition-duration));
   }
@@ -5347,12 +5339,6 @@
     :is(:where(.group\/place):hover .group-hover\/place\:text-beet-crimson-text) {
       color: var(--color-beet-crimson-text);
     }
-    :is(:where(.group\/play):hover .group-hover\/play\:bg-beet-leaf-solid) {
-      background-color: var(--color-beet-leaf-solid);
-    }
-    :is(:where(.group\/play):hover .group-hover\/play\:text-beet-leaf-ink) {
-      color: var(--color-beet-leaf-ink);
-    }
     :is(:where(.group\/play):hover .group-hover\/play\:brightness-105) {
       --tw-brightness: brightness(105%);
       filter: var(--tw-blur, ) var(--tw-brightness, ) var(--tw-contrast, ) var(--tw-grayscale, ) var(--tw-hue-rotate, ) var(--tw-invert, ) var(--tw-saturate, ) var(--tw-sepia, ) var(--tw-drop-shadow, );
@@ -5384,12 +5370,6 @@
   :is(:where(.group\/place):focus-visible .group-focus-visible\/place\:shadow-\[var\(--beet-focus-ring\)\]) {
     --tw-shadow: var(--beet-focus-ring);
     box-shadow: var(--tw-inset-shadow), var(--tw-inset-ring-shadow), var(--tw-ring-offset-shadow), var(--tw-ring-shadow), var(--tw-shadow);
-  }
-  :is(:where(.group\/play):focus-visible .group-focus-visible\/play\:bg-beet-leaf-solid) {
-    background-color: var(--color-beet-leaf-solid);
-  }
-  :is(:where(.group\/play):focus-visible .group-focus-visible\/play\:text-beet-leaf-ink) {
-    color: var(--color-beet-leaf-ink);
   }
   :is(:where(.group\/place):active .group-active\/place\:text-beet-crimson-text) {
     color: var(--color-beet-crimson-text);
@@ -7251,8 +7231,8 @@
     .md\:grid-cols-5 {
       grid-template-columns: repeat(5, minmax(0, 1fr));
     }
-    .md\:grid-cols-\[max\(var\(--song\)\,32\%\)_minmax\(206px\,1fr\)_minmax\(max-content\,max\(var\(--song\)\,32\%\)\)\] {
-      grid-template-columns: max(var(--song), 32%) minmax(206px,1fr) minmax(max-content,max(var(--song), 32%));
+    .md\:grid-cols-\[var\(--side\)_minmax\(206px\,1fr\)_minmax\(max-content\,var\(--side\)\)\] {
+      grid-template-columns: var(--side) minmax(206px,1fr) minmax(max-content,var(--side));
     }
     .md\:flex-row {
       flex-direction: row;
@@ -7374,6 +7354,9 @@
     }
     .md\:\[--side\:24px\] {
       --side: 24px;
+    }
+    .md\:\[--side\:max\(32\%\,clamp\(346px\,50\%_-_115px\,var\(--song\)\)\)\] {
+      --side: max(32%, clamp(346px, 50% - 115px, var(--song)));
     }
     .md\:\[--song\:346px\] {
       --song: 346px;
@@ -9275,6 +9258,69 @@ body {
   from {
     opacity: 0;
     transform: translateY(-8px);
+  }
+}
+button.play-disc:active {
+  scale: 1;
+}
+.play-idle {
+  color: #fffbff;
+  background: #0d091bb3;
+  box-shadow: inset 0 0 0 1px #ffffff52;
+}
+.play-disc > svg[width="18"]:not(.animate-spin) {
+  scale: calc(17 / 18);
+}
+.group\/play:focus-visible .play-disc, button.play-disc:focus-visible {
+  outline: 2px solid white;
+  outline-offset: 3px;
+}
+@media (hover: hover) {
+  .group\/play:enabled:not([aria-disabled=true]):hover .play-disc, button.play-disc:enabled:not([aria-disabled=true]):hover {
+    box-shadow: inset 0 0 0 1.5px #ffffff99;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .play-disc {
+    transition: box-shadow 110ms ease-out;
+  }
+  .play-disc > svg:not(.animate-spin) {
+    transition: transform 108ms ease-out;
+  }
+  .group\/play:enabled:not([aria-disabled=true]):active .play-disc > svg:not(.animate-spin), button.play-disc:enabled:not([aria-disabled=true]):active > svg:not(.animate-spin) {
+    transform: scale(.94);
+    transition-duration: 65ms;
+  }
+}
+.player-sleeve {
+  position: relative;
+  isolation: isolate;
+  flex: none;
+  display: flex;
+}
+@media (min-width: 412px) and (max-width: 639px), (min-width: 1280px) {
+  .player-sleeve {
+    margin-right: 24px;
+  }
+  .player-sleeve::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 1px;
+    border: 1px solid #7d778199;
+    border-radius: 50%;
+    background: radial-gradient(circle, #14101b 4%, var(--beet-leaf-solid) 5% 27%, transparent 28%), repeating-radial-gradient(circle, #ffffff14 0 .45px, transparent .6px 1.65px), conic-gradient(#101019, #443f50 42deg, #120f17 82deg, #211f2a 170deg, #494252 218deg, #17151b 254deg, #101019);
+    transform: translateX(54%);
+    pointer-events: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .player-sleeve::before {
+      transition: transform 210ms cubic-bezier(.22,.74,.28,1);
+    }
+    .player-sleeve[data-playing=false]::before {
+      transition-duration: 170ms;
+      transform: translateX(40%);
+    }
   }
 }
 @property --tw-translate-x {

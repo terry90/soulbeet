@@ -193,12 +193,13 @@ pub fn IconPlay(
             view_box: "0 0 24 24",
             fill: "{fill}",
             stroke: "currentColor",
-            stroke_width: "1.75",
+            stroke_width: if filled { "0" } else { "1.75" },
             stroke_linecap: "round",
             stroke_linejoin: "round",
             "aria-hidden": "true",
             class: "shrink-0 {class}",
-            polygon { points: "6 3 20 12 6 21 6 3" }
+            // The filled area balances at (12,12), including the rounded corners.
+            path { d: "M6.43 4.7Q6.43 2.45 8.43 3.55L21.03 10.77Q23.08 12 21.03 13.23L8.43 20.45Q6.43 21.55 6.43 19.3Z" }
         }
     }
 }
@@ -217,13 +218,13 @@ pub fn IconPause(
             view_box: "0 0 24 24",
             fill: "{fill}",
             stroke: "currentColor",
-            stroke_width: "1.75",
+            stroke_width: if filled { "0" } else { "1.75" },
             stroke_linecap: "round",
             stroke_linejoin: "round",
             "aria-hidden": "true",
             class: "shrink-0 {class}",
-            rect { x: "14", y: "4", width: "4", height: "16", rx: "1" }
-            rect { x: "6", y: "4", width: "4", height: "16", rx: "1" }
+            rect { x: "14.15", y: "3.2", width: "5.25", height: "17.6", rx: "1.7" }
+            rect { x: "4.6", y: "3.2", width: "5.25", height: "17.6", rx: "1.7" }
         }
     }
 }
