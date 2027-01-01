@@ -3,6 +3,8 @@ import SwiftUI
 
 struct GeneralSettings: View {
     @Environment(AppServices.self) private var services
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         @Bindable var settings = services.connection.settings
@@ -62,9 +64,27 @@ struct GeneralSettings: View {
             } header: {
                 ScopeHeading(SettingsWord.appearance.text)
             }
+            Section {
+                Switch(
+                    SettingsWord.alerts.text, detail: (services.alerts.needsPermission ? SettingsWord.alertsBlocked : .aboutAlerts).text,
+                    isOn: Binding { services.alerts.isOn } set: { on in Task { await services.alerts.turn(on: on) } })
+                if services.alerts.needsPermission {
+                    Button {
+                        if let page = URL(string: UIApplication.openNotificationSettingsURLString) { openURL(page) }
+                    } label: {
+                        HStack(spacing: 8) {
+                            Text(SettingsWord.openPhoneSettings.text).frame(maxWidth: .infinity, alignment: .leading)
+                            Image(systemName: "chevron.forward").font(.footnote.weight(.semibold)).foregroundStyle(Palette.textMuted)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+            }
         }
         .pageTop(SettingsPage.general.title)
         .task(id: services.connection.isOnline) { await endless.load() }
+        // Also on the way back from the settings of iOS.
+        .task(id: phase) { await services.alerts.checkPermission() }
     }
 }
 

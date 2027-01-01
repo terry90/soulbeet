@@ -62,10 +62,14 @@ enum SettingsWord: String, CaseIterable {
     case cancel = "android_common_cancel"
     case language = "settings.language.label"
     case languageAuto = "settings.language.auto"
+    case alerts = "android_settings_share_notifs"
+    case aboutAlerts = "android_settings_share_notifs_sub"
     case about = "ios.settings.about"
     case aboutAbout = "ios.settings.about_summary"
     case look = "ios.settings.look"
     case classic = "ios.settings.look_classic"
+    case alertsBlocked = "ios.settings.alerts_blocked"
+    case openPhoneSettings = "ios.settings.open_phone_settings"
 
     var text: String { text(in: AppLanguage.shared.bundle) }
 

@@ -49,7 +49,7 @@ enum SettingsPage: CaseIterable {
         switch self {
         case .general:
             [SettingsWord.keepVolume, .keepPlaying, .variety, .language].map(\.text) + (Look.supportsGlass ? [SettingsWord.look.text] : [])
-                + [SettingsWord.theme.text]
+                + [SettingsWord.theme.text, SettingsWord.alerts.text]
         case .library: ["Offline Only", "Last Synced", "Waiting Changes"]
         case .discovery: ["Discovery Mixes"]
         case .account: ["User", "Server", "Sign Out"]
@@ -64,6 +64,7 @@ enum SettingsPage: CaseIterable {
     /// Other names people may look for.
     fileprivate var otherNames: [String] {
         switch self {
+        case .general: ["Notifications"]
         case .volume: ["ReplayGain"]
         case .queue: ["Endless"]
         case .account: ["Log Out"]

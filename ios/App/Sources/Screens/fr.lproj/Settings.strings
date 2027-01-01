@@ -57,7 +57,11 @@
 "android_common_cancel" = "Annuler";
 "settings.language.label" = "Langue d'affichage";
 "settings.language.auto" = "Automatique (Système)";
+"android_settings_share_notifs" = "Alertes de partage de musique";
+"android_settings_share_notifs_sub" = "Affiche une alerte quand un proche partage de la musique avec vous";
 "ios.settings.about" = "À propos";
 "ios.settings.about_summary" = "Version et licence";
 "ios.settings.look" = "Style";
 "ios.settings.look_classic" = "Classique";
+"ios.settings.alerts_blocked" = "iOS bloque les alertes de Soulbeet.";
+"ios.settings.open_phone_settings" = "Ouvrir Réglages";

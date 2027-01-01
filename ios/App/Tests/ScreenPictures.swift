@@ -19,6 +19,7 @@ final class Stage {
     let account: Account
     private let folder = URL.temporaryDirectory.appending(path: "Stage-\(UUID().uuidString)")
     private(set) var window: UIWindow?
+    let alerts = FakeAlerts()
 
     init(look: Look = .glass, pages: [String: String] = [:], prepare: (inout FakeCore.Answers) -> Void = { _ in }) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -41,7 +42,7 @@ final class Stage {
                 stepLimit: .milliseconds(200)), settings: settings, choices: nil,
             engine: engine, finder: CastFinder(looks: false),
             speaker: { [speaker] _ in speaker }, route: AudioRoute(outputs: { [outputs] in outputs.now }, again: .zero), picked: PickedLyrics(), past: TransferMemory(), phone: phone, silence: silence,
-            clipOutput: clipOutput, network: StubServer.configuration)
+            clipOutput: clipOutput, network: StubServer.configuration, alerts: alerts)
         core.answers.streams = website.url
         await services.session.start()
         // A sync that is held never ends.
@@ -1509,6 +1510,13 @@ struct SheetPictures {
                 try stage.save("settings-\(page)-\(name)-\(look)-\(size)")
             }
         }
+        stage.alerts.allows = false
+        await stage.services.alerts.turn(on: true)
+        try await stage.show(NavigationStack { GeneralSettings() }, size: size)
+        #expect(try stage.overflow().width <= 0.5)
+        // With usual text the page fits.
+        if size > .large { _ = try stage.coveredAtTheEnd() }
+        try stage.save("settings-general-end-\(look)-\(size)")
         for (name, balance) in [("adjusted", Balance.album), ("off", .off)] {
             stage.services.connection.settings.balance = balance
             stage.services.connection.settings.volumeAdjustment = 2.5

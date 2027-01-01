@@ -57,7 +57,11 @@
 "android_common_cancel" = "Отмена";
 "settings.language.label" = "Язык интерфейса";
 "settings.language.auto" = "Авто (система)";
+"android_settings_share_notifs" = "Уведомления об обмене музыкой";
+"android_settings_share_notifs_sub" = "Показывать уведомления, когда близкие делятся музыкой";
 "ios.settings.about" = "О приложении";
 "ios.settings.about_summary" = "Версия и лицензия";
 "ios.settings.look" = "Стиль";
 "ios.settings.look_classic" = "Классический";
+"ios.settings.alerts_blocked" = "iOS блокирует уведомления Soulbeet.";
+"ios.settings.open_phone_settings" = "Открыть настройки iPhone";

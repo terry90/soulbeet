@@ -40,6 +40,8 @@ final class AppSettings {
     static let adjustments = -6.0...6
     var hasUsualVolume: Bool { balance == .automatic && volumeAdjustment == 0 }
     func restoreVolume() { (balance, volumeAdjustment) = (.automatic, 0) }
+    /// For music that others share. iOS has to allow them, too.
+    var showsShareAlerts: Bool { didSet { defaults?.set(showsShareAlerts, forKey: "showsShareAlerts") } }
     /// Nothing leaves the phone. For checks, the launch argument "-offlineOnly YES" does the same until the next start.
     var isOfflineOnly: Bool { didSet { defaults?.set(isOfflineOnly, forKey: "offlineOnly") } }
     var lookChoice: Look { didSet { defaults?.set(lookChoice.rawValue, forKey: "look") } }
@@ -66,6 +68,7 @@ final class AppSettings {
         lastBalance = defaults?.string(forKey: "lastBalance").flatMap(Balance.init) ?? (balance == .off ? .automatic : balance)
         let adjustment = defaults?.double(forKey: "volumeAdjustment") ?? 0
         volumeAdjustment = Self.adjustments.contains(adjustment) ? adjustment : 0
+        showsShareAlerts = defaults?.bool(forKey: "showsShareAlerts") ?? false
         isOfflineOnly = defaults.map(Self.isOfflineOnly) ?? false
         lookChoice = defaults?.string(forKey: "look").flatMap(Look.init) ?? .glass
         theme = defaults?.string(forKey: "theme").flatMap(Theme.init) ?? .midnight

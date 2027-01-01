@@ -237,5 +237,13 @@
   "ios.settings.look_classic": {
     "max_chars": 20,
     "context": "The other choice next to Liquid Glass, which is a name of Apple and stays as it is"
+  },
+  "ios.settings.alerts_blocked": {
+    "max_chars": 80,
+    "context": "Below the switch for alerts about shared music, when they are turned off in the settings of iOS"
+  },
+  "ios.settings.open_phone_settings": {
+    "max_chars": 40,
+    "context": "Row that opens the page of Soulbeet in the settings of the iPhone"
   }
 }

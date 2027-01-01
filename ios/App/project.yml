@@ -48,7 +48,8 @@ targets:
         CFBundleDisplayName: Soulbeet
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        UIBackgroundModes: [audio]
+        UIBackgroundModes: [audio, fetch]
+        BGTaskSchedulerPermittedIdentifiers: [$(PRODUCT_BUNDLE_IDENTIFIER).shares]
         AVInitialRouteSharingPolicy: LongFormAudio
         UILaunchScreen: {UIColorName: Canvas}
         UIUserInterfaceStyle: Dark

@@ -34,6 +34,7 @@ final class AppServices {
     let recorder: ListenRecorder
     let transfers: TransferStore
     let inbox: Inbox
+    let alerts: ShareAlerts
     let activity: ServerActivity
     let lyrics: LyricsStore
     let devices: DeviceService
@@ -67,7 +68,7 @@ final class AppServices {
         picked: PickedLyrics = PickedLyrics(file: CoreStore().lyrics),
         past: TransferMemory = TransferMemory(file: CoreStore().transfers), phone: any PhoneVolume = SystemVolume(),
         silence: any Silence = SystemSilence(), clipOutput: any ClipOutput = ClipPlayer(), network: URLSessionConfiguration = .ephemeral,
-        storage: DownloadStorage = CoreStore().storage
+        storage: DownloadStorage = CoreStore().storage, alerts center: any AlertCenter = SystemAlerts()
     ) {
         self.session = session
         self.route = route
@@ -92,6 +93,9 @@ final class AppServices {
         self.transfers = transfers
         let inbox = Inbox(connection: connection) { session.core }
         self.inbox = inbox
+        let alerts = ShareAlerts(settings: settings, center: center, defaults: defaults)
+        self.alerts = alerts
+        inbox.onRefresh = { await alerts.received($0) }
         let catalog = CatalogStore(library: library, connection: connection) { session.core }
         self.catalog = catalog
         let covers = CatalogCovers(
@@ -235,7 +239,7 @@ final class AppServices {
         }
         player.isDownloaded = { downloads.songIDs.contains($0) }
         follow({ connection.isOnline }) { isOnline in if isOnline { sync.syncSoon() } }
-        session.beforeClosing = { [weak self, radio, keeper, edits, deleting, recorder, playlists, importer, imports, care, library, endless, moods, mixSettings, clips] in
+        session.beforeClosing = { [weak self, radio, keeper, edits, deleting, recorder, playlists, importer, imports, care, library, endless, moods, mixSettings, clips, alerts] in
             clips.close()
             cast.close()
             remote.close()
@@ -244,6 +248,7 @@ final class AppServices {
             mover.close()
             transfers.close()
             inbox.close()
+            await alerts.close()
             activity.close()
             lyrics.close()
             playlists.close()
@@ -456,13 +461,26 @@ final class AppServices {
         devices.screenChanged(isOnScreen: isOnScreen)
         edits.isOnScreen = isOnScreen
         outside.isOnScreen = isOnScreen
+        alerts.isOnScreen = isOnScreen
         if isOnScreen, !AVAudioSession.sharedInstance().isOtherAudioPlaying { silent.cameToFront() }
         guard !isOnScreen else { return }
+        alerts.planCheck()
         clips.leave()
         keeper.save()
         Task { await recorder.flush() }
         Task { await edits.sendDrop() }
         Task { await deleting.send() }
+    }
+
+    /// Call when iOS grants a moment in the background. It may have started the app only for this.
+    func checkShares() async {
+        alerts.planCheck()
+        guard connection.settings.showsShareAlerts else { return }
+        await session.start()
+        // The page may be opening the library at the same time.
+        for _ in 0..<50 where session.state == .opening { try? await Task.sleep(for: .milliseconds(200)) }
+        guard case .signedIn = session.state else { return }
+        await inbox.refresh()
     }
 
     /// Call when a library was opened.

@@ -62,5 +62,7 @@
   "ios.settings.about": "Acerca de",
   "ios.settings.about_summary": "Versión y licencia",
   "ios.settings.look": "Estilo",
-  "ios.settings.look_classic": "Clásico"
+  "ios.settings.look_classic": "Clásico",
+  "ios.settings.alerts_blocked": "iOS bloquea las alertas de Soulbeet.",
+  "ios.settings.open_phone_settings": "Abrir Ajustes del iPhone"
 }

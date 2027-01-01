@@ -47,7 +47,9 @@ final class AppLanguage: Sendable {
     }
 
     /// Holds the texts.
-    var bundle: Bundle { Bundle.main.path(forResource: code, ofType: "lproj").flatMap(Bundle.init) ?? .main }
+    var bundle: Bundle { Self.bundle(for: code) }
+
+    static func bundle(for code: String) -> Bundle { Bundle.main.path(forResource: code, ofType: "lproj").flatMap(Bundle.init) ?? .main }
 
     /// For the plural forms.
     var locale: Locale { Locale(identifier: code) }

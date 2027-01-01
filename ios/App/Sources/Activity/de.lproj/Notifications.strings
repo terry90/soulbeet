@@ -1,0 +1,6 @@
+"notifications.someone" = "Jemand";
+"notifications.untitled_track" = "Unbenannter Titel";
+"notifications.unknown_artist" = "Unbekannter Künstler";
+"notifications.album_fallback" = "Album";
+"notifications.share.album_title" = "{sender} hat ein Album geteilt";
+"notifications.share.track_title" = "{sender} hat einen Titel geteilt";
