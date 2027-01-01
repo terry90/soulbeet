@@ -33,6 +33,7 @@ struct LibrarySettings: View {
             } header: {
                 ScopeHeading(SettingsWord.yourAccount.text)
             }
+            Section { OneStarSwitch() }.listRowBackground(Palette.surface.overlay(Palette.redSurface))
             if preferences.isOn(.wordTiming) != nil {
                 Section {
                     AccountSwitch(
@@ -68,29 +69,63 @@ private struct AccountSwitch: View {
     var body: some View {
         let preferences = services.libraryPreferences
         let isOn = preferences.isOn(choice)
-        let isOnline = services.connection.isOnline
         Switch(
             title, detail: detail, note: note,
             isOn: Binding { isOn ?? false } set: { on in Task { await preferences.set(choice, on) } }
         )
-        .disabled(!isOnline || isOn == nil || preferences.isMissing || preferences.saving != nil)
+        .disabled(!services.connection.isOnline || !preferences.canChange(choice))
     }
 
     private var note: SettingNote? {
         let preferences = services.libraryPreferences
         return if !services.connection.isOnline {
             SettingNote(text: offline)
-        } else if preferences.saving == choice {
-            SettingNote(text: SettingsWord.saving.text)
         } else if preferences.isMissing {
             SettingNote(text: SettingsWord.choicesFailed.text, isProblem: true, hasSign: true)
-        } else if preferences.notSaved == choice {
-            SettingNote(text: SettingsWord.notSaved.text, isProblem: true, hasSign: true)
-        } else if preferences.isOn(choice) == nil {
-            SettingNote(text: SettingsWord.loadingChoice.text)
         } else {
-            nil
+            preferences.progress(of: choice) ?? (preferences.isOn(choice) == nil ? SettingNote(text: SettingsWord.loadingChoice.text) : nil)
         }
+    }
+}
+
+/// Lets one star delete songs for good. What that means is always there, on and off.
+private struct OneStarSwitch: View {
+    @Environment(AppServices.self) private var services
+
+    var body: some View {
+        let preferences = services.libraryPreferences
+        let isOnline = services.connection.isOnline
+        VStack(alignment: .leading, spacing: 8) {
+            Switch(
+                SettingsWord.oneStar.text, isRisky: true,
+                isOn: Binding { preferences.isOn(.oneStar) ?? false } set: { on in Task { await preferences.set(.oneStar, on) } }
+            )
+            .disabled(!isOnline || !preferences.canChange(.oneStar))
+            SettingNote(text: SettingsWord.aboutOneStar.text)
+            if !isOnline {
+                SettingNote(text: SettingsWord.oneStarOffline.text)
+            } else if let note = preferences.progress(of: .oneStar) {
+                note
+            } else if preferences.isUnsure(.oneStar) {
+                SettingNote(text: SettingsWord.oneStarUnsure.text, isProblem: true, hasSign: true)
+                // Otherwise the switch above has the same button.
+                if !preferences.isMissing { RetryButton { await preferences.load() }.padding(.top, 4) }
+            } else if preferences.isOn(.oneStar) == nil {
+                SettingNote(text: SettingsWord.checkingOneStar.text)
+            } else {
+                SettingNote(text: SettingsWord.oneStarKeeps.text)
+            }
+        }
+    }
+}
+
+extension LibraryPreferences {
+    fileprivate func canChange(_ choice: Choice) -> Bool { isOn(choice) != nil && !isMissing && saving == nil }
+
+    /// How the last change goes.
+    fileprivate func progress(of choice: Choice) -> SettingNote? {
+        if saving == choice { return SettingNote(text: SettingsWord.saving.text) }
+        return notSaved == choice ? SettingNote(text: SettingsWord.notSaved.text, isProblem: true, hasSign: true) : nil
     }
 }
 

@@ -149,6 +149,10 @@ protocol SessionCore: AnyObject, Sendable {
     /// Whether the account deletes library songs rated one star. Nil when nobody could ask, which does not mean no.
     func oneStarDeletion() -> Bool?
     func refreshOneStarDeletion() async throws -> Bool?
+    /// For the setting itself: the last answer, also while nobody would tell of a change.
+    func oneStarDeletionRead() -> Bool?
+    /// After an error, `oneStarDeletionRead` tells a refusal from a change nobody knows about.
+    func setOneStarDeletion(on: Bool) async throws
     /// Each of these tells every refused change once.
     func takeRefusedHearts() async throws -> [RefusedHeart]
     func takeRefusedRatings() async throws -> [RefusedRating]

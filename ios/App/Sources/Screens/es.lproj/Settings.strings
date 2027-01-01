@@ -74,6 +74,12 @@
 "android_settings_loading_pref" = "Cargando preferencia...";
 "settings.load_failed" = "No se pudieron cargar tus ajustes.";
 "android_settings_saving" = "Guardando…";
+"settings.sharing.auto_delete_title" = "Borrar de mi biblioteca las canciones a las que doy una estrella";
+"settings.sharing.auto_delete_desc" = "La sincronización de valoraciones puede borrar archivos para siempre, incluidas las canciones a las que ya diste una estrella. También puede afectar a tus propios favoritos.";
+"settings.sharing.auto_delete_protected" = "Una canción se conserva mientras otro oyente la tenga en sus favoritos o en una playlist normal, o le haya dado más de una estrella.";
+"settings.sharing.auto_delete_offline" = "Sin conexión, una sola estrella espera y solo se envía si la canción no tiene una valoración más reciente.";
+"dashboard.one_star_checking" = "Comprobando el borrado por una estrella…";
+"dashboard.one_star_unknown" = "No se pudo comprobar el borrado";
 "android_player_lyrics" = "Letras";
 "settings.lyrics.word_timing" = "Buscar la sincronización por palabra";
 "settings.lyrics.word_timing_desc" = "Si la letra está sincronizada por líneas, envía el artista, el título y la duración de la canción a LRCLIB para resaltar cada palabra.";

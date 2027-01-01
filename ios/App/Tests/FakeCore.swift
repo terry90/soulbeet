@@ -73,6 +73,10 @@ final class FakeCore: SessionCore {
         /// What the server says when it is asked.
         var oneStarOnServer: Bool?
         var oneStarHangs = false
+        /// The setting itself, also while nobody would tell of a change.
+        var oneStarRead: Bool?
+        /// What is known after the next change. Without it, the change is saved.
+        var oneStarRefusal: (error: FfiError, read: Bool?)?
         var refusedHearts: [RefusedHeart] = []
         var refusedRatings: [RefusedRating] = []
         var refusedDecisions: [FfiRefusedDecision] = []
@@ -688,6 +692,18 @@ final class FakeCore: SessionCore {
 
     func oneStarDeletion() -> Bool? { answers.oneStar }
 
+    func oneStarDeletionRead() -> Bool? { answers.oneStarRead }
+
+    func setOneStarDeletion(on: Bool) async throws {
+        journal.add("one star deletes \(on)")
+        while answers.holdsPreferences { try? await Task.sleep(for: .milliseconds(5)) }
+        try state.withLock { answers in
+            guard let refusal = answers.oneStarRefusal else { return answers.oneStarRead = on }
+            answers.oneStarRead = refusal.read
+            throw refusal.error
+        }
+    }
+
     func refreshOneStarDeletion() async throws -> Bool? {
         journal.add("ask one star")
         if answers.oneStarHangs { try? await Task.detached { try await Task.sleep(for: .seconds(3)) }.value }
@@ -989,6 +1005,14 @@ extension FfiClientBootstrap {
             userId: "u1", username: "alice", isAdmin: false, navidrome: navidrome, promoteThreshold: 4,
             autoDeleteEnabled: nil, discoveryEnabled: true, locale: nil, scrobbleDiscoveryPreviews: nil,
             scrobbleDiscoveryGeneration: nil, catalogCovers: covers, clips: clips)
+    }
+}
+
+extension FfiOutboxRow {
+    static func fake(_ seq: Int64, failed: Bool = false) -> FfiOutboxRow {
+        FfiOutboxRow(
+            seq: seq, idempotencyKey: "", kind: "keep", songId: "s\(seq)", payloadJson: "{}", createdAt: 0, attempts: 1, lastError: nil,
+            nextRetryAt: 0, deadLetter: failed)
     }
 }
 

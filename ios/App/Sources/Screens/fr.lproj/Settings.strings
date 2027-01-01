@@ -74,6 +74,12 @@
 "android_settings_loading_pref" = "Chargement du réglage...";
 "settings.load_failed" = "Impossible de charger vos paramètres.";
 "android_settings_saving" = "Enregistrement…";
+"settings.sharing.auto_delete_title" = "Supprimer les titres de ma bibliothèque que je note une étoile";
+"settings.sharing.auto_delete_desc" = "La synchronisation des notes peut supprimer définitivement des fichiers, y compris les titres que vous avez déjà notés une étoile. Vos propres favoris peuvent être concernés.";
+"settings.sharing.auto_delete_protected" = "Un titre est gardé tant qu’un autre auditeur l’a dans ses favoris ou dans une playlist classique, ou l’a noté plus d’une étoile.";
+"settings.sharing.auto_delete_offline" = "Hors ligne, une étoile seule attend et n’est envoyée que si le titre n’a pas de note plus récente.";
+"dashboard.one_star_checking" = "Vérification de la suppression à une étoile…";
+"dashboard.one_star_unknown" = "Impossible de vérifier la suppression";
 "android_player_lyrics" = "Paroles";
 "settings.lyrics.word_timing" = "Rechercher le minutage des mots";
 "settings.lyrics.word_timing_desc" = "Si les paroles sont synchronisées ligne par ligne, envoyer à LRCLIB le nom de l’artiste, le titre et la durée du morceau pour surligner chaque mot.";

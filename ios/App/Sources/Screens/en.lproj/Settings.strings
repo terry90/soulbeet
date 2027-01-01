@@ -74,6 +74,12 @@
 "android_settings_loading_pref" = "Loading preference...";
 "settings.load_failed" = "Couldn’t load your settings.";
 "android_settings_saving" = "Saving…";
+"settings.sharing.auto_delete_title" = "Delete library songs I rate one star";
+"settings.sharing.auto_delete_desc" = "Rating sync can permanently delete files, including songs you already rated one star. Your own favorites can be affected.";
+"settings.sharing.auto_delete_protected" = "A song stays while another listener has it in their favorites or a regular playlist, or rated it above one star.";
+"settings.sharing.auto_delete_offline" = "While you are offline, one star waits and is only sent if the song has no newer rating.";
+"dashboard.one_star_checking" = "Checking one-star deletion…";
+"dashboard.one_star_unknown" = "Couldn’t check deletion settings";
 "android_player_lyrics" = "Lyrics";
 "settings.lyrics.word_timing" = "Look up word timing";
 "settings.lyrics.word_timing_desc" = "For lyrics timed by line, send the artist, title and song length to LRCLIB to highlight each word.";

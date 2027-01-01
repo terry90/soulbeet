@@ -7,13 +7,16 @@ struct Switch: View {
     let detail: String?
     /// What matters more now. It stands in place of the detail, and stays readable while the switch is off limits.
     let note: SettingNote?
+    /// It can delete something for good.
+    let isRisky: Bool
     @Binding var isOn: Bool
     @Environment(AppServices.self) private var services
 
-    init(_ title: String, detail: String? = nil, note: SettingNote? = nil, isOn: Binding<Bool>) {
+    init(_ title: String, detail: String? = nil, note: SettingNote? = nil, isRisky: Bool = false, isOn: Binding<Bool>) {
         self.title = title
         self.detail = detail
         self.note = note
+        self.isRisky = isRisky
         _isOn = isOn
     }
 
@@ -24,7 +27,13 @@ struct Switch: View {
                 if let note { note } else if let detail { SettingNote(text: detail) }
             }
         }
-        if services.connection.settings.look == .classic { toggle.toggleStyle(ClassicSwitch(keepsWords: note != nil)) } else { toggle }
+        if services.connection.settings.look == .classic {
+            toggle.toggleStyle(ClassicSwitch(keepsWords: note != nil || isRisky, isRisky: isRisky))
+        } else if isRisky {
+            toggle.tint(Palette.red)
+        } else {
+            toggle
+        }
     }
 }
 
@@ -46,6 +55,7 @@ struct SettingNote: View {
 /// Android's switch: the knob grows when it is on.
 private struct ClassicSwitch: ToggleStyle {
     let keepsWords: Bool
+    let isRisky: Bool
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
 
@@ -54,7 +64,7 @@ private struct ClassicSwitch: ToggleStyle {
         Button { configuration.isOn.toggle() } label: {
             HStack(spacing: 10) {
                 configuration.label.frame(maxWidth: .infinity, alignment: .leading).opacity(isEnabled || keepsWords ? 1 : 0.5)
-                Capsule().fill(isOn ? Palette.greenSolid : Palette.surfaceLow)
+                Capsule().fill(isOn ? (isRisky ? Palette.red : Palette.greenSolid) : Palette.surfaceLow)
                     .strokeBorder(isOn ? .clear : Palette.textMuted, lineWidth: 2)
                     .frame(width: 52, height: 32)
                     .overlay {

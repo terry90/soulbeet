@@ -1526,6 +1526,27 @@ struct SheetPictures {
         }
     }
 
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func librarySettingsWithProblems(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look) { $0.oneStarRead = true }
+        func show(_ name: String) async throws {
+            try await stage.show(NavigationStack { LibrarySettings() }, size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-library-\(name)-\(look)-\(size)")
+        }
+        try await show("fine")
+        stage.core.answers.oneStarRefusal = (.Http(detail: ""), nil)
+        await stage.services.libraryPreferences.set(.oneStar, false)
+        try await show("unsure")
+        stage.core.answers.waiting = [.fake(1), .fake(2), .fake(3, failed: true)]
+        stage.core.answers.preferenceError = .Http(detail: "")
+        stage.core.answers.syncs = [.failure(.ServerHttp(status: 500, body: ""))]
+        await stage.services.sync.syncNow()
+        try await show("failed")
+        stage.services.sync.setOfflineOnly(true)
+        try await show("offline")
+    }
+
     /// Without the account's answer there is nothing to choose, only Retry.
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
     func queueSettingsThatCannotLoad(look: Look, size: DynamicTypeSize) async throws {

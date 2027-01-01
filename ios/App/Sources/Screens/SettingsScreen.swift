@@ -50,7 +50,7 @@ enum SettingsPage: CaseIterable {
         case .general:
             [SettingsWord.keepVolume, .keepPlaying, .variety, .language].map(\.text) + (Look.supportsGlass ? [SettingsWord.look.text] : [])
                 + [SettingsWord.theme.text, SettingsWord.alerts.text]
-        case .library: [SettingsWord.offlineOnly, .receiveShares, .shareHistory, .wordTiming, .refreshLibrary, .lastSynced, .pendingChanges].map(\.text)
+        case .library: [SettingsWord.offlineOnly, .receiveShares, .shareHistory, .oneStar, .wordTiming, .refreshLibrary, .lastSynced, .pendingChanges].map(\.text)
         case .discovery: ["Discovery Mixes"]
         case .account: ["User", "Server", "Sign Out"]
         case .advanced: ["Count Plays"]

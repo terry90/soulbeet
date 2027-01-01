@@ -16,6 +16,7 @@ struct SettingsSearchTests {
         ("concurrent", .downloads, "Concurrent Downloads"), ("sign out", .account, "Sign Out"), ("songs to", .queue, "Songs to add"),
         ("method", .volume, "Volume method"), ("previews", .queue, "Include Discovery previews"),
         ("licen", .about, "License"), ("receive", .library, "Receive shared music"), ("word", .library, "Look up word timing"),
+        ("one star", .library, "Delete library songs I rate one star"),
     ])
     func findsThePageOfASetting(words: String, page: SettingsPage, setting: String) {
         #expect(found(words) == [SettingsHit(page: page, setting: setting)])

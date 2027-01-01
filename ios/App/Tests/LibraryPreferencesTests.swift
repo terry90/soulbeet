@@ -51,6 +51,35 @@ struct LibraryPreferencesTests {
         #expect(preferences.isOn(.shares) == false && preferences.notSaved == nil)
     }
 
+    @Test(arguments: [true, false]) func savesWhetherOneStarDeletes(on: Bool) async {
+        core.answers.oneStarRead = !on
+        await preferences.load()
+        #expect(preferences.isOn(.oneStar) == !on)
+        await preferences.set(.oneStar, on)
+        #expect(preferences.isOn(.oneStar) == on && preferences.notSaved == nil)
+        #expect(core.journal.all == ["ask preferences", "one star deletes \(on)"])
+    }
+
+    @Test func tellsARefusedOneStarChange() async {
+        core.answers.oneStarRead = false
+        await preferences.load()
+        core.answers.oneStarRefusal = (.ServerHttp(status: 403, body: ""), false)
+        await preferences.set(.oneStar, true)
+        #expect(preferences.isOn(.oneStar) == false && preferences.notSaved == .oneStar)
+    }
+
+    /// The answer got lost, so the server may delete songs or not. Neither may be claimed.
+    @Test func doesNotGuessWhetherOneStarDeletes() async {
+        core.answers.oneStarRead = false
+        await preferences.load()
+        core.answers.oneStarRefusal = (.Http(detail: ""), nil)
+        await preferences.set(.oneStar, true)
+        #expect(preferences.isOn(.oneStar) == nil && preferences.notSaved == nil && preferences.isUnsure(.oneStar))
+        core.answers.oneStarRead = true
+        await preferences.load()
+        #expect(preferences.isOn(.oneStar) == true && !preferences.isUnsure(.oneStar))
+    }
+
     @Test func aFailedLookCanBeRepeated() async {
         core.answers.preferenceError = .Http(detail: "")
         await preferences.load()
