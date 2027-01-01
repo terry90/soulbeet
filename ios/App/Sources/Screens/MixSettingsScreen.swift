@@ -43,6 +43,14 @@ struct DiscoverySettings: View {
                 }
                 .disabled(!mixes.canChange)
             }
+            Section {
+                NavigationLink(value: SettingsPage.history) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(SettingsPage.history.title)
+                        SettingNote(text: services.discoveryPlays.summary(isOnline: services.connection.isOnline).text, isProblem: services.discoveryPlays.canRetry)
+                    }
+                }
+            }
         }
         .pageTop(SettingsPage.discovery.title)
         .navigationDestination(item: $opened) { profile in
@@ -55,11 +63,41 @@ struct DiscoverySettings: View {
             Text((stopping.map(mixes.stopped) ?? []).joined(separator: "\n") + "\n\n" + SettingsWord.aboutTurnOff.text)
         }
         .task(id: services.connection.isOnline) { await mixes.load() }
+        .task(id: services.connection.isOnline) { await services.discoveryPlays.load() }
     }
 
     /// Turning off asks first.
     private func choice(_ part: MixSettings.Part, _ isOn: Bool?) -> Binding<Bool> {
         Binding { isOn ?? false } set: { on in if on { Task { await services.mixSettings.turn(part, on: true) } } else { stopping = part } }
+    }
+}
+
+/// Whether plays of songs that the listener only tries out count.
+struct HistorySettings: View {
+    @Environment(AppServices.self) private var services
+
+    var body: some View {
+        let plays = services.discoveryPlays
+        let isOnline = services.connection.isOnline
+        let note = plays.note(isOnline: isOnline)
+        CardList {
+            Section {
+                Switch(
+                    SettingsWord.previews.text, detail: SettingsWord.aboutHistory.text,
+                    note: note.map { SettingNote(text: $0.word.text, isProblem: $0.isProblem, hasSign: $0.isProblem) },
+                    isOn: Binding { plays.isOn ?? false } set: { on in Task { try? await plays.set(on) } }
+                )
+                .disabled(plays.isOn == nil || plays.isSaving || note != nil)
+                .listRowSeparator(.hidden)
+                if isOnline, plays.canRetry { RetryButton { await plays.load() }.listRowSeparator(.hidden) }
+            } header: {
+                ScopeHeading(SettingsWord.yourAccount.text)
+            } footer: {
+                if plays.isOn != nil { ListNote(SettingsWord.historySharing.text) }
+            }
+        }
+        .pageTop(SettingsPage.history.title)
+        .task(id: isOnline) { await plays.load() }
     }
 }
 

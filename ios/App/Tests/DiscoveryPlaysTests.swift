@@ -32,7 +32,33 @@ struct DiscoveryPlaysTests {
         await plays.load()
         core.answers.historyError = .Http(detail: "")
         await #expect(throws: FfiError.Http(detail: "")) { try await plays.set(true) }
-        #expect(plays.isOn == false && !plays.isSaving)
+        #expect(plays.isOn == false && !plays.isSaving && plays.note(isOnline: true)?.word == .historyFailed)
+        await plays.load()
+        #expect(plays.note(isOnline: true) == nil)
+    }
+
+    /// The row on the page before says the same in short.
+    @Test func saysHowItStands() async throws {
+        #expect(plays.summary(isOnline: true) == .loadingChoice && plays.summary(isOnline: false) == .historyOffline)
+        await plays.load()
+        #expect(plays.summary(isOnline: true) == .updateServer && plays.note(isOnline: true)?.word == .updateServer)
+        core.answers.history = off
+        await plays.load()
+        #expect(plays.summary(isOnline: true) == .previewsExcluded && plays.note(isOnline: true) == nil)
+        #expect(plays.summary(isOnline: false) == .previewsExcluded && plays.note(isOnline: false)?.word == .historyOffline)
+        try await plays.set(true)
+        #expect(plays.summary(isOnline: true) == .previewsIncluded)
+        core.answers.historyReadError = .Http(detail: "")
+        await plays.load()
+        #expect(plays.summary(isOnline: true) == .historyFailed && plays.note(isOnline: true)?.isProblem == true)
+        #expect(plays.canRetry)
+    }
+
+    @Test func forgetsTheAccount() async {
+        core.answers.history = off
+        await plays.load()
+        plays.close()
+        #expect(plays.isOn == nil && plays.summary(isOnline: true) == .loadingChoice)
     }
 
     @Test func changesNothingBeforeItKnows() async throws {

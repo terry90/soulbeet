@@ -4,7 +4,7 @@ import SwiftUI
 enum SettingsPage: CaseIterable {
     case general, library, discovery, account, advanced, about
     /// Inside another one. Only a search leads straight to it.
-    case downloads, volume, queue
+    case downloads, volume, queue, history
 
     static let first = allCases.filter { $0.outer == nil }
 
@@ -13,6 +13,7 @@ enum SettingsPage: CaseIterable {
         switch self {
         case .downloads: .library
         case .volume, .queue: .advanced
+        case .history: .discovery
         default: nil
         }
     }
@@ -28,6 +29,7 @@ enum SettingsPage: CaseIterable {
         case .downloads: SettingsWord.downloads.text
         case .volume: SettingsWord.volume.text
         case .queue: SettingsWord.queue.text
+        case .history: SettingsWord.history.text
         }
     }
 
@@ -40,7 +42,7 @@ enum SettingsPage: CaseIterable {
         case .account: SettingsWord.aboutAccount.text
         case .advanced: SettingsWord.aboutAdvanced.text
         case .about: SettingsWord.aboutAbout.text
-        case .downloads, .volume, .queue: outer?.title ?? ""
+        case .downloads, .volume, .queue, .history: outer?.title ?? ""
         }
     }
 
@@ -63,6 +65,7 @@ enum SettingsPage: CaseIterable {
             ].map(\.text)
         case .volume: [SettingsWord.volumeMethod, .adjustment].map(\.text)
         case .queue: [SettingsWord.songsToAdd, .addWhenLeft, .previews].map(\.text)
+        case .history: [SettingsWord.previews.text]
         }
     }
 
@@ -89,6 +92,7 @@ enum SettingsPage: CaseIterable {
         case .downloads: "arrow.down.circle"
         case .volume: "speaker.wave.2"
         case .queue: "text.line.first.and.arrowtriangle.forward"
+        case .history: "clock.arrow.circlepath"
         }
     }
 }
@@ -149,6 +153,7 @@ struct SettingsScreen: View {
                 case .downloads: DownloadSettings()
                 case .volume: VolumeSettings()
                 case .queue: QueueSettings()
+                case .history: HistorySettings()
                 }
             }
         }

@@ -142,3 +142,10 @@
 "settings.discovery.invalid_name" = "Saisissez un nom de playlist de 1 à 255 caractères.";
 "settings.discovery.expires_after_label" = "Jours pour choisir";
 "settings.discovery.shorten" = "Si vous réduisez ce délai, les titres que vous n'avez pas gardés risquent d'être supprimés dès la prochaine vérification, même si ce mix est désactivé.";
+"settings.history.title" = "Historique d'écoute";
+"settings.history.detail" = "Pour tout le compte, même si vous ignorez ensuite le titre.";
+"android_settings_history_sharing" = "Votre serveur peut transmettre ces écoutes aux services connectés même si le partage est désactivé sur ce téléphone. Désactiver cette option arrête les envois sans effacer les écoutes passées.";
+"android_settings_history_offline" = "Passez en ligne pour modifier ce réglage de l'historique d'écoute.";
+"android_settings_history_failed" = "Impossible de confirmer votre choix pour l'historique. Reconnectez-vous et réessayez.";
+"android_settings_history_on" = "Aperçus Découverte inclus";
+"android_settings_history_off" = "Aperçus Découverte exclus";

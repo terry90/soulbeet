@@ -242,7 +242,7 @@ final class AppServices {
         }
         player.isDownloaded = { downloads.songIDs.contains($0) }
         follow({ connection.isOnline }) { isOnline in if isOnline { sync.syncSoon() } }
-        session.beforeClosing = { [weak self, radio, keeper, edits, deleting, recorder, playlists, importer, imports, care, library, endless, moods, mixSettings, clips, alerts] in
+        session.beforeClosing = { [weak self, radio, keeper, edits, deleting, recorder, playlists, importer, imports, care, library, endless, moods, mixSettings, discoveryPlays, clips, alerts] in
             clips.close()
             cast.close()
             remote.close()
@@ -268,6 +268,7 @@ final class AppServices {
             radio?.close()
             moods.close()
             mixSettings.close()
+            discoveryPlays.close()
             self?.openedSong = nil
             // The last changes can still go out, and the next account must be able to sign in.
             if connection.settings.isOfflineOnly { sync.setOfflineOnly(false) }

@@ -142,3 +142,10 @@
 "settings.discovery.invalid_name" = "Escribe un nombre de entre 1 y 255 caracteres para la playlist.";
 "settings.discovery.expires_after_label" = "Días para revisar";
 "settings.discovery.shorten" = "Si acortas el plazo, en la próxima revisión podrían borrarse sugerencias que aún no hayas guardado, incluso si este mix está desactivado.";
+"settings.history.title" = "Historial de escucha";
+"settings.history.detail" = "Registra en tu cuenta las vistas previas aunque las descartes.";
+"android_settings_history_sharing" = "Tu servidor puede compartir estas escuchas con los servicios vinculados aunque el uso compartido esté desactivado en este móvil. Si desactivas este ajuste, se dejarán de enviar. Las anteriores se conservan.";
+"android_settings_history_offline" = "Conéctate para cambiar el ajuste del historial de escucha.";
+"android_settings_history_failed" = "No se pudo confirmar el ajuste del historial. Vuelve a conectarte e inténtalo de nuevo.";
+"android_settings_history_on" = "Con vistas previas de Descubrimiento";
+"android_settings_history_off" = "Sin vistas previas de Descubrimiento";

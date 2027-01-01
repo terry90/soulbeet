@@ -150,6 +150,13 @@ enum SettingsWord: String, CaseIterable {
     case badName = "settings.discovery.invalid_name"
     case reviewDays = "settings.discovery.expires_after_label"
     case shorterReview = "settings.discovery.shorten"
+    case history = "settings.history.title"
+    case aboutHistory = "settings.history.detail"
+    case historySharing = "android_settings_history_sharing"
+    case historyOffline = "android_settings_history_offline"
+    case historyFailed = "android_settings_history_failed"
+    case previewsIncluded = "android_settings_history_on"
+    case previewsExcluded = "android_settings_history_off"
 
     var text: String { text(in: AppLanguage.shared.bundle) }
 

@@ -1524,6 +1524,7 @@ struct SheetPictures {
     func settings(look: Look, size: DynamicTypeSize) async throws {
         let stage = try await Stage(look: look) {
             $0.mixSettings = .fake()
+            $0.history = FfiDiscoveryHistory(server: "", userId: "u1", sessionId: "s", enabled: false, generation: 1)
             $0.endlessState = FfiEndlessState(
                 settings: FfiEndlessSettings(
                     enabled: true, feel: .balanced, batchSize: 5, triggerRemaining: 2, includeDiscovery: false), sync: .conflict)
@@ -1535,6 +1536,7 @@ struct SheetPictures {
             ("general", AnyView(NavigationStack { GeneralSettings() })), ("library", AnyView(NavigationStack { LibrarySettings() })),
             ("downloads", AnyView(NavigationStack { DownloadSettings() })),
             ("discovery", AnyView(NavigationStack { DiscoverySettings() })),
+            ("history", AnyView(NavigationStack { HistorySettings() })),
             ("account", AnyView(NavigationStack { AccountSettings(account: stage.account) })),
             ("volume", AnyView(NavigationStack { VolumeSettings() })), ("queue", AnyView(NavigationStack { QueueSettings() })),
             ("advanced", AnyView(NavigationStack { AdvancedSettings() })), ("about", AnyView(NavigationStack { AboutPage() })),

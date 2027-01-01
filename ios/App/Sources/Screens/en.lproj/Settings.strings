@@ -142,3 +142,10 @@
 "settings.discovery.invalid_name" = "Enter a playlist name of 1 to 255 characters.";
 "settings.discovery.expires_after_label" = "Days to review";
 "settings.discovery.shorten" = "A shorter review period can delete existing picks you haven’t kept on the next check, even for this mix when it’s off.";
+"settings.history.title" = "Listening history";
+"settings.history.detail" = "Count previews across your account, even if you drop the song later.";
+"android_settings_history_sharing" = "Your server may share these plays with linked services even if sharing is off on this phone. Turning this off stops future sends but keeps past plays.";
+"android_settings_history_offline" = "Go online to change your listening history setting.";
+"android_settings_history_failed" = "Couldn’t confirm your history setting. Reconnect and try again.";
+"android_settings_history_on" = "Discovery previews included";
+"android_settings_history_off" = "Discovery previews excluded";

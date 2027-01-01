@@ -142,3 +142,10 @@
 "settings.discovery.invalid_name" = "Gib einen Playlist-Namen mit 1 bis 255 Zeichen ein.";
 "settings.discovery.expires_after_label" = "Tage zum Anhören";
 "settings.discovery.shorten" = "Wenn du die Frist verkürzt, können schon vorhandene Empfehlungen, die du nicht behalten hast, bei der nächsten Prüfung gelöscht werden. Das gilt auch, wenn dieser Mix deaktiviert ist.";
+"settings.history.title" = "Hörverlauf";
+"settings.history.detail" = "Vorschau im ganzen Konto zählen, auch bei späterem Verwerfen.";
+"android_settings_history_sharing" = "Dein Server kann diese Wiedergaben mit verknüpften Diensten teilen, auch wenn das Teilen auf diesem Telefon aus ist. Schaltest du die Option aus, wird keine Vorschau mehr gemeldet. Frühere Wiedergaben bleiben im Verlauf.";
+"android_settings_history_offline" = "Geh online, um die Einstellung zum Hörverlauf zu ändern.";
+"android_settings_history_failed" = "Deine Einstellung zum Hörverlauf ließ sich nicht bestätigen. Stell die Verbindung wieder her und versuch es erneut.";
+"android_settings_history_on" = "Mit Vorschau aus „Entdecken“";
+"android_settings_history_off" = "Ohne Vorschau aus „Entdecken“";

@@ -8,13 +8,13 @@ struct SettingsSearchTests {
 
     @Test(arguments: ["", "  "]) func withoutWordsThereAreTheFirstPages(words: String) {
         #expect(found(words) == SettingsPage.first.map { SettingsHit(page: $0) })
-        #expect(SettingsPage.allCases.filter { !SettingsPage.first.contains($0) } == [.downloads, .volume, .queue])
+        #expect(SettingsPage.allCases.filter { !SettingsPage.first.contains($0) } == [.downloads, .volume, .queue, .history])
     }
 
     @Test(arguments: [
         ("quality", SettingsPage.downloads, "Playback quality"), (" THEME ", .general, "Theme"), ("offline", .library, "Offline only"),
         ("concurrent", .downloads, "Concurrent downloads"), ("sign out", .account, "Sign Out"), ("songs to", .queue, "Songs to add"),
-        ("method", .volume, "Volume method"), ("previews", .queue, "Include Discovery previews"),
+        ("method", .volume, "Volume method"),
         ("licen", .about, "License"), ("receive", .library, "Receive shared music"), ("word", .library, "Look up word timing"),
         ("limit", .downloads, "Music storage limit"), ("favorites", .downloads, "Favorites"), ("radar", .downloads, "Weekly Radar"),
         ("skip live", .discovery, "Skip live recordings"), ("discovery mix", .discovery, "Discovery mixes"),
@@ -33,6 +33,8 @@ struct SettingsSearchTests {
     /// The page that holds a setting comes before the one that leads there.
     @Test func theInnerPageComesFirst() {
         #expect(found("downloads").map(\.page) == [.downloads, .library])
+        #expect(found("previews").map(\.page) == [.history, .queue])
+        #expect(found("listening h").map(\.page) == [.history])
         #expect(found("volume").map(\.page) == [.volume, .advanced, .general])
     }
 

@@ -45,6 +45,7 @@ final class FakeCore: SessionCore {
         var mixReadError: FfiError?
         var sentMixes: [(expected: FfiDiscoveryMixSettings, updated: FfiDiscoveryMixSettings)] = []
         var historyError: FfiError?
+        var historyReadError: FfiError?
         var waiting: [FfiOutboxRow] = []
         var tiles: [FfiResumeTile] = []
 
@@ -473,6 +474,7 @@ final class FakeCore: SessionCore {
 
     func refreshDiscoveryHistory() async throws -> FfiDiscoveryHistory? {
         journal.add("ask history")
+        if let error = answers.historyReadError { throw error }
         return answers.history
     }
 
