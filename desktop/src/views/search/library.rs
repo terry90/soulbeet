@@ -7,7 +7,7 @@ use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 use ui::{
     focus_if, use_player, ArtistAvatar, CatalogActions, CatalogSubheading, DecisionSong, IconDisc3,
-    IconPlay, IconRefreshCw, NoLibraryRows, PlayerTrack, SearchBack, SearchFilter, SearchHeading,
+    IconRefreshCw, NoLibraryRows, PlayPill, PlayerTrack, SearchBack, SearchFilter, SearchHeading,
     SongDecision, SongRowsLoading, TrackRow, TrackRowState, SONG_ROWS,
 };
 
@@ -20,7 +20,12 @@ const TILES: &str = "grid gap-[12px] sm:gap-[16px] mb-[9px]";
 
 /// A song of the library. Playing it plays the list it stands in from there.
 #[component]
-fn LibrarySong(songs: Rc<Vec<PlayerTrack>>, at: usize) -> Element {
+fn LibrarySong(
+    songs: Rc<Vec<PlayerTrack>>,
+    at: usize,
+    /// Among the results it stands above songs that only a button of their own can get.
+    play_slot: bool,
+) -> Element {
     let mut studio = use_desktop_studio();
     let player = use_player();
     let song = songs[at].clone();
@@ -36,9 +41,9 @@ fn LibrarySong(songs: Rc<Vec<PlayerTrack>>, at: usize) -> Element {
             cover_art_url: song.cover_art_url.clone(),
             duration_secs: song.duration_secs,
             codec_badge: song.codec_badge.clone(),
-            is_playing: player.is_track_playing(&song.id),
+            now: player.song_in_player(&song.id),
             state: TrackRowState::of(&song, player.offline_only()),
-            play_slot: true,
+            play_slot,
             on_play: move |_| player.play_queue(songs.to_vec(), at),
             on_play_next: move |_| player.enqueue_next(next.clone()),
             on_add_to_queue: move |_| player.enqueue_last(last.clone()),
@@ -57,12 +62,12 @@ fn LibrarySong(songs: Rc<Vec<PlayerTrack>>, at: usize) -> Element {
 }
 
 #[component]
-fn LibrarySongs(songs: Vec<PlayerTrack>, label: String) -> Element {
+fn LibrarySongs(songs: Vec<PlayerTrack>, label: String, #[props(default)] play_slot: bool) -> Element {
     let songs = Rc::new(songs);
     rsx! {
         div { class: SONG_ROWS, role: "list", aria_label: label,
             for (at, song) in songs.iter().enumerate() {
-                LibrarySong { key: "{song.id}", songs: songs.clone(), at }
+                LibrarySong { key: "{song.id}", songs: songs.clone(), at, play_slot }
             }
         }
     }
@@ -185,7 +190,7 @@ pub(super) fn LibraryResults(
                     if named {
                         CatalogSubheading { title: t.library_tracks() }
                     }
-                    LibrarySongs { songs, label: t.search_library_matches_aria() }
+                    LibrarySongs { songs, label: t.search_library_matches_aria(), play_slot: true }
                 }
                 if albums_shown {
                     if named {
@@ -291,19 +296,16 @@ pub(super) fn LibraryArtistPage(
                 }
                 div { class: "flex flex-wrap items-center gap-[8px]",
                     if !songs.is_empty() {
-                        button {
-                            r#type: "button",
-                            class: "inline-flex items-center gap-[8px] h-[44px] px-[16px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[14px] font-semibold cursor-pointer transition-[filter]",
-                            onclick: move |_| studio.play_collection(player, queue.clone(), 0, &played),
-                            IconPlay { size: 16, filled: true }
-                            "{t.share_play_all()}"
+                        PlayPill {
+                            word: t.share_play_all(),
+                            onclick: move |()| studio.play_collection(player, queue.clone(), 0, &played),
                         }
                     }
                     button {
                         r#type: "button",
                         disabled: offline(),
                         title: offline().then_some(t.modal_offline_refused()),
-                        class: "inline-flex items-center gap-[8px] h-[44px] px-[16px] rounded-full border border-beet-border-default hover:border-beet-border-strong text-beet-text-primary text-[14px] font-semibold cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed",
+                        class: "inline-flex items-center gap-[8px] h-[44px] md:h-[40px] px-[16px] rounded-full border border-beet-border-default hover:border-beet-border-strong text-beet-text-primary text-[14px] font-semibold cursor-pointer transition-colors disabled:opacity-50 disabled:cursor-not-allowed",
                         onclick: move |_| catalog.open_artist.call((String::new(), explored.clone())),
                         IconDisc3 { size: 16 }
                         "{t.search_desktop_explore_catalog()}"

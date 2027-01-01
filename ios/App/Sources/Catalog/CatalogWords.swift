@@ -16,7 +16,7 @@ extension CatalogSlot {
 }
 
 /// What VoiceOver says of the button in a row.
-func slotLabel(_ slot: CatalogSlot, title: String, isSong: Bool) -> String {
+func slotLabel(_ slot: CatalogSlot, title: String, isSong: Bool, sign: PlayDisc.Sign = .play) -> String {
     switch slot {
     case .get: isSong ? "Download and play \(title)" : "Download \(title)"
     case .getting(let percent?, isOld: false): "Downloading \(title), \(percent)%"
@@ -24,7 +24,7 @@ func slotLabel(_ slot: CatalogSlot, title: String, isSong: Bool) -> String {
     case .choose: "Choose a source for \(title)"
     case .failed: "Try again to download \(title)"
     case .inTransfers: "View transfer of \(title)"
-    case .ready: "Play \(title)"
+    case .ready: "\(sign.word) \(title)"
     }
 }
 

@@ -92,7 +92,7 @@ class OfflineBlocksTest {
                 Box(Modifier.fillMaxSize().background(LocalSoulbeetColors.current.canvas)) {
                     DiscoverScreen(
                         state = state.value, artAuthority = "test.art", bottomContentPadding = PaddingValues(),
-                        onOpenMix = {}, onPlayMix = {}, onRefreshDiscover = { asked += "refresh" },
+                        onOpenMix = {}, onPlayMix = {}, onStartMix = {}, onRefreshDiscover = { asked += "refresh" },
                         onPreviewTriageCard = {}, onOpenCultureEditor = {}, onDismissCultureEditor = {},
                         onSaveCultureProfile = { _, _, _ -> }, onRetryCultureProfile = {}, onOpenAllMoments = {},
                         onDismissAllMoments = {}, onOpenTimeCapsules = {}, onDismissTimeCapsules = {},

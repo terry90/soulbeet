@@ -160,7 +160,9 @@ struct MemberPlayerControls: View {
             HStack(spacing: 24) {
                 skip(previous: true)
                 Button { send(player.playing ? .pause : .play) } label: {
-                    PlayCircle(isPlaying: player.playing, size: 52)
+                    PlayDisc(size: .member, sign: player.playing ? .pause : .play)
+                        // Every press switches it off for a moment. It must not blink then.
+                        .environment(\.isEnabled, true)
                 }
                 .accessibilityLabel(memberText(player.playing ? "player.pause" : "player.play"))
                 skip(previous: false)

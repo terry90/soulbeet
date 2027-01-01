@@ -11,7 +11,7 @@ use dioxus::html::input_data::MouseButton;
 use dioxus::prelude::*;
 use dioxus_desktop::{Config, DesktopContext, LogicalSize, WindowBuilder};
 use ui::{
-    ConnectEqBars, DecisionSize, DecisionSong, DevicePlatformIcon, DiscoveryDecision,
+    ConnectEqBars, DecisionSize, DecisionSong, DevicePlatformIcon, DiscSize, DiscoveryDecision,
     IconAlertTriangle, IconDiscover, IconPictureInPicture2, IconSkipBack, IconSkipForward, IconX,
     PendingDropItem, PlaceMark, PlayButton, PlaybackNoticeLine, SongDecision,
 };
@@ -347,10 +347,9 @@ fn MiniPlayerView(
                                 status: snap.status.clone(),
                                 notice: snap.notice,
                                 song: current.as_ref().map(|t| t.title.clone()).unwrap_or_default(),
-                                icon: 14,
+                                size: DiscSize::Mini,
                                 disabled: idle,
                                 away,
-                                class: "w-8 h-8 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
                                 on_toggle: move |_| control.call(MiniPlayerAction::TogglePlayPause),
                                 on_action: move |action| on_action.call(MiniPlayerAction::Recover(action)),
                                 onmounted: move |evt: MountedEvent| play.set(Some(evt.data())),

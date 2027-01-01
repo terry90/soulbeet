@@ -316,7 +316,7 @@ pub(super) fn QueuePanel(
                                 PlayingCard {
                                     key: "{playing_removed}",
                                     entry: entry.clone(),
-                                    is_playing: state.status.is_playing(),
+                                    now: player.song_in_player(&entry.track.id),
                                     on_artist_click,
                                     on_remove: move |_| press_minus(Part::Playing, at, queue_index),
                                 }

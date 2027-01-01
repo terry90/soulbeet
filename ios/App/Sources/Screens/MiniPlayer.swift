@@ -2,18 +2,15 @@ import SoulbeetCore
 import SwiftUI
 
 struct PlayPauseButton: View {
-    var size: CGFloat = 24
+    let size: PlayDisc.Size
     @Environment(AppServices.self) private var services
 
     var body: some View {
         let player = services.shown
         Button { player.togglePlay() } label: {
-            PlaySymbol(isPlaying: player.isActive, isLoading: player.state == .loading)
-                .font(.system(size: size))
-                .frame(width: max(44, size * 1.8), height: max(44, size * 1.8))
-                .contentShape(.rect)
+            PlayDisc(size: size, sign: player.sign).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
         }
-        .accessibilityLabel(player.isActive ? "Pause" : "Play")
+        .accessibilityLabel(player.sign.word)
         .accessibilityValue(player.state == .loading ? "Loading" : "")
     }
 }
@@ -80,7 +77,7 @@ struct PlayerRow: View {
             .accessibilityElement(children: .combine)
             .accessibilityHint("Opens Now Playing")
             if !isShort, let song = player.currentSong, player.isInLibrary(song.id) { HeartButton(song: song, size: 20) }
-            PlayPauseButton(size: 20)
+            PlayPauseButton(size: .mini)
             if isShort {
             } else if let song = player.currentSong, services.edits.pick(for: song) != nil {
                 // Every song starts its own wait, so that two quick taps drop one song only.

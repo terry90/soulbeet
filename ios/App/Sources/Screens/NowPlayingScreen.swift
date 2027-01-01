@@ -184,11 +184,7 @@ struct NowPlayingScreen: View {
             }
             .accessibilityLabel("Previous")
             Spacer(minLength: 0)
-            Button { player.togglePlay() } label: {
-                PlayCircle(isPlaying: player.isActive, size: 64, isLoading: player.state == .loading)
-            }
-            .accessibilityLabel(player.isActive ? "Pause" : "Play")
-            .accessibilityValue(player.state == .loading ? "Loading" : "")
+            PlayPauseButton(size: .player)
             Spacer(minLength: 0)
             Button { player.next() } label: {
                 Image(systemName: "forward.fill").font(.system(size: 26)).frame(width: 52, height: 52).contentShape(.rect)

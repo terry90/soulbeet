@@ -18,7 +18,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.CloudDone
@@ -57,6 +56,7 @@ import org.soulbeet.app.ui.components.ListStatus
 import org.soulbeet.app.ui.components.ListStatusText
 import org.soulbeet.app.ui.components.ListStatusTone
 import org.soulbeet.app.ui.components.LoadingSongRow
+import org.soulbeet.app.ui.components.PlayPill
 import org.soulbeet.app.ui.components.songRow
 import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.core.FfiTrack
@@ -226,7 +226,7 @@ internal fun FavoritesLine(
                     },
                 )
                 if (refreshFailed) {
-                    PlayPill(
+                    ActionPill(
                         icon = Icons.Filled.Refresh,
                         label = retry,
                         worded = words.retry,
@@ -240,19 +240,8 @@ internal fun FavoritesLine(
                     )
                 }
             }
-            PlayPill(
-                icon = Icons.Filled.PlayArrow,
-                label = playAll,
-                worded = words.play,
-                enabled = !held,
-                working = false,
-                // Nothing to play has no main button, so that the one that helps stands out.
-                color = if (held) colors.surfaceHigh else colors.leafSolid,
-                ink = if (held) colors.textPrimary else colors.leafInk,
-                border = if (held) BorderStroke(1.dp, colors.borderDefault) else null,
-                onClick = { actions.onPlay(false) },
-            )
-            PlayPill(
+            PlayPill(playAll, { actions.onPlay(false) }, enabled = !held, hasWord = words.play)
+            ActionPill(
                 icon = Icons.Filled.Shuffle,
                 label = shuffle,
                 worded = words.shuffle,

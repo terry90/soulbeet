@@ -32,7 +32,6 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PhoneAndroid
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -69,6 +68,9 @@ import org.soulbeet.app.isFavoritesName
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.PlaySign
+import org.soulbeet.app.ui.components.PlaySignIcon
+import org.soulbeet.app.ui.components.PlayTriangle
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.localizedMixTitle
 import org.soulbeet.media.MediaPlaybackUiState
@@ -333,12 +335,12 @@ private fun TvTile(
                         .background(if (focused) colors.leafSolid else colors.canvas, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        if (playing) Icons.Filled.Equalizer else Icons.Filled.PlayArrow,
-                        null,
-                        Modifier.size(21.dp),
-                        tint = if (focused) colors.leafInk else colors.leafText,
-                    )
+                    val ink = if (focused) colors.leafInk else colors.leafText
+                    if (playing) {
+                        Icon(Icons.Filled.Equalizer, null, Modifier.size(21.dp), tint = ink)
+                    } else {
+                        PlaySignIcon(PlaySign.PLAY, 16.dp, ink)
+                    }
                 }
             }
         }
@@ -416,7 +418,7 @@ private fun TvPreview(
         }
         TvAction(
             label = stringResource(if (remote != null) R.string.android_tv_play_here else R.string.android_tv_now_playing),
-            icon = if (remote != null) Icons.Filled.PlayArrow else Icons.Filled.Equalizer,
+            icon = if (remote != null) PlayTriangle else Icons.Filled.Equalizer,
             onClick = onClick,
             modifier = action,
         )

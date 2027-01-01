@@ -5,9 +5,10 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::{use_i18n, Translator};
 
+use crate::components::play::{DiscSign, SOLID};
 use crate::{
-    button_classes, ButtonShape, ButtonSize, ButtonVariant, FailureAction, IconCloudOff,
-    IconLoader, IconPause, IconPlay, IconRefreshCw, IconSettings, PlaybackFailure, PlaybackNotice,
+    button_classes, ButtonShape, ButtonSize, ButtonVariant, DiscSize, DiscState, FailureAction,
+    IconCloudOff, IconLoader, IconRefreshCw, IconSettings, PlaybackFailure, PlaybackNotice,
     PlaybackStatus,
 };
 
@@ -181,8 +182,8 @@ pub fn PlayButton(
     status: PlaybackStatus,
     notice: Option<PlaybackNotice>,
     song: String,
-    icon: u32,
-    #[props(into)] class: String,
+    size: DiscSize,
+    #[props(default, into)] class: String,
     #[props(default)] tooltip: Option<&'static str>,
     #[props(default)] disabled: bool,
     /// The controlled device cannot be reached. A press is handed on, and the answer says so.
@@ -202,7 +203,13 @@ pub fn PlayButton(
     let retrying = notice == Some(PlaybackNotice::Retrying);
     let trying = notice == Some(PlaybackNotice::Trying);
     let stuck = action.is_none() && notice.is_some_and(|notice| notice.failure().is_some());
-    let shows_pause = status.is_playing() || trying;
+    let sign = if status.is_playing() || trying {
+        DiscState::Pause
+    } else if status.is_busy() {
+        DiscState::Loading
+    } else {
+        DiscState::Play
+    };
     let name = match action {
         Some(action) => action_name(t, action, &song),
         None if status.is_active() => t.player_pause().to_string(),
@@ -222,7 +229,8 @@ pub fn PlayButton(
             aria_disabled: (stuck || away).then_some("true"),
             title,
             disabled,
-            class: if stuck { "{class} opacity-50 pointer-events-none" } else { "{class}" },
+            class: "{size.disc()} shrink-0 rounded-full inline-flex items-center justify-center {SOLID} hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform] {class}",
+            class: if stuck { "opacity-40 pointer-events-none" },
             class: if away { "opacity-40 aria-disabled:cursor-default" },
             onmounted: move |evt| onmounted.call(evt),
             onfocus: move |evt| onfocus.call(evt),
@@ -236,13 +244,9 @@ pub fn PlayButton(
                 None => on_toggle.call(()),
             },
             if let Some(action) = action {
-                {action_icon(action, icon)}
-            } else if shows_pause {
-                IconPause { size: icon, filled: true }
-            } else if status.is_busy() {
-                IconLoader { size: icon }
+                {action_icon(action, size.sign())}
             } else {
-                IconPlay { size: icon, filled: true, class: "ml-0.5".to_string() }
+                DiscSign { state: sign, size: size.sign() }
             }
         }
     }
@@ -531,7 +535,7 @@ mod tests {
                     assert!(!html.contains("Retry"), "{html}");
                     let play = opening_tag(&html, "aria-label=\"Play\"");
                     assert!(play.contains("aria-disabled=\"true\""), "{play}");
-                    assert!(play.contains("opacity-50"), "{play}");
+                    assert!(play.contains(" opacity-40 pointer-events-none"), "{play}");
                     assert!(!play.contains(" disabled="), "keeps the focus: {play}");
                 }
             }

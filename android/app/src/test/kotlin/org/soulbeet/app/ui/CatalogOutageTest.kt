@@ -134,7 +134,7 @@ class CatalogOutageTest {
                         artAuthority = "test",
                         bottomContentPadding = PaddingValues(),
                         onSubmitQuery = {}, onClearRecents = {}, onSelectFilter = {},
-                        onPlayTrack = { pressed += "play ${it.title}" }, onAddToPlaylist = {},
+                        onPlayTrack = { pressed += "play ${it.title}" }, onPressTrack = {}, onAddToPlaylist = {},
                         onShareTrack = {}, onOpenAlbum = {}, onOpenArtist = {}, onOpenPlaylist = {},
                         isTyping = { isTyping },
                         catalog = CatalogActions(),

@@ -12,9 +12,11 @@ use super::mood_controls::{text_width, two_line_width};
 use super::mood_preview::{MoodStage, NoAnswer, StartedWith, MOOD_PLAY_LIMIT};
 use super::CoverArtMode;
 use crate::{
-    format_duration, use_press_place, ArtFallbackKind, ChangingWords, CoverImage, IconCloudOff,
-    IconGlobe, IconListPlus, IconLoader, IconPlay, IconRefreshCw, PressPlace,
+    format_duration, try_use_player, use_press_place, ArtFallbackKind, ChangingWords, CoverImage,
+    CoverSign, IconCloudOff, IconGlobe, IconListPlus, IconLoader, IconPlay, IconRefreshCw,
+    PressPlace,
 };
+use crate::components::play::{PLAY_PILL, SOLID};
 
 const SAMPLE_ROWS: usize = 6;
 
@@ -251,16 +253,6 @@ fn cloud(size: u32) -> Element {
     }
 }
 
-/// Says that the filters stay, where the narrowest panel has room for it beside the icon.
-fn panel_retry(t: Translator) -> &'static str {
-    let long = t.vibe_mood_retry_filters();
-    if 24.0 + text_width(long, 15.0) * 1.02 <= PANEL_INSIDE {
-        long
-    } else {
-        t.vibe_mood_retry()
-    }
-}
-
 #[component]
 fn MainButton(
     action: MainAction,
@@ -277,34 +269,34 @@ fn MainButton(
     let t = use_i18n();
     let (look, able, name) = match action {
         MainAction::Play { starting, .. } if starting => (
-            "bg-beet-leaf-solid text-beet-leaf-ink cursor-default",
+            format!("{SOLID} cursor-default"),
             false,
             t.vibe_mood_starting(),
         ),
         MainAction::Play { ready, .. } => (
             if ready {
-                "bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 cursor-pointer"
+                format!("{SOLID} hover:brightness-105 cursor-pointer")
             } else {
-                "bg-beet-surface-highest text-beet-text-tertiary cursor-not-allowed"
+                format!("{SOLID} opacity-40 cursor-not-allowed")
             },
             ready,
             t.vibe_mood_play_mix(),
         ),
         MainAction::Retry { .. } | MainAction::Reset | MainAction::GoOnline => (
             if held {
-                "border border-beet-border-default bg-beet-surface-high text-beet-text-primary opacity-50 cursor-wait"
+                "border border-beet-border-default bg-beet-surface-high text-beet-text-primary opacity-50 cursor-wait".into()
             } else {
-                "border border-beet-border-default bg-beet-surface-high text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer"
+                "border border-beet-border-default bg-beet-surface-high text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer".into()
             },
             !held,
             match action {
                 MainAction::Reset => t.vibe_mood_reset_filters(),
                 MainAction::GoOnline => t.player_go_online(),
-                MainAction::Retry { keeps_filters: true } if wide => panel_retry(t),
+                MainAction::Retry { keeps_filters: true } if wide => t.vibe_mood_retry_filters(),
                 _ => t.vibe_mood_retry(),
             },
         ),
-        MainAction::Wait | MainAction::None => ("invisible", false, t.vibe_mood_play_mix()),
+        MainAction::Wait | MainAction::None => ("invisible".into(), false, t.vibe_mood_play_mix()),
     };
     let starting = matches!(action, MainAction::Play { starting: true, .. });
     let recovers =
@@ -322,7 +314,7 @@ fn MainButton(
             title: if wide { None } else { Some(name) },
             aria_busy: starting || held,
             aria_disabled: !able,
-            class: "h-[48px] shrink-0 rounded-full inline-flex items-center justify-center text-[15px] font-bold leading-[20px] whitespace-nowrap transition-colors {look} {class}",
+            class: "{PLAY_PILL} {look} {class}",
             onclick: move |_| {
                 if !place.press() || !able {
                     return;
@@ -368,7 +360,7 @@ fn SaveButton(
     let shape = if wide {
         "w-full px-[10px] border border-beet-border-default bg-beet-surface-high"
     } else {
-        "w-[48px] bg-beet-surface-highest"
+        "w-[44px] md:w-[40px] bg-beet-surface-highest"
     };
     let look = match (shown, ready) {
         (false, _) => "invisible",
@@ -382,7 +374,7 @@ fn SaveButton(
             aria_label: "{name}",
             title: if wide { None } else { Some(name) },
             aria_disabled: if ready { "false" } else { "true" },
-            class: "h-[48px] shrink-0 rounded-full inline-flex items-center justify-center gap-[8px] text-[15px] font-semibold leading-[20px] transition-[color,filter] {shape} {look}",
+            class: "h-[44px] md:h-[40px] shrink-0 rounded-full inline-flex items-center justify-center gap-[8px] text-[14px] font-semibold leading-[20px] transition-[color,filter] {shape} {look}",
             onclick: move |_| {
                 if place.press() && ready {
                     on_save.call(());
@@ -424,7 +416,7 @@ impl MoodResultProps {
 /// Sides of the bar and the gap before its last button.
 const BAR_AROUND: f32 = 28.0 + 8.0;
 /// The save button and the gap before it.
-const SAVE_ROOM: f32 = 48.0 + 8.0;
+const SAVE_ROOM: f32 = 44.0 + 8.0;
 /// The gap, the spinner or cloud beside a title.
 const BESIDE_TITLE: f32 = 5.0 + 18.0;
 
@@ -448,7 +440,7 @@ fn counts_like(library_songs: Option<u32>) -> [u32; 2] {
 /// say with that button. It depends on the language and the size of the library alone, so the button
 /// keeps its shape whatever matches. No count is longer than the library.
 fn pill_threshold(action: MainAction, library_songs: Option<u32>, t: Translator) -> f32 {
-    let pill = |words: &str| 56.0 + text_width(words, 15.0);
+    let pill = |words: &str| 56.0 + text_width(words, 14.0);
     let tier = AudioAnalysisTier::FullAudio;
     let room = |stages: &[MoodStage], lines: u8| {
         stages
@@ -509,7 +501,7 @@ pub(super) fn MoodBar(props: MoodResultProps) -> Element {
     rsx! {
         div { class: "beet-mood-bar lg:hidden", "data-testid": "mood-bar",
             style {
-                "@container mood-bar (max-width:{from:.1}px){{.beet-mood-bar .beet-mood-pill{{width:48px;padding:0}}.beet-mood-bar .beet-mood-pill svg{{width:18px;height:18px}}.beet-mood-bar .beet-mood-pill-words{{display:none}}.beet-mood-bar .beet-mood-pill-icon{{display:block}}}}"
+                "@container mood-bar (max-width:{from:.1}px){{.beet-mood-bar .beet-mood-pill{{aspect-ratio:1;padding:0}}.beet-mood-bar .beet-mood-pill svg{{width:18px;height:18px}}.beet-mood-bar .beet-mood-pill-words{{display:none}}.beet-mood-bar .beet-mood-pill-icon{{display:block}}}}"
             }
             div { class: "beet-mood-bar-row flex items-center gap-[8px] h-[72px] border-t border-beet-border-default bg-beet-surface-high",
                 div { class: "min-w-0 flex-1",
@@ -543,7 +535,7 @@ pub(super) fn MoodBar(props: MoodResultProps) -> Element {
                     action,
                     held,
                     wide: false,
-                    class: "beet-mood-pill px-[16px]",
+                    class: "beet-mood-pill",
                     place,
                     on_play: props.on_play,
                     on_retry: props.on_retry,
@@ -589,7 +581,7 @@ pub(super) fn MoodPanel(props: MoodResultProps) -> Element {
                     action,
                     held,
                     wide: true,
-                    class: "w-full px-[16px]",
+                    class: "w-full",
                     place: main_place,
                     on_play: props.on_play,
                     on_retry: props.on_retry,
@@ -672,23 +664,30 @@ fn MoodSample(
     let duration = song.duration_s.map(format_duration);
     let cover = cover_mode.url_for(Some(song.song_id.as_str()), 128);
     let title = song.title.clone();
+    let now = try_use_player().map(|player| player.song_in_player(&song.song_id)).unwrap_or_default();
     rsx! {
         li { class: "border-t border-beet-border-subtle",
             button {
                 r#type: "button",
                 aria_label: "{t.vibe_mood_play_title(&title)}",
                 aria_disabled: if ready { "false" } else { "true" },
-                class: if ready { "grid grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-x-[12px] w-full h-[55px] rounded-[8px] text-left cursor-pointer hover:brightness-125" } else { "grid grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-x-[12px] w-full h-[55px] rounded-[8px] text-left cursor-default" },
+                class: "group grid grid-cols-[40px_minmax(0,1fr)_auto] items-center gap-x-[12px] w-full h-[55px] rounded-[8px] text-left",
+                class: if ready { "cursor-pointer" } else { "cursor-default" },
                 onclick: move |_| {
                     if ready {
                         on_play.call(song.clone());
                     }
                 },
-                span { class: "size-[40px] rounded-[6px] overflow-hidden",
+                span { class: "relative size-[40px] rounded-[6px] overflow-hidden",
                     CoverImage { src: cover, alt: "", kind: ArtFallbackKind::Track, icon_size: 16 }
+                    CoverSign { now, can_play: ready }
                 }
                 span { class: "min-w-0",
-                    span { class: "block truncate text-[14px] font-semibold leading-[18px] text-beet-text-primary", "{title}" }
+                    span {
+                        class: "block truncate text-[14px] font-semibold leading-[18px]",
+                        class: if now.is_here() { "text-beet-leaf-text" } else { "text-beet-text-primary" },
+                        "{title}"
+                    }
                     span { class: "block truncate text-[12px] leading-[16px] text-beet-text-secondary", "{byline}" }
                 }
                 if let Some(duration) = duration {
@@ -839,11 +838,12 @@ mod tests {
         for locale in [Locale::En, Locale::Fr] {
             assert!(from(locale, Some(42_384)) < 390.0, "{locale:?}: {}", from(locale, Some(42_384)));
         }
-        // German has room for them beside the counts of a small library only.
-        assert!(from(Locale::De, Some(384)) < 390.0 && from(Locale::De, Some(2_384)) > 390.0);
-        for locale in [Locale::Es, Locale::Ru] {
-            assert!(from(locale, Some(384)) > 390.0, "{locale:?}: {}", from(locale, Some(384)));
+        // Two languages have room for them beside the counts of a small library only.
+        for (locale, fits, too_many) in [(Locale::Es, 2_384, 42_384), (Locale::De, 384, 2_384)] {
+            let widths = (from(locale, Some(fits)), from(locale, Some(too_many)));
+            assert!(widths.0 < 390.0 && widths.1 > 390.0, "{locale:?}: {widths:?}");
         }
+        assert!(from(Locale::Ru, Some(384)) > 390.0);
         for locale in LANGUAGES {
             assert_eq!(from(locale, None), from(locale, Some(2_384)));
         }
@@ -854,7 +854,7 @@ mod tests {
         let ready = MainAction::Play { ready: true, starting: false };
         for locale in LANGUAGES {
             let t = Translator(locale);
-            let button = 56.0 + text_width(t.vibe_mood_play_mix(), 15.0);
+            let button = 56.0 + text_width(t.vibe_mood_play_mix(), 14.0);
             for library in [9, 99, 999, 9_999, 99_999, 999_999] {
                 let room = pill_threshold(ready, Some(library), t) - BAR_AROUND - SAVE_ROOM - button;
                 // The widest numbers are a four and noughts.
@@ -877,8 +877,8 @@ mod tests {
         };
         for locale in LANGUAGES {
             let t = Translator(locale);
-            let retry = panel_retry(t);
-            assert_eq!(retry == t.vibe_mood_retry_filters(), locale != Locale::De, "{retry}");
+            let retry = t.vibe_mood_retry_filters();
+            assert!(24.0 + text_width(retry, 14.0) * 1.02 <= PANEL_INSIDE, "{retry}");
             for tier in [FULL, AudioAnalysisTier::BasicAudio, AudioAnalysisTier::LibraryOnly] {
                 let mut stages = vec![MoodStage::Checking, MoodStage::NoMatch, MoodStage::EmptyLibrary];
                 for why in [
@@ -936,10 +936,10 @@ mod tests {
             ] {
                 let action = MainAction::of(stage, None);
                 let button = match action {
-                    MainAction::Play { .. } => SAVE_ROOM + 56.0 + text_width(t.vibe_mood_play_mix(), 15.0),
-                    MainAction::Reset => 56.0 + text_width(t.vibe_mood_reset_filters(), 15.0),
-                    MainAction::GoOnline => 56.0 + text_width(t.player_go_online(), 15.0),
-                    _ => 56.0 + text_width(t.vibe_mood_retry(), 15.0),
+                    MainAction::Play { .. } => SAVE_ROOM + 56.0 + text_width(t.vibe_mood_play_mix(), 14.0),
+                    MainAction::Reset => 56.0 + text_width(t.vibe_mood_reset_filters(), 14.0),
+                    MainAction::GoOnline => 56.0 + text_width(t.player_go_online(), 14.0),
+                    _ => 56.0 + text_width(t.vibe_mood_retry(), 14.0),
                 };
                 let room = pill_threshold(action, Some(2_384), t) - BAR_AROUND - button;
                 let words = bar_words(stage, FULL, t);

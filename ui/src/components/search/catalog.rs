@@ -7,11 +7,13 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use super::artwork::CatalogArt;
 use super::{FolderCheck, CATALOG_PAGE_TITLE_ID};
+use crate::components::play::{PlayWord, PLAY_PILL, SOLID};
 use crate::components::song_rows::SONG_ROW;
 use crate::components::track_row::{TrackIndex, ROW_BUTTON};
 use crate::{
-    use_freshness, use_press_place, IconActivity, IconChevronLeft, IconChevronRight, IconCloudPlay,
-    IconDownload, IconLoader, IconRefreshCw, IconSlidersHorizontal, PlayDisc, StudioMenuButton,
+    try_use_player, use_freshness, use_press_place, DiscSize, IconActivity,
+    IconChevronLeft, IconChevronRight, IconCloudPlay, IconDownload, IconLoader, IconRefreshCw,
+    IconSlidersHorizontal, InPlayer, PlayDisc, StudioMenuButton,
 };
 
 /// The name of a part of the results, with what belongs to it in small letters.
@@ -174,12 +176,19 @@ fn CatalogSlotButton(
     kind: CatalogKind,
     #[props(into)] title: String,
     slot: CatalogSlot,
+    now: InPlayer,
+    /// The main button of a page, not one of many in a list.
+    #[props(default)]
+    main: bool,
     /// There is a folder to download to.
     can_download: bool,
     on_press: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
+    let player = try_use_player();
     let mut place = use_press_place();
+    let ready = slot == CatalogSlot::Ready;
+    let now = if ready && !main { now } else { InPlayer::No };
     let getting = matches!(slot, CatalogSlot::Getting { .. });
     // Nothing starts without a folder, but what is here plays or leads to Transfers.
     let is_here = matches!(slot, CatalogSlot::Ready | CatalogSlot::InTransfers { .. });
@@ -192,7 +201,7 @@ fn CatalogSlotButton(
         CatalogSlot::Getting { .. } if is_old => "text-beet-text-secondary",
         _ => "text-beet-leaf-text",
     };
-    let label = slot.label(kind, &title, is_old, t);
+    let label = if now.pauses() { t.mix_card_pause_aria(&title) } else { slot.label(kind, &title, is_old, t) };
 
     rsx! {
         button {
@@ -201,13 +210,13 @@ fn CatalogSlotButton(
             title: "{label}",
             aria_disabled: waits,
             aria_busy: getting,
-            class: "shrink-0 w-[44px] h-[44px] rounded-[8px] inline-flex items-center justify-center transition-colors cursor-pointer aria-disabled:cursor-default {tone}",
-            class: if slot == CatalogSlot::Ready { "group/play" } else { "hover:bg-beet-surface-high aria-disabled:hover:bg-transparent" },
+            class: "shrink-0 h-[44px] inline-flex items-center justify-center transition-colors cursor-pointer aria-disabled:cursor-default {tone}",
+            class: if ready { "group/play min-w-[44px] rounded-full" } else { "w-[44px] rounded-[8px] hover:bg-beet-surface-high aria-disabled:hover:bg-transparent" },
             class: if waits && !getting { "opacity-40" },
             onclick: move |_| {
                 // Play may come under the finger that pressed the cloud a second time.
                 if place.press() && !waits {
-                    on_press.call(());
+                    now.press(player, || on_press.call(()));
                 }
             },
             match &slot {
@@ -220,7 +229,16 @@ fn CatalogSlotButton(
                 CatalogSlot::Choose => rsx! { IconSlidersHorizontal { size: 22 } },
                 CatalogSlot::Failed => rsx! { IconRefreshCw { size: 22 } },
                 CatalogSlot::InTransfers { .. } => rsx! { IconActivity { size: 22 } },
-                CatalogSlot::Ready => rsx! { PlayDisc {} },
+                // On a phone the words would take the room of the title.
+                CatalogSlot::Ready if main => rsx! {
+                    PlayDisc { size: DiscSize::Bar, class: "sm:hidden" }
+                    span { class: "max-sm:hidden {PLAY_PILL} {SOLID} group-hover/play:brightness-105",
+                        PlayWord { word: t.player_play() }
+                    }
+                },
+                CatalogSlot::Ready => rsx! {
+                    PlayDisc { state: now.into() }
+                },
             }
         }
     }
@@ -308,6 +326,9 @@ pub fn CatalogRow(
     #[props(default)]
     facts: Option<String>,
     #[props(default)] slot: CatalogSlot,
+    /// What the library has of it, in the player.
+    #[props(default)]
+    now: InPlayer,
     /// Why it went wrong. The menu says it.
     #[props(default)]
     reason: Option<String>,
@@ -425,7 +446,7 @@ pub fn CatalogRow(
             }
             div { class: "shrink-0 flex items-center -ml-[4px] sm:ml-0",
                 {clip}
-                CatalogSlotButton { kind, title: title.clone(), slot: slot.clone(), can_download, on_press: on_slot }
+                CatalogSlotButton { kind, title: title.clone(), slot: slot.clone(), now, can_download, on_press: on_slot }
                 CatalogMenu { title: title.clone(), artist: artist.clone(), reason, {children} }
             }
             if let CatalogSlot::Getting { percent } = slot {
@@ -517,7 +538,7 @@ pub fn CatalogDetailHead(
                 }
             }
             div { class: "shrink-0 flex items-center -ml-[4px] sm:ml-0",
-                CatalogSlotButton { kind, title: title.clone(), slot, can_download, on_press: on_slot }
+                CatalogSlotButton { kind, title: title.clone(), slot, now: InPlayer::No, main: true, can_download, on_press: on_slot }
                 CatalogMenu { title, artist, reason, {children} }
             }
         }
@@ -725,7 +746,7 @@ mod tests {
         let idle = html(CatalogKind::Song, CatalogSlot::Get);
         for html in [&running, &failed, &idle] {
             assert!(html.contains(SONG_ROW), "one size: {html}");
-            assert_eq!(html.matches("shrink-0 w-[44px] h-[44px] rounded-[8px] inline-flex").count(), 1);
+            assert_eq!(html.matches("inline-flex items-center justify-center transition-colors cursor-pointer aria-disabled:cursor-default").count(), 1);
         }
     }
 

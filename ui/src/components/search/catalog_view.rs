@@ -26,7 +26,7 @@ use crate::components::track_row::format_duration;
 use crate::i18n::active_translator;
 use crate::{
     problem_text, AcquireStageBadge, IconActivity, IconCloudPlay, IconDisc3, IconDownload, IconMusic,
-    IconSlidersHorizontal, SongRowsLoading, StudioMenuItem, TextTabs, FOCUS_RING, SONG_ROWS,
+    IconSlidersHorizontal, InPlayer, SongRowsLoading, StudioMenuItem, TextTabs, FOCUS_RING, SONG_ROWS,
 };
 
 /// What stands in the slot, and what belongs to it.
@@ -37,6 +37,8 @@ pub struct CatalogState {
     pub reason: Option<String>,
     /// Transfers has something to show for it.
     pub listed: bool,
+    /// What the library has of it, in the player.
+    pub now: InPlayer,
 }
 
 /// What the rows and pages of the catalog can do. The app fills it in once.
@@ -249,7 +251,7 @@ pub(super) fn catalog_state(
             (slot, why.map(str::to_string))
         }
     };
-    CatalogState { slot, reason, listed }
+    CatalogState { slot, reason, listed, ..Default::default() }
 }
 
 /// The own request of a song.
@@ -482,7 +484,7 @@ pub fn CatalogSong(
     let actions = use_context::<CatalogActions>();
     let state = use_song_state(&track);
     use_say(&track.title, &state);
-    let CatalogState { mut slot, reason, listed: in_transfers } = state;
+    let CatalogState { mut slot, reason, listed: in_transfers, now } = state;
     if with_album && slot == CatalogSlot::Get {
         slot = CatalogSlot::Getting { percent: None };
     }
@@ -512,6 +514,7 @@ pub fn CatalogSong(
             album: (track.album_title.clone()).filter(|title| !listed && !title.trim().is_empty()),
             length: song_length(&track),
             slot: slot.clone(),
+            now,
             reason,
             can_download: use_can_download(),
             notice: use_clip_notice(&track.key),
@@ -601,7 +604,7 @@ pub fn CatalogAlbumRow(
     let state = use_album_state(&album);
     use_say(&album.title, &state);
     let cover_url = use_album_cover(&album);
-    let CatalogState { slot, reason, listed } = state;
+    let CatalogState { slot, reason, listed, now } = state;
     let artist = (album.artist_id.clone().unwrap_or_default(), album.artist.clone());
     let (opened, pressed) = (album.clone(), album.clone());
     let row = album.id.clone();
@@ -615,6 +618,7 @@ pub fn CatalogAlbumRow(
             detail: album_year(&album),
             facts: of_artist.then(|| release_facts(&album, t).join(" · ")),
             slot: slot.clone(),
+            now,
             reason,
             can_download: use_can_download(),
             returned: actions.is_back_at(&album.id),
@@ -1466,7 +1470,7 @@ pub fn CatalogAlbumPage(
         || actions.is_back_at_one(tracks.iter().flatten().map(|track| &track.id));
     let state = use_album_state(&album);
     use_say(&album.title, &state);
-    let CatalogState { slot, reason, listed: in_transfers } = state;
+    let CatalogState { slot, reason, listed: in_transfers, .. } = state;
     let with_album = matches!(slot, CatalogSlot::Getting { .. });
     let facts = album_facts(&album, t);
     let cover_url = use_album_cover(&album);
@@ -1537,7 +1541,7 @@ pub fn CatalogSongPage(track: CatalogTrack, back: String, on_back: EventHandler<
     let said = use_said_region();
     let state = use_song_state(&track);
     use_say(&track.title, &state);
-    let CatalogState { slot, reason, listed: in_transfers } = state;
+    let CatalogState { slot, reason, listed: in_transfers, .. } = state;
     let artist = (track.artist_id.clone().unwrap_or_default(), track.artist.clone());
     let facts: Vec<String> = [
         recording_detail(&track),
@@ -1655,7 +1659,7 @@ mod tests {
                 false => CatalogSlot::Get,
             };
             let listed = slot != CatalogSlot::Get;
-            CatalogState { slot, reason: None, listed }
+            CatalogState { slot, listed, ..Default::default() }
         };
         let get = move |id: String, title: String, play: bool| {
             if running.peek().contains(&id) {
@@ -1744,7 +1748,7 @@ mod tests {
         let failed = AcquireStageBadge::Failed { message: Some("Why".into()) };
         let shown = song_state(&OnItsWay::default(), by(&failed, None), false, &track("X", None));
         let reason = Some("Why".into());
-        let not_downloaded = CatalogState { slot: CatalogSlot::Failed, reason, listed: false };
+        let not_downloaded = CatalogState { slot: CatalogSlot::Failed, reason, ..Default::default() };
         assert_eq!(shown, not_downloaded, "Transfers has no row to lead to");
         // It is imported, and its file can have any name.
         let missed = by(&AcquireStageBadge::NeedsAttention, Some("j1"));

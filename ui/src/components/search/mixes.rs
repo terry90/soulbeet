@@ -6,7 +6,7 @@ use soulbeet_i18n::use_i18n;
 
 use super::SearchHeading;
 use crate::studio::i18n::format_mix_title_localized;
-use crate::IconPlay;
+use crate::MixPlay;
 
 const MOST: usize = 6;
 
@@ -41,13 +41,7 @@ pub fn SearchMixes(
                                 "{t.library_track_count_upper(u64::from(mix.track_count))}"
                             }
                         }
-                        button {
-                            r#type: "button",
-                            aria_label: t.player_play_track_aria(&title),
-                            class: "relative z-10 min-w-[40px] min-h-[40px] w-[40px] h-[40px] sm:min-w-[36px] sm:min-h-[36px] sm:w-[36px] sm:h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center shrink-0 hover:scale-105 transition-transform cursor-pointer",
-                            onclick: move |_| on_play.call(mix.slug.clone()),
-                            IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
-                        }
+                        MixPlay { slug: mix.slug.clone(), name: title, class: "relative z-10 -m-[4px]", on_play }
                     }
                 }
             }

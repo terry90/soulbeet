@@ -7,7 +7,7 @@ use client_core::SoulbeetCore;
 use dioxus::prelude::*;
 use ui::{
     use_favorite_rows, use_i18n, use_player, ChangingWords, DecisionSong, IconCloudCheck,
-    IconDiscover, IconDownload, IconPlay, IconRefreshCw, IconShuffle, SongDecision,
+    IconDiscover, IconDownload, IconRefreshCw, IconShuffle, PlayPill, SongDecision,
     StudioNavSection, TrackRow, TrackRowState, SONG_ROWS,
 };
 
@@ -207,8 +207,6 @@ pub fn HomeView() -> Element {
     favorites.truncate(HOME_STARRED_PREVIEW as usize);
     let favorite_rows = use_favorite_rows("home-favorites", &favorites);
     data.recent_tracks = studio.without_leaving(data.recent_tracks);
-    let current_id = player.current_track().map(|t| t.id);
-    let is_playing = player.is_playing();
 
     rsx! {
         div { class: "p-6 space-y-8 max-w-6xl mx-auto",
@@ -346,23 +344,20 @@ pub fn HomeView() -> Element {
                         div { class: "flex flex-wrap items-center gap-2",
                             button {
                                 r#type: "button",
-                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-leaf-text text-[12px] font-medium cursor-pointer",
+                                class: "inline-flex items-center gap-[8px] h-[44px] md:h-[40px] px-[16px] rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-secondary hover:text-beet-leaf-text text-[14px] font-medium cursor-pointer",
                                 onclick: move |_| studio.pin_target_offline(PinTarget::Starred, t.home_starred_favorites().into()),
-                                IconCloudCheck { size: 13 }
+                                IconCloudCheck { size: 16 }
                                 span { "{t.home_desktop_pin_starred()}" }
                             }
-                            button {
-                                r#type: "button",
-                                class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer",
-                                onclick: move |_| play_starred(StarredPlay::All),
-                                IconPlay { size: 12, filled: true }
-                                span { "{t.home_desktop_play_all()}" }
+                            PlayPill {
+                                word: t.home_desktop_play_all(),
+                                onclick: move |()| play_starred(StarredPlay::All),
                             }
                             button {
                                 r#type: "button",
-                                class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[12px] font-medium cursor-pointer",
+                                class: "inline-flex items-center gap-[8px] h-[44px] md:h-[40px] px-[16px] rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 text-[14px] font-medium cursor-pointer",
                                 onclick: move |_| play_starred(StarredPlay::Shuffle),
-                                IconShuffle { size: 12 }
+                                IconShuffle { size: 16 }
                                 span { "{t.player_shuffle()}" }
                             }
                         }
@@ -379,7 +374,6 @@ pub fn HomeView() -> Element {
                                 let t_share = track.clone();
                                 let t_inspect = track.clone();
                                 let t_pl = track.clone();
-                                let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;
                                 let row_state = TrackRowState::of(track, offline_only);
                                 rsx! {
                                     TrackRow {
@@ -391,7 +385,7 @@ pub fn HomeView() -> Element {
                                         cover_art_url: track.cover_art_url.clone(),
                                         duration_secs: track.duration_secs,
                                         codec_badge: track.codec_badge.clone(),
-                                        is_playing: row_playing,
+                                        now: player.song_in_player(&track.id),
                                         state: row_state,
                                         on_play: move |_| play_starred(StarredPlay::Track(song_id.clone())),
                                         song: DecisionSong::from(track),
@@ -430,7 +424,6 @@ pub fn HomeView() -> Element {
                                 let t_share = track.clone();
                                 let t_inspect = track.clone();
                                 let t_pl = track.clone();
-                                let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;
                                 let row_state = TrackRowState::of(track, offline_only);
                                 rsx! {
                                     TrackRow {
@@ -441,7 +434,7 @@ pub fn HomeView() -> Element {
                                         cover_art_url: track.cover_art_url.clone(),
                                         duration_secs: track.duration_secs,
                                         codec_badge: track.codec_badge.clone(),
-                                        is_playing: row_playing,
+                                        now: player.song_in_player(&track.id),
                                         state: row_state,
                                         on_play: move |_| studio.play_collection(player, all.clone(), idx, t.home_desktop_recently_played_added()),
                                         song: DecisionSong::from(track),

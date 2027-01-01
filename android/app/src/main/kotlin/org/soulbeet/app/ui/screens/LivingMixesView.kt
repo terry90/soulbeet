@@ -21,7 +21,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.AlertDialog
@@ -36,6 +35,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,6 +61,7 @@ import org.soulbeet.app.ui.components.OfflineStrip
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.MixSleeveLayout
+import org.soulbeet.app.ui.components.PlayPill
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
 import org.soulbeet.app.ui.components.rememberThroughTurn
 
@@ -614,30 +615,14 @@ private fun LivingMixCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Button(
+                PlayPill(
+                    word = stringResource(R.string.android_common_play),
                     onClick = onPlay,
+                    // As high as the buttons beside it.
+                    modifier = Modifier.minimumInteractiveComponentSize(),
+                    height = 38.dp,
                     enabled = !isMutating,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.leafSolid,
-                        contentColor = colors.leafInk,
-                    ),
-                    shape = SoulbeetShapes.full,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier.heightIn(min = 38.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = stringResource(R.string.android_common_play),
-                        style = type.bodySm.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
+                )
 
                 if (!canEdit) {
                     OutlinedButton(

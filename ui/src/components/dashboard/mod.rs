@@ -5,9 +5,9 @@ use soulbeet_i18n::format::{format_duration as format_localized_duration, format
 use soulbeet_i18n::{use_i18n, Locale, Translator};
 
 use crate::{
-    friendly_error, use_player, Auth, IconActivity, IconAlertTriangle, IconClock, IconCloudOff,
-    IconDisc3, IconDiscover, IconLibrary, IconMusic, IconPlay, IconRefreshCw, IconStar, IconTrash2,
-    ListHint, ListMessage, OneStarDeletion, TasteDnaBar,
+    friendly_error, try_use_player, use_player, Auth, IconActivity, IconAlertTriangle, IconClock,
+    IconCloudOff, IconDisc3, IconDiscover, IconLibrary, IconMusic, IconRefreshCw, IconStar,
+    IconTrash2, ListHint, ListMessage, NumberSign, OneStarDeletion, TasteDnaBar,
 };
 
 mod one_star;
@@ -148,6 +148,7 @@ pub fn StatsOverview(
     on_check_one_star: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
+    let player = try_use_player();
     if stats.total_tracks == 0 {
         return rsx! {
             section {
@@ -657,6 +658,8 @@ pub fn StatsOverview(
                                         let rating_chip = track.rating.filter(|&r| r > 0);
                                         let dur_label = track.duration.filter(|&d| d > 0).map(format_track_duration);
 
+                                        let now = player.map(|player| player.song_in_player(&track.song_id)).unwrap_or_default();
+
                                         if let Some(handler) = play_handler {
                                             rsx! {
                                                 button {
@@ -666,16 +669,15 @@ pub fn StatsOverview(
                                                     aria_label: "{t.track_row_play_by_artist_aria(&track.title, &track.artist)}",
                                                     class: "group w-full flex items-center gap-3 px-2.5 py-2 rounded-[8px] hover:bg-beet-surface-high/80 text-left transition-colors cursor-pointer",
                                                     onclick: move |_| handler.call(track_for_play.clone()),
-                                                    div { class: "w-7 h-7 flex items-center justify-center shrink-0 relative",
-                                                        span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary group-hover:opacity-0 transition-opacity",
-                                                            "#{rank}"
-                                                        }
-                                                        span { class: "absolute inset-0 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity",
-                                                            IconPlay { size: 12, filled: true, class: "ml-0.5".to_string() }
+                                                    div { class: "w-7 h-7 flex items-center shrink-0",
+                                                        NumberSign { now, can_play: true,
+                                                            span { class: "tabular-nums-mono text-[11px] text-beet-text-tertiary", "#{rank}" }
                                                         }
                                                     }
                                                     div { class: "flex-1 min-w-0",
-                                                        p { class: "text-[13px] font-medium text-beet-text-primary group-hover:text-beet-leaf-text truncate transition-colors",
+                                                        p {
+                                                            class: "text-[13px] font-medium truncate",
+                                                            class: if now.is_here() { "text-beet-leaf-text" } else { "text-beet-text-primary" },
                                                             "{track.title}"
                                                         }
                                                         p { class: "text-[12px] text-beet-text-secondary truncate",

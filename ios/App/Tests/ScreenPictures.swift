@@ -697,6 +697,61 @@ struct ScreenPictures {
         try await page("offline", words: "song")
     }
 
+    /// Music of the library in both parts and at the top of its page, before and while it plays.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func searchOwned(look: Look, size: DynamicTypeSize) async throws {
+        let album = FfiOnlineAlbumMatch.fake("Long Way Down", artist: "Static Harbor", tracks: 4)
+        let stage = try await Stage(look: look) { answers in
+            var found = FfiRemoteCatalogResults.fake("tide", songs: ["Echo", "Kestrel", "Tide Table"], albums: ["Morning Light"])
+            for index in 0..<2 { found.tracks[index] = .fake(found.tracks[index].title, artist: "Static Harbor") }
+            found.albums.insert(album, at: 0)
+            answers.catalog["tide"] = found
+            answers.remoteAlbums[album.id] = FfiRemoteAlbumDetail(album: album, tracks: found.tracks)
+            (answers.albums[3].libraryKey, answers.albums[3].songCount) = (album.libraryKey, 4)
+        }
+        let (services, navigator) = (stage.services, Navigator())
+        await services.catalog.refreshOwned()
+        navigator.select(.search)
+        try await stage.show(MainScreen(account: stage.account, navigator: navigator), size: size)
+        services.catalog.words = "tide"
+        try await eventually { services.catalog.inCatalog.songs.count == 3 && !services.catalog.isAsking }
+        func page(_ name: String) async throws {
+            try await stage.settle(most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("search-owned-\(name)-\(look)-\(size)")
+        }
+        let mine = try #require(services.catalog.inLibrary.songs.first), echo = services.catalog.inCatalog.songs[0]
+        #expect(services.requests.slot(of: echo) == .ready && services.requests.slot(of: album) == .ready)
+        try await page("quiet")
+        services.play([mine])
+        try await eventually { services.sign(of: mine) == .pause }
+        try await page("library")
+        services.press(echo)
+        try await eventually { services.sign(of: echo) == .pause }
+        try await page("catalog")
+        try await stage.show(OnlineAlbumScreen(album: album), size: size, most: 8)
+        try await page("album")
+    }
+
+    /// Jump Back In and a mix while they play, and the page on the narrowest iPhone.
+    @Test(arguments: Look.allCases)
+    func homeWhileItPlays(look: Look) async throws {
+        let stage = try await Stage(look: look)
+        let (services, answers) = (stage.services, stage.core.answers)
+        func page(_ name: String, width: CGFloat? = nil) async throws {
+            try await stage.show(NavigationStack { HomeScreen(account: stage.account) }.frame(width: width), most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("home-\(name)-\(look)")
+        }
+        services.resume(answers.tiles[2])
+        try await eventually { services.sign(of: answers.tiles[2]) == .pause }
+        try await page("tile")
+        try await page("narrow", width: 375)
+        services.play(mix: answers.playlists[0])
+        try await eventually { services.sign(of: answers.playlists[0]) == .pause }
+        try await page("mix")
+    }
+
     /// Discs of their own, and a cover that is there, on its way and missing.
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
     func editionPage(look: Look, size: DynamicTypeSize) async throws {

@@ -7,9 +7,9 @@ use shared::recommendation::ContextualMixSummary;
 use soulbeet_i18n::use_i18n;
 use ui::{
     mixes_for_search, use_favorite_rows, use_player, ArtFallbackKind, ArtistAvatar,
-    CatalogSubheading, CoverImage, DecisionSong, FavoriteRows, IconPlay, NoLibraryRows, PlayerTrack, SearchFilter,
+    CatalogSubheading, CoverImage, DecisionSong, FavoriteRows, HoverPlay, NoLibraryRows, PlayerTrack, SearchFilter,
     SearchHeading, SearchMixes, SongDecision, SongRowsLoading, TrackRow, TrackRowState, MIX_NAME,
-    SONG_ROWS,
+    ON_COVER, SONG_ROWS,
 };
 
 use crate::auth::use_auth;
@@ -51,9 +51,10 @@ pub(super) fn LibrarySong(
             cover_art_url: song.cover_art_url.clone(),
             duration_secs: song.duration_secs,
             codec_badge: song.codec_badge.clone(),
-            is_playing: player.is_track_playing(&song.id),
+            now: player.song_in_player(&song.id),
             state: TrackRowState::of(&song, player.offline_only()),
-            play_slot: true,
+            // Everything among the favorites is in the library, so a press on the row says enough.
+            play_slot: favorites.is_none(),
             on_play: move |_| player.play_queue(songs.to_vec(), at),
             on_play_next: move |_| {
                 player.enqueue_next(next.clone());
@@ -97,7 +98,7 @@ pub(super) fn PendingSong(song: PlayerTrack) -> Element {
             artist: song.artist.clone(),
             album: song.album.clone(),
             cover_art_url: song.cover_art_url.clone(),
-            is_playing: !song.id.is_empty() && player.is_track_playing(&song.id),
+            now: player.song_in_player(&song.id),
             state: TrackRowState::of(&song, false),
             on_play: move |_| player.play_track(play.clone()),
             on_play_next: move |_| {
@@ -157,7 +158,7 @@ pub(super) fn LibraryAlbums(
     albums: Vec<SubsonicAlbumSummary>,
     on_play: EventHandler<String>,
 ) -> Element {
-    let t = use_i18n();
+    let player = use_player();
     rsx! {
         div { class: "{TILES} grid-cols-2 sm:grid-cols-4",
             for album in albums {
@@ -171,15 +172,14 @@ pub(super) fn LibraryAlbums(
                             kind: ArtFallbackKind::Album,
                             icon_size: 24,
                         }
-                        button {
-                            r#type: "button",
-                            aria_label: t.player_play_track_aria(&album.name),
-                            class: "hidden [@media(hover:hover)]:md:flex absolute bottom-2 right-2 z-10 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
-                            onclick: {
+                        HoverPlay {
+                            name: album.name.clone(),
+                            now: player.album_in_player(&album.id),
+                            class: ON_COVER,
+                            on_play: {
                                 let id = album.id.clone();
-                                move |_| on_play.call(id.clone())
+                                move |()| on_play.call(id.clone())
                             },
-                            IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
                         }
                     }
                     div {
@@ -369,6 +369,54 @@ mod tests {
                 on_show_all: |()| {},
             }
         }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Routable)]
+    enum BesideResults {
+        #[route("/")]
+        FavoritesAndOneResult {},
+    }
+
+    #[component]
+    fn FavoritesAndOneResult() -> Element {
+        let mut studio = use_studio();
+        let songs = use_hook(|| {
+            let song = |id: &str| PlayerTrack {
+                id: id.into(),
+                title: id.into(),
+                artist: "Vela Norte".into(),
+                starred: true,
+                ..Default::default()
+            };
+            studio.browse_loaded.set(true);
+            studio.mixes_loaded.set(true);
+            studio.starred_tracks.set(vec![song("moth"), song("salt")]);
+            Rc::<[PlayerTrack]>::from([song("frame")])
+        });
+        rsx! {
+            SearchIdle {}
+            LibrarySong { songs, at: 0 }
+        }
+    }
+
+    #[tokio::test]
+    async fn recent_favorites_have_no_play_button_of_their_own_and_results_have_one() {
+        let mut dom = VirtualDom::new(|| {
+            use_context_provider(|| ui::Auth::new(Signal::new(None)));
+            rsx! { WebStudioProvider { Router::<BesideResults> {} } }
+        });
+        dom.provide_root_context::<Rc<dyn History>>(Rc::new(MemoryHistory::default()));
+        dom.rebuild_in_place();
+        dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        let html = dioxus::ssr::render(&dom);
+        let rows: Vec<_> = html.split("role=\"listitem\"").skip(1).collect();
+        for (row, (song, has_button)) in
+            rows.iter().zip([("moth", false), ("salt", false), ("frame", true)])
+        {
+            assert!(row.contains(song), "{row}");
+            assert_eq!(row.contains("group/play"), has_button, "{song}: {row}");
+        }
+        assert_eq!(rows.len(), 3, "{html}");
     }
 
     #[tokio::test]

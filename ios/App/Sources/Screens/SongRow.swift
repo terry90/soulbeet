@@ -47,6 +47,8 @@ struct SongRow: View {
     /// Nil: whether this song plays now.
     var isCurrent: Bool?
     var hasMenu = true
+    /// A play button of its own, in lists that also show music that is not in the library.
+    var hasDisc = false
     /// Below the artist, for example why Endless added the song.
     var note: String?
     /// In a list of songs that wait for a decision: Drop and Keep. With large text, they stand below the row.
@@ -70,6 +72,7 @@ struct SongRow: View {
                 .accessibilityHint(isDimmed ? "Not on your iPhone" : "")
                 .accessibilityAddTraits(isCurrent ? .isSelected : [])
             if decides, !textSize.isAccessibilitySize { DecisionCircles(song: song) }
+            if hasDisc { disc.opacity(isDimmed ? 0.4 : 1) }
             if hasMenu {
                 ActionMenu {
                     SongMenu(song: song) { navigator.open($0) }
@@ -85,6 +88,15 @@ struct SongRow: View {
         // With buttons to decide, the row around it has the swipe.
         .swipeToQueue(hasMenu && !decides ? song : nil)
         .swipeActions(edge: .trailing) { if let remove { removeButton(remove).tint(Palette.swipeRed) } }
+    }
+
+    private var disc: some View {
+        let sign = services.sign(of: song)
+        return Button { services.press(song, otherwise: play) } label: {
+            PlayDisc(size: .item, sign: sign).frame(width: 44, height: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(sign.word) \(song.title)")
     }
 
     private func removeButton(_ remove: @escaping () -> Void) -> some View {

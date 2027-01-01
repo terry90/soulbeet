@@ -57,7 +57,6 @@ import kotlin.math.abs
 import kotlin.math.roundToLong
 
 private val ThumbSize = 14.dp
-internal val MiniPlayerMint = Color(0xFF65FFC5)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,7 +86,6 @@ internal fun PlaybackSeekBar(
 
     val compact = miniPlayerHeightPx != null
     val thumbSize = if (compact) 10.dp else ThumbSize
-    val railColor = if (compact) MiniPlayerMint else colors.leafSolid
     // Include the gap below the card in the hit area, but center the line inside the visible 30 dp.
     val rail = if (compact) Modifier.offset(y = -MiniPlayerGap / 2) else Modifier
     var focused by remember { mutableStateOf(false) }
@@ -114,7 +112,7 @@ internal fun PlaybackSeekBar(
                         // Material places short thumbs at the top of its minimum-height slot.
                         Box(Modifier.fillMaxHeight(), contentAlignment = Alignment.Center) {
                             SoulbeetSliderThumb(
-                                color = if (enabled) MiniPlayerMint else colors.textMuted,
+                                color = if (enabled) colors.leafSolid else colors.textMuted,
                                 modifier = rail.testTag("MiniPlayerThumb"),
                                 size = thumbSize,
                             )
@@ -126,10 +124,10 @@ internal fun PlaybackSeekBar(
                 track = {
                     SoulbeetSliderTrack(
                         fraction = positionMs / range,
-                        activeColor = railColor,
+                        activeColor = colors.leafSolid,
                         inactiveColor = colors.textMuted.copy(alpha = 0.65f),
                         bufferedFraction = bufferedPositionMs / range,
-                        bufferedColor = railColor.copy(alpha = 0.38f),
+                        bufferedColor = colors.leafSolid.copy(alpha = 0.38f),
                         modifier = if (compact) rail.testTag("MiniPlayerRail") else Modifier.testTag("SeekRail"),
                         thickness = if (compact) 3.dp else 4.dp,
                     )

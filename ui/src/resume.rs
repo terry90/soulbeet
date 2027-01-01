@@ -1,6 +1,6 @@
 use crate::{
-    format_duration, use_i18n, ArtFallbackKind, CoverImage, IconPause, IconPlay, PlaybackFailure,
-    PlaybackStatus, PlayerContext, PlaylistArtwork,
+    format_duration, use_i18n, ArtFallbackKind, CoverImage, DiscState, InPlayer,
+    PlayDiscButton, PlaybackFailure, PlaybackStatus, PlayerContext, PlaylistArtwork, Source,
 };
 use dioxus::prelude::*;
 use shared::{endless::QueueItemOrigin, resume::ResumePoint};
@@ -133,11 +133,11 @@ pub struct Card {
 
 impl Card {
     pub fn toggle_current(&self, player: PlayerContext) -> bool {
-        if self.point.finishing() || !self.current(player) {
+        if !self.current(player) {
             return false;
         }
         let position = self.point.position_ms as f64 / 1000.0;
-        if !player.is_playing() && position > 0.0 && (position - player.position_secs()).abs() > 1.0
+        if !InPlayer::of(&player.status()).pauses() && position > 0.0 && (position - player.position_secs()).abs() > 1.0
         {
             player.seek(position);
         }
@@ -156,40 +156,37 @@ impl Card {
                 .is_some_and(|t| t.id == self.point.song_id)
     }
 
+    /// Whether a press pauses this card or goes on with it, on this device or on the one under control.
     pub fn current(&self, player: PlayerContext) -> bool {
         let signal = player.state_signal();
         let state = signal.read();
-        if self.point.song_id.is_empty()
-            || state.remote_device_id.is_some()
-            || (state.queue_index != Some(self.point.index as usize)
-                && state
-                    .queue
-                    .get(self.point.index as usize)
-                    .is_some_and(|t| t.id == self.point.song_id))
-            || !matches!(
-                state.status,
-                PlaybackStatus::Playing | PlaybackStatus::Paused
-            )
-            || state
-                .current_track
-                .as_ref()
-                .is_none_or(|t| t.id != self.point.song_id)
-        {
+        let Some(song) = state.current_track.as_ref() else {
             return false;
-        }
-        if self.point.playlist {
-            match state.source_playlist_id.as_ref() {
-                Some(id) => id == &self.point.collection_id,
-                None => self.slug.is_some() && self.slug == state.source_mix_slug,
+        };
+        let point = &self.point;
+        let source = Source::of(&state);
+        let fits = if point.playlist {
+            match source.playlist {
+                Some(id) => id == point.collection_id,
+                None => self.slug.is_some() && self.slug == source.mix,
             }
         } else {
-            state.source_playlist_id.is_none()
-                && state.source_mix_slug.is_none()
-                && state
-                    .source_album_id
-                    .as_ref()
-                    .is_none_or(|id| id == &self.point.collection_id)
+            source.playlist.is_none()
+                && source.mix.is_none()
+                && source.album.as_ref().is_none_or(|id| *id == point.collection_id)
+        };
+        if state.status.is_active() && fits && (point.playlist || source.album.is_some()) {
+            return true;
         }
+        // Listened to elsewhere since: then the card goes on from there.
+        let is_song = !point.song_id.is_empty() && song.id == point.song_id;
+        let index = point.index as usize;
+        let is_elsewhere = state.queue_index != Some(index)
+            && state.queue.get(index).is_some_and(|song| song.id == point.song_id);
+        fits && is_song
+            && !is_elsewhere
+            && !point.finishing()
+            && (state.status.is_active() || state.status == PlaybackStatus::Paused)
     }
 }
 
@@ -197,23 +194,13 @@ impl Card {
 pub fn ResumeCard(card: Card, on_play: EventHandler<()>, children: Element) -> Element {
     let t = use_i18n();
     let player = crate::use_player();
-    let active = !card.point.finishing() && card.current(player) && player.is_playing();
+    let active = card.current(player) && InPlayer::of(&player.status()).pauses();
     let point = &card.point;
     let resume = point.position_ms > 0 && !point.finishing();
     let time = format_duration((point.position_ms / 1000) as u32);
-    let label = if active {
-        format!("{} · {}", t.player_pause(), card.title)
-    } else if resume {
-        format!(
-            "{} · {} · {} · {}",
-            t.activity_resume(),
-            card.title,
-            card.subtitle,
-            time
-        )
-    } else {
-        t.mix_card_play_aria(&card.title)
-    };
+    let label = resume.then(|| {
+        format!("{} · {} · {} · {}", t.activity_resume(), card.title, card.subtitle, time)
+    });
     let percent = if point.duration_ms > 0 {
         (100.0 * point.position_ms as f64 / point.duration_ms as f64).min(100.0)
     } else {
@@ -247,14 +234,12 @@ pub fn ResumeCard(card: Card, on_play: EventHandler<()>, children: Element) -> E
                     }
                 }
             }
-            button {
-                r#type: "button", title: label.clone(), aria_label: label,
-                class: "relative z-10 shrink-0 w-11 h-11 min-w-[44px] min-h-[44px] flex items-center justify-center rounded-full cursor-pointer focus-visible:outline-2 focus-visible:outline-beet-leaf hover:brightness-110",
-                onclick: move |_| on_play.call(()),
-                span { class: if active { "w-9 h-9 rounded-full flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink" } else { "w-9 h-9 rounded-full flex items-center justify-center bg-beet-leaf-surface text-beet-leaf-text" },
-                    if active { IconPause { size: 15, filled: true } }
-                    else { IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() } }
-                }
+            PlayDiscButton {
+                name: card.title.clone(),
+                label,
+                state: if active { DiscState::Pause } else { DiscState::Play },
+                class: "relative z-10",
+                onclick: move |()| on_play.call(()),
             }
         }
     }

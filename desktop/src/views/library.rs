@@ -10,8 +10,8 @@ use soulbeet_i18n::{format as i18n_format, use_i18n};
 use ui::{
     format_duration, normalize_mix_slug, songs_for_playlist, use_player, ArtFallbackKind, CollectionActions,
     ConfirmModal, CoverImage, DecisionSong, IconChevronLeft, IconCopy, IconListPlus, IconPencil,
-    IconPlay, IconRefreshCw, IconShuffle, IconTrash2, LibrarySection, MenuTone, Modal, OfflineShown,
-    PlaylistArtwork, PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SectionPicker,
+    IconRefreshCw, IconShuffle, IconTrash2, LibrarySection, MenuTone, Modal, OfflineShown,
+    PlayPill, PlaylistArtwork, PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SectionPicker,
     SectionCount, SongDecision, StripTab, StudioMenuDivider, StudioMenuItem, StudioNavSection,
     TrackRow, TrackRowState, SONG_ROWS,
 };
@@ -190,8 +190,6 @@ pub fn LibraryView(
     let playlists = studio.playlists.read().clone();
     let stats = studio.cache_stats.read().clone();
     let sync_st = studio.sync_status.read().clone();
-    let current_id = player.current_track().map(|t| t.id);
-    let is_playing = player.is_playing();
 
     let selected_playlist_item = selected_playlist
         .as_deref()
@@ -352,8 +350,6 @@ pub fn LibraryView(
                                     })
                                     .cloned()
                                     .collect();
-                                let active_pl_id = player.active_playlist_id();
-                                let active_mix_slug = player.active_mix_slug();
 
                                 if playlists.is_empty() && synth_preparing_mixes.is_empty() {
                                     rsx! {
@@ -372,22 +368,14 @@ pub fn LibraryView(
                                                 }
                                                 for (item, category) in user_items.iter() {
                                                     {
-                                                        let row_slug =
-                                                            item.playlist.slug.as_deref().map(normalize_mix_slug);
-                                                        let is_playing_pl = active_pl_id.as_deref()
-                                                            == Some(item.playlist.id.as_str())
-                                                            || row_slug.as_deref().is_some_and(|s| {
-                                                                active_mix_slug.as_deref().is_some_and(|a| {
-                                                                    normalize_mix_slug(a) == normalize_mix_slug(s)
-                                                                })
-                                                            });
+                                                        let now = player.playlist_in_player(&item.playlist.id, item.playlist.slug.as_deref());
                                                         rsx! {
                                                             DesktopPlaylistRow {
                                                                 key: "pl-user-{item.playlist.id}",
                                                                 item: (*item).clone(),
                                                                 category: *category,
                                                                 is_selected: selected_playlist.as_deref() == Some(item.playlist.id.as_str()),
-                                                                is_playing_playlist: is_playing_pl,
+                                                                is_playing_playlist: now.pauses(),
                                                                 on_select: move |pid| studio.selected_playlist_id.set(Some(pid)),
                                                             }
                                                         }
@@ -416,22 +404,14 @@ pub fn LibraryView(
                                                             .is_some_and(|m| m.is_actively_preparing());
                                                         let preparing_queued = matched_mix
                                                             .is_some_and(|m| m.is_queued());
-                                                        let row_slug =
-                                                            item.playlist.slug.as_deref().map(normalize_mix_slug);
-                                                        let is_playing_pl = active_pl_id.as_deref()
-                                                            == Some(item.playlist.id.as_str())
-                                                            || row_slug.as_deref().is_some_and(|s| {
-                                                                active_mix_slug.as_deref().is_some_and(|a| {
-                                                                    normalize_mix_slug(a) == normalize_mix_slug(s)
-                                                                })
-                                                            });
+                                                        let now = player.playlist_in_player(&item.playlist.id, item.playlist.slug.as_deref());
                                                         rsx! {
                                                             DesktopPlaylistRow {
                                                                 key: "pl-mix-{item.playlist.id}",
                                                                 item: row,
                                                                 category: *category,
                                                                 is_selected: selected_playlist.as_deref() == Some(item.playlist.id.as_str()),
-                                                                is_playing_playlist: is_playing_pl,
+                                                                is_playing_playlist: now.pauses(),
                                                                 preparing_label: matched_prep,
                                                                 preparing_active,
                                                                 preparing_queued,
@@ -926,7 +906,6 @@ pub fn LibraryView(
                                                         let remove_pid = pl_id.clone();
                                                         let remove_tid = track.id.clone();
                                                         let remove_title = track.title.clone();
-                                                        let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;
                                                         let row_state = TrackRowState::of(track, offline_only);
                                                         rsx! {
                                                             TrackRow {
@@ -937,7 +916,7 @@ pub fn LibraryView(
                                                                 cover_art_url: track.cover_art_url.clone(),
                                                                 duration_secs: track.duration_secs,
                                                                 codec_badge: track.codec_badge.clone(),
-                                                                is_playing: row_playing,
+                                                                now: player.song_in_player(&track.id),
                                                                 state: row_state,
                                                                 on_play: move |_| {
                                                                     player.play_queue(queue.clone(), idx);
@@ -1106,20 +1085,17 @@ pub fn LibraryView(
                                                     }
                                                 }
                                                 div { class: "flex flex-wrap items-center gap-2",
-                                                    button {
-                                                        r#type: "button",
+                                                    PlayPill {
+                                                        word: t.share_play_all(),
                                                         disabled: artist_tracks.is_empty(),
-                                                        class: "inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[13px] font-semibold hover:brightness-105 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer",
-                                                        onclick: move |_| studio.play_collection(player, play_tracks.clone(), 0, &play_name),
-                                                        IconPlay { size: 13, filled: true }
-                                                        span { "{t.share_play_all()}" }
+                                                        onclick: move |()| studio.play_collection(player, play_tracks.clone(), 0, &play_name),
                                                     }
                                                     button {
                                                         r#type: "button",
                                                         disabled: artist_tracks.is_empty(),
-                                                        class: "inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none text-[12px] font-medium cursor-pointer",
+                                                        class: "inline-flex items-center gap-[8px] h-[44px] md:h-[40px] px-[16px] rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none text-[14px] font-medium cursor-pointer",
                                                         onclick: move |_| studio.shuffle_collection(player, shuffle_tracks.clone(), &shuffle_name),
-                                                        IconShuffle { size: 13 }
+                                                        IconShuffle { size: 16 }
                                                         span { "{t.player_shuffle()}" }
                                                     }
                                                 }
@@ -1174,7 +1150,6 @@ pub fn LibraryView(
                                                             let t_share = track.clone();
                                                             let t_inspect = track.clone();
                                                             let t_pl = track.clone();
-                                                            let row_playing = current_id.as_deref() == Some(track.id.as_str()) && is_playing;
                                                             let row_state = TrackRowState::of(track, offline_only);
                                                             rsx! {
                                                                 TrackRow {
@@ -1185,7 +1160,7 @@ pub fn LibraryView(
                                                                     cover_art_url: track.cover_art_url.clone(),
                                                                     duration_secs: track.duration_secs,
                                                                     codec_badge: track.codec_badge.clone(),
-                                                                    is_playing: row_playing,
+                                                                    now: player.song_in_player(&track.id),
                                                                     state: row_state,
                                                                     on_play: move |_| player.play_queue(queue.clone(), idx),
                                                                     song: DecisionSong::from(track),

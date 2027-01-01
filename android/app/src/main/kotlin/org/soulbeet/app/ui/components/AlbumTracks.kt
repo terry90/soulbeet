@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.CloudOff
-import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -276,7 +275,7 @@ internal fun AlbumSongMark(song: AlbumSong, isCurrent: Boolean) {
         when {
             isCurrent && song.isPlaying -> PlayingBars()
             isCurrent -> Icon(
-                Icons.Rounded.Pause,
+                PlayTriangle,
                 contentDescription = null,
                 tint = LocalSoulbeetColors.current.leafText,
                 modifier = Modifier.size(14.dp),

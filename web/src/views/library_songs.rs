@@ -240,7 +240,7 @@ fn SongRowHere(list: LibrarySongs, track: PlayerTrack, held: bool) -> Element {
             cover_art_url: track.cover_art_url.clone(),
             duration_secs: track.duration_secs,
             codec_badge: track.codec_badge.clone(),
-            is_playing: player.is_track_playing(&track.id),
+            now: player.song_in_player(&track.id),
             state,
             song: DecisionSong::from(&track),
             on_decide: move |decision| studio.decide(auth, player, song(), decision),

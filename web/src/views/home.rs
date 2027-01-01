@@ -12,7 +12,7 @@ use shared::transfers::is_active;
 use ui::soulbeet_i18n::{use_locale_signal, RichSegment};
 use ui::resume::{Card, ResumeCard};
 use ui::{
-    normalize_mix_slug, partition_discover_mixes, use_favorite_rows, use_i18n, use_player,
+    partition_discover_mixes, use_favorite_rows, use_i18n, use_player,
     use_system_health, Arriving, DecisionSong, DiskImportRequest, FirstSongs, GuideFolder, GuideHold,
     GuideSettings, GuideSettling, IconArrowRight, IconCheck, IconDiscover, IconLibrary,
     IconShieldAlert, IconX, LibraryImportModal, Locale, NavidromeOnboardingState,
@@ -1257,7 +1257,6 @@ fn SessionHome(user_id: String) -> Element {
         import_modal_source.set(req.source_path);
         import_modal_open.set(true);
     });
-    let active_mix_slug = player.active_mix_slug();
     let mut cards = Vec::new();
     for point in points {
         let id = &point.collection_id;
@@ -1460,12 +1459,6 @@ fn SessionHome(user_id: String) -> Element {
                         2 => "md:grid-cols-2",
                         _ => "md:grid-cols-3",
                     };
-                    let active_norm = active_mix_slug.as_deref().map(normalize_mix_slug);
-                    let is_active_slug = |slug: &str| {
-                        active_norm
-                            .as_deref()
-                            .is_some_and(|a| a == normalize_mix_slug(slug))
-                    };
                     rsx! {
                         section { class: "space-y-3.5 min-w-0",
                             div { class: "flex items-center justify-between gap-2",
@@ -1483,7 +1476,6 @@ fn SessionHome(user_id: String) -> Element {
                             if let Some(ref pack) = groups.seasonal {
                                 SeasonalSpotlightStrip {
                                     pack: pack.clone(),
-                                    is_active: is_active_slug(&pack.slug),
                                     on_play: move |slug| studio.play_contextual_mix(auth, player, slug),
                                     on_open: move |slug| {
                                         nav.push(Route::MixDetailPage { slug });
@@ -1498,7 +1490,6 @@ fn SessionHome(user_id: String) -> Element {
                                             key: "home-rn-{idx}-{mix.slug}",
                                             mix: mix.clone(),
                                             id_prefix: format!("home-rn-{idx}"),
-                                            is_active: is_active_slug(&mix.slug),
                                             class: "shrink-0 w-[264px] sm:w-[280px] md:w-auto snap-start".to_string(),
                                             on_play: move |slug| studio.play_contextual_mix(auth, player, slug),
                                             on_open: move |slug| {
@@ -1521,12 +1512,6 @@ fn SessionHome(user_id: String) -> Element {
                         2 => "md:grid-cols-2",
                         _ => "md:grid-cols-3",
                     };
-                    let active_norm = active_mix_slug.as_deref().map(normalize_mix_slug);
-                    let is_active_slug = |slug: &str| {
-                        active_norm
-                            .as_deref()
-                            .is_some_and(|a| a == normalize_mix_slug(slug))
-                    };
                     rsx! {
                         section { class: "space-y-3.5 min-w-0",
                             div { class: "flex items-center justify-between gap-2",
@@ -1546,7 +1531,6 @@ fn SessionHome(user_id: String) -> Element {
                                         key: "home-dm-{idx}-{mix.slug}",
                                         mix: mix.clone(),
                                         id_prefix: format!("home-dm-{idx}"),
-                                        is_active: is_active_slug(&mix.slug),
                                         class: "shrink-0 w-[236px] md:w-auto snap-start".to_string(),
                                         on_play: move |slug| studio.play_contextual_mix(auth, player, slug),
                                         on_open: move |slug| {
@@ -1570,7 +1554,6 @@ fn SessionHome(user_id: String) -> Element {
                         for (idx, track) in starred.iter().take(10).enumerate() {
                             {
                                 let all_tracks = starred.clone();
-                                let is_playing = player.is_track_playing(&track.id);
                                 let t_next = track.clone();
                                 let t_queue = track.clone();
                                 let t_pl = track.clone();
@@ -1590,7 +1573,7 @@ fn SessionHome(user_id: String) -> Element {
                                         cover_art_url: track.cover_art_url.clone(),
                                         duration_secs: track.duration_secs,
                                         codec_badge: track.codec_badge.clone(),
-                                        is_playing,
+                                        now: player.song_in_player(&track.id),
                                         state: row_state,
                                         on_play: move |_| player.play_queue(all_tracks.to_vec(), idx),
                                         on_play_next: move |_| {

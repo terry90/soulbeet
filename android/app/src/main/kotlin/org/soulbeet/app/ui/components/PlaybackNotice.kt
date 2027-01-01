@@ -3,19 +3,13 @@ package org.soulbeet.app.ui.components
 import android.os.SystemClock
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Refresh
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
@@ -33,7 +27,6 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import org.soulbeet.app.R
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.media.FailureAction
@@ -142,14 +135,13 @@ private fun NoticeWords(
 
 /** What the Play button shows and does. It keeps its place when a song does not load. */
 internal class PlayControl(
-    val icon: ImageVector,
+    val sign: PlaySign,
     val label: String,
     val action: FailureAction?,
-    val waiting: Boolean,
     val enabled: Boolean,
     private val lastAttempt: LastAttempt,
 ) {
-    val alpha: Float get() = if (enabled) 1f else 0.5f
+    val alpha: Float get() = if (enabled) 1f else SWITCHED_OFF
 
     fun press(onToggle: () -> Unit, onRecover: (FailureAction) -> Unit) {
         val now = SystemClock.uptimeMillis()
@@ -175,7 +167,7 @@ internal fun playControl(notice: PlaybackNotice?, song: String, showPause: Boole
     val pause = waiting || notice == PlaybackNotice.Trying || (notice == null && showPause)
     val action = (notice as? PlaybackNotice.Failed)?.cause?.action
     return PlayControl(
-        icon = action?.icon ?: if (pause) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+        sign = playSign(isPlaying = pause, isLoading = waiting),
         label = when {
             action == FailureAction.RETRY && song.isNotBlank() -> stringResource(MediaR.string.player_retry_song, song)
             action != null -> stringResource(action.label)
@@ -183,27 +175,28 @@ internal fun playControl(notice: PlaybackNotice?, song: String, showPause: Boole
             else -> stringResource(R.string.android_player_play_cd)
         },
         action = action,
-        waiting = waiting,
         enabled = action != null || notice !is PlaybackNotice.Failed,
         lastAttempt = remember { LastAttempt() },
     )
 }
 
+/** The sign without a disc, as the TV has it. */
 @Composable
-internal fun PlayControlIcon(control: PlayControl, tint: Color, size: Dp, modifier: Modifier = Modifier) {
-    if (control.waiting) {
-        CircularProgressIndicator(
-            color = tint,
-            strokeWidth = 2.dp,
-            modifier = modifier.size(size).padding(size / 8)
-                .clearAndSetSemantics { contentDescription = control.label },
-        )
-    } else {
-        Icon(
-            imageVector = control.icon,
-            contentDescription = control.label,
-            tint = tint,
-            modifier = modifier.size(size),
-        )
-    }
+internal fun PlayControlIcon(control: PlayControl, tint: Color, size: Dp) {
+    Box(Modifier.says(control)) { PlaySignIcon(control.sign, size, tint, control.action?.icon) }
 }
+
+/** The disc in the players. [isOff] fades it also where a press still gets an answer. */
+@Composable
+internal fun PlayControlDisc(control: PlayControl, size: PlaySize, isOff: Boolean, isBuffering: Boolean = false) {
+    PlayDisc(
+        size = size,
+        modifier = Modifier.says(control),
+        sign = control.sign,
+        isOff = isOff || !control.enabled,
+        isBuffering = isBuffering,
+        other = control.action?.icon,
+    )
+}
+
+private fun Modifier.says(control: PlayControl) = clearAndSetSemantics { contentDescription = control.label }

@@ -170,6 +170,8 @@
     --color-beet-leaf-ink: #081410;
     --color-beet-leaf-text: #33ffb0;
     --color-beet-leaf-surface: rgba(0, 255, 157, 0.12);
+    /* The leaf tint over the canvas stays legible on light artwork too. */
+    --color-beet-play-idle: color-mix(in srgb, var(--beet-canvas) 88%, var(--beet-leaf-glow));
 
     --color-beet-gold: #ffd166;
     --color-beet-gold-surface: rgba(255, 209, 102, 0.12);

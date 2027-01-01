@@ -14,8 +14,9 @@ use ui::i18n::{
 use ui::{
     format_daily_mix_tags, format_duration, format_mix_sleeve_tag_localized, friendly_error,
     mix_sleeve_theme, normalize_mix_slug, render_mix_sleeve_art_for_layout,
-    render_mix_sleeve_stage, use_i18n, use_player, ArtFallbackKind, CoverImage, IconChevronRight,
-    IconPause, IconPlay, IconRefreshCw, MixSleeveLayout, Modal, PlayerTrack, Translator,
+    render_mix_sleeve_stage, try_use_player, use_i18n, use_player, ArtFallbackKind, CoverImage,
+    IconChevronRight, IconRefreshCw, MixPlay, MixSleeveLayout, Modal, NumberSign,
+    PlayPill, PlayerTrack, Translator,
 };
 
 use crate::auth::use_auth;
@@ -29,12 +30,16 @@ fn steering_blend_label(steering: CultureSteering, t: Translator) -> &'static st
     }
 }
 
+/// Whether the music comes from this mix now.
+fn use_mix_plays(slug: &str) -> bool {
+    try_use_player().is_some_and(|player| player.mix_in_player(slug).pauses())
+}
+
 /// Slim horizontal Seasonal Spotlight banner for Discover and Home.
 /// Clicking the banner opens Mix Detail (where Culture Steering lives); the Play button plays immediately.
 #[component]
 pub fn SeasonalSpotlightStrip(
     pack: ContextualMixSummary,
-    #[props(default)] is_active: bool,
     on_play: EventHandler<String>,
     on_open: EventHandler<String>,
 ) -> Element {
@@ -55,8 +60,7 @@ pub fn SeasonalSpotlightStrip(
         t.discover_seasonal_blend_subtitle(&tracks_label, steering_label)
     };
     let slug_open = pack.slug.clone();
-    let slug_play = pack.slug.clone();
-    let play_disabled = pack.track_count == 0;
+    let is_active = use_mix_plays(&pack.slug);
     let active_ring = if is_active {
         " ring-1 ring-white/30"
     } else {
@@ -121,17 +125,12 @@ pub fn SeasonalSpotlightStrip(
                 }
             }
 
-            button {
-                r#type: "button",
-                disabled: play_disabled,
-                aria_label: t.mix_card_play_aria(&title),
-                title: t.mix_card_play_aria(&title),
-                class: "relative z-10 w-11 h-11 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center shrink-0 shadow-lg hover:brightness-105 hover:scale-105 disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-[transform,filter] cursor-pointer",
-                onclick: move |evt| {
-                    evt.stop_propagation();
-                    on_play.call(slug_play.clone());
-                },
-                IconPlay { size: 16, filled: true, class: "ml-0.5".to_string() }
+            MixPlay {
+                slug: pack.slug.clone(),
+                name: title.clone(),
+                empty: pack.track_count == 0,
+                class: "relative z-10",
+                on_play,
             }
         }
     }
@@ -142,7 +141,6 @@ pub fn SeasonalSpotlightStrip(
 pub fn MomentSleeveCard(
     mix: ContextualMixSummary,
     #[props(default = "moment".to_string())] id_prefix: String,
-    #[props(default)] is_active: bool,
     #[props(default)] class: String,
     on_play: EventHandler<String>,
     on_open: EventHandler<String>,
@@ -153,7 +151,7 @@ pub fn MomentSleeveCard(
     let title = format_mix_title_localized(&mix, t);
     let subtitle = format_mix_subtitle_localized(&mix, t);
     let slug_open = mix.slug.clone();
-    let slug_play = mix.slug.clone();
+    let is_active = use_mix_plays(&mix.slug);
     let art_prefix = format!("{id_prefix}-{}", mix.slug);
     let active_ring = if is_active {
         " ring-1 ring-white/30"
@@ -190,16 +188,11 @@ pub fn MomentSleeveCard(
                     style: "background:{theme.pill_bg};color:{theme.pill_fg};border-color:{theme.border};",
                     span { class: "truncate", "{tag}" }
                 }
-                button {
-                    r#type: "button",
-                    aria_label: t.mix_card_play_aria(&title),
-                    title: t.mix_card_play_aria(&title),
-                    class: "pointer-events-auto w-11 h-11 sm:w-9 sm:h-9 rounded-full bg-black/55 backdrop-blur-sm border border-white/20 text-beet-text-primary hover:bg-beet-leaf-solid hover:text-beet-leaf-ink hover:border-transparent flex items-center justify-center shrink-0 transition-colors cursor-pointer",
-                    onclick: move |evt| {
-                        evt.stop_propagation();
-                        on_play.call(slug_play.clone());
-                    },
-                    IconPlay { size: 14, filled: true, class: "ml-0.5".to_string() }
+                MixPlay {
+                    slug: mix.slug.clone(),
+                    name: title.clone(),
+                    class: "pointer-events-auto -m-[4px]",
+                    on_play,
                 }
             }
 
@@ -220,7 +213,6 @@ pub fn MomentSleeveCard(
 pub fn DailyMixCard(
     mix: ContextualMixSummary,
     #[props(default = "daily".to_string())] id_prefix: String,
-    #[props(default)] is_active: bool,
     #[props(default)] class: String,
     on_play: EventHandler<String>,
     on_open: EventHandler<String>,
@@ -233,7 +225,7 @@ pub fn DailyMixCard(
     let tags_line = format_daily_mix_tags(&mix);
     let tracks_label = t.mix_card_tracks_lower(u64::from(mix.track_count));
     let slug_open = mix.slug.clone();
-    let slug_play = mix.slug.clone();
+    let is_active = use_mix_plays(&mix.slug);
     let art_prefix = format!("{id_prefix}-{}", mix.slug);
     let active_ring = if is_active {
         " ring-1 ring-white/30"
@@ -271,16 +263,11 @@ pub fn DailyMixCard(
                             style: "background:{theme.pill_bg};color:{theme.pill_fg};border-color:{theme.border};",
                             span { class: "truncate", "{tag}" }
                         }
-                        button {
-                            r#type: "button",
-                            aria_label: t.mix_card_play_aria(&title),
-                            title: t.mix_card_play_aria(&title),
-                            class: "pointer-events-auto w-11 h-11 sm:w-9 sm:h-9 rounded-full bg-black/55 backdrop-blur-sm border border-white/20 text-beet-text-primary hover:bg-beet-leaf-solid hover:text-beet-leaf-ink hover:border-transparent flex items-center justify-center shrink-0 transition-colors cursor-pointer",
-                            onclick: move |evt| {
-                                evt.stop_propagation();
-                                on_play.call(slug_play.clone());
-                            },
-                            IconPlay { size: 14, filled: true, class: "ml-0.5".to_string() }
+                        MixPlay {
+                            slug: mix.slug.clone(),
+                            name: title.clone(),
+                            class: "pointer-events-auto -m-[4px]",
+                            on_play,
                         }
                     }
                     h3 { class: "pointer-events-none text-[16px] font-bold tracking-[-0.025em] leading-tight text-beet-text-primary truncate",
@@ -319,7 +306,6 @@ pub fn DailyMixCard(
 pub fn RollingMiniSleeve(
     mix: ContextualMixSummary,
     #[props(default = "rolling".to_string())] id_prefix: String,
-    #[props(default)] is_active: bool,
     #[props(default)] class: String,
     on_play: EventHandler<String>,
     on_open: EventHandler<String>,
@@ -328,9 +314,8 @@ pub fn RollingMiniSleeve(
     let theme = mix_sleeve_theme(&mix.slug);
     let title = format_mix_title_localized(&mix, t);
     let slug_open = mix.slug.clone();
-    let slug_play = mix.slug.clone();
+    let is_active = use_mix_plays(&mix.slug);
     let art_prefix = format!("{id_prefix}-{}", mix.slug);
-    let play_disabled = mix.track_count == 0;
     let status_line = if mix.track_count == 0 {
         format_mix_prep_status_localized(&mix, t)
             .unwrap_or_else(|| t.mix_prep_ready_on_refresh().to_string())
@@ -369,17 +354,12 @@ pub fn RollingMiniSleeve(
                 }
             }
 
-            button {
-                r#type: "button",
-                disabled: play_disabled,
-                aria_label: t.mix_card_play_aria(&title),
-                title: t.mix_card_play_aria(&title),
-                class: "relative z-10 w-11 h-11 sm:w-9 sm:h-9 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:bg-beet-leaf-solid hover:text-beet-leaf-ink hover:border-transparent flex items-center justify-center shrink-0 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none transition-colors cursor-pointer",
-                onclick: move |evt| {
-                    evt.stop_propagation();
-                    on_play.call(slug_play.clone());
-                },
-                IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
+            MixPlay {
+                slug: mix.slug.clone(),
+                name: title.clone(),
+                empty: mix.track_count == 0,
+                class: "relative z-10 -m-[4px]",
+                on_play,
             }
         }
     }
@@ -390,7 +370,6 @@ pub fn RollingMiniSleeve(
 pub fn VaultSleeveCard(
     mix: ContextualMixSummary,
     #[props(default = "vault".to_string())] id_prefix: String,
-    #[props(default)] is_active: bool,
     on_play: EventHandler<String>,
     on_open: EventHandler<String>,
 ) -> Element {
@@ -404,7 +383,7 @@ pub fn VaultSleeveCard(
     };
     let tracks_label = t.mix_card_tracks_lower(u64::from(mix.track_count));
     let slug_open = mix.slug.clone();
-    let slug_play = mix.slug.clone();
+    let is_active = use_mix_plays(&mix.slug);
     let art_prefix = format!("{id_prefix}-{}", mix.slug);
     let active_ring = if is_active {
         " ring-1 ring-white/30"
@@ -439,16 +418,11 @@ pub fn VaultSleeveCard(
                 span { class: "tabular-nums-mono text-[11px] font-semibold text-beet-leaf-text truncate pointer-events-none",
                     "{tracks_label}"
                 }
-                button {
-                    r#type: "button",
-                    aria_label: t.mix_card_play_aria(&title),
-                    title: t.mix_card_play_aria(&title),
-                    class: "pointer-events-auto w-11 h-11 sm:w-9 sm:h-9 rounded-full bg-black/55 backdrop-blur-sm border border-white/20 text-beet-text-primary hover:bg-beet-leaf-solid hover:text-beet-leaf-ink hover:border-transparent flex items-center justify-center shrink-0 transition-colors cursor-pointer",
-                    onclick: move |evt| {
-                        evt.stop_propagation();
-                        on_play.call(slug_play.clone());
-                    },
-                    IconPlay { size: 14, filled: true, class: "ml-0.5".to_string() }
+                MixPlay {
+                    slug: mix.slug.clone(),
+                    name: title.clone(),
+                    class: "pointer-events-auto -m-[4px]",
+                    on_play,
                 }
             }
 
@@ -675,7 +649,6 @@ pub fn MixSheetPreviewModal(
                                 format_mix_sleeve_tag_localized(mix, t).to_string()
                             };
                             let slug_select = mix.slug.clone();
-                            let slug_play = mix.slug.clone();
                             let card_min_h = if is_decade_mode { "min-h-[132px]" } else { "min-h-[104px]" };
                             let border_style = if is_selected {
                                 "border-color:var(--beet-leaf-solid);box-shadow:0 0 0 1px var(--beet-leaf-solid);"
@@ -720,16 +693,11 @@ pub fn MixSheetPreviewModal(
                                             },
                                             "{top_badge}"
                                         }
-                                        button {
-                                            r#type: "button",
-                                            aria_label: t.mix_card_play_aria(&mix_title),
-                                            title: t.mix_card_play_aria(&mix_title),
-                                            class: "pointer-events-auto w-11 h-11 sm:w-9 sm:h-9 rounded-full bg-black/55 backdrop-blur-sm border border-white/20 text-beet-text-primary hover:bg-beet-leaf-solid hover:text-beet-leaf-ink hover:border-transparent flex items-center justify-center shrink-0 transition-colors cursor-pointer",
-                                            onclick: move |evt| {
-                                                evt.stop_propagation();
-                                                on_play.call(slug_play.clone());
-                                            },
-                                            IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
+                                        MixPlay {
+                                            slug: mix.slug.clone(),
+                                            name: mix_title.clone(),
+                                            class: "pointer-events-auto -m-[4px]",
+                                            on_play,
                                         }
                                     }
 
@@ -766,12 +734,11 @@ pub fn MixSheetPreviewModal(
                         } else {
                             format_mix_title_localized(selected, t)
                         };
-                        let play_btn_label = if is_decade_mode {
-                            let lbl = format_decade_label_localized(&selected.slug, t)
-                                .unwrap_or_else(|| format_mix_title_localized(selected, t));
-                            t.mix_card_play_aria(&lbl)
+                        let play_name = if is_decade_mode {
+                            format_decade_label_localized(&selected.slug, t)
+                                .unwrap_or_else(|| format_mix_title_localized(selected, t))
                         } else {
-                            t.mix_card_play_aria(format_mix_title_localized(selected, t))
+                            format_mix_title_localized(selected, t)
                         };
                         let preview_sub = format_mix_subtitle_localized(selected, t);
                         let play_slug = selected.slug.clone();
@@ -789,10 +756,10 @@ pub fn MixSheetPreviewModal(
                                             "{preview_sub} · {count_label}"
                                         }
                                     }
-                                    button {
-                                        r#type: "button",
-                                        class: "inline-flex items-center gap-1.5 min-h-[44px] sm:min-h-[38px] px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12.5px] font-semibold hover:brightness-105 transition-[filter] shrink-0 cursor-pointer",
-                                        onclick: move |_| {
+                                    PlayPill {
+                                        word: t.vibe_studio_play(),
+                                        name: play_name,
+                                        onclick: move |()| {
                                             if !tracks_for_play_all.is_empty() {
                                                 player.play_queue(tracks_for_play_all.clone(), 0);
                                                 player.set_playback_source(Some(play_slug.clone()), None);
@@ -800,9 +767,6 @@ pub fn MixSheetPreviewModal(
                                                 on_play.call(play_slug.clone());
                                             }
                                         },
-                                        IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
-                                        span { class: "sm:hidden", "{t.vibe_studio_play()}" }
-                                        span { class: "hidden sm:inline", "{play_btn_label}" }
                                     }
                                 }
 
@@ -850,12 +814,12 @@ pub fn MixSheetPreviewModal(
                                             {
                                                 let all_tracks = visible_tracks.clone();
                                                 let play_src = active_slug.clone();
-                                                let is_playing = !tr.id.is_empty() && player.is_track_playing(&tr.id);
+                                                let now = player.song_in_player(&tr.id);
                                                 let sub_line = match tr.album.as_deref().map(str::trim).filter(|a| !a.is_empty() && !a.eq_ignore_ascii_case(&tr.title)) {
                                                     Some(album) => format!("{} · {album}", tr.artist),
                                                     None => tr.artist.clone(),
                                                 };
-                                                let title_cls = if is_playing {
+                                                let title_cls = if now.is_here() {
                                                     "text-[13px] font-semibold text-beet-leaf-text truncate"
                                                 } else {
                                                     "text-[13px] font-semibold text-beet-text-primary truncate"
@@ -864,21 +828,15 @@ pub fn MixSheetPreviewModal(
                                                     button {
                                                         key: "sheet-tr-{idx}-{tr.id}",
                                                         r#type: "button",
-                                                        class: "w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors cursor-pointer min-w-0",
+                                                        class: "group w-full flex items-center gap-2.5 px-2.5 py-2 rounded-[8px] bg-beet-surface hover:bg-beet-surface-high border border-beet-border-subtle hover:border-beet-border-default text-left transition-colors cursor-pointer min-w-0",
                                                         onclick: move |_| {
-                                                            if is_playing {
-                                                                player.toggle_play_pause();
-                                                            } else {
+                                                            now.press(player, || {
                                                                 player.play_queue(all_tracks.clone(), idx);
                                                                 player.set_playback_source(Some(play_src.clone()), None);
-                                                            }
+                                                            });
                                                         },
                                                         span { class: "w-5 text-center tabular-nums-mono text-[11px] text-beet-text-tertiary shrink-0",
-                                                            if is_playing {
-                                                                IconPause { size: 12, class: "text-beet-leaf-text mx-auto".to_string() }
-                                                            } else {
-                                                                "{idx + 1}"
-                                                            }
+                                                            NumberSign { now, can_play: true, "{idx + 1}" }
                                                         }
                                                         div { class: "w-8 h-8 rounded-[6px] overflow-hidden bg-beet-surface-low border border-beet-border-subtle shrink-0",
                                                             CoverImage {

@@ -20,11 +20,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDownload
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.Album
@@ -69,6 +68,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import org.soulbeet.app.AppUiState
@@ -105,6 +105,13 @@ import org.soulbeet.core.FfiOnlineAlbumMatch
 import org.soulbeet.core.FfiOnlineArtistMatch
 import org.soulbeet.core.FfiOnlineTrackMatch
 import java.util.Locale
+import org.soulbeet.app.ui.components.PlayButton
+import org.soulbeet.app.ui.components.PlayDisc
+import org.soulbeet.app.ui.components.PlayPill
+import org.soulbeet.app.ui.components.PlaySize
+import org.soulbeet.app.ui.components.isAimedAt
+import org.soulbeet.app.ui.components.playName
+import org.soulbeet.app.ui.components.playSign
 
 @Composable
 internal fun rememberCatalogStates(state: AppUiState): CatalogStates = remember(
@@ -122,6 +129,8 @@ internal fun CatalogStates.clipKeys(rows: List<IndexedValue<FfiOnlineTrackMatch>
 internal class CatalogActions(
     val pressSong: (FfiOnlineTrackMatch) -> Unit = {},
     val pressAlbum: (FfiOnlineAlbumMatch) -> Unit = {},
+    /** Plays an album of the library from its first song. */
+    val playAlbum: (FfiOnlineAlbumMatch) -> Unit = {},
     /** Downloads a song, and plays it when true. */
     val getSong: (FfiOnlineTrackMatch, Boolean) -> Unit = { _, _ -> },
     val getAlbum: (FfiOnlineAlbumMatch) -> Unit = {},
@@ -139,7 +148,7 @@ internal class CatalogActions(
 ) {
     /** The same, where [leave] hears first that another page covers this one. */
     fun leaving(leave: () -> Unit) = CatalogActions(
-        pressSong, pressAlbum, getSong, getAlbum, chooseSong, chooseAlbum, chooseEdition,
+        pressSong, pressAlbum, playAlbum, getSong, getAlbum, chooseSong, chooseAlbum, chooseEdition,
         openSong = { leave(); openSong(it) },
         openAlbum = { leave(); openAlbum(it) },
         openArtist = { leave(); openArtist(it) },
@@ -306,6 +315,7 @@ internal fun CatalogSong(
     listed: Boolean = false,
     returned: Boolean = false,
     clips: ClipView? = null,
+    isPlaying: Boolean = false,
 ) {
     val variant = song.variantLabel?.trim()?.takeIf {
         it.isNotEmpty() && normalizeOwnershipToken(it) !in normalizeOwnershipToken(song.title)
@@ -317,6 +327,7 @@ internal fun CatalogSong(
         line = listOfNotNull(song.artist, variant, album).joinToString(" · "),
         cover = song.cover(LocalCoverLoading.current.keepsCovers),
         slot = slot,
+        isPlaying = isPlaying,
         isAlbum = false,
         canDownload = folder == FolderCheck.READY,
         onOpen = if (number == null) ({ actions.openSong(song) }) else null,
@@ -344,6 +355,7 @@ internal fun CatalogAlbum(
     ofArtist: Boolean = false,
     listed: Boolean = false,
     returned: Boolean = false,
+    isPlaying: Boolean = false,
 ) {
     CatalogRow(
         title = album.title,
@@ -352,6 +364,7 @@ internal fun CatalogAlbum(
             .joinToString(" · "),
         cover = album.cover(LocalCoverLoading.current.keepsCovers),
         slot = slot,
+        isPlaying = isPlaying,
         isAlbum = true,
         canDownload = folder == FolderCheck.READY,
         onOpen = { actions.openAlbum(album) },
@@ -474,6 +487,7 @@ private fun CatalogRow(
     line: String,
     cover: Any?,
     slot: CatalogSlot,
+    isPlaying: Boolean,
     isAlbum: Boolean,
     canDownload: Boolean,
     onOpen: (() -> Unit)?,
@@ -560,11 +574,14 @@ private fun CatalogRow(
                 Text(it, style = type.monoSm, color = colors.textMuted, modifier = Modifier.padding(horizontal = 4.dp))
             }
             beforeSlot()
-            SlotAndDots(title, artist, slot, isAlbum, canDownload, onSlot, entries)
+            SlotAndDots(title, artist, slot, isPlaying, isAlbum, canDownload, onSlot, entries = entries)
         }
         SlotSeam(slot, Modifier.align(Alignment.BottomStart).padding(horizontal = SongReach))
     }
 }
+
+/** The Play button in the head of an album. [width] is its room, too little for the word when null. */
+internal class MainPlay(val width: Dp?, val onPlay: () -> Unit)
 
 /** The action slot and the dots, which end on the page margin. Their targets reach past it. */
 @Composable
@@ -572,13 +589,18 @@ internal fun SlotAndDots(
     title: String,
     artist: String,
     slot: CatalogSlot,
+    isPlaying: Boolean,
     isAlbum: Boolean,
     canDownload: Boolean,
     onSlot: () -> Unit,
+    main: MainPlay? = null,
     entries: @Composable ColumnScope.() -> Unit,
 ) {
     Row(Modifier.reachesOver(end = 16.dp, vertical = 2.dp)) {
-        CatalogSlotButton(title, slot, isAlbum, canDownload, onSlot)
+        // The room of Play is there before the album is, so that nothing moves when it comes.
+        Box(Modifier.widthIn(min = main?.width ?: 48.dp), contentAlignment = Alignment.CenterEnd) {
+            CatalogSlotButton(title, slot, isPlaying, isAlbum, canDownload, main, onSlot)
+        }
         DotsMenu(
             label = stringResource(R.string.android_common_more_options_item_cd, title),
             title = title,
@@ -597,8 +619,10 @@ internal fun SlotAndDots(
 private fun CatalogSlotButton(
     title: String,
     slot: CatalogSlot,
+    isPlaying: Boolean,
     isAlbum: Boolean,
     canDownload: Boolean,
+    main: MainPlay?,
     onPress: () -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
@@ -617,8 +641,18 @@ private fun CatalogSlotButton(
         CatalogSlot.Choose -> stringResource(R.string.search_choose_source_named, title)
         is CatalogSlot.Failed -> stringResource(R.string.search_retry_named, title)
         is CatalogSlot.InTransfers -> stringResource(R.string.search_view_transfer) + ": " + title
-        CatalogSlot.Ready -> stringResource(R.string.player_play_track_aria, title)
+        CatalogSlot.Ready -> playName(title, isPlaying)
     }
+    if (main != null && slot == CatalogSlot.Ready) {
+        val play = { if (place.press()) main.onPlay() }
+        if (main.width != null) {
+            PlayPill(stringResource(R.string.android_common_play), play)
+        } else {
+            PlayButton(playName(title, isPlaying = false), PlaySize.HEAD, play)
+        }
+        return
+    }
+    val presses = remember { MutableInteractionSource() }
     // A long press says what it does without doing it.
     TooltipBox(
         positionProvider = TooltipDefaults.rememberPlainTooltipPositionProvider(),
@@ -626,6 +660,7 @@ private fun CatalogSlotButton(
         state = rememberTooltipState(),
     ) {
         IconButton(
+            interactionSource = presses,
             onClick = {
                 // Play may come under the finger that pressed the cloud a second time.
                 if (place.press() && !waits) onPress()
@@ -648,7 +683,8 @@ private fun CatalogSlotButton(
                 CatalogSlot.Ready -> null
             }
             when {
-                slot == CatalogSlot.Ready -> PlayDisc()
+                slot == CatalogSlot.Ready ->
+                    PlayDisc(PlaySize.ITEM, sign = playSign(isPlaying), isAimedAt = presses.isAimedAt())
                 icon != null -> Icon(
                     imageVector = icon,
                     contentDescription = null,
@@ -673,15 +709,6 @@ private fun CatalogSlotButton(
                 )
             }
         }
-    }
-}
-
-/** A solid circle plays the full track or album. An outline plays a preview. */
-@Composable
-private fun PlayDisc() {
-    val colors = LocalSoulbeetColors.current
-    Box(Modifier.size(28.dp).background(colors.leafSolid, CircleShape), contentAlignment = Alignment.Center) {
-        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = colors.leafInk, modifier = Modifier.size(20.dp))
     }
 }
 

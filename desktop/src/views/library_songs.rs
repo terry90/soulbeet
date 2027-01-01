@@ -213,7 +213,7 @@ pub(super) fn LibrarySong(
             cover_art_url: track.cover_art_url.clone(),
             duration_secs: track.duration_secs,
             codec_badge: track.codec_badge.clone(),
-            is_playing: player.is_track_playing(&track.id),
+            now: player.song_in_player(&track.id),
             state,
             class,
             held,

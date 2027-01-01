@@ -75,8 +75,11 @@ import org.soulbeet.app.data.StartingMood
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.ui.components.ChangingWords
+import org.soulbeet.app.ui.components.PlaySign
+import org.soulbeet.app.ui.components.PlaySignIcon
 import org.soulbeet.app.ui.components.PlayTriangle
 import org.soulbeet.app.ui.components.PressPlace
+import org.soulbeet.app.ui.components.SWITCHED_OFF
 import org.soulbeet.media.R as MediaR
 
 /** The one main button of the bar. */
@@ -488,9 +491,10 @@ private fun PlayMixButton(action: MoodAction.Play, withWords: Boolean, onPress: 
         icon = PlayTriangle,
         withWords = withWords,
         enabled = lit,
-        color = if (lit) colors.leafSolid else colors.surfaceHighest,
-        ink = if (lit) colors.leafInk else colors.textMuted,
+        color = colors.leafSolid,
+        ink = colors.leafInk,
         onClick = onPress,
+        modifier = Modifier.alpha(if (lit) 1f else SWITCHED_OFF),
     )
 }
 
@@ -553,6 +557,7 @@ private fun PillButton(
                     withWords -> ChangingWords(words, name, working = working, style = pillStyle(), icon = icon)
                     name == working ->
                         CircularProgressIndicator(color = ink, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+                    icon == PlayTriangle -> PlaySignIcon(PlaySign.PLAY, 20.dp, ink)
                     else -> Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp))
                 }
             }

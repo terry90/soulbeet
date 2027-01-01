@@ -99,12 +99,9 @@ private const val DROP_AFTER_NEXT_MS = 1_500L
 /** A quick answer shows no spinner. */
 private const val SAVING_SHOWS_MS = 300L
 
-/** A button that cannot be used now and keeps its place. */
-private const val SWITCHED_OFF_ALPHA = 0.42f
-
 /** Fades a button that still takes a press: the answer says why nothing happens. */
 internal fun Modifier.switchedOff(off: Boolean): Modifier =
-    alpha(if (off) SWITCHED_OFF_ALPHA else 1f).semantics { if (off) disabled() }
+    alpha(if (off) SWITCHED_OFF else 1f).semantics { if (off) disabled() }
 
 private val Gap = 8.dp
 private val PillHeight = 36.dp
@@ -477,7 +474,7 @@ private fun Place(
                 contentAlignment = Alignment.Center,
                 propagateMinConstraints = true,
                 modifier = target
-                    .alpha(if (faded) SWITCHED_OFF_ALPHA else 1f)
+                    .alpha(if (faded) SWITCHED_OFF else 1f)
                     .clickable(interactionSource = touch, indication = null, role = Role.Button, onClick = onPress)
                     .semantics(mergeDescendants = true) {
                         contentDescription = word

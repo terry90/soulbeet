@@ -5,7 +5,7 @@ use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
 use crate::{
-    format_duration, use_player, IconGrip, IconMinus, IconPlay, PlayerTrack,
+    format_duration, use_player, IconGrip, IconMinus, InPlayer, NowSign, PlayerTrack,
     QueueDisplayEntry,
 };
 
@@ -15,7 +15,7 @@ use super::{ArtFallbackKind, CoverImage};
 #[component]
 pub(super) fn PlayingCard(
     entry: QueueDisplayEntry,
-    is_playing: bool,
+    now: InPlayer,
     #[props(default)] on_artist_click: Option<EventHandler<String>>,
     on_remove: EventHandler<()>,
 ) -> Element {
@@ -37,21 +37,7 @@ pub(super) fn PlayingCard(
             SongName { track: track.clone(), queue_index: entry.queue_index, is_current: true, on_artist_click }
             div { class: "flex items-center gap-[8px]",
                 span { class: "w-[16px] inline-flex items-center justify-center", aria_hidden: "true",
-                    if is_playing {
-                        span { class: "inline-flex items-end justify-center gap-[2px] h-[14px]",
-                            span { class: "w-[3px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar" }
-                            span {
-                                class: "w-[3px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
-                                style: "animation-delay: 180ms;",
-                            }
-                            span {
-                                class: "w-[3px] h-full rounded-full bg-beet-leaf-glow beet-eq-bar",
-                                style: "animation-delay: 360ms;",
-                            }
-                        }
-                    } else {
-                        IconPlay { size: 14, filled: true, class: "text-beet-leaf-text" }
-                    }
+                    NowSign { now }
                 }
                 LengthOrRemove { title: track.title, length: track.duration_secs, on_remove }
             }

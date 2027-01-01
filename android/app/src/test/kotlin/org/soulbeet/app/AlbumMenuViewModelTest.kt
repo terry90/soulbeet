@@ -596,7 +596,7 @@ class AlbumMenuViewModelTest {
         val mixes = listOf(mix("drive").copy(title = "Drive Mix"))
         val own = listOf(playlist("own-drive", null).copy(name = "Drive Mix"))
         fun slug(origin: PlaybackOrigin, playlists: List<FfiPlaylist>) =
-            resolveActivePlayingMixSlug(true, "s1", origin, "Drive Mix", mixes, playlists)
+            resolveLoadedMixSlug("s1", origin, "Drive Mix", mixes, playlists)
         assertNull(slug(PlaybackOrigin.Playlist("own-drive"), own))
         assertNull(slug(PlaybackOrigin.UnknownExternal, own))
         assertEquals("drive", slug(PlaybackOrigin.Playlist("pl-drive"), own))

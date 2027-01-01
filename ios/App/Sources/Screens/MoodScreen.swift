@@ -144,13 +144,18 @@ struct MoodScreen: View {
                 .foregroundStyle(moods.problem == nil ? Palette.textSecondary : Palette.gold)
                 .multilineTextAlignment(.center)
             Button { Task { await moods.play() } } label: {
-                HStack(spacing: 8) {
-                    if moods.isStarting { ProgressView().controlSize(.small).tint(Palette.greenInk) }
-                    Text("Play").frame(maxWidth: .infinity)
+                Label { Text("Play") } icon: {
+                    if moods.isStarting {
+                        ProgressView().controlSize(.small).tint(Palette.greenInk)
+                    } else {
+                        Image(systemName: "play.fill")
+                    }
                 }
+                .frame(maxWidth: .infinity)
             }
-            .buttonStyle(FilledButton())
-            .disabled(!moods.canPlay)
+            .buttonStyle(FilledButton(plays: true))
+            // While it starts, a press does nothing anyway.
+            .disabled(!moods.canPlay && !moods.isStarting)
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .background(Palette.canvas)

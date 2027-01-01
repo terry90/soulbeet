@@ -168,7 +168,7 @@ impl PlayerState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PlayerCommand, PlayerTrack};
+    use crate::{InPlayer, PlayerCommand, PlayerTrack};
 
     fn song(id: &str) -> PlayerTrack {
         PlayerTrack {
@@ -379,21 +379,17 @@ mod tests {
     }
 
     #[test]
-    fn a_mix_or_playlist_looks_active_while_its_song_is_tried_again() {
+    fn the_button_of_a_mix_pauses_while_its_song_is_tried_again() {
         for status in [
             PlaybackStatus::Buffering,
             PlaybackStatus::Recovering(Recovery::Automatic),
             PlaybackStatus::Recovering(Recovery::Retry),
         ] {
             let mut state = playing(&["a"], 0);
-            state.source_mix_slug = Some("focus".into());
-            state.source_playlist_id = Some("p".into());
             state.status = status;
-            assert_eq!(state.active_mix_slug(), Some("focus"));
-            assert_eq!(state.active_playlist_id(), Some("p"));
+            assert!(InPlayer::of(&state.status).pauses());
             state.fail_playback(PlaybackFailure::Load);
-            assert_eq!(state.active_mix_slug(), None);
-            assert_eq!(state.active_playlist_id(), None);
+            assert!(!InPlayer::of(&state.status).pauses());
         }
     }
 

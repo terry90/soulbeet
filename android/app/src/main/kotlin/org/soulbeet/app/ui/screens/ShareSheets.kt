@@ -29,7 +29,6 @@ import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QueuePlayNext
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
@@ -108,6 +107,10 @@ import org.soulbeet.core.FfiShareTrackEntry
 import org.soulbeet.core.FfiShareTracksResponse
 import org.soulbeet.media.R as MediaR
 import java.util.Locale
+import org.soulbeet.app.ui.components.PlayButton
+import org.soulbeet.app.ui.components.PlayPill
+import org.soulbeet.app.ui.components.PlaySize
+import org.soulbeet.app.ui.components.playName
 
 private data class RecipientResultSummary(
     val recipientUserId: String,
@@ -1195,6 +1198,7 @@ internal fun SharedBatchSheet(
     onPlayNextAll: () -> Unit,
     onAddAllToQueue: () -> Unit,
     onOpenAlbum: () -> Unit,
+    playsSong: (String?) -> Boolean,
     onPlayTrack: (FfiShareBatchTrack) -> Unit,
     onPlayTrackNext: (FfiShareBatchTrack) -> Unit,
     onAddTrackToQueue: (FfiShareBatchTrack) -> Unit,
@@ -1258,6 +1262,7 @@ internal fun SharedBatchSheet(
                             onPlayNextAll = onPlayNextAll,
                             onAddAllToQueue = onAddAllToQueue,
                             onOpenAlbum = onOpenAlbum,
+                            playsSong = playsSong,
                             onPlayTrack = onPlayTrack,
                             onPlayTrackNext = onPlayTrackNext,
                             onAddTrackToQueue = onAddTrackToQueue,
@@ -1421,6 +1426,7 @@ private fun SharedBatchDetailContent(
     onPlayNextAll: () -> Unit,
     onAddAllToQueue: () -> Unit,
     onOpenAlbum: () -> Unit,
+    playsSong: (String?) -> Boolean,
     onPlayTrack: (FfiShareBatchTrack) -> Unit,
     onPlayTrackNext: (FfiShareBatchTrack) -> Unit,
     onAddTrackToQueue: (FfiShareBatchTrack) -> Unit,
@@ -1492,6 +1498,7 @@ private fun SharedBatchDetailContent(
             items(detail.tracks, key = { "sbt_${it.shareId}" }) { track ->
                 SharedBatchTrackRow(
                     track = track,
+                    isPlaying = playsSong(track.songId),
                     enabled = !isHydratingAction,
                     onPlay = { onPlayTrack(track) },
                     onPlayNext = { onPlayTrackNext(track) },
@@ -1662,6 +1669,7 @@ private fun SharedBatchHeader(
 @Composable
 private fun SharedBatchTrackRow(
     track: FfiShareBatchTrack,
+    isPlaying: Boolean,
     enabled: Boolean,
     onPlay: () -> Unit,
     onPlayNext: () -> Unit,
@@ -1737,17 +1745,13 @@ private fun SharedBatchTrackRow(
             }
 
             if (isReady) {
-                IconButton(
+                PlayButton(
+                    name = playName(track.title, isPlaying),
+                    size = PlaySize.ITEM,
                     onClick = onPlay,
+                    isPlaying = isPlaying,
                     enabled = enabled,
-                    modifier = Modifier.size(48.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = stringResource(R.string.android_common_play_item_cd, track.title),
-                        tint = colors.leafText,
-                    )
-                }
+                )
                 DotsMenu(
                     label = stringResource(R.string.android_common_more_options_item_cd, track.title),
                     title = track.title,
@@ -1787,39 +1791,13 @@ private fun SharedBatchBulkActionBar(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Button(
+        PlayPill(
+            word = if (isHydrating) stringResource(R.string.android_common_preparing) else primaryLabel,
             onClick = onPlayAll,
+            modifier = Modifier.fillMaxWidth(),
             enabled = enabled,
-            shape = SoulbeetShapes.full,
-            colors = ButtonDefaults.buttonColors(
-                containerColor = colors.leafSolid,
-                contentColor = colors.leafInk,
-                disabledContainerColor = colors.surface,
-                disabledContentColor = colors.textDisabled,
-            ),
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 48.dp),
-        ) {
-            if (isHydrating) {
-                CircularProgressIndicator(
-                    color = colors.leafInk,
-                    strokeWidth = 2.dp,
-                    modifier = Modifier.size(18.dp),
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(text = stringResource(R.string.android_common_preparing), style = type.body)
-            } else {
-                Icon(
-                    imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    modifier = Modifier.size(20.dp),
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(text = primaryLabel, style = type.body, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
+            isLoading = isHydrating,
+        )
 
         EqualWidthActions(fillWidth = true) {
             SharedSongAction(

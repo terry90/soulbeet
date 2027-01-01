@@ -7,9 +7,10 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use super::{share_age, ShareInbox};
 use crate::{
-    format_duration, sleep_ms, use_player, ArtFallbackKind, CoverArtMode, CoverImage,
-    IconAlertTriangle, IconDisc3, IconListMusic, IconListPlus, IconLoader, IconPlay, IconRefreshCw,
-    Modal, PlayerTrack, StudioMenuButton, StudioMenuItem, TrackIndex,
+    format_duration, sleep_ms, try_use_player, use_player, ArtFallbackKind, CoverArtMode,
+    CoverImage, DiscState, IconAlertTriangle, IconDisc3, IconListPlus,
+    IconListStart, IconLoader, IconRefreshCw, Modal, PlayDiscButton, PlayPill, PlayerTrack, StudioMenuButton,
+    StudioMenuItem, TrackIndex,
 };
 
 /// Songs that are still being added are looked at again this often, for this long.
@@ -538,6 +539,11 @@ fn Song(
     on_put: EventHandler<(SharedTracks, Put)>,
 ) -> Element {
     let t = use_i18n();
+    let player = try_use_player();
+    let now = player
+        .zip(track.song_id.as_deref())
+        .map(|(player, id)| player.song_in_player(id))
+        .unwrap_or_default();
     let can_play = is_ready(&track);
     let put = {
         let track = track.clone();
@@ -568,7 +574,7 @@ fn Song(
         ),
     ];
     let icon = |how: Put, size: u32| match how {
-        Put::Next => rsx! { IconListMusic { size } },
+        Put::Next => rsx! { IconListStart { size } },
         _ => rsx! { IconListPlus { size } },
     };
     let line = joined(&[&track.artist]);
@@ -602,14 +608,10 @@ fn Song(
                 }
                 if can_play {
                     div { class: "flex items-center gap-1 shrink-0",
-                        button {
-                            r#type: "button",
-                            disabled: busy,
-                            aria_label: t.player_play_track_aria(title),
-                            title: t.player_play_now(),
-                            class: "w-11 h-11 sm:w-9 sm:h-9 rounded-full bg-beet-surface border border-beet-border-default text-beet-text-primary hover:bg-beet-accent-solid hover:border-beet-accent-solid transition-colors inline-flex items-center justify-center cursor-pointer disabled:opacity-50",
-                            onclick: move |_| put.call(Put::Now),
-                            IconPlay { size: 13, filled: true }
+                        PlayDiscButton {
+                            name: title.clone(),
+                            state: if busy && !now.is_here() { DiscState::Off } else { now.into() },
+                            onclick: move |()| now.press(player, || put.call(Put::Now)),
                         }
                         for (how, words, name) in ways.clone() {
                             button {
@@ -617,7 +619,7 @@ fn Song(
                                 disabled: busy,
                                 aria_label: name,
                                 title: words,
-                                class: "hidden sm:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-50",
+                                class: "hidden sm:inline-flex w-8 h-8 rounded-[8px] items-center justify-center text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors cursor-pointer disabled:opacity-40",
                                 onclick: move |_| put.call(how),
                                 {icon(how, 15)}
                             }
@@ -668,29 +670,24 @@ fn PlayAll(
     let put = use_callback(move |how| on_put.call((all.clone(), how)));
     rsx! {
         div { class: "space-y-2",
-            button {
-                r#type: "button",
-                disabled: none,
-                class: "w-full h-11 px-4 rounded-[10px] bg-beet-leaf-solid enabled:hover:brightness-110 text-beet-leaf-ink text-[14px] font-semibold transition-[filter,color,background-color,border-color] inline-flex items-center justify-center gap-2 cursor-pointer disabled:bg-beet-surface-high disabled:text-beet-text-disabled disabled:border disabled:border-beet-border-subtle disabled:opacity-100 disabled:cursor-not-allowed",
-                onclick: move |_| put.call(Put::Now),
-                if busy {
-                    IconLoader { size: 15, class: "animate-spin".to_string() }
-                } else {
-                    IconPlay { size: 15, filled: true }
-                }
-                span { "{play}" }
+            PlayPill {
+                word: play,
+                disabled: songs == 0,
+                loading: busy,
+                class: "w-full",
+                onclick: move |()| put.call(Put::Now),
             }
             div { class: "grid grid-cols-1 sm:grid-cols-2 gap-2",
                 for (how, words) in [(Put::Next, t.player_play_next()), (Put::Last, t.player_add_to_queue())] {
                     button {
                         r#type: "button",
                         disabled: none,
-                        class: "min-w-0 h-11 sm:h-10 px-3 rounded-[10px] bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed",
+                        class: "min-w-0 h-[44px] md:h-[40px] px-3 rounded-full bg-beet-surface-high border border-beet-border-default hover:bg-beet-surface-highest text-[13px] font-medium text-beet-text-primary transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
                         onclick: move |_| put.call(how),
                         if how == Put::Next {
-                            IconListMusic { size: 15 }
+                            IconListStart { size: 16 }
                         } else {
-                            IconListPlus { size: 15 }
+                            IconListPlus { size: 16 }
                         }
                         span { class: "min-w-0 truncate", "{words}" }
                     }
@@ -699,9 +696,9 @@ fn PlayAll(
             if let Some(album_id) = album_id {
                 button {
                     r#type: "button",
-                    class: "w-full h-11 sm:h-9 px-3 rounded-[10px] text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer",
+                    class: "w-full h-[44px] md:h-[40px] px-3 rounded-full text-[13px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high transition-colors inline-flex items-center justify-center gap-1.5 cursor-pointer",
                     onclick: move |_| on_open_album.call(album_id.clone()),
-                    IconDisc3 { size: 15 }
+                    IconDisc3 { size: 16 }
                     span { "{t.share_open_album()}" }
                 }
             }
@@ -747,7 +744,7 @@ mod tests {
             "what plays is left alone"
         );
 
-        let [.., play, _next, _last] = pressed[..] else {
+        let [.., _next, _last, play] = pressed[..] else {
             panic!("three ways to play in {}", shown.html())
         };
         crate::click(&mut shown.dom, play);

@@ -6,7 +6,7 @@ use soulbeet_i18n::use_i18n;
 use super::studio::discovery_decision::DecisionPlaceholder;
 use super::studio::{ArtFallbackKind, CoverImage, DecisionSize, DiscoveryDecision};
 use crate::{
-    use_player, DecisionSong, Decisions, IconDiscover, IconPause, IconPlay, IconSkipForward,
+    use_player, DecisionSong, Decisions, DiscState, IconDiscover, IconSkipForward, PlayDisc,
     PlayerTrack, SongDecision, UndoHost,
 };
 
@@ -197,7 +197,7 @@ fn PickCard(
                     } else {
                         t.mix_card_play_aria(&track.title)
                     },
-                    class: "{COVER} relative overflow-hidden bg-beet-surface-low cursor-pointer group",
+                    class: "{COVER} relative overflow-hidden bg-beet-surface-low cursor-pointer group/play",
                     onclick: move |_| on_play.call(()),
                     CoverImage {
                         src: track.cover_art_url.clone(),
@@ -206,19 +206,7 @@ fn PickCard(
                         icon_size: 24,
                     }
                     span { class: "absolute inset-0 grid place-items-center",
-                        span {
-                            class: "size-[30px] rounded-full grid place-items-center transition-colors",
-                            class: if playing {
-                                "bg-beet-leaf-solid text-beet-leaf-ink"
-                            } else {
-                                "bg-black/65 text-white group-hover:bg-beet-leaf-solid group-hover:text-beet-leaf-ink"
-                            },
-                            if playing {
-                                IconPause { size: 14 }
-                            } else {
-                                IconPlay { size: 14, filled: true, class: "ml-[2px]" }
-                            }
-                        }
+                        PlayDisc { state: if playing { DiscState::Pause } else { DiscState::Play } }
                     }
                 }
                 div { class: "min-w-0 flex-1",

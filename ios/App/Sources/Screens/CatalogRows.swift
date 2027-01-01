@@ -6,20 +6,25 @@ struct SlotButton: View {
     let slot: CatalogSlot
     let title: String
     let isSong: Bool
+    /// For what is in the library.
+    var sign = PlayDisc.Sign.play
+    /// At the top of its page, where an album of the library has the large button.
+    var isHead = false
     let press: () -> Void
     @Environment(AppServices.self) private var services
     @State private var changedAt = Date.distantPast
 
     var body: some View {
+        let side = isHead ? PlayDisc.Size.page.rawValue : 44
         Button {
             if !isTooSoonToPress(changedAt: changedAt, now: .now) { press() }
         } label: {
-            face.frame(width: 44, height: 44).contentShape(.rect)
+            face.frame(width: side, height: side).contentShape(.rect)
         }
         .buttonStyle(.plain)
         .opacity(isWaiting ? 0.4 : 1)
         .disabled(isWaiting || slot.kind == "getting")
-        .accessibilityLabel(slotLabel(slot, title: title, isSong: isSong))
+        .accessibilityLabel(slotLabel(slot, title: title, isSong: isSong, sign: sign))
         .onChange(of: slot.kind) { changedAt = .now }
     }
 
@@ -44,26 +49,12 @@ struct SlotButton: View {
         case .choose: icon("slider.horizontal.3", Palette.gold)
         case .failed: icon("arrow.clockwise", Palette.gold)
         case .inTransfers: icon("icloud.and.arrow.down", Palette.gold)
-        case .ready: PlayCircle(size: 28)
+        case .ready: PlayDisc(size: isHead ? .page : .item, sign: sign)
         }
     }
 
     private func icon(_ name: String, _ color: Color) -> some View {
         Image(systemName: name).font(.system(size: 20, weight: .medium)).foregroundStyle(color)
-    }
-}
-
-/// Downloads and plays, as on Soulbeet's website.
-struct CloudPlay: View {
-    var size: CGFloat = 23
-
-    var body: some View {
-        Image(systemName: "cloud").font(.system(size: size))
-            .overlay {
-                Image(systemName: "play.fill").font(.system(size: size * 0.42))
-                    .offset(x: size * 0.03, y: size * 0.06)
-            }
-            .foregroundStyle(Palette.green)
     }
 }
 
@@ -82,19 +73,23 @@ struct CatalogSongRow: View {
         let slot = albumIsComing && own == .get ? CatalogSlot.getting(percent: nil, isOld: false) : own
         let album = number == nil ? song.onlineAlbum : nil
         let clips = slot != .ready && services.clips.isOffered ? clips : nil
+        let sign = slot == .ready ? services.sign(of: song) : .play
         CatalogRow(
             title: song.title, line: [song.artist, variant].compactMap { $0 }.joined(separator: " · "),
             picture: services.covers.source(of: song), number: number, slot: slot, isSong: true,
+            sign: sign,
             clip: clips.map { ClipButton(key: song.key, title: song.title, page: $0) },
             clipNote: services.clips.edition(of: song.key).map(clipNotice),
             open: album.map { album in { navigator.open(.onlineAlbum(album)) } }
         ) {
-            services.requests.press(song)
+            services.press(song)
         } menu: {
             SlotEntries(slot: slot)
             if slot.canGet {
-                Button("Download & Play", systemImage: "play.circle") { services.requests.get(song, plays: true) }
-                    .disabled(services.requests.folder == .missing)
+                Button { services.requests.get(song, plays: true) } label: {
+                    Label { Text("Download & Play") } icon: { Image(uiImage: CloudPlay.forMenu) }
+                }
+                .disabled(services.requests.folder == .missing)
                 Button("Download Only", systemImage: "arrow.down.to.line") { services.requests.get(song, plays: false) }
                     .disabled(services.requests.folder == .missing)
                 Button("Choose a Source", systemImage: "slider.horizontal.3") { services.requests.chooseSource(for: song) }
@@ -121,10 +116,11 @@ struct CatalogAlbumRow: View {
 
     var body: some View {
         let slot = services.requests.slot(of: album)
+        let sign = slot == .ready ? services.sign(of: album) : .play
         let facts = isOfArtist ? releaseFacts(album) : [album.artist, releaseYear(album)].compactMap { $0 }
         CatalogRow(
             title: album.title, line: facts.joined(separator: " · "), picture: services.covers.source(of: album), slot: slot,
-            isSong: false, open: { navigator.open(.onlineAlbum(album)) }
+            isSong: false, sign: sign, open: { navigator.open(.onlineAlbum(album)) }
         ) {
             services.press(album)
         } menu: {
@@ -177,6 +173,7 @@ private struct CatalogRow<Menu: View>: View {
     var number: Int?
     let slot: CatalogSlot
     let isSong: Bool
+    let sign: PlayDisc.Sign
     var clip: ClipButton?
     /// In the place of `line`, for as long as a preview is heard.
     var clipNote: String?
@@ -195,7 +192,7 @@ private struct CatalogRow<Menu: View>: View {
             let buttons = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(spacing: 0))
             buttons {
                 clip
-                SlotButton(slot: slot, title: title, isSong: isSong, press: press)
+                SlotButton(slot: slot, title: title, isSong: isSong, sign: sign, press: press)
             }
             MoreButton(title: title) { menu }
         }

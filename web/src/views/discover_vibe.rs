@@ -58,6 +58,7 @@ pub(super) fn WebPlayAMoodView() -> Element {
         let Some(start) = start else { return };
         let seed = chrono::Utc::now().timestamp_millis().unsigned_abs();
         let request = start.request(seed);
+        let mood = start.filter.clone();
         spawn(async move {
             let reply = async {
                 auth.call(api::preview_vibe_mix(request)).await.map_err(NoAnswer::from)
@@ -66,7 +67,7 @@ pub(super) fn WebPlayAMoodView() -> Element {
             match mixer.finish_start(player, start, reply).await {
                 MoodStartEnd::Play(songs) => {
                     let songs = songs.iter().map(|song| studio.track_from_contextual(song)).collect();
-                    player.play_queue(songs, 0);
+                    player.play_mood(songs, mood);
                 }
                 MoodStartEnd::Empty => studio.show_toast(t.discover_no_mood_matches_toast()),
                 MoodStartEnd::Failed => studio.show_toast(t.vibe_mood_start_failed()),

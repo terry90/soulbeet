@@ -227,6 +227,7 @@ struct FavoritesList: View {
 struct SongRows: View {
     let songs: [FfiTrack]
     var showsNumbers = false
+    var hasDiscs = false
     /// When this is a part of a longer list: that list, and where this part begins.
     var whole: [FfiTrack]?
     var start = 0
@@ -238,7 +239,8 @@ struct SongRows: View {
     var body: some View {
         ForEach(Array(songs.enumerated()), id: \.offset) { index, song in
             SongRow(
-                song: song, lead: showsNumbers ? .number(song.trackNumber) : .cover, remove: remove.map { remove in { remove(start + index) } }
+                song: song, lead: showsNumbers ? .number(song.trackNumber) : .cover, hasDisc: hasDiscs,
+                remove: remove.map { remove in { remove(start + index) } }
             ) {
                 services.play(whole ?? songs, at: start + index, playlist: playlist)
             }
@@ -264,7 +266,7 @@ struct PlayRow: View {
                 Spacer()
                 shuffle
             }
-            Button { services.play(songs, playlist: playlist) } label: { PlayCircle(size: 56) }.accessibilityLabel("Play")
+            Button { services.play(songs, playlist: playlist) } label: { PlayDisc(size: .page) }.accessibilityLabel("Play")
         }
         // Without it, a row of a list is one button.
         .buttonStyle(.borderless)

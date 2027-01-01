@@ -207,7 +207,7 @@ class PlayAMoodComposeTest {
                     Box(Modifier.fillMaxSize()) {
                         DiscoverScreen(
                             state = state, artAuthority = "test.art", bottomContentPadding = padding,
-                            onOpenMix = {}, onPlayMix = {}, onRefreshDiscover = {}, onPreviewTriageCard = {},
+                            onOpenMix = {}, onPlayMix = {}, onStartMix = {}, onRefreshDiscover = {}, onPreviewTriageCard = {},
                             onOpenCultureEditor = {}, onDismissCultureEditor = {},
                             onSaveCultureProfile = { _, _, _ -> }, onRetryCultureProfile = {}, onOpenAllMoments = {},
                             onDismissAllMoments = {}, onOpenTimeCapsules = {}, onDismissTimeCapsules = {},

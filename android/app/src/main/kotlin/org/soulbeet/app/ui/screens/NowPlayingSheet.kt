@@ -99,6 +99,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
@@ -127,7 +128,6 @@ import org.soulbeet.app.ui.components.DecisionSize
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
 import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.MenuEntry
-import org.soulbeet.app.ui.components.PlayControlIcon
 import org.soulbeet.app.ui.components.MusicStrip
 import org.soulbeet.app.ui.components.rememberStripOpener
 import org.soulbeet.app.ui.leavesItsPlaceEmpty
@@ -147,6 +147,9 @@ import org.soulbeet.app.ui.components.switchedOff
 import org.soulbeet.app.ui.previewHintResource
 import org.soulbeet.media.FailureAction
 import kotlin.math.roundToInt
+import org.soulbeet.app.ui.components.PlayControlDisc
+import org.soulbeet.app.ui.components.PlaySign
+import org.soulbeet.app.ui.components.PlaySize
 
 /** Largest artwork edge (dp) in the single-column player. */
 internal const val NOW_PLAYING_MAX_ARTWORK_DP = 300f
@@ -507,12 +510,11 @@ fun NowPlayingSheet(
             // Square screens put the transport row across the full width: make it big enough
             // to hit at a glance (in a car mount, for example).
             val bigTransport = layoutMode == NowPlayingLayoutMode.Square
-            val playButtonSize = when {
-                bigTransport -> 80.dp
-                isCompact -> 58.dp
-                else -> 64.dp
+            val playSize = when {
+                bigTransport -> PlaySize.PLAYER_SQUARE
+                isCompact -> PlaySize.PLAYER_SMALL
+                else -> PlaySize.PLAYER
             }
-            val playIconSize = if (bigTransport) 40.dp else 32.dp
             val skipButtonSize = if (bigTransport) 64.dp else 48.dp
             val skipIconSize = if (bigTransport) 40.dp else 30.dp
             val sideButtonSize = if (bigTransport) 56.dp else 48.dp
@@ -1031,32 +1033,23 @@ fun NowPlayingSheet(
                         }
                         val showPause = pb.isPlaying || (!isRemote && pb.playWhenReady && (pb.isBuffering || pb.isSeekPending))
                         val play = playControl(pb.notice, pb.title, showPause)
-                        val showBufferingRing = !isRemote && !play.waiting && (pb.isBuffering || pb.isSeekPending)
                         Surface(
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                 play.press(onTogglePlayPause, onRecover)
                             },
                             enabled = play.enabled,
-                            color = if (activeTrackId == null && pb.queueTrackIds.isEmpty()) colors.surfaceHighest else colors.leafSolid,
+                            color = Color.Transparent,
+                            contentColor = colors.leafInk,
                             shape = CircleShape,
-                            modifier = Modifier.size(playButtonSize).alpha(play.alpha).switchedOff(away),
+                            modifier = Modifier.semantics { if (away) disabled() },
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                if (showBufferingRing) {
-                                    CircularProgressIndicator(
-                                        color = colors.leafInk.copy(alpha = 0.72f),
-                                        trackColor = colors.leafInk.copy(alpha = 0.18f),
-                                        strokeWidth = 2.5.dp,
-                                        modifier = Modifier.size(playButtonSize - 8.dp),
-                                    )
-                                }
-                                PlayControlIcon(
-                                    control = play,
-                                    tint = if (activeTrackId == null && pb.queueTrackIds.isEmpty()) colors.textSecondary else colors.leafInk,
-                                    size = playIconSize,
-                                )
-                            }
+                            PlayControlDisc(
+                                control = play,
+                                size = playSize,
+                                isOff = away || (activeTrackId == null && pb.queueTrackIds.isEmpty()),
+                                isBuffering = !isRemote && play.sign != PlaySign.LOADING && (pb.isBuffering || pb.isSeekPending),
+                            )
                         }
                         IconButton(onClick = onSkipNext, modifier = Modifier.size(skipButtonSize).switchedOff(away)) {
                             Icon(
