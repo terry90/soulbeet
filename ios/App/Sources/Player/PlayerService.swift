@@ -100,10 +100,12 @@ final class PlayerService {
     private(set) var isElsewhere = false
     private let stallLimit: Duration
     private let undoTime: Duration
+    private let noticeTime: Duration
 
     init(
         session: SessionService, sync: SyncService, library: LibraryStore, connection: Connection,
-        engine: any AudioEngine = QueueEngine(), stallLimit: Duration = .seconds(8), undoTime: Duration = .seconds(5)
+        engine: any AudioEngine = QueueEngine(), stallLimit: Duration = .seconds(8), undoTime: Duration = .seconds(5),
+        noticeTime: Duration = .seconds(4)
     ) {
         self.session = session
         self.sync = sync
@@ -113,6 +115,7 @@ final class PlayerService {
         home = engine
         self.stallLimit = stallLimit
         self.undoTime = undoTime
+        self.noticeTime = noticeTime
         engine.onEvent = { [weak self] in self?.received($0) }
         follow({ [weak self] in self?.isOffline }) { [weak self] _ in self?.prepareNext() }
         follow({ connection.settings.balance }) { [weak self] _ in self?.balanceVolume() }
@@ -517,7 +520,7 @@ final class PlayerService {
         if notice != text { notice = text }
         guard text != nil else { return }
         hidingNotice = Task {
-            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            do { try await Task.sleep(for: noticeTime) } catch { return }
             notice = nil
         }
     }
