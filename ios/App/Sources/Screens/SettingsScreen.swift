@@ -127,6 +127,7 @@ func settingsFound(by words: String) -> [SettingsHit] {
 struct SettingsScreen: View {
     let account: Account
     @State var words = ""
+    @Environment(AppServices.self) private var services
     @Environment(\.dismiss) private var dismiss
     @FocusState private var isTyping: Bool
 
@@ -136,7 +137,7 @@ struct SettingsScreen: View {
                 let hits = settingsFound(by: words)
                 ForEach(hits, id: \.page) { hit in
                     Section {
-                        NavigationLink(value: hit.page) { SettingsRow(page: hit.page, detail: hit.setting ?? hit.page.summary) }
+                        NavigationLink(value: hit.page) { SettingsRow(page: hit.page, detail: detail(of: hit)) }
                     }
                 }
                 if hits.isEmpty {
@@ -171,6 +172,14 @@ struct SettingsScreen: View {
                 }
             }
         }
+    }
+}
+
+extension SettingsScreen {
+    /// Downloads that stopped matter more than what is inside.
+    private func detail(of hit: SettingsHit) -> String {
+        if hit.page == .library, services.downloads.pause == .limitReached { return SettingsWord.limitReached.text }
+        return hit.setting ?? hit.page.summary
     }
 }
 

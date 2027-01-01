@@ -406,6 +406,35 @@ final class DownloadServiceTests {
         #expect(downloads.pause == nil)
     }
 
+    /// Away from Wi-Fi, favorites do not begin. So nothing else would find out that there is room again.
+    @Test(arguments: [true, false]) func roomIsNoticedAwayFromWiFi(raisesLimit: Bool) async throws {
+        let other = FfiPinTarget.album(id: "y")
+        core.answers.members[other] = ["c"]
+        try await downloads.setLimit(1)
+        try await downloads.download(other)
+        try await eventually { downloads.collections[other] == .complete }
+        core.answers.downloadErrors = ["a": [.AudioStorageFull]]
+        core.answers.members[.starred] = ["a"]
+        try await downloads.setKeeps(.starred, true)
+        try await eventually { downloads.pause == .limitReached }
+        connection.update(isOnline: true, isLimited: true)
+        try await aMoment()
+        #expect(downloads.pause == .limitReached)
+        if raisesLimit { try await downloads.setLimit(nil) } else { try await downloads.remove(other) }
+        try await aMoment()
+        #expect(downloads.pause == nil)
+    }
+
+    @Test func aLowerLimitMakesNoRoom() async throws {
+        try await downloads.setLimit(4)
+        core.answers.downloadErrors = ["a": [.AudioStorageFull]]
+        try await downloads.download(album)
+        try await eventually { downloads.pause == .limitReached }
+        try await downloads.setLimit(2)
+        try await aMoment()
+        #expect(downloads.pause == .limitReached)
+    }
+
     @Test func aRemovedDownloadMakesRoomForTheNext() async throws {
         let other = FfiPinTarget.album(id: "y")
         core.answers.members[other] = ["c"]
@@ -711,6 +740,54 @@ final class DownloadServiceTests {
         #expect(downloads.songIDs == ["b"] && downloads.collections[autumn] == nil)
         try await downloads.setKeeps(.seasonalMixes, false)
         #expect(downloads.collections.isEmpty && downloads.songIDs.isEmpty && !downloads.keeps(.seasonalMixes))
+    }
+
+    /// A sync looks at the mixes one after the other, and the switch can go off in the middle of it.
+    @Test func aMixTurnedOffDuringASyncStaysOff() async throws {
+        try await keepWeeklyRadar(["a"])
+        put(["b"], in: .weeklyRadar, slug: "balanced", kind: "discovery")
+        core.answers.files.insert("b")
+        let pins = { [core] in core.journal.all.count { $0 == "pin weeklyRadar" } }
+        // As long as it reads, the sync has not reached the mixes.
+        for wait in stride(from: 0, to: 400, by: 2) {
+            core.answers.pins = [.weeklyRadar]
+            await downloads.refresh()
+            defaults.removeObject(forKey: "mixContents")
+            let before = pins()
+            let sync = Task { await downloads.refresh(afterSync: true) }
+            for _ in 0..<wait { await Task.yield() }
+            let isPinned = pins() > before
+            try await downloads.setKeeps(.weeklyRadar, false)
+            await sync.value
+            #expect(!core.answers.pins.contains(.weeklyRadar), "after \(wait)")
+            if isPinned { break }
+        }
+    }
+
+    @Test func aSeasonTurnedOffDuringASyncStaysOff() async throws {
+        let autumn = FfiPinTarget.seasonalPack(slug: "autumn")
+        for wait in stride(from: 0, to: 200, by: 2) {
+            core.answers.playlists = []
+            try await downloads.setKeeps(.seasonalMixes, true)
+            put(["a"], in: autumn, slug: "autumn", kind: "seasonal")
+            let before = core.journal.all.count { $0.hasPrefix("pin seasonalPack") }
+            let sync = Task { await downloads.refresh(afterSync: true) }
+            for _ in 0..<wait { await Task.yield() }
+            let isPinned = core.journal.all.count { $0.hasPrefix("pin seasonalPack") } > before
+            try await downloads.setKeeps(.seasonalMixes, false)
+            await sync.value
+            #expect(core.answers.pins.isEmpty, "after \(wait)")
+            if isPinned { break }
+        }
+    }
+
+    @Test func tellsWhichSwitchWasNotSaved() async {
+        core.answers.pinError = .Database(detail: "")
+        await downloads.choose(.driveMix, true)
+        #expect(downloads.notSaved == .driveMix && !downloads.keeps(.driveMix))
+        core.answers.pinError = nil
+        await downloads.choose(.starred, true)
+        #expect(downloads.notSaved == nil && downloads.keeps(.starred))
     }
 
     @Test func aSeasonThatIsAlreadyHereStartsAtOnce() async throws {

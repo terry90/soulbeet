@@ -1728,6 +1728,9 @@ struct SheetPictures {
             #expect(try stage.overflow().width <= 0.5, "\(name)")
             try stage.save("settings-\(name)-full-\(look)-\(size)")
         }
+        try await stage.show(SettingsScreen(account: stage.account), size: size)
+        #expect(try stage.overflow().width <= 0.5, "home")
+        try stage.save("settings-home-full-\(look)-\(size)")
     }
 
     /// Without the account's answer there is nothing to choose, only Retry.

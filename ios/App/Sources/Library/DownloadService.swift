@@ -63,6 +63,11 @@ final class DownloadService {
     /// Until the app is closed. What downloads by itself waits for Wi-Fi anyway.
     var usesMobileData = false { didSet { start() } }
 
+    /// The switch whose last change failed.
+    private(set) var notSaved: FfiPinTarget?
+    /// The switches that went off since the start. A sync that began before may still know them as on.
+    private var turnedOff: Set<FfiPinTarget> = []
+
     /// Wakes the round that runs.
     private var change: AsyncStream<Void>.Continuation?
     /// As of the last look after a sync, to see which hearts are gone.
@@ -123,13 +128,27 @@ final class DownloadService {
     func remove(_ target: FfiPinTarget) async throws {
         guard let core = library(isOpenFor: nil) else { return }
         _ = try await core.unpin(target: target)
-        _ = try await core.clearUnpinnedCache()
+        // Away from Wi-Fi, favorites and mixes would not find out that there is room again.
+        if try await core.clearUnpinnedCache() > 0 { isFull = false }
         await refresh()
     }
 
     /// For favorites and mixes.
+    func choose(_ target: FfiPinTarget, _ on: Bool) async {
+        notSaved = nil
+        do { try await setKeeps(target, on) } catch { notSaved = target }
+    }
+
     func setKeeps(_ target: FfiPinTarget, _ on: Bool) async throws {
         guard let core = library(isOpenFor: nil) else { return }
+        if on { turnedOff.remove(target) } else { turnedOff.insert(target) }
+        do { try await setKeeps(target, on, core) } catch {
+            turnedOff.remove(target)
+            throw error
+        }
+    }
+
+    private func setKeeps(_ target: FfiPinTarget, _ on: Bool, _ core: any SessionCore) async throws {
         if target == .seasonalMixes, !on {
             for season in try await seasons(core) { _ = try await core.unpin(target: season) }
         }
@@ -144,8 +163,10 @@ final class DownloadService {
     func setLimit(_ limit: Int?) async throws {
         guard let core = library(isOpenFor: nil) else { return }
         var policy = try await core.cachePolicy()
+        let isHigher = AppSettings.maxBytes(limit: limit) > policy.maxBytes
         policy.maxBytes = AppSettings.maxBytes(limit: limit)
         try await core.setCachePolicy(policy: policy)
+        if isHigher { isFull = false }
         connection.settings.musicLimit = limit
         await refresh()
     }
@@ -167,10 +188,23 @@ final class DownloadService {
         let gone = favorites?.subtracting(now) ?? []
         if afterSync || favorites == nil { favorites = now }
         guard afterSync, !gone.isEmpty, await isKept(.starred, core) else { return }
-        // The core notices only when something is pinned again.
-        _ = try? await core.pin(target: .starred)
+        guard await pinAgain(.starred, core) else { return }
         _ = try? await core.clearUnpinnedCache()
         await read()
+    }
+
+    /// The core notices only when something is pinned again that a song is gone from it. What the user turned off in the
+    /// meantime stays off.
+    private func pinAgain(_ target: FfiPinTarget, _ core: any SessionCore) async -> Bool {
+        guard !isTurnedOff(target), (try? await core.pin(target: target)) != nil else { return false }
+        guard isTurnedOff(target) else { return true }
+        _ = try? await core.unpin(target: target)
+        return false
+    }
+
+    private func isTurnedOff(_ target: FfiPinTarget) -> Bool {
+        if case .seasonalPack = target, turnedOff.contains(.seasonalMixes) { return true }
+        return turnedOff.contains(target)
     }
 
     // MARK: Mixes
@@ -203,8 +237,7 @@ final class DownloadService {
             guard let pending = try? await core.pendingManualPinTracks(target: mix), pending.missing.isEmpty || isFull,
                 library(isOpenFor: core) != nil
             else { continue }
-            // As with favorites, the core notices only when it is pinned again.
-            guard (try? await core.pin(target: mix)) != nil else { continue }
+            guard await pinAgain(mix, core) else { continue }
             contents[key(mix)] = content
             isCleaning = true
         }
@@ -224,7 +257,7 @@ final class DownloadService {
             library(isOpenFor: core) != nil
         else { return }
         let current = playlists.filter { $0.kind == "seasonal" }.compactMap(\.slug).filter { !$0.isEmpty }.map { FfiPinTarget.seasonalPack(slug: $0) }
-        for season in current where !kept.contains(season) { _ = try? await core.pin(target: season) }
+        for season in current where !kept.contains(season) { _ = await pinAgain(season, core) }
         let over = kept.filter { !current.contains($0) }
         guard !over.isEmpty else { return }
         for season in over {
@@ -239,6 +272,8 @@ final class DownloadService {
         reads += 1
         retry?.cancel()
         favorites = nil
+        turnedOff = []
+        notSaved = nil
         isFull = false
         collections = [:]
         songIDs = []

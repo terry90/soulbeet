@@ -71,6 +71,7 @@ final class FakeCore: SessionCore {
         var heldSongs: Set<String> = []
         var maxBytes: UInt64 = 4_294_967_296
         var limitError: FfiError?
+        var pinError: FfiError?
         var retryAt: Int64?
 
         // Hearts and ratings
@@ -248,6 +249,7 @@ final class FakeCore: SessionCore {
 
     func pin(target: FfiPinTarget) async throws -> [String] {
         journal.add("pin \(target.name)")
+        if let error = answers.pinError { throw error }
         return state.withLock { answers in
             let songs = answers.members[target] ?? []
             answers.pins.removeAll { $0 == target }

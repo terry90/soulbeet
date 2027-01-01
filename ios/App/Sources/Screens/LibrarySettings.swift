@@ -237,7 +237,11 @@ struct DownloadSettings: View {
     }
 
     private func automatic(_ title: String, _ target: FfiPinTarget) -> some View {
-        Switch(title, isOn: Binding { services.downloads.keeps(target) } set: { services.setKeeps(target, $0) })
+        let downloads = services.downloads
+        return Switch(
+            title,
+            note: downloads.notSaved == target ? SettingNote(text: SettingsWord.downloadsNotSaved.text, isProblem: true, hasSign: true) : nil,
+            isOn: Binding { downloads.keeps(target) } set: { on in Task { await downloads.choose(target, on) } })
     }
 }
 
