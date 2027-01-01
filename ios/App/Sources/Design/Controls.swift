@@ -3,29 +3,57 @@ import SwiftUI
 /// Turns something on or off.
 struct Switch: View {
     let title: String
+    /// What it does, below the title.
+    let detail: String?
+    /// What matters more now. It stands in place of the detail, and stays readable while the switch is off limits.
+    let note: SettingNote?
     @Binding var isOn: Bool
     @Environment(AppServices.self) private var services
 
-    init(_ title: String, isOn: Binding<Bool>) {
+    init(_ title: String, detail: String? = nil, note: SettingNote? = nil, isOn: Binding<Bool>) {
         self.title = title
+        self.detail = detail
+        self.note = note
         _isOn = isOn
     }
 
     var body: some View {
-        let toggle = Toggle(title, isOn: $isOn)
-        if services.connection.settings.look == .classic { toggle.toggleStyle(ClassicSwitch()) } else { toggle }
+        let toggle = Toggle(isOn: $isOn) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title)
+                if let note { note } else if let detail { SettingNote(text: detail) }
+            }
+        }
+        if services.connection.settings.look == .classic { toggle.toggleStyle(ClassicSwitch(keepsWords: note != nil)) } else { toggle }
+    }
+}
+
+/// A sentence about a setting.
+struct SettingNote: View {
+    let text: String
+    var isProblem = false
+    var hasSign = false
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if hasSign { Image(systemName: "exclamationmark.triangle").accessibilityHidden(true) }
+            Text(text)
+        }
+        .role(.small).foregroundStyle(isProblem ? Palette.red : Palette.textSecondary)
     }
 }
 
 /// Android's switch: the knob grows when it is on.
 private struct ClassicSwitch: ToggleStyle {
+    let keepsWords: Bool
+    @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
 
     func makeBody(configuration: Configuration) -> some View {
         let isOn = configuration.isOn
         Button { configuration.isOn.toggle() } label: {
             HStack(spacing: 10) {
-                configuration.label.frame(maxWidth: .infinity, alignment: .leading)
+                configuration.label.frame(maxWidth: .infinity, alignment: .leading).opacity(isEnabled || keepsWords ? 1 : 0.5)
                 Capsule().fill(isOn ? Palette.greenSolid : Palette.surfaceLow)
                     .strokeBorder(isOn ? .clear : Palette.textMuted, lineWidth: 2)
                     .frame(width: 52, height: 32)
@@ -36,13 +64,17 @@ private struct ClassicSwitch: ToggleStyle {
                     .animation(reducesMotion ? nil : .easeOut(duration: 0.15), value: isOn)
                     // The row stays as high as the others.
                     .padding(.vertical, -5)
+                    .opacity(isEnabled ? 1 : 0.5)
             }
             .contentShape(.rect)
         }
-        // Makes it fainter while it is off limits.
-        .buttonStyle(.plain)
+        .buttonStyle(SwitchPress())
         .accessibilityRepresentation { Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.switch) }
     }
+}
+
+private struct SwitchPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label.opacity(configuration.isPressed ? 0.75 : 1) }
 }
 
 /// A row that shows what is chosen, and opens a menu with everything there is.

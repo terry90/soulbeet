@@ -60,5 +60,7 @@
   "ios.permission.camera": "Scan the code shown on the Soulbeet website to sign in.",
   "ios.permission.local_network": "Soulbeet connects to your music server at home and finds speakers on your Wi-Fi.",
   "ios.settings.about": "About",
-  "ios.settings.about_summary": "Version and license"
+  "ios.settings.about_summary": "Version and license",
+  "ios.settings.look": "Look",
+  "ios.settings.look_classic": "Classic"
 }

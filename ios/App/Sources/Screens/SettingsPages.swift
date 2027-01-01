@@ -1,36 +1,5 @@
 import SwiftUI
 
-struct GeneralSettings: View {
-    @Environment(AppServices.self) private var services
-
-    var body: some View {
-        @Bindable var settings = services.connection.settings
-        CardList {
-            Section {
-                ChoiceRow(title: "Wi-Fi Quality", selection: $settings.wifiQuality, options: StreamQuality.allCases.map { ($0, $0.name) })
-                ChoiceRow(
-                    title: "Mobile Data Quality", selection: $settings.mobileQuality, options: StreamQuality.allCases.map { ($0, $0.name) })
-                ChoiceRow(title: "Balance Volume", selection: $settings.balance, options: Balance.allCases.map { ($0, $0.name) })
-            } header: {
-                ListHeading("Playback")
-            } footer: {
-                ListNote("Balance Volume makes loud songs quieter.")
-            }
-            EndlessSection()
-            Section {
-                // Older phones have only one look.
-                if Look.supportsGlass {
-                    ChoiceRow(title: "Look", selection: $settings.lookChoice, options: Look.allCases.map { ($0, $0.name) })
-                }
-                ChoiceRow(title: "Theme", selection: $settings.theme, options: Theme.allCases.map { ($0, $0.name) })
-            } header: {
-                ListHeading("Appearance")
-            }
-        }
-        .pageTop(SettingsPage.general.title)
-    }
-}
-
 struct LibrarySettings: View {
     @Environment(AppServices.self) private var services
     @State private var changes: [WaitingChange] = []
@@ -77,6 +46,15 @@ struct DownloadSettings: View {
         @Bindable var settings = services.connection.settings
         CardList {
             Section {
+                ChoiceRow(title: "Wi-Fi Quality", selection: $settings.wifiQuality, options: StreamQuality.allCases.map { ($0, $0.name) })
+                ChoiceRow(
+                    title: "Mobile Data Quality", selection: $settings.mobileQuality, options: StreamQuality.allCases.map { ($0, $0.name) })
+            } header: {
+                ListHeading("Streaming")
+            } footer: {
+                ListNote("For songs that are not on this iPhone.")
+            }
+            Section {
                 StorageRow()
                 ChoiceRow(
                     title: "Concurrent Downloads", selection: $settings.concurrentDownloads,
@@ -84,6 +62,8 @@ struct DownloadSettings: View {
                 Switch(
                     "Download Favorites",
                     isOn: Binding { services.downloads.keepsFavorites } set: { services.setKeepsFavorites($0) })
+            } header: {
+                ListHeading("On This iPhone")
             } footer: {
                 ListNote(
                     favorites == 0
@@ -166,7 +146,12 @@ struct AdvancedSettings: View {
     var body: some View {
         let plays = services.discoveryPlays
         CardList {
-            EndlessAmounts()
+            Section {
+                NavigationLink(value: SettingsPage.volume) {
+                    LabeledContent(SettingsPage.volume.title, value: services.connection.settings.balance.name)
+                }
+                NavigationLink(SettingsPage.queue.title, value: SettingsPage.queue)
+            }
             Section {
                 Switch("Count Plays", isOn: Binding { plays.isOn ?? false } set: { countPlays($0) })
                     .disabled(plays.isOn == nil || plays.isSaving || !services.connection.isOnline)
@@ -212,15 +197,6 @@ struct AboutPage: View {
 
 extension StreamQuality {
     fileprivate var name: String { bitRate.map { "MP3, \($0) kbps" } ?? "Original" }
-}
-
-extension Look {
-    fileprivate var name: String {
-        switch self {
-        case .glass: "Liquid Glass"
-        case .classic: "Classic"
-        }
-    }
 }
 
 struct LicenseScreen: View {

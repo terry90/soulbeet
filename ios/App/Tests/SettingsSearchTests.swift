@@ -8,12 +8,13 @@ struct SettingsSearchTests {
 
     @Test(arguments: ["", "  "]) func withoutWordsThereAreTheFirstPages(words: String) {
         #expect(found(words) == SettingsPage.first.map { SettingsHit(page: $0) })
-        #expect(!SettingsPage.first.contains(.downloads))
+        #expect(SettingsPage.allCases.filter { !SettingsPage.first.contains($0) } == [.downloads, .volume, .queue])
     }
 
     @Test(arguments: [
-        ("quality", SettingsPage.general, "Wi-Fi Quality"), (" THEME ", .general, "Theme"), ("offline", .library, "Offline Only"),
-        ("concurrent", .downloads, "Concurrent Downloads"), ("sign out", .account, "Sign Out"), ("songs to", .advanced, "Songs to Add"),
+        ("quality", SettingsPage.downloads, "Wi-Fi Quality"), (" THEME ", .general, "Theme"), ("offline", .library, "Offline Only"),
+        ("concurrent", .downloads, "Concurrent Downloads"), ("sign out", .account, "Sign Out"), ("songs to", .queue, "Songs to add"),
+        ("method", .volume, "Volume method"), ("previews", .queue, "Include Discovery previews"),
         ("licen", .about, "License"),
     ])
     func findsThePageOfASetting(words: String, page: SettingsPage, setting: String) {
@@ -21,7 +22,7 @@ struct SettingsSearchTests {
     }
 
     /// Words people know from other apps.
-    @Test(arguments: [("replaygain", SettingsPage.general), ("scrobble", .advanced), ("log out", .account)])
+    @Test(arguments: [("replaygain", SettingsPage.volume), ("endless", .queue), ("scrobble", .advanced), ("log out", .account)])
     func knowsOtherNames(words: String, page: SettingsPage) { #expect(found(words) == [SettingsHit(page: page)]) }
 
     @Test func findsAPageByItsName() { #expect(found("discovery").contains { $0.page == .discovery }) }
@@ -29,6 +30,7 @@ struct SettingsSearchTests {
     /// The page that holds a setting comes before the one that leads there.
     @Test func theInnerPageComesFirst() {
         #expect(found("downloads").map(\.page) == [.downloads, .library])
+        #expect(found("volume").map(\.page) == [.volume, .advanced, .general])
     }
 
     @Test func findsNothing() { #expect(found("xylophone") == []) }
@@ -36,11 +38,14 @@ struct SettingsSearchTests {
     /// Otherwise a search would lead to a page without the setting.
     @Test func everySettingIsInThePages() throws {
         let screens = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../Sources/Screens")
-        let source = try ["SettingsPages", "EndlessRow", "MixSettingsScreen"]
+        let source = try ["SettingsPages", "GeneralSettings", "MixSettingsScreen"]
             .map { try String(contentsOf: screens.appending(path: "\($0).swift"), encoding: .utf8) }.joined()
         for page in SettingsPage.allCases {
             #expect(!page.settings.isEmpty)
-            for setting in page.settings { #expect(source.contains("\"\(setting)\""), "\(setting)") }
+            for setting in page.settings {
+                let words = SettingsWord.allCases.filter { $0.text == setting }.map { "SettingsWord.\($0).text" }
+                #expect((["\"\(setting)\""] + words).contains { source.contains($0) }, "\(setting)")
+            }
         }
     }
 }

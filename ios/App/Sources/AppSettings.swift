@@ -22,7 +22,19 @@ enum StreamQuality: String, CaseIterable {
 final class AppSettings {
     var wifiQuality: StreamQuality { didSet { defaults?.set(wifiQuality.rawValue, forKey: "wifiQuality") } }
     var mobileQuality: StreamQuality { didSet { defaults?.set(mobileQuality.rawValue, forKey: "mobileQuality") } }
-    var balance: Balance { didSet { defaults?.set(balance.rawValue, forKey: "balance") } }
+    var balance: Balance {
+        didSet {
+            defaults?.set(balance.rawValue, forKey: "balance")
+            // Saved in both directions: whoever chose a method before the switch came has none saved yet.
+            if let method = [balance, oldValue].first(where: { $0 != .off }) { lastBalance = method }
+        }
+    }
+    /// How the volume was kept consistent the last time. It comes back with the switch.
+    private var lastBalance: Balance { didSet { defaults?.set(lastBalance.rawValue, forKey: "lastBalance") } }
+    var keepsVolume: Bool {
+        get { balance != .off }
+        set { if newValue != keepsVolume { balance = newValue ? lastBalance : .off } }
+    }
     /// Nothing leaves the phone. For checks, the launch argument "-offlineOnly YES" does the same until the next start.
     var isOfflineOnly: Bool { didSet { defaults?.set(isOfflineOnly, forKey: "offlineOnly") } }
     var lookChoice: Look { didSet { defaults?.set(lookChoice.rawValue, forKey: "look") } }
@@ -43,7 +55,10 @@ final class AppSettings {
         self.defaults = defaults
         wifiQuality = defaults?.string(forKey: "wifiQuality").flatMap(StreamQuality.init) ?? .original
         mobileQuality = defaults?.string(forKey: "mobileQuality").flatMap(StreamQuality.init) ?? .high
-        balance = defaults?.string(forKey: "balance").flatMap(Balance.init) ?? .automatic
+        let balance = defaults?.string(forKey: "balance").flatMap(Balance.init) ?? .automatic
+        self.balance = balance
+        // Before this was kept, only the choice itself is known.
+        lastBalance = defaults?.string(forKey: "lastBalance").flatMap(Balance.init) ?? (balance == .off ? .automatic : balance)
         isOfflineOnly = defaults.map(Self.isOfflineOnly) ?? false
         lookChoice = defaults?.string(forKey: "look").flatMap(Look.init) ?? .glass
         theme = defaults?.string(forKey: "theme").flatMap(Theme.init) ?? .midnight

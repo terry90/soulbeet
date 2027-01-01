@@ -9,10 +9,20 @@ enum Balance: String, CaseIterable {
 
     var name: String {
         switch self {
-        case .off: "Off"
-        case .song: "By Song"
-        case .album: "By Album"
-        case .automatic: "Automatic"
+        case .off: SettingsWord.off.text
+        case .song: SettingsWord.bySong.text
+        case .album: SettingsWord.byAlbum.text
+        case .automatic: SettingsWord.automatic.text
+        }
+    }
+
+    /// What it does.
+    var detail: String {
+        switch self {
+        case .off: SettingsWord.aboutOff.text
+        case .song: SettingsWord.aboutBySong.text
+        case .album: SettingsWord.aboutByAlbum.text
+        case .automatic: SettingsWord.aboutAutomatic.text
         }
     }
 }

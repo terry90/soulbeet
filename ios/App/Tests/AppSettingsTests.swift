@@ -33,6 +33,37 @@ struct AppSettingsTests {
         }
     }
 
+    /// The switch brings back how the volume was kept consistent before.
+    @Test func theVolumeSwitchRemembersItsMethod() throws {
+        let name = "AppSettingsTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set("album", forKey: "balance")
+        let settings = AppSettings(defaults: defaults)
+        #expect(settings.keepsVolume)
+        settings.keepsVolume = false
+        #expect(settings.balance == .off)
+        let next = AppSettings(defaults: defaults)
+        #expect(!next.keepsVolume)
+        next.keepsVolume = true
+        #expect(next.balance == .album)
+        next.balance = .off
+        next.keepsVolume = true
+        #expect(next.balance == .album)
+    }
+
+    /// Who turned it off before the switch came gets the usual method.
+    @Test func anOldOffHasAMethodToo() throws {
+        let name = "AppSettingsTests-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set("off", forKey: "balance")
+        let settings = AppSettings(defaults: defaults)
+        #expect(!settings.keepsVolume)
+        settings.keepsVolume = true
+        #expect(settings.balance == .automatic)
+    }
+
     /// Until 0.6.8 mobile data began at 192 kbps. Only who chose that keeps it.
     @Test func anOldChoiceStays() throws {
         let name = "AppSettingsTests-\(UUID().uuidString)"

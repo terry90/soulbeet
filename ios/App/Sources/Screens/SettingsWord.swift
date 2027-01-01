@@ -1,7 +1,7 @@
 import Foundation
 
-/// What the first page of Settings says, in the language of the iPhone. The texts are those of the catalogs in `locales`,
-/// copied to `<language>.lproj/Settings.strings`.
+/// What Settings says on its first page, in General and in the pages behind it. The texts are those of the catalogs in
+/// `locales`, copied to `<language>.lproj/Settings.strings`.
 enum SettingsWord: String, CaseIterable {
     case settings = "android_settings_title"
     case done = "android_common_done"
@@ -19,8 +19,46 @@ enum SettingsWord: String, CaseIterable {
     case aboutDiscovery = "android_settings_discovery_summary"
     case aboutAccount = "android_settings_account_summary"
     case aboutAdvanced = "android_settings_advanced_summary"
+    case thisDevice = "settings.scope.device"
+    case yourAccount = "settings.scope.account"
+    case keepVolume = "android_settings_volume_switch"
+    case volume = "settings.advanced.volume"
+    case volumeMethod = "android_settings_replaygain_title"
+    case off = "settings.audio.rg_off"
+    case bySong = "settings.audio.rg_track"
+    case byAlbum = "settings.audio.rg_album"
+    case automatic = "settings.audio.rg_auto"
+    case aboutOff = "settings.audio.rg_desc_off"
+    case aboutBySong = "settings.audio.rg_desc_track"
+    case aboutByAlbum = "settings.audio.rg_desc_album"
+    case aboutAutomatic = "settings.audio.rg_desc_auto"
+    case keepPlaying = "settings.endless.continuation_label"
+    case aboutKeepPlaying = "settings.endless.continuation_description"
+    case queue = "settings.advanced.queue"
+    case variety = "android_settings_endless_feel"
+    case familiar = "android_endless_feel_tight"
+    case balanced = "android_endless_feel_balanced"
+    case adventurous = "android_endless_feel_adventurous"
+    case songsToAdd = "android_settings_endless_batch"
+    case addWhenLeft = "android_settings_endless_threshold"
+    case previews = "android_settings_endless_include_disc"
+    case aboutPreviews = "android_settings_endless_include_disc_sub"
+    case queueOffline = "android_settings_endless_offline"
+    case queueFailed = "android_settings_endless_failed"
+    case queueUnavailable = "android_settings_endless_unavailable"
+    case queueConflict = "android_settings_endless_conflict"
+    case retry = "android_common_retry"
+    case keepMine = "android_settings_endless_keep_local"
+    case useAccount = "android_settings_endless_use_server"
+    case notSaved = "settings.common.not_saved"
+    case appearance = "settings.appearance.section"
+    case theme = "settings.appearance.theme"
+    case midnight = "settings.appearance.midnight_default"
+    case pureBlack = "settings.appearance.oled_label"
     case about = "ios.settings.about"
     case aboutAbout = "ios.settings.about_summary"
+    case look = "ios.settings.look"
+    case classic = "ios.settings.look_classic"
 
     var text: String { Bundle.main.localizedString(forKey: rawValue, value: nil, table: "Settings") }
 }

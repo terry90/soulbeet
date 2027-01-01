@@ -229,5 +229,13 @@
   "ios.settings.about_summary": {
     "max_chars": 40,
     "context": "Below About in Settings: what is inside"
+  },
+  "ios.settings.look": {
+    "max_chars": 24,
+    "context": "Settings row: how the buttons and bars of the iPhone app look, Liquid Glass or Classic"
+  },
+  "ios.settings.look_classic": {
+    "max_chars": 20,
+    "context": "The other choice next to Liquid Glass, which is a name of Apple and stays as it is"
   }
 }

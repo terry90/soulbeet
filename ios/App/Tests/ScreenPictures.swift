@@ -1493,12 +1493,21 @@ struct SheetPictures {
             ("downloads", AnyView(NavigationStack { DownloadSettings() })),
             ("discovery", AnyView(NavigationStack { DiscoverySettings() })),
             ("account", AnyView(NavigationStack { AccountSettings(account: stage.account) })),
+            ("volume", AnyView(NavigationStack { VolumeSettings() })), ("queue", AnyView(NavigationStack { QueueSettings() })),
             ("advanced", AnyView(NavigationStack { AdvancedSettings() })), ("about", AnyView(NavigationStack { AboutPage() })),
         ]
         for (name, page) in pages {
             try await stage.show(page, size: size)
             #expect(try stage.overflow().width <= 0.5, "\(name)")
             try stage.save("settings-\(name)-\(look)-\(size)")
+        }
+        for (name, sync) in [("fine", FfiEndlessSync.current), ("offline", .offline), ("failed", .failed)] {
+            stage.core.answers.endlessState.sync = sync
+            for (page, view) in [("general", AnyView(NavigationStack { GeneralSettings() })), ("queue", AnyView(NavigationStack { QueueSettings() }))] {
+                try await stage.show(view, size: size)
+                #expect(try stage.overflow().width <= 0.5, "\(page) \(name)")
+                try stage.save("settings-\(page)-\(name)-\(look)-\(size)")
+            }
         }
     }
 

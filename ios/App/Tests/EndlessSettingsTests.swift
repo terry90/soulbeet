@@ -66,6 +66,26 @@ struct EndlessSettingsTests {
         #expect(!settings.now.enabled && !settings.isNotSaved)
     }
 
+    /// Only what went wrong is red and can be tried again. A conflict waits for an answer first.
+    @Test(arguments: [
+        (FfiEndlessSync.conflict, SettingsWord.queueConflict, false, false, false), (.offline, .queueOffline, false, false, true),
+        (.failed, .queueFailed, true, true, true),
+    ])
+    func saysWhatIsTheMatter(state: FfiEndlessSync, word: SettingsWord, isProblem: Bool, canRetry: Bool, canChange: Bool) async {
+        await settings.load()
+        #expect(settings.note == nil && settings.canChange && !settings.canRetry)
+        core.answers.endlessState.sync = state
+        await settings.load()
+        #expect(settings.note?.word == word && settings.note?.isProblem == isProblem)
+        #expect(settings.canRetry == canRetry && settings.canChange == canChange)
+    }
+
+    @Test func anUnknownAccountCanBeAskedAgain() async {
+        core.answers.endlessState.sync = .unavailable
+        await settings.load()
+        #expect(settings.note?.word == .queueUnavailable && settings.canRetry && !settings.canChange)
+    }
+
     @Test(arguments: [true, false]) func aConflictAsks(keepsMine: Bool) async {
         await settings.load()
         core.answers.endlessState.sync = .conflict

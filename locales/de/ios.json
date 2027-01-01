@@ -60,5 +60,7 @@
   "ios.permission.camera": "Scanne zum Anmelden den Code auf der Soulbeet-Website.",
   "ios.permission.local_network": "Soulbeet verbindet sich mit deinem Musikserver zu Hause und findet Lautsprecher in deinem WLAN.",
   "ios.settings.about": "Info",
-  "ios.settings.about_summary": "Version und Lizenz"
+  "ios.settings.about_summary": "Version und Lizenz",
+  "ios.settings.look": "Stil",
+  "ios.settings.look_classic": "Klassisch"
 }

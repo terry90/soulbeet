@@ -3,10 +3,19 @@ import SwiftUI
 /// The pages of Settings. Android has the same ones, except About.
 enum SettingsPage: CaseIterable {
     case general, library, discovery, account, advanced, about
-    /// Inside My Library. Only a search leads straight to it.
-    case downloads
+    /// Inside another one. Only a search leads straight to it.
+    case downloads, volume, queue
 
-    static let first = allCases.filter { $0 != .downloads }
+    static let first = allCases.filter { $0.outer == nil }
+
+    /// The page that leads here.
+    private var outer: SettingsPage? {
+        switch self {
+        case .downloads: .library
+        case .volume, .queue: .advanced
+        default: nil
+        }
+    }
 
     var title: String {
         switch self {
@@ -17,6 +26,8 @@ enum SettingsPage: CaseIterable {
         case .advanced: SettingsWord.advanced.text
         case .about: SettingsWord.about.text
         case .downloads: SettingsWord.downloads.text
+        case .volume: SettingsWord.volume.text
+        case .queue: SettingsWord.queue.text
         }
     }
 
@@ -29,7 +40,7 @@ enum SettingsPage: CaseIterable {
         case .account: SettingsWord.aboutAccount.text
         case .advanced: SettingsWord.aboutAdvanced.text
         case .about: SettingsWord.aboutAbout.text
-        case .downloads: SettingsWord.library.text
+        case .downloads, .volume, .queue: outer?.title ?? ""
         }
     }
 
@@ -37,21 +48,24 @@ enum SettingsPage: CaseIterable {
     var settings: [String] {
         switch self {
         case .general:
-            ["Wi-Fi Quality", "Mobile Data Quality", "Balance Volume", "Endless", "Music Variety"]
-                + (Look.supportsGlass ? ["Look"] : []) + ["Theme"]
+            [SettingsWord.keepVolume, .keepPlaying, .variety].map(\.text) + (Look.supportsGlass ? [SettingsWord.look.text] : [])
+                + [SettingsWord.theme.text]
         case .library: ["Offline Only", "Last Synced", "Waiting Changes"]
         case .discovery: ["Discovery Mixes"]
         case .account: ["User", "Server", "Sign Out"]
-        case .advanced: ["Songs to Add", "Add When Left", "Count Plays"]
+        case .advanced: ["Count Plays"]
         case .about: ["Version", "License"]
-        case .downloads: ["Concurrent Downloads", "Download Favorites"]
+        case .downloads: ["Wi-Fi Quality", "Mobile Data Quality", "Concurrent Downloads", "Download Favorites"]
+        case .volume: [SettingsWord.volumeMethod.text]
+        case .queue: [SettingsWord.songsToAdd, .addWhenLeft, .previews].map(\.text)
         }
     }
 
     /// Other names people may look for.
     fileprivate var otherNames: [String] {
         switch self {
-        case .general: ["ReplayGain"]
+        case .volume: ["ReplayGain"]
+        case .queue: ["Endless"]
         case .account: ["Log Out"]
         case .advanced: ["Scrobble"]
         default: []
@@ -67,6 +81,8 @@ enum SettingsPage: CaseIterable {
         case .advanced: "gearshape"
         case .about: "info.circle"
         case .downloads: "arrow.down.circle"
+        case .volume: "speaker.wave.2"
+        case .queue: "text.line.first.and.arrowtriangle.forward"
         }
     }
 }
@@ -83,7 +99,7 @@ func settingsFound(by words: String) -> [SettingsHit] {
     let fits = { (name: String) in name.localizedStandardContains(words) }
     return SettingsPage.allCases.reversed().compactMap { page in
         if let setting = page.settings.first(where: fits) { return SettingsHit(page: page, setting: setting) }
-        return fits(page.title) || page != .downloads && fits(page.summary) || page.otherNames.contains(where: fits) ? SettingsHit(page: page) : nil
+        return fits(page.title) || SettingsPage.first.contains(page) && fits(page.summary) || page.otherNames.contains(where: fits) ? SettingsHit(page: page) : nil
     }
 }
 
@@ -125,6 +141,8 @@ struct SettingsScreen: View {
                 case .advanced: AdvancedSettings()
                 case .about: AboutPage()
                 case .downloads: DownloadSettings()
+                case .volume: VolumeSettings()
+                case .queue: QueueSettings()
                 }
             }
         }
