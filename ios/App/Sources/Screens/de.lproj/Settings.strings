@@ -80,6 +80,7 @@
 "ios.settings.storage_free" = "{free} frei";
 "android_settings_storage_full" = "Download pausiert. Entferne gespeicherte Musik oder erhöhe das Speicherlimit in den Einstellungen.";
 "ios.settings.limit_too_low" = "Zu wenig Platz für deine Downloads. Entferne gespeicherte Musik oder wähle ein höheres Limit.";
+"android_share_no_longer_in_lib" = "Nicht mehr in deiner Mediathek";
 "android_settings_download_save_failed" = "Die Download-Einstellungen ließen sich nicht übernehmen. Versuch es erneut.";
 "ios.settings.concurrent_downloads" = "Gleichzeitige Downloads";
 "ios.settings.playback_quality" = "Wiedergabequalität";
@@ -117,6 +118,7 @@
 "android_common_syncing" = "Synchronisiere...";
 "settings.desktop.activity.sync_unfinished" = "Die letzte Synchronisierung wurde nicht abgeschlossen.";
 "errors.server_unreachable" = "Der Server ist nicht erreichbar. Prüfe deine Verbindung.";
+"errors.try_again" = "Etwas ist schiefgelaufen. Versuch es erneut.";
 "settings.desktop.activity.pending_offline_title" = "Ausstehende Offline-Änderungen";
 "settings.desktop.activity.pending_offline_desc" = "Was du ohne Verbindung gemacht hast. Es wird später an deinen Server gesendet.";
 "settings.desktop.activity.pending_offline_empty" = "Alle Offline-Änderungen sind synchronisiert. Scrobbles, Favoriten und Bewertungen sind aktuell.";

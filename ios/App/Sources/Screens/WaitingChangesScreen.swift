@@ -12,7 +12,7 @@ struct WaitingChangesScreen: View {
             Section {
                 ForEach(changes) { change in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(titles[change.songID] ?? "Song not in your library")
+                        Text(titles[change.songID] ?? SettingsWord.songGone.text)
                         Text(change.text).role(.small).foregroundStyle(Palette.textSecondary)
                         if change.hasFailed {
                             SettingNote(text: SettingsWord.failed.text, isProblem: true, hasSign: true)

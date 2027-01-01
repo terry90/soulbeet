@@ -51,7 +51,7 @@ struct TransferStoreTests {
         let store = await open(.fake([group]))
         core.answers.stopError = .Http(detail: "https://secret")
         await store.stop(group)
-        #expect(store.failure == "The connection to the server failed.")
+        #expect(store.failure == SettingsWord.serverAway.text)
         core.answers.stopError = nil
         await store.stop(group)
         #expect(store.failure == nil)

@@ -53,7 +53,6 @@
   "ios.error.other_server": "This address leads to {server}, so nothing was sent there. If you trust it, enter that address instead.",
   "ios.error.server": "The server answered with error {code}.",
   "ios.error.navidrome": "Navidrome answered with error {code}.",
-  "ios.error.connection": "The connection to the server failed.",
   "ios.error.database": "The database on the phone could not be used.",
   "ios.error.file": "A file on the phone could not be read or written.",
   "ios.permission.camera": "Scan the code shown on the Soulbeet website to sign in.",

@@ -136,7 +136,7 @@ struct DeviceServiceTests {
     @Test func triesAgainWhenAsked() async throws {
         core.answers.linkErrors = [.WebSocket(detail: "secret")]
         devices.screenChanged(isOnScreen: true)
-        try await bench.eventually { devices.reach == .failed("The live connection failed.") }
+        try await bench.eventually { devices.reach == .failed(SettingsWord.serverAway.text) }
         devices.retry()
         try await bench.eventually { count("link 30") == 2 && devices.reach == .connecting }
     }

@@ -60,6 +60,5 @@
 "ios.error.other_server" = "Esta dirección lleva a {server}, así que no se envió nada. Si confías en ella, introduce esa dirección.";
 "ios.error.server" = "El servidor respondió con el error {code}.";
 "ios.error.navidrome" = "Navidrome respondió con el error {code}.";
-"ios.error.connection" = "Falló la conexión con el servidor.";
 "ios.error.database" = "No se pudo usar la base de datos del teléfono.";
 "ios.error.file" = "No se pudo leer o escribir un archivo del teléfono.";

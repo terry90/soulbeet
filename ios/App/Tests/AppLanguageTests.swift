@@ -50,5 +50,23 @@ struct AppLanguageTests {
         }
     }
 
+    /// Only the words follow the language. The clock and the numbers are those of the phone.
+    @Test(arguments: [("en", "en_GB", "15:30"), ("en", "de_DE", "15:30"), ("en", "en_US", "3:30 PM"), ("de", "en_US@hours=h23", "15:30"), ("ru", "ru_RU", "15:30")])
+    func keepsTheClockOfThePhone(code: String, phone: String, time: String) throws {
+        let locale = AppLanguage.locale(for: code, on: Locale(identifier: phone))
+        var style = Date.FormatStyle.dateTime.hour().minute().locale(locale)
+        style.timeZone = .gmt
+        #expect(Date(timeIntervalSince1970: 15.5 * 3600).formatted(style).replacing("\u{202F}", with: " ") == time)
+        #expect(locale.language.languageCode?.identifier == code && locale.region == Locale(identifier: phone).region)
+    }
+
+    @Test func countsInRussianEverywhere() throws {
+        let bundle = try Translations.bundle("ru")
+        for phone in ["ru_RU", "en_US"] {
+            let locale = AppLanguage.locale(for: "ru", on: Locale(identifier: phone))
+            #expect(SettingsWord.tracks.text(count: 3, in: bundle, locale: locale) == SettingsWord.tracks.text(count: 3, in: bundle, locale: Locale(identifier: "ru")))
+        }
+    }
+
     @Test func offersEveryTranslation() { #expect(Set(AppLanguage.choices.map(\.code)) == Set(Translations.languages)) }
 }

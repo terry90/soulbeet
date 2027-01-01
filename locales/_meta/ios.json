@@ -196,9 +196,6 @@
       "Navidrome"
     ]
   },
-  "ios.error.connection": {
-    "context": "The connection broke off"
-  },
   "ios.error.database": {
     "context": "The library on the iPhone cannot be opened"
   },

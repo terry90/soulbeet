@@ -80,6 +80,7 @@
 "ios.settings.storage_free" = "свободно {free}";
 "android_settings_storage_full" = "Загрузка приостановлена. Удалите часть музыки или повысьте лимит места в настройках.";
 "ios.settings.limit_too_low" = "Для загрузок мало места. Удалите часть музыки или увеличьте лимит.";
+"android_share_no_longer_in_lib" = "Больше нет в вашей медиатеке";
 "android_settings_download_save_failed" = "Не удалось применить настройки загрузки. Повторите попытку.";
 "ios.settings.concurrent_downloads" = "Одновременные загрузки";
 "ios.settings.playback_quality" = "Качество воспроизведения";
@@ -117,6 +118,7 @@
 "android_common_syncing" = "Синхронизация...";
 "settings.desktop.activity.sync_unfinished" = "Последняя синхронизация не завершилась.";
 "errors.server_unreachable" = "Не удалось подключиться к серверу. Проверьте соединение.";
+"errors.try_again" = "Что-то пошло не так. Попробуйте ещё раз.";
 "settings.desktop.activity.pending_offline_title" = "Ожидающие офлайн-изменения";
 "settings.desktop.activity.pending_offline_desc" = "То, что вы сделали без подключения. Позже это отправится на ваш сервер.";
 "settings.desktop.activity.pending_offline_empty" = "Все офлайн-изменения синхронизированы. Скробблы, избранное и оценки актуальны.";

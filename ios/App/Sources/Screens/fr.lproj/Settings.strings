@@ -80,6 +80,7 @@
 "ios.settings.storage_free" = "{free} disponibles";
 "android_settings_storage_full" = "Téléchargement en pause. Supprimez des titres téléchargés ou augmentez la limite de stockage dans les paramètres.";
 "ios.settings.limit_too_low" = "Espace insuffisant pour vos téléchargements. Supprimez des titres ou augmentez la limite.";
+"android_share_no_longer_in_lib" = "N'est plus dans votre bibliothèque";
 "android_settings_download_save_failed" = "Impossible d'appliquer vos paramètres de téléchargement. Réessayez.";
 "ios.settings.concurrent_downloads" = "Téléchargements simultanés";
 "ios.settings.playback_quality" = "Qualité de lecture";
@@ -117,6 +118,7 @@
 "android_common_syncing" = "Synchronisation...";
 "settings.desktop.activity.sync_unfinished" = "La dernière synchronisation n'a pas abouti.";
 "errors.server_unreachable" = "Impossible de joindre le serveur. Vérifiez votre connexion.";
+"errors.try_again" = "Une erreur est survenue. Réessayez.";
 "settings.desktop.activity.pending_offline_title" = "Modifications hors ligne en attente";
 "settings.desktop.activity.pending_offline_desc" = "Ce que vous avez fait sans connexion. Ce sera envoyé plus tard à votre serveur.";
 "settings.desktop.activity.pending_offline_empty" = "Toutes les modifications hors ligne sont synchronisées. Écoutes, favoris et notes sont à jour.";

@@ -69,7 +69,6 @@ enum SignInWord: String, CaseIterable {
     case otherServer = "ios.error.other_server"
     case server = "ios.error.server"
     case navidrome = "ios.error.navidrome"
-    case connection = "ios.error.connection"
     case database = "ios.error.database"
     case file = "ios.error.file"
 

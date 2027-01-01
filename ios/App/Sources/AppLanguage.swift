@@ -52,5 +52,13 @@ final class AppLanguage: Sendable {
     static func bundle(for code: String) -> Bundle { Bundle.main.path(forResource: code, ofType: "lproj").flatMap(Bundle.init) ?? .main }
 
     /// For the plural forms.
-    var locale: Locale { Locale(identifier: code) }
+    var locale: Locale { Self.locale(for: code) }
+
+    /// The clock and the numbers stay those of the phone.
+    static func locale(for code: String, on phone: Locale = .autoupdatingCurrent) -> Locale {
+        var parts = Locale.Components(locale: phone)
+        parts.languageComponents = Locale.Language.Components(languageCode: .init(code), region: phone.region)
+        parts.hourCycle = phone.hourCycle
+        return Locale(components: parts)
+    }
 }
