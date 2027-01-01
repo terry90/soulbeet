@@ -67,7 +67,7 @@ final class AppServices {
         picked: PickedLyrics = PickedLyrics(file: CoreStore().lyrics),
         past: TransferMemory = TransferMemory(file: CoreStore().transfers), phone: any PhoneVolume = SystemVolume(),
         silence: any Silence = SystemSilence(), clipOutput: any ClipOutput = ClipPlayer(), network: URLSessionConfiguration = .ephemeral,
-        storage: DownloadStorage = CoreStore().storage
+        storage: DownloadStorage = CoreStore().storage, noticeTime: Duration = .seconds(4), deleteUndoTime: Duration = .seconds(5)
     ) {
         self.session = session
         self.route = route
@@ -106,7 +106,8 @@ final class AppServices {
         sync.onInboxChanged = { Task { await inbox.refresh() } }
         let downloads = DownloadService(session: session, connection: connection, library: library)
         self.downloads = downloads
-        player = PlayerService(session: session, sync: sync, library: library, connection: connection, engine: engine)
+        player = PlayerService(
+            session: session, sync: sync, library: library, connection: connection, engine: engine, noticeTime: noticeTime)
         let endlessSettings = EndlessSettings { session.core }
         self.endlessSettings = endlessSettings
         endless = Endless(player: player, library: library, choices: { endlessSettings.now }) { session.core }
@@ -122,7 +123,7 @@ final class AppServices {
         let writer = ServerWriter(session: session, connection: connection)
         deleting = Deleting(
             server: DeleteServer(reader: reader, writer: writer), library: library, edits: edits, connection: connection,
-            tell: { [player] in player.tell($0) }, sync: { await sync.syncNow() })
+            undoTime: deleteUndoTime, tell: { [player] in player.tell($0) }, sync: { await sync.syncNow() })
         imports = ImportActions(server: ImportServer(reader: reader, writer: writer), activity: activity)
         care = CareStore(server: CareServer(reader: reader, writer: writer))
         let playlistServer = PlaylistServer(writer: writer)

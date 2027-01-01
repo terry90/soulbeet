@@ -169,7 +169,7 @@ private fun ClipButton(view: ClipView, key: String?, title: String) {
                 Icon(
                     imageVector = if (live != null) Icons.Filled.Stop else Icons.Filled.PlayArrow,
                     contentDescription = null,
-                    tint = if (isReady) colors.leafText else colors.textSecondary,
+                    tint = if (live != null) colors.textPrimary else colors.textSecondary,
                     modifier = Modifier.size(16.dp),
                 )
             }
