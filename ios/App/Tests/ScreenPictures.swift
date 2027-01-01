@@ -1539,6 +1539,7 @@ struct SheetPictures {
             ("discovery", AnyView(NavigationStack { DiscoverySettings() })),
             ("history", AnyView(NavigationStack { HistorySettings() })),
             ("account", AnyView(NavigationStack { AccountSettings(account: stage.account) })),
+            ("password", AnyView(NavigationStack { PasswordScreen() })),
             ("volume", AnyView(NavigationStack { VolumeSettings() })), ("queue", AnyView(NavigationStack { QueueSettings() })),
             ("advanced", AnyView(NavigationStack { AdvancedSettings() })), ("about", AnyView(NavigationStack { AboutPage() })),
         ]
@@ -1569,6 +1570,27 @@ struct SheetPictures {
             #expect(try stage.overflow().width <= 0.5, "\(name)")
             try stage.save("settings-volume-\(name)-\(look)-\(size)")
         }
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func changePassword(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look)
+        let answers: [(String, Result<String?, FfiError>)] = [
+            ("wrong", .failure(.ServerHttp(status: 409, body: "Wrong password."))), ("lost", .failure(.Http(detail: ""))), ("done", .success("fresh")),
+        ]
+        for (name, answer) in answers {
+            let change = PasswordChange()
+            (change.current, change.new, change.again) = ("yesterday", "tomorrow", "tomorrow")
+            stage.core.answers.password = answer
+            _ = await change.send(with: stage.services.session)
+            try await stage.show(NavigationStack { // iOS leaves hidden passwords out of pictures.
+                PasswordScreen(change: change, isShown: true) }, size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-password-\(name)-\(look)-\(size)")
+        }
+        stage.services.sync.setOfflineOnly(true)
+        try await stage.show(NavigationStack { AccountSettings(account: stage.account) }, size: size)
+        try stage.save("settings-account-offline-\(look)-\(size)")
     }
 
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])

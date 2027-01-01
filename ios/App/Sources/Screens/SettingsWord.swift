@@ -180,6 +180,22 @@ enum SettingsWord: String, CaseIterable {
     case disconnectQuestion = "android_settings_disconnect_q"
     case disconnectNow = "android_settings_disconnect_btn"
     case signOutFailed = "settings.session.sign_out_failed"
+    case changePassword = "android_settings_change_password"
+    case aboutChangePassword = "android_settings_pw_desc"
+    case currentPassword = "android_settings_pw_current"
+    case newPassword = "android_settings_pw_new"
+    case confirmPassword = "android_settings_pw_confirm"
+    case showPasswords = "android_settings_pw_show_cd"
+    case hidePasswords = "android_settings_pw_hide_cd"
+    case updatePassword = "android_settings_pw_update"
+    case passwordUpdated = "settings.desktop.password_updated"
+    case enterCurrentPassword = "android_settings_pw_enter_current"
+    case enterNewPassword = "android_settings_pw_enter_new"
+    case passwordsDiffer = "android_settings_pw_mismatch"
+    case wrongPassword = "settings.password.current_incorrect"
+    case defaultPassword = "setup.owner.invalid_password"
+    case passwordNotInNavidrome = "settings.password.owner_unavailable"
+    case noPassword = "settings.sso.no_password"
 
     var text: String { text(in: AppLanguage.shared.bundle) }
 

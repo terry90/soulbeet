@@ -14,6 +14,9 @@ struct AccountSettings: View {
                 LabeledContent(SettingsWord.user.text, value: account.username)
                 LabeledContent(SettingsWord.server.text, value: account.server.host() ?? "")
             }
+            if !services.connection.settings.isOfflineOnly {
+                Section { NavigationLink(SettingsPage.password.title, value: SettingsPage.password) }
+            }
             Section {
                 Button(SettingsWord.disconnect.text, role: .destructive) { Task { await askToLeave() } }
                     .foregroundStyle(Palette.red).disabled(isLeaving)

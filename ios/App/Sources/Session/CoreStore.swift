@@ -4,6 +4,8 @@ import SoulbeetCore
 /// The core's calls that a session needs. Tests put their own core behind it.
 protocol SessionCore: AnyObject, Sendable {
     func setSoulbeetAuth(auth: FfiSoulbeetAuth) async throws
+    /// Takes over the new session that the server answers with, and returns it.
+    func changePassword(currentPassword: String, newPassword: String) async throws -> String?
     func fetchBootstrap() async throws -> FfiClientBootstrap?
     func setNavidromeCredentials(creds: FfiNavidromeCredentials) async throws
     func drainOutboxLast() async throws

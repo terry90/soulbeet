@@ -337,35 +337,19 @@ private struct PasswordField: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            Group {
-                if isShown {
-                    TextField("", text: $password, prompt: hint(SignInWord.password.text))
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                } else {
-                    SecureField("", text: $password, prompt: hint(SignInWord.password.text))
-                }
-            }
-            .textContentType(.password)
-            .focused(isFocused)
-            .submitLabel(.go)
-            .onSubmit(submit)
-            .accessibilityLabel(SignInWord.password.text)
-            Button((isShown ? SignInWord.hidePassword : .showPassword).text, systemImage: isShown ? "eye.slash" : "eye") {
+            SecretInput(text: $password, isShown: isShown, prompt: hint(SignInWord.password.text))
+                .textContentType(.password)
+                .focused(isFocused)
+                .submitLabel(.go)
+                .onSubmit(submit)
+                .accessibilityLabel(SignInWord.password.text)
+            EyeButton((isShown ? SignInWord.hidePassword : .showPassword).text, isShown: isShown) {
                 let wasTyping = isFocused.wrappedValue
                 isShown.toggle()
                 // The other field is a new one.
                 if wasTyping { Task { isFocused.wrappedValue = true } }
             }
-            .labelStyle(.iconOnly)
-            // Larger, it would not fit in the field.
-            .font(.system(size: 17))
-            .buttonStyle(.plain)
-            .foregroundStyle(Palette.textMuted)
-            .frame(width: 44, height: 44)
-            .contentShape(.rect)
-            // As large as a finger, without making the field larger.
-            .padding(.trailing, -10).padding(.vertical, -8)
+            .padding(.trailing, -10)
         }
         .fieldBox()
     }

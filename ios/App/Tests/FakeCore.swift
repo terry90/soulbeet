@@ -17,6 +17,10 @@ final class FakeCore: SessionCore {
         var bootstrap: Result<FfiClientBootstrap?, FfiError> = .success(.with(navidrome: .fake))
         var drain: Result<Void, FfiError> = .success(())
         var drainHangs = false
+        /// The new session that comes with a new password.
+        var password: Result<String?, FfiError> = .success("fresh")
+        /// Runs while a request is on its way.
+        var onTheWay: (@Sendable () async -> Void)?
         var summary: Result<FfiOutboxSummary, FfiError> = .success(
             FfiOutboxSummary(pendingCount: 0, deadLetterCount: 0, oldestPendingAt: nil, lastError: nil))
         var downloads = 0
@@ -205,9 +209,18 @@ final class FakeCore: SessionCore {
         if case .sessionCookie(let token) = auth { journal.add("auth \(token)") }
     }
 
+    func changePassword(currentPassword: String, newPassword: String) async throws -> String? {
+        journal.add("password \(currentPassword) \(newPassword)")
+        let answer = answers.password
+        await answers.onTheWay?()
+        return try answer.get()
+    }
+
     func fetchBootstrap() async throws -> FfiClientBootstrap? {
         journal.add("bootstrap")
-        return try answers.bootstrap.get()
+        let answer = answers.bootstrap
+        await answers.onTheWay?()
+        return try answer.get()
     }
 
     func setNavidromeCredentials(creds: FfiNavidromeCredentials) async throws { journal.add("navidrome") }

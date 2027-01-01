@@ -200,6 +200,20 @@ final class SyncServiceTests {
         #expect(count("connect") - count("disconnect") == (last ? 1 : 0), "\(journal.all)")
     }
 
+    /// The answer to the old session arrives after the new one.
+    @Test func aNewPasswordDuringASyncKeepsTheSession() async throws {
+        await session.start()
+        core.answers.bootstrap = .failure(.ServerHttp(status: 401, body: ""))
+        core.answers.onTheWay = { [core, session] in
+            core.answers.onTheWay = nil
+            core.answers.bootstrap = .success(.with(navidrome: .fake))
+            try? await session.changePassword(from: "a", to: "b")
+        }
+        await sync.syncNow()
+        #expect(session.state == .signedIn(Account(server: server.url, userID: "u1", username: "alice")))
+        #expect(sync.status == .idle && sync.lastSync != nil)
+    }
+
     @Test func connectsAfterSigningInOnScreen() async throws {
         sync.screenChanged(isOnScreen: true)
         try await quiet()

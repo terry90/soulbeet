@@ -97,6 +97,7 @@ final class SyncService {
         guard !connection.settings.isOfflineOnly else { return status = .offline }
         status = .syncing
         let result: Status
+        let renewals = session.renewals
         do {
             if !session.isConnected { try await connect() }
             beforeSync()
@@ -108,6 +109,9 @@ final class SyncService {
                 _ = try await core.syncNow(forceFull: false)
             }
             result = .idle
+        } catch SignInError.sessionEnded where session.renewals != renewals {
+            syncAgain = true
+            return status = .idle
         } catch {
             result = outcome(of: error)
         }

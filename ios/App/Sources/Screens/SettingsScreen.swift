@@ -4,7 +4,7 @@ import SwiftUI
 enum SettingsPage: CaseIterable {
     case general, library, discovery, account, advanced, about
     /// Inside another one. Only a search leads straight to it.
-    case downloads, volume, queue, taste, history
+    case downloads, volume, queue, taste, history, password
 
     static let first = allCases.filter { $0.outer == nil }
 
@@ -14,6 +14,7 @@ enum SettingsPage: CaseIterable {
         case .downloads: .library
         case .volume, .queue: .advanced
         case .taste, .history: .discovery
+        case .password: .account
         default: nil
         }
     }
@@ -31,6 +32,7 @@ enum SettingsPage: CaseIterable {
         case .queue: SettingsWord.queue.text
         case .taste: SettingsWord.taste.text
         case .history: SettingsWord.history.text
+        case .password: SettingsWord.changePassword.text
         }
     }
 
@@ -43,7 +45,7 @@ enum SettingsPage: CaseIterable {
         case .account: SettingsWord.aboutAccount.text
         case .advanced: SettingsWord.aboutAdvanced.text
         case .about: SettingsWord.aboutAbout.text
-        case .downloads, .volume, .queue, .taste, .history: outer?.title ?? ""
+        case .downloads, .volume, .queue, .taste, .history, .password: outer?.title ?? ""
         }
     }
 
@@ -68,6 +70,7 @@ enum SettingsPage: CaseIterable {
         case .queue: [SettingsWord.songsToAdd, .addWhenLeft, .previews].map(\.text)
         case .taste: [SettingsWord.homeCountry, .weatherCity, .liveLocation, .localBalance].map(\.text)
         case .history: [SettingsWord.previews.text]
+        case .password: [SettingsWord.currentPassword, .newPassword, .confirmPassword].map(\.text)
         }
     }
 
@@ -96,6 +99,7 @@ enum SettingsPage: CaseIterable {
         case .queue: "text.line.first.and.arrowtriangle.forward"
         case .taste: "cloud.sun"
         case .history: "clock.arrow.circlepath"
+        case .password: "key"
         }
     }
 }
@@ -158,6 +162,7 @@ struct SettingsScreen: View {
                 case .queue: QueueSettings()
                 case .taste: TasteSettingsPage()
                 case .history: HistorySettings()
+                case .password: PasswordScreen()
                 }
             }
         }

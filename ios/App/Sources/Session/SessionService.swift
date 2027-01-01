@@ -28,6 +28,9 @@ final class SessionService {
     private(set) var core: (any SessionCore)?
     /// Whether the core has the account's details and its Navidrome address. It keeps them only in memory.
     private(set) var isConnected = false
+    /// Grows with every new session of the same account. An answer to an older one says nothing about it.
+    private(set) var renewals = 0
+    private var isChangingPassword = false
     /// Whether the server has the covers of its catalog. Nil until it was asked.
     private(set) var servesCovers: Bool?
     /// Whether the server looks for previews of songs that are not in the library.
@@ -163,7 +166,34 @@ final class SessionService {
         }
     }
 
+    /// The server ends every session of the account and gives this iPhone a new one.
+    func changePassword(from current: String, to new: String) async throws {
+        // A renewal in this moment would bring a session that ends right away.
+        while isBusy { try await Task.sleep(for: .milliseconds(50)) }
+        guard case .signedIn = state, let core, let saved else { throw SignInError.sessionEnded }
+        (isBusy, isChangingPassword) = (true, true)
+        defer { (isBusy, isChangingPassword) = (false, false) }
+        do {
+            guard let token = try await core.changePassword(currentPassword: current, newPassword: new), self.saved == saved else { return }
+            var renewed = saved
+            renewed.token = token
+            renewed.renewedAt = now()
+            self.saved = renewed
+            renewals += 1
+            // The account's details can hold the old password.
+            isConnected = false
+            // The password is new either way. Without this, only the next start asks for it.
+            try? store.save(renewed)
+        } catch FfiError.ServerHttp(status: 401, _) {
+            isChangingPassword = false
+            if self.saved == saved { sessionEnded() }
+            throw SignInError.sessionEnded
+        }
+    }
+
     func sessionEnded() {
+        // The server ends the old session before its answer brings the new one.
+        guard !isChangingPassword else { return }
         if case .signedIn(let account) = state { state = .ended(account) }
     }
 
@@ -218,6 +248,7 @@ final class SessionService {
     private func use(_ session: SavedSession, in core: any SessionCore) async throws {
         try store.save(session)
         saved = session
+        renewals += 1
         // The core drops the account's details with the old session.
         isConnected = false
         try await core.setSoulbeetAuth(auth: .sessionCookie(token: session.token))

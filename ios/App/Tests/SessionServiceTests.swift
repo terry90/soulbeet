@@ -224,6 +224,49 @@ final class SessionServiceTests {
         #expect(!journal.all.contains("delete"))
     }
 
+    // MARK: A new password
+
+    /// The server ends all sessions, so the new one has to be kept.
+    @Test func aNewPasswordKeepsThisIPhoneSignedIn() async throws {
+        try saveSession()
+        await service.start()
+        now += 50
+        try await service.changePassword(from: "a", to: "b")
+        #expect(journal.all == ["open alice old", "password a b"])
+        #expect(service.state == .signedIn(account()) && !service.isConnected)
+        #expect(try store.load() == SavedSession(account: account(), token: "fresh", renewedAt: now, isLeaving: false))
+    }
+
+    /// Another request can hear of the end of the old session first.
+    @Test func theOldSessionMayEndMeanwhile() async throws {
+        try saveSession()
+        await service.start()
+        core.answers.onTheWay = { [service] in await service?.sessionEnded() }
+        try await service.changePassword(from: "a", to: "b")
+        #expect(service.state == .signedIn(account()))
+        service.sessionEnded()
+        #expect(service.state == .ended(account()))
+    }
+
+    @Test(arguments: [401, 409, 500])
+    func aRefusedPasswordChangesNothing(status: UInt16) async throws {
+        try saveSession()
+        await service.start()
+        core.answers.password = .failure(.ServerHttp(status: status, body: ""))
+        await #expect(throws: (any Error).self) { try await service.changePassword(from: "a", to: "b") }
+        #expect(service.state == (status == 401 ? .ended(account()) : .signedIn(account())))
+        #expect(try store.load()?.token == "old")
+    }
+
+    /// From a server that does not end sessions.
+    @Test func keepsTheSessionWithoutANewOne() async throws {
+        try saveSession()
+        await service.start()
+        core.answers.password = .success(nil)
+        try await service.changePassword(from: "a", to: "b")
+        #expect(try store.load()?.token == "old" && service.state == .signedIn(account()))
+    }
+
     // MARK: Signing out
 
     @Test func signsOutInOrder() async throws {
