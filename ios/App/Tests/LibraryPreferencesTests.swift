@@ -1,0 +1,78 @@
+import SoulbeetCore
+import Testing
+
+@testable import Soulbeet
+
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct LibraryPreferencesTests {
+    private let core = FakeCore()
+    private let preferences: LibraryPreferences
+
+    init() { preferences = LibraryPreferences { [core] in core } }
+
+    @Test func readsWhatTheServerSays() async {
+        #expect(preferences.isOn(.shares) == nil && preferences.isOn(.wordTiming) == nil)
+        await preferences.load()
+        #expect(preferences.isOn(.shares) == true && preferences.isOn(.wordTiming) == false && !preferences.isMissing)
+        #expect(core.journal.all == ["ask preferences"])
+    }
+
+    /// Older servers do not look for word timing.
+    @Test func knowsWhatTheServerDoesNotOffer() async {
+        core.answers.preferences?.lrclibWordTiming = nil
+        await preferences.load()
+        #expect(preferences.isOn(.shares) == true && preferences.isOn(.wordTiming) == nil)
+    }
+
+    @Test(arguments: [(LibraryPreferences.Choice.shares, false, "accept shares false"), (.wordTiming, true, "word timing true")])
+    func savesForTheAccount(choice: LibraryPreferences.Choice, on: Bool, sent: String) async throws {
+        await preferences.load()
+        core.answers.holdsPreferences = true
+        async let saved: Void = preferences.set(choice, on)
+        while core.journal.all.last != sent { try await Task.sleep(for: .milliseconds(5)) }
+        // It shows at once, and nothing else can be changed until then.
+        #expect(preferences.isOn(choice) == on && preferences.saving == choice)
+        await preferences.set(choice, !on)
+        core.answers.holdsPreferences = false
+        await saved
+        #expect(preferences.isOn(choice) == on && preferences.saving == nil && preferences.notSaved == nil)
+        #expect(core.journal.all == ["ask preferences", sent])
+    }
+
+    /// The switch must show what the server really does.
+    @Test func goesBackWhenSavingFails() async {
+        await preferences.load()
+        core.answers.preferenceError = .Http(detail: "")
+        await preferences.set(.shares, false)
+        #expect(preferences.isOn(.shares) == true && preferences.notSaved == .shares && preferences.saving == nil)
+        core.answers.preferenceError = nil
+        await preferences.set(.shares, false)
+        #expect(preferences.isOn(.shares) == false && preferences.notSaved == nil)
+    }
+
+    @Test func aFailedLookCanBeRepeated() async {
+        core.answers.preferenceError = .Http(detail: "")
+        await preferences.load()
+        #expect(preferences.isMissing && preferences.isOn(.shares) == nil)
+        core.answers.preferenceError = nil
+        await preferences.load()
+        #expect(!preferences.isMissing && preferences.isOn(.shares) == true)
+    }
+
+    @Test func changesNothingBeforeItKnows() async {
+        await preferences.set(.shares, false)
+        #expect(core.journal.all.isEmpty)
+    }
+
+    /// An answer for one account says nothing about the next one.
+    @Test func forgetsTheAccount() async throws {
+        core.answers.holdsPreferences = true
+        async let asked: Void = preferences.load()
+        while core.journal.all.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+        preferences.close()
+        core.answers.holdsPreferences = false
+        await asked
+        #expect(preferences.isOn(.shares) == nil && !preferences.isMissing)
+    }
+}

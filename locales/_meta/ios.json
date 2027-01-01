@@ -245,5 +245,9 @@
   "ios.settings.open_phone_settings": {
     "max_chars": 40,
     "context": "Row that opens the page of Soulbeet in the settings of the iPhone"
+  },
+  "ios.settings.last_synced": {
+    "max_chars": 32,
+    "context": "Row in Settings > My Library. The time of the last library sync stands at its end"
   }
 }

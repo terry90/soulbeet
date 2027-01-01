@@ -77,6 +77,11 @@ final class FakeCore: SessionCore {
         var refusedRatings: [RefusedRating] = []
         var refusedDecisions: [FfiRefusedDecision] = []
 
+        // What the account allows. Without it, the server gives no answer.
+        var preferences: FfiLibraryPreferences? = FfiLibraryPreferences(acceptShares: true, lrclibWordTiming: false)
+        var preferenceError: FfiError?
+        var holdsPreferences = false
+
         // Transfers
         var transfers = FfiTransferSnapshot.fake()
         var holdsTransfers = false
@@ -655,6 +660,30 @@ final class FakeCore: SessionCore {
 
     func listDiscoveryTriage(pendingOnly: Bool) async throws -> [FfiDiscoveryTrack] {
         answers.triage.filter { !pendingOnly || $0.status == "pending" }
+    }
+
+    // MARK: What the account allows
+
+    private func answerPreferences(_ line: String) async throws -> FfiLibraryPreferences {
+        journal.add(line)
+        while answers.holdsPreferences { try? await Task.sleep(for: .milliseconds(5)) }
+        if let error = answers.preferenceError { throw error }
+        guard let preferences = answers.preferences else { throw FfiError.Http(detail: "") }
+        return preferences
+    }
+
+    func getLibraryPreferences() async throws -> FfiLibraryPreferences { try await answerPreferences("ask preferences") }
+
+    func setAcceptShares(acceptShares: Bool) async throws -> Bool {
+        _ = try await answerPreferences("accept shares \(acceptShares)")
+        state.withLock { $0.preferences?.acceptShares = acceptShares }
+        return acceptShares
+    }
+
+    func setLrclibWordTiming(enabled: Bool) async throws -> Bool {
+        _ = try await answerPreferences("word timing \(enabled)")
+        state.withLock { $0.preferences?.lrclibWordTiming = enabled }
+        return enabled
     }
 
     func oneStarDeletion() -> Bool? { answers.oneStar }

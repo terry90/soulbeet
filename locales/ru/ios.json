@@ -72,5 +72,6 @@
   "ios.settings.look": "Стиль",
   "ios.settings.look_classic": "Классический",
   "ios.settings.alerts_blocked": "iOS блокирует уведомления Soulbeet.",
-  "ios.settings.open_phone_settings": "Открыть настройки iPhone"
+  "ios.settings.open_phone_settings": "Открыть настройки iPhone",
+  "ios.settings.last_synced": "Последняя синхронизация"
 }

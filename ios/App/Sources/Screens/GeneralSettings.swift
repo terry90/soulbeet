@@ -29,7 +29,7 @@ struct GeneralSettings: View {
                 // Retry belongs to the words above it.
                 .listRowSeparator(endless.canRetry ? .hidden : .automatic, edges: .bottom)
                 if endless.canRetry {
-                    RetryQueue().alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }.listRowSeparator(.hidden, edges: .top)
+                    RetryButton { await endless.load(replay: true) }.alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }.listRowSeparator(.hidden, edges: .top)
                 } else {
                     NavigationLink(SettingsPage.queue.title, value: SettingsPage.queue)
                 }
@@ -181,7 +181,7 @@ struct QueueSettings: View {
                     VStack(alignment: .leading, spacing: 12) {
                         // Here nothing else tells that it needs an answer.
                         SettingNote(text: note.word.text, isProblem: note.isProblem || endless.state == .conflict, hasSign: note.isProblem)
-                        if endless.state == .conflict { ConflictAnswers() } else if endless.canRetry { RetryQueue() }
+                        if endless.state == .conflict { ConflictAnswers() } else if endless.canRetry { RetryButton { await endless.load(replay: true) } }
                     }
                     .listRowBackground(Color.clear)
                 } header: {
@@ -235,11 +235,12 @@ private struct ConflictAnswers: View {
     }
 }
 
-private struct RetryQueue: View {
-    @Environment(AppServices.self) private var services
+/// Below the words that say what did not work.
+struct RetryButton: View {
+    let action: () async -> Void
 
     var body: some View {
-        Button { Task { await services.endlessSettings.load(replay: true) } } label: {
+        Button { Task { await action() } } label: {
             Text(SettingsWord.retry.text).frame(maxWidth: .infinity)
         }
         .buttonStyle(OutlinedButton())

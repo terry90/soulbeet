@@ -12,10 +12,10 @@ struct SettingsSearchTests {
     }
 
     @Test(arguments: [
-        ("quality", SettingsPage.downloads, "Wi-Fi Quality"), (" THEME ", .general, "Theme"), ("offline", .library, "Offline Only"),
+        ("quality", SettingsPage.downloads, "Wi-Fi Quality"), (" THEME ", .general, "Theme"), ("offline", .library, "Offline only"),
         ("concurrent", .downloads, "Concurrent Downloads"), ("sign out", .account, "Sign Out"), ("songs to", .queue, "Songs to add"),
         ("method", .volume, "Volume method"), ("previews", .queue, "Include Discovery previews"),
-        ("licen", .about, "License"),
+        ("licen", .about, "License"), ("receive", .library, "Receive shared music"), ("word", .library, "Look up word timing"),
     ])
     func findsThePageOfASetting(words: String, page: SettingsPage, setting: String) {
         #expect(found(words) == [SettingsHit(page: page, setting: setting)])
@@ -38,7 +38,7 @@ struct SettingsSearchTests {
     /// Otherwise a search would lead to a page without the setting.
     @Test func everySettingIsInThePages() throws {
         let screens = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../Sources/Screens")
-        let source = try ["SettingsPages", "GeneralSettings", "MixSettingsScreen"]
+        let source = try ["SettingsPages", "GeneralSettings", "LibrarySettings", "MixSettingsScreen"]
             .map { try String(contentsOf: screens.appending(path: "\($0).swift"), encoding: .utf8) }.joined()
         for page in SettingsPage.allCases {
             #expect(!page.settings.isEmpty)

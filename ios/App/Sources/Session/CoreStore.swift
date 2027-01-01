@@ -142,6 +142,10 @@ protocol SessionCore: AnyObject, Sendable {
     func resolveImportChoice(item: String, choice: FfiImportChoice, job: String?) async throws
 
     func listDiscoveryTriage(pendingOnly: Bool) async throws -> [FfiDiscoveryTrack]
+    /// Also asks whether the account deletes songs rated one star.
+    func getLibraryPreferences() async throws -> FfiLibraryPreferences
+    func setAcceptShares(acceptShares: Bool) async throws -> Bool
+    func setLrclibWordTiming(enabled: Bool) async throws -> Bool
     /// Whether the account deletes library songs rated one star. Nil when nobody could ask, which does not mean no.
     func oneStarDeletion() -> Bool?
     func refreshOneStarDeletion() async throws -> Bool?

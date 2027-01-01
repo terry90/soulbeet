@@ -30,6 +30,7 @@ final class AppServices {
     let imports: ImportActions
     let care: CareStore
     let discoveryPlays: DiscoveryPlays
+    let libraryPreferences: LibraryPreferences
     let mixSettings: MixSettings
     let recorder: ListenRecorder
     let transfers: TransferStore
@@ -87,6 +88,8 @@ final class AppServices {
         library = LibraryStore(choices: choices) { session.core }
         artwork = ArtworkStore { session.core }
         discoveryPlays = DiscoveryPlays { session.core }
+        let libraryPreferences = LibraryPreferences { session.core }
+        self.libraryPreferences = libraryPreferences
         mixSettings = MixSettings(connection: connection) { session.core }
         let records = TransferRecords(writer: ServerWriter(session: session, connection: connection))
         let transfers = TransferStore(memory: past, end: { try await records.end(of: $0) }) { session.core }
@@ -275,6 +278,7 @@ final class AppServices {
             // Only now, so that the saved queue keeps its songs.
             endless.close()
             endlessSettings.close()
+            libraryPreferences.close()
             // Closing stopped the music, which records and sends the last place.
             await recorder.finishWriting()
         }

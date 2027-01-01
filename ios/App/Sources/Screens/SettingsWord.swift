@@ -70,8 +70,44 @@ enum SettingsWord: String, CaseIterable {
     case classic = "ios.settings.look_classic"
     case alertsBlocked = "ios.settings.alerts_blocked"
     case openPhoneSettings = "ios.settings.open_phone_settings"
+    case offlineOnly = "modal.offline_only"
+    case aboutOfflineOnly = "modal.offline_hint_phone"
+    case receiveShares = "android_settings_accept_shares"
+    case aboutReceiveShares = "android_settings_accept_shares_sub"
+    case sharesOffline = "android_settings_accept_shares_offline"
+    case shareHistory = "android_settings_share_history"
+    case loadingChoice = "android_settings_loading_pref"
+    case choicesFailed = "settings.load_failed"
+    case saving = "android_settings_saving"
+    case lyrics = "android_player_lyrics"
+    case wordTiming = "settings.lyrics.word_timing"
+    case aboutWordTiming = "settings.lyrics.word_timing_desc"
+    case accountOffline = "settings.desktop.offline"
+    case librarySync = "android_settings_sync_title"
+    case lastSynced = "ios.settings.last_synced"
+    case refreshLibrary = "android_settings_sync_now"
+    case syncing = "android_common_syncing"
+    case syncUnfinished = "settings.desktop.activity.sync_unfinished"
+    case serverAway = "errors.server_unreachable"
+    case pendingChanges = "settings.desktop.activity.pending_offline_title"
+    case aboutPendingChanges = "settings.desktop.activity.pending_offline_desc"
+    case nothingPending = "settings.desktop.activity.pending_offline_empty"
+    case pendingCount = "android_settings_outbox_summary"
+    case failed = "downloads.state_failed"
+    case hearted = "settings.desktop.activity.change_favorite"
+    case unhearted = "settings.desktop.activity.change_unfavorite"
+    case rated = "settings.desktop.activity.change_rating"
+    case unrated = "settings.desktop.activity.change_unrated"
+    case kept = "settings.desktop.activity.change_keep"
+    case dropped = "settings.desktop.activity.change_drop"
+    case played = "settings.desktop.activity.change_play"
 
     var text: String { text(in: AppLanguage.shared.bundle) }
 
     func text(in bundle: Bundle) -> String { bundle.localizedString(forKey: rawValue, value: nil, table: "Settings") }
+
+    /// With names in the places of `{name}`.
+    func text(_ values: [String: String]) -> String {
+        values.reduce(text) { text, value in text.replacing("{\(value.key)}", with: value.value) }
+    }
 }

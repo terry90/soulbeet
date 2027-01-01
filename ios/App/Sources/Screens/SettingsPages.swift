@@ -1,43 +1,5 @@
 import SwiftUI
 
-struct LibrarySettings: View {
-    @Environment(AppServices.self) private var services
-    @State private var changes: [WaitingChange] = []
-
-    var body: some View {
-        CardList {
-            Section {
-                Switch(
-                    "Offline Only",
-                    isOn: Binding { services.connection.settings.isOfflineOnly } set: { services.sync.setOfflineOnly($0) })
-            } footer: {
-                ListNote("Offline Only plays downloaded music.")
-            }
-            Section {
-                NavigationLink { DownloadSettings() } label: {
-                    LabeledContent("Downloads", value: services.downloads.stats.map { sizeText($0.totalAudioBytes) } ?? "")
-                }
-            }
-            if let last = services.sync.lastSync {
-                Section { LabeledContent("Last Synced", value: last.formatted(.dateTime.hour().minute())) }
-            }
-            if !changes.isEmpty {
-                Section {
-                    NavigationLink {
-                        WaitingChangesScreen(changes: changes, reload: loadChanges)
-                    } label: {
-                        LabeledContent("Waiting Changes", value: changes.count.formatted())
-                    }
-                }
-            }
-        }
-        .pageTop(SettingsPage.library.title)
-        .task(id: services.moment) { await loadChanges() }
-    }
-
-    private func loadChanges() async { changes = await services.waitingChanges() }
-}
-
 struct DownloadSettings: View {
     @Environment(AppServices.self) private var services
     @State private var favorites = 0
