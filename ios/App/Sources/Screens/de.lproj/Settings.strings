@@ -170,6 +170,7 @@
 "settings.rail_server" = "Server";
 "android_settings_disconnect_server" = "Vom Server trennen";
 "android_settings_disconnect_q" = "Vom Server trennen?";
+"ios.settings.disconnect_body" = "Beim Trennen werden Anmeldedaten, private Downloads und ungesendete Änderungen gelöscht.";
 "android_settings_disconnect_btn" = "Trennen";
 "settings.session.sign_out_failed" = "Abmeldung fehlgeschlagen: {error}";
 "android_settings_change_password" = "Passwort ändern";

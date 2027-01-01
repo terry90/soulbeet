@@ -1224,6 +1224,32 @@ struct SheetPictures {
         try await page("one-failed", MixPage(mix: mix))
     }
 
+    /// What a screen reader finds, and can press.
+    private func element(in parent: NSObject, _ fits: @escaping (NSObject) -> Bool) -> NSObject? {
+        if parent.isAccessibilityElement, fits(parent) { return parent }
+        let inside = (parent.accessibilityElements as? [NSObject] ?? []) + ((parent as? UIView)?.subviews ?? [])
+        return inside.lazy.compactMap { element(in: $0, fits) }.first
+    }
+
+    /// Also when nothing would be lost: signing in again takes a moment.
+    @Test(arguments: Look.allCases, [0, 2])
+    func disconnectingAsksFirst(look: Look, downloads: Int) async throws {
+        let stage = try await Stage(look: look) { $0.downloads = downloads }
+        try await stage.show(NavigationStack { AccountSettings(account: stage.account) })
+        let window = try #require(stage.window)
+        let button = try #require(element(in: window) { $0.accessibilityLabel == SettingsWord.disconnect.text })
+        #expect(button.accessibilityActivate())
+        try await stage.settle()
+        #expect(stage.services.session.state == .signedIn(stage.account))
+        try stage.save("disconnect-\(downloads)-\(look)")
+        let windows = (window.windowScene?.windows ?? [window]).reversed()
+        #expect(windows.contains { element(in: $0) { $0.accessibilityLabel == SettingsWord.aboutDisconnect.text } != nil })
+        let leave = try #require(windows.lazy.compactMap { element(in: $0) { $0.accessibilityLabel == SettingsWord.disconnectNow.text && $0.accessibilityTraits.contains(.button) } }.first)
+        #expect(leave.accessibilityActivate())
+        for _ in 0..<200 where stage.services.session.state != .signedOut { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(stage.services.session.state == .signedOut)
+    }
+
     /// The words of a mix lead to its page. Its switch asks before it stops the mix.
     @Test(arguments: Look.allCases)
     func aMixHasAPageAndASwitch(look: Look) async throws {
@@ -1232,11 +1258,6 @@ struct SheetPictures {
         try await stage.show(NavigationStack { DiscoverySettings() })
         func stack(in controller: UIViewController?) -> UINavigationController? {
             controller as? UINavigationController ?? controller?.children.lazy.compactMap(stack).first
-        }
-        func element(in parent: NSObject, _ fits: @escaping (NSObject) -> Bool) -> NSObject? {
-            if parent.isAccessibilityElement, fits(parent) { return parent }
-            let inside = (parent.accessibilityElements as? [NSObject] ?? []) + ((parent as? UIView)?.subviews ?? [])
-            return inside.lazy.compactMap { element(in: $0, fits) }.first
         }
         let window = try #require(stage.window)
         let pages = try #require(stack(in: window.rootViewController))

@@ -178,6 +178,7 @@ enum SettingsWord: String, CaseIterable {
     case server = "settings.rail_server"
     case disconnect = "android_settings_disconnect_server"
     case disconnectQuestion = "android_settings_disconnect_q"
+    case aboutDisconnect = "ios.settings.disconnect_body"
     case disconnectNow = "android_settings_disconnect_btn"
     case signOutFailed = "settings.session.sign_out_failed"
     case changePassword = "android_settings_change_password"

@@ -170,6 +170,7 @@
 "settings.rail_server" = "Server";
 "android_settings_disconnect_server" = "Disconnect from server";
 "android_settings_disconnect_q" = "Disconnect from server?";
+"ios.settings.disconnect_body" = "Disconnecting removes your sign-in details, private downloads and unsent changes.";
 "android_settings_disconnect_btn" = "Disconnect";
 "settings.session.sign_out_failed" = "Sign-out failed: {error}";
 "android_settings_change_password" = "Change password";

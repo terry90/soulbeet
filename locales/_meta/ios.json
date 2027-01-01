@@ -306,5 +306,9 @@
   "ios.settings.local_share": {
     "max_chars": 36,
     "context": "Beside Local Music Balance. The end of android_discover_local_balance"
+  },
+  "ios.settings.disconnect_body": {
+    "max_chars": 160,
+    "context": "Question before disconnecting. The first sentence of android_settings_disconnect_body: the iPhone app has no shared folders"
   }
 }

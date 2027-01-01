@@ -170,6 +170,7 @@
 "settings.rail_server" = "Servidor";
 "android_settings_disconnect_server" = "Desconectar del servidor";
 "android_settings_disconnect_q" = "¿Desconectar del servidor?";
+"ios.settings.disconnect_body" = "Al desconectarte se borran tus datos de acceso, descargas privadas y cambios sin enviar.";
 "android_settings_disconnect_btn" = "Desconectar";
 "settings.session.sign_out_failed" = "Error al cerrar sesión: {error}";
 "android_settings_change_password" = "Cambiar contraseña";

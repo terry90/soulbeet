@@ -4,7 +4,6 @@ struct AccountSettings: View {
     let account: Account
     @Environment(AppServices.self) private var services
     @State private var isLeaving = false
-    @State private var loss: Loss?
     @State private var isAskingToLeave = false
     @State private var error: String?
 
@@ -26,7 +25,7 @@ struct AccountSettings: View {
                 .disabled(isOfflineOnly)
             }
             Section {
-                Button(SettingsWord.disconnect.text, role: .destructive) { Task { await askToLeave() } }
+                Button(SettingsWord.disconnect.text, role: .destructive) { isAskingToLeave = true }
                     .foregroundStyle(Palette.red).disabled(isLeaving)
             }
         }
@@ -35,7 +34,7 @@ struct AccountSettings: View {
             Button(SignInWord.cancel.text, role: .cancel) {}
             Button(SettingsWord.disconnectNow.text, role: .destructive) { Task { await leave() } }
         } message: {
-            Text(lossText(loss))
+            Text(SettingsWord.aboutDisconnect.text)
         }
         .question(SettingsWord.disconnect.text, isPresented: Binding { error != nil } set: { if !$0 { error = nil } }) {
         } message: {
@@ -43,16 +42,9 @@ struct AccountSettings: View {
         }
     }
 
-    private func askToLeave() async {
+    private func leave() async {
         isLeaving = true
         defer { isLeaving = false }
-        // A drop that can still be undone counts too.
-        await services.edits.sendDrop()
-        loss = await services.session.whatWouldBeLost()
-        if loss?.isNothing == true { await leave() } else { isAskingToLeave = true }
-    }
-
-    private func leave() async {
         do { try await services.session.signOut() } catch { self.error = plainText(error) }
     }
 }
