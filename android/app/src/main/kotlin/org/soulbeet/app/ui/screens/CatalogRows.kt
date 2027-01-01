@@ -676,12 +676,12 @@ private fun CatalogSlotButton(
     }
 }
 
-/** Plays what the library has: full where a preview is a ring of the same size. */
+/** A solid circle plays the full track or album. An outline plays a preview. */
 @Composable
 private fun PlayDisc() {
     val colors = LocalSoulbeetColors.current
-    Box(Modifier.size(28.dp).background(colors.surfaceHighest, CircleShape), contentAlignment = Alignment.Center) {
-        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = colors.leafText, modifier = Modifier.size(16.dp))
+    Box(Modifier.size(28.dp).background(colors.leafSolid, CircleShape), contentAlignment = Alignment.Center) {
+        Icon(Icons.Filled.PlayArrow, contentDescription = null, tint = colors.leafInk, modifier = Modifier.size(20.dp))
     }
 }
 

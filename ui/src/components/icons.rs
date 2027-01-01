@@ -203,13 +203,12 @@ pub fn IconPlay(
     }
 }
 
-/// Plays what the library has, in a row: full where a preview is a ring of the same size. The
-/// button around it is a `group/play`.
+/// A solid circle plays the full track or album. An outline plays a preview.
 #[component]
 pub fn PlayDisc() -> Element {
     rsx! {
-        span { class: "w-[30px] h-[30px] rounded-full inline-flex items-center justify-center bg-beet-surface-highest text-beet-leaf-text group-enabled/play:group-hover/play:bg-beet-leaf-solid group-enabled/play:group-hover/play:text-beet-leaf-ink transition-colors duration-150",
-            IconPlay { size: 12, filled: true, class: "ml-[2px]" }
+        span { class: "w-[30px] h-[30px] rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink group-enabled/play:group-hover/play:bg-beet-leaf-text transition-colors duration-150",
+            IconPlay { size: 14, filled: true, class: "ml-[2px]" }
         }
     }
 }
