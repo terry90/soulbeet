@@ -166,3 +166,9 @@
 "discover.live_weather_unavailable" = "Location unavailable; using saved city or IP weather";
 "discover.local_music_balance" = "Local Music Balance";
 "ios.settings.local_share" = "{local}% Local · {intl}% Intl";
+"settings.account.fallback_user" = "User";
+"settings.rail_server" = "Server";
+"android_settings_disconnect_server" = "Disconnect from server";
+"android_settings_disconnect_q" = "Disconnect from server?";
+"android_settings_disconnect_btn" = "Disconnect";
+"settings.session.sign_out_failed" = "Sign-out failed: {error}";

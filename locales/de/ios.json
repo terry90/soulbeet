@@ -16,7 +16,6 @@
   "ios.sign_in.scan_exposed": "Die Verbindung zu diesem Server ist nicht verschlüsselt. Andere im Netzwerk können mitlesen, was du sendest.",
   "ios.sign_in.replace_title": "Mediathek ersetzen?",
   "ios.sign_in.replace_message": "Du meldest dich als {username} an. Das ist ein anderes Konto.",
-  "ios.sign_out.title": "Abmelden?",
   "ios.loss.library": "Die Mediathek wird von diesem iPhone gelöscht. Änderungen, die noch nicht an den Server gesendet wurden, können verloren gehen.",
   "ios.loss.changes": {
     "one": "{count} Änderung, die noch nicht an den Server gesendet wurde, geht verloren.",

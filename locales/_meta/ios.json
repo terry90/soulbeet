@@ -84,11 +84,6 @@
   "ios.sign_in.replace_message": {
     "context": "Before the sentences that say what is lost"
   },
-  "ios.sign_out.title": {
-    "slot": "dialog_title",
-    "max_chars": 24,
-    "context": "Question before signing out"
-  },
   "ios.loss.library": {
     "context": "What is lost by signing out or changing accounts, when it could not be counted",
     "protected_terms": [

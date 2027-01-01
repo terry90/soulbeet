@@ -56,7 +56,7 @@ enum SettingsPage: CaseIterable {
         case .library:
             [SettingsWord.offlineOnly, .receiveShares, .shareHistory, .oneStar, .wordTiming, .refreshLibrary, .lastSynced, .pendingChanges].map(\.text)
         case .discovery: [SettingsWord.mixes, .seasonal, .skipLive].map(\.text)
-        case .account: ["User", "Server", "Sign Out"]
+        case .account: [SettingsWord.user, .server, .disconnect].map(\.text)
         case .advanced: ["Count Plays"]
         case .about: ["Version", "License"]
         case .downloads:
@@ -77,7 +77,7 @@ enum SettingsPage: CaseIterable {
         case .general: ["Notifications"]
         case .volume: ["ReplayGain"]
         case .queue: ["Endless"]
-        case .account: ["Log Out"]
+        case .account: ["Log Out", "Sign Out"]
         case .advanced: ["Scrobble"]
         default: []
         }

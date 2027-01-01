@@ -174,6 +174,12 @@ enum SettingsWord: String, CaseIterable {
     case locationMissing = "discover.live_weather_unavailable"
     case localBalance = "discover.local_music_balance"
     case localShare = "ios.settings.local_share"
+    case user = "settings.account.fallback_user"
+    case server = "settings.rail_server"
+    case disconnect = "android_settings_disconnect_server"
+    case disconnectQuestion = "android_settings_disconnect_q"
+    case disconnectNow = "android_settings_disconnect_btn"
+    case signOutFailed = "settings.session.sign_out_failed"
 
     var text: String { text(in: AppLanguage.shared.bundle) }
 

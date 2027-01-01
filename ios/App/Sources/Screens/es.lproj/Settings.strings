@@ -166,3 +166,9 @@
 "discover.live_weather_unavailable" = "Ubicación no disponible; se usará la ciudad guardada o el clima por IP";
 "discover.local_music_balance" = "Equilibrio musical local";
 "ios.settings.local_share" = "{local}% local · {intl}% intl.";
+"settings.account.fallback_user" = "Usuario";
+"settings.rail_server" = "Servidor";
+"android_settings_disconnect_server" = "Desconectar del servidor";
+"android_settings_disconnect_q" = "¿Desconectar del servidor?";
+"android_settings_disconnect_btn" = "Desconectar";
+"settings.session.sign_out_failed" = "Error al cerrar sesión: {error}";

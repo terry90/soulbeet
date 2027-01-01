@@ -166,3 +166,9 @@
 "discover.live_weather_unavailable" = "Геолокация недоступна; используется сохраненный город или погода по IP";
 "discover.local_music_balance" = "Баланс локальной музыки";
 "ios.settings.local_share" = "{local}% местн. · {intl}% мир";
+"settings.account.fallback_user" = "Пользователь";
+"settings.rail_server" = "Сервер";
+"android_settings_disconnect_server" = "Отключиться от сервера";
+"android_settings_disconnect_q" = "Отключиться от сервера?";
+"android_settings_disconnect_btn" = "Отключить";
+"settings.session.sign_out_failed" = "Не удалось выйти: {error}";

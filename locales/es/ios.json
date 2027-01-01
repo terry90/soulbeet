@@ -16,7 +16,6 @@
   "ios.sign_in.scan_exposed": "La conexión con este servidor no está cifrada. Otras personas de la red pueden leer lo que envías.",
   "ios.sign_in.replace_title": "¿Reemplazar la biblioteca?",
   "ios.sign_in.replace_message": "Vas a iniciar sesión como {username}, que es otra cuenta.",
-  "ios.sign_out.title": "¿Cerrar sesión?",
   "ios.loss.library": "Se eliminará la biblioteca de este iPhone. Los cambios que no se enviaron al servidor pueden perderse.",
   "ios.loss.changes": {
     "one": "Se perderá {count} cambio que no se envió al servidor.",

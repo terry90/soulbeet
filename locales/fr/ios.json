@@ -16,7 +16,6 @@
   "ios.sign_in.scan_exposed": "La connexion à ce serveur n’est pas chiffrée. D’autres personnes sur le réseau peuvent lire ce que vous envoyez.",
   "ios.sign_in.replace_title": "Remplacer la bibliothèque ?",
   "ios.sign_in.replace_message": "Vous vous connectez en tant que {username}, un autre compte.",
-  "ios.sign_out.title": "Se déconnecter ?",
   "ios.loss.library": "La bibliothèque sera supprimée de cet iPhone. Les modifications non envoyées au serveur risquent d’être perdues.",
   "ios.loss.changes": {
     "one": "{count} modification non envoyée au serveur sera perdue.",

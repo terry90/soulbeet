@@ -17,7 +17,6 @@
 "android_onboarding_show_pw_cd" = "Mostrar contraseña";
 "android_onboarding_hide_pw_cd" = "Ocultar contraseña";
 "android_onboarding_sign_in" = "Iniciar sesión";
-"settings.session.sign_out_btn" = "Cerrar sesión";
 "care.replace" = "Reemplazar";
 "auth.code_unreadable" = "No es un código de vinculación de Soulbeet.";
 "auth.wait_a_while" = "Demasiados intentos. Espera unos minutos e inténtalo de nuevo.";
@@ -40,7 +39,6 @@
 "ios.sign_in.scan_exposed" = "La conexión con este servidor no está cifrada. Otras personas de la red pueden leer lo que envías.";
 "ios.sign_in.replace_title" = "¿Reemplazar la biblioteca?";
 "ios.sign_in.replace_message" = "Vas a iniciar sesión como {username}, que es otra cuenta.";
-"ios.sign_out.title" = "¿Cerrar sesión?";
 "ios.loss.library" = "Se eliminará la biblioteca de este iPhone. Los cambios que no se enviaron al servidor pueden perderse.";
 "ios.error.no_server" = "No se encontró ningún servidor en esta dirección. Comprueba que esté bien escrita.";
 "ios.error.no_answer" = "El servidor no responde. Comprueba la dirección y el puerto, y que el servidor esté en marcha.";

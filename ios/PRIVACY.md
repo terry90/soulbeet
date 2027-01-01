@@ -39,6 +39,6 @@ With the switch off, your server uses the weather city you saved, which it looks
 
 ## Removing data
 
-**Settings > Sign Out** removes the saved session, local library, downloads and artwork. Changes that could not sync may be lost. Device preferences such as audio quality and appearance can remain. Signing out leaves your server account and its music in place.
+**Settings > Account > Disconnect from server** removes the saved session, local library, downloads and artwork. Changes that could not sync may be lost. Device preferences such as audio quality and appearance can remain. Signing out leaves your server account and its music in place.
 
 For privacy questions about the iPhone app, contact [INSYNIA](mailto:contact@insynia.fr). Avoid sharing passwords, pairing codes or private server links in public issues.

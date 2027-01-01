@@ -13,7 +13,7 @@ struct SettingsSearchTests {
 
     @Test(arguments: [
         ("quality", SettingsPage.downloads, "Playback quality"), (" THEME ", .general, "Theme"), ("offline", .library, "Offline only"),
-        ("concurrent", .downloads, "Concurrent downloads"), ("sign out", .account, "Sign Out"), ("songs to", .queue, "Songs to add"),
+        ("concurrent", .downloads, "Concurrent downloads"), ("disconnect", .account, "Disconnect from server"), ("songs to", .queue, "Songs to add"),
         ("method", .volume, "Volume method"),
         ("licen", .about, "License"), ("receive", .library, "Receive shared music"), ("word", .library, "Look up word timing"),
         ("limit", .downloads, "Music storage limit"), ("favorites", .downloads, "Favorites"), ("radar", .downloads, "Weekly Radar"),
@@ -26,7 +26,7 @@ struct SettingsSearchTests {
     }
 
     /// Words people know from other apps.
-    @Test(arguments: [("replaygain", SettingsPage.volume), ("endless", .queue), ("scrobble", .advanced), ("log out", .account)])
+    @Test(arguments: [("replaygain", SettingsPage.volume), ("endless", .queue), ("scrobble", .advanced), ("log out", .account), ("sign out", .account)])
     func knowsOtherNames(words: String, page: SettingsPage) { #expect(found(words) == [SettingsHit(page: page)]) }
 
     @Test func findsAPageByItsName() { #expect(found("discovery").contains { $0.page == .discovery }) }
@@ -44,7 +44,7 @@ struct SettingsSearchTests {
     /// Otherwise a search would lead to a page without the setting.
     @Test func everySettingIsInThePages() throws {
         let screens = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../Sources/Screens")
-        let source = try ["SettingsPages", "GeneralSettings", "LibrarySettings", "MixSettingsScreen", "TasteSettingsScreen"]
+        let source = try ["SettingsPages", "AccountSettings", "GeneralSettings", "LibrarySettings", "MixSettingsScreen", "TasteSettingsScreen"]
             .map { try String(contentsOf: screens.appending(path: "\($0).swift"), encoding: .utf8) }.joined()
         for page in SettingsPage.allCases {
             #expect(!page.settings.isEmpty)

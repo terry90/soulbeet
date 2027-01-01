@@ -16,7 +16,6 @@
   "ios.sign_in.scan_exposed": "This server is not encrypted. Others on the network can read what you send.",
   "ios.sign_in.replace_title": "Replace the Library?",
   "ios.sign_in.replace_message": "You are signing in as {username}, which is another account.",
-  "ios.sign_out.title": "Sign Out?",
   "ios.loss.library": "This deletes the library on this iPhone. Changes that were not sent to the server may be lost.",
   "ios.loss.changes": {
     "one": "{count} change that was not sent to the server will be lost.",

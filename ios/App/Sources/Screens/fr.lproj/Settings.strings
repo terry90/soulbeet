@@ -166,3 +166,9 @@
 "discover.live_weather_unavailable" = "Position indisponible ; utilisation de la ville enregistrée ou de la météo IP";
 "discover.local_music_balance" = "Équilibre musical local";
 "ios.settings.local_share" = "{local}% local · {intl}% intl.";
+"settings.account.fallback_user" = "Utilisateur";
+"settings.rail_server" = "Serveur";
+"android_settings_disconnect_server" = "Se déconnecter du serveur";
+"android_settings_disconnect_q" = "Déconnecter du serveur ?";
+"android_settings_disconnect_btn" = "Déconnecter";
+"settings.session.sign_out_failed" = "Échec de déconnexion : {error}";
