@@ -1264,6 +1264,8 @@ struct SheetPictures {
     /// Also when nothing would be lost: signing in again takes a moment.
     @Test(arguments: Look.allCases, [0, 2])
     func disconnectingAsksFirst(look: Look, downloads: Int) async throws {
+        try nameButtons(true)
+        defer { try? nameButtons(false) }
         let stage = try await Stage(look: look) { $0.downloads = downloads }
         try await stage.show(NavigationStack { AccountSettings(account: stage.account) })
         let window = try #require(stage.window)
@@ -1283,6 +1285,8 @@ struct SheetPictures {
     /// The words of a mix lead to its page. Its switch asks before it stops the mix.
     @Test(arguments: Look.allCases)
     func aMixHasAPageAndASwitch(look: Look) async throws {
+        try nameButtons(true)
+        defer { try? nameButtons(false) }
         let stage = try await Stage(look: look) { $0.mixSettings = .fake() }
         await stage.services.mixSettings.load()
         try await stage.show(NavigationStack { DiscoverySettings() })
