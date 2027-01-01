@@ -143,9 +143,14 @@ struct ClipPictures {
         #expect(tracks.map { stage.services.requests.slot(of: $0) } == [.get, .ready, .get])
         try await eventually { stage.services.clips.isOffered }
         try await stage.show(OnlineAlbumScreen(album: .fake("Morning Light", id: "r1")), most: 8)
-        try await eventually { !asked(stage).isEmpty }
-        try await Task.sleep(for: .milliseconds(500))
+        func requested() -> [String] {
+            asked(stage).flatMap { $0.split(separator: " ").dropFirst().map(String.init) }
+        }
+        try await eventually { requested().count >= 2 }
         try await stage.settle(most: 8)
+        #expect(try stage.overflow().width <= 0.5)
+        let expected = [tracks[0].key, tracks[2].key].compactMap { $0 }
+        #expect(requested().sorted() == expected.sorted())
         try stage.save("clips-owned-\(look)")
     }
 

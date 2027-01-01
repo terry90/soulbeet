@@ -38,8 +38,10 @@ private struct ClipFace: View {
             ring.tint(Palette.green)
             // A triangle looks off when it stands in the exact middle.
             Image(systemName: phase == .idle ? "play.fill" : "stop.fill").font(.system(size: 12))
-                .foregroundStyle(Palette.text).offset(x: phase == .idle ? 1 : 0)
+                .foregroundStyle(phase == .idle ? Palette.textSecondary : Palette.text)
+                .offset(x: phase == .idle ? 1 : 0)
         }
+        .padding(1) // Keep both 2 pt strokes inside the same diameter as the full-song button.
         .frame(width: 28, height: 28)
     }
 

@@ -44,7 +44,7 @@ struct SlotButton: View {
         case .choose: icon("slider.horizontal.3", Palette.gold)
         case .failed: icon("arrow.clockwise", Palette.gold)
         case .inTransfers: icon("icloud.and.arrow.down", Palette.gold)
-        case .ready: PlayDisc()
+        case .ready: PlayCircle(size: 28)
         }
     }
 
@@ -53,25 +53,17 @@ struct SlotButton: View {
     }
 }
 
-/// Plays what the library has: full where a preview is a ring of the same size.
-struct PlayDisc: View {
-    var body: some View {
-        // A triangle looks off when it stands in the exact middle.
-        Image(systemName: "play.fill").font(.system(size: 12)).foregroundStyle(Palette.green).offset(x: 1)
-            .frame(width: 28, height: 28).background(Palette.surfaceHighest, in: .circle)
-    }
-}
-
 /// Downloads and plays, as on Soulbeet's website.
 struct CloudPlay: View {
     var size: CGFloat = 23
 
     var body: some View {
-        Image(systemName: "cloud.fill").font(.system(size: size)).foregroundStyle(Palette.green)
+        Image(systemName: "cloud").font(.system(size: size))
             .overlay {
-                Image(systemName: "play.fill").font(.system(size: size * 0.42)).foregroundStyle(Palette.canvas)
+                Image(systemName: "play.fill").font(.system(size: size * 0.42))
                     .offset(x: size * 0.03, y: size * 0.06)
             }
+            .foregroundStyle(Palette.green)
     }
 }
 
