@@ -5,17 +5,20 @@ import Testing
 
 @MainActor
 final class FakePlaces: PlaceFinder {
-    var isAllowed = false
+    var permission = Permission.unasked
     /// What the listener answers when iOS asks.
     var allows = true
     var place = Place(45.764, 4.8357)
+    /// The question is still on screen.
+    var holdsAnswer = false
     private(set) var asks = 0
     private(set) var looks = 0
 
     func ask() async -> Bool {
         asks += 1
-        isAllowed = allows
-        return isAllowed
+        while holdsAnswer { await Task.yield() }
+        if permission == .unasked { permission = allows ? .allowed : .denied }
+        return permission == .allowed
     }
 
     func find() async -> Place? {
@@ -74,13 +77,37 @@ final class WeatherPlaceTests {
     @Test func followsThePermission() async throws {
         places.allows = false
         await weather.turn(on: true)
-        places.isAllowed = true
+        places.permission = .allowed
         weather.checkPermission()
         while sent.last != "weather 45.8 4.8" { await Task.yield() }
         #expect(weather.isOn)
-        places.isAllowed = false
+        places.permission = .denied
         weather.checkPermission()
         #expect(weather.needsPermission && sent.last == "weather none")
+    }
+
+    /// The page looks at the permission when the question covers it, and a sync can come at any time.
+    @Test(arguments: [true, false]) func waitsForTheAnswer(allows: Bool) async {
+        (places.allows, places.holdsAnswer) = (allows, true)
+        async let turned: Void = weather.turn(on: true)
+        while places.asks == 0 { await Task.yield() }
+        weather.checkPermission()
+        weather.prepare()
+        for _ in 0..<20 { await Task.yield() }
+        #expect(weather.isOn && !weather.needsPermission && !weather.isMissing && places.looks == 0)
+        places.holdsAnswer = false
+        await turned
+        #expect(weather.isOn == allows && weather.needsPermission == !allows && !weather.isMissing)
+        #expect(sent == (allows ? ["weather 45.8 4.8"] : []))
+    }
+
+    /// From a backup of another phone. Only turning it on again lets iOS ask.
+    @Test func aBackupMustAskAgain() async {
+        settings.usesPlaceForWeather = true
+        weather.checkPermission()
+        #expect(!weather.isOn && !weather.needsPermission && places.asks == 0)
+        await weather.turn(on: true)
+        #expect(weather.isOn && places.asks == 1)
     }
 
     /// A new start of the app has a core that knows no place.

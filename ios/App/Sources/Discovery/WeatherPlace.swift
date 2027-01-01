@@ -17,10 +17,13 @@ struct Place: Equatable, Sendable {
     }
 }
 
+/// What the listener answered when iOS asked.
+enum Permission { case unasked, denied, allowed }
+
 /// What iOS knows about the place.
 @MainActor
 protocol PlaceFinder: AnyObject {
-    var isAllowed: Bool { get }
+    var permission: Permission { get }
     /// iOS asks only once. After that, this answers what was chosen then.
     func ask() async -> Bool
     func find() async -> Place?
@@ -30,8 +33,8 @@ protocol PlaceFinder: AnyObject {
 @MainActor
 @Observable
 final class WeatherPlace {
-    /// iOS does not tell the app where it is.
-    private(set) var isBlocked = false
+    /// What iOS said last. It is unasked again on a new phone, and after the listener allowed it only once.
+    private var permission = Permission.allowed
     /// Nobody knows the place, so the server uses something else.
     private(set) var isMissing = false
     @ObservationIgnored var isOnScreen = false
@@ -41,6 +44,8 @@ final class WeatherPlace {
     @ObservationIgnored private var lastLook: Date?
     /// Goes up with every change. What was asked before does not count any more.
     @ObservationIgnored private var round = 0
+    /// The question of iOS is on screen.
+    @ObservationIgnored private var isAsking = false
     private static let patience: TimeInterval = 15 * 60
 
     private let settings: AppSettings
@@ -60,33 +65,35 @@ final class WeatherPlace {
         self.core = core
     }
 
-    var isOn: Bool { settings.usesPlaceForWeather && !isBlocked }
+    var isOn: Bool { settings.usesPlaceForWeather && permission == .allowed }
     /// The listener wants it, and only iOS stands in the way.
-    var needsPermission: Bool { settings.usesPlaceForWeather && isBlocked }
+    var needsPermission: Bool { settings.usesPlaceForWeather && permission == .denied }
 
     func turn(on: Bool) async {
         settings.usesPlaceForWeather = on
         forget()
         guard on else { return await sync() }
         let round = round
+        isAsking = true
         let isAllowed = await finder.ask()
+        isAsking = false
         guard round == self.round else { return }
-        isBlocked = !isAllowed
+        permission = isAllowed ? .allowed : .denied
         if isAllowed { await look() }
     }
 
     /// It can change in the settings of iOS at any time.
     func checkPermission() {
-        guard settings.usesPlaceForWeather, isBlocked == finder.isAllowed else { return }
+        guard settings.usesPlaceForWeather, !isAsking, permission != finder.permission else { return }
         forget()
-        isBlocked = !finder.isAllowed
-        if !isBlocked { Task { await look() } }
+        permission = finder.permission
+        if permission == .allowed { Task { await look() } }
     }
 
     /// Call before every sync, which then brings the mixes for the place.
     func prepare() {
         checkPermission()
-        guard isOn else { return }
+        guard isOn, !isAsking else { return }
         if let place { send(place) }
         if isOnScreen, lastLook.map({ now().timeIntervalSince($0) > Self.patience }) ?? true { Task { await look() } }
     }
@@ -106,7 +113,7 @@ final class WeatherPlace {
     private func forget() {
         round += 1
         if place != nil { send(nil) }
-        (place, lastLook, isMissing, isBlocked) = (nil, nil, false, false)
+        (place, lastLook, isMissing, permission) = (nil, nil, false, .allowed)
     }
 
     private func send(_ place: Place?) { core()?.setWeatherCoordinates(lat: place?.latitude, lon: place?.longitude) }
@@ -129,7 +136,13 @@ final class SystemPlaces: NSObject, PlaceFinder, CLLocationManagerDelegate {
     private var asking: [CheckedContinuation<Void, Never>] = []
     private var looking: [CheckedContinuation<Place?, Never>] = []
 
-    var isAllowed: Bool { [.authorizedWhenInUse, .authorizedAlways].contains(manager.authorizationStatus) }
+    var permission: Permission {
+        switch manager.authorizationStatus {
+        case .notDetermined: .unasked
+        case .authorizedWhenInUse, .authorizedAlways: .allowed
+        default: .denied
+        }
+    }
 
     func ask() async -> Bool {
         if manager.authorizationStatus == .notDetermined {
@@ -138,11 +151,11 @@ final class SystemPlaces: NSObject, PlaceFinder, CLLocationManagerDelegate {
                 manager.requestWhenInUseAuthorization()
             }
         }
-        return isAllowed
+        return permission == .allowed
     }
 
     func find() async -> Place? {
-        guard isAllowed else { return nil }
+        guard permission == .allowed else { return nil }
         return await withCheckedContinuation {
             looking.append($0)
             if looking.count == 1 { manager.requestLocation() }

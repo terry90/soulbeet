@@ -9,6 +9,8 @@ import Testing
 final class FakeAlerts: AlertCenter {
     struct Now {
         var allows = true
+        var isUnasked = false
+        var holdsAnswer = false
         var posted: [ShareAlert] = []
         var shown: [String] = []
         var isPlanned = false
@@ -16,11 +18,18 @@ final class FakeAlerts: AlertCenter {
     private let now = Mutex(Now())
 
     var allows: Bool { get { now.withLock { $0.allows } } set { now.withLock { $0.allows = newValue } } }
+    var isUnasked: Bool { get { now.withLock { $0.isUnasked } } set { now.withLock { $0.isUnasked = newValue } } }
+    /// The question is still on screen.
+    var holdsAnswer: Bool { get { now.withLock { $0.holdsAnswer } } set { now.withLock { $0.holdsAnswer = newValue } } }
     var posted: [ShareAlert] { now.withLock { $0.posted } }
     var isPlanned: Bool { now.withLock { $0.isPlanned } }
 
-    func isBlocked() async -> Bool { !allows }
-    func ask() async -> Bool { allows }
+    func permission() async -> Permission { isUnasked ? .unasked : allows ? .allowed : .denied }
+    func ask() async -> Bool {
+        while holdsAnswer { await Task.yield() }
+        isUnasked = false
+        return allows
+    }
     func post(_ alert: ShareAlert) async {
         now.withLock {
             $0.posted.append(alert)
@@ -121,6 +130,24 @@ struct ShareAlertsTests {
         center.allows = true
         await alerts.checkPermission()
         #expect(alerts.isOn && !alerts.needsPermission)
+    }
+
+    /// From a backup of another phone. Only turning them on again lets iOS ask.
+    @Test func aBackupMustAskAgain() async throws {
+        defer { forget() }
+        center.isUnasked = true
+        let alerts = try await open()
+        await alerts.checkPermission()
+        #expect(!alerts.isOn && !alerts.needsPermission)
+        center.holdsAnswer = true
+        async let turned: Void = alerts.turn(on: true)
+        for _ in 0..<20 { await Task.yield() }
+        // The question covers the page, which then looks.
+        await alerts.checkPermission()
+        #expect(alerts.isOn)
+        center.holdsAnswer = false
+        await turned
+        #expect(alerts.isOn && !center.isUnasked)
     }
 
     @Test(arguments: Translations.languages) func saysTheSameAsTheCatalogs(language: String) throws {

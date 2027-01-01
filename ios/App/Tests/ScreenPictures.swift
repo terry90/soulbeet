@@ -1669,9 +1669,9 @@ struct SheetPictures {
         try await show("taste", TasteSettingsPage())
         await stage.services.weather.turn(on: true)
         try await show("taste-live", TasteSettingsPage())
-        stage.places.isAllowed = false
+        stage.places.permission = .denied
         try await show("taste-blocked", TasteSettingsPage())
-        stage.places.isAllowed = true
+        stage.places.permission = .allowed
         stage.places.place = nil
         stage.services.weather.close()
         await stage.services.weather.turn(on: true)

@@ -16,7 +16,7 @@ struct ShareAlert: Equatable, Identifiable, Sendable {
 
 /// The alerts of iOS.
 protocol AlertCenter: Sendable {
-    func isBlocked() async -> Bool
+    func permission() async -> Permission
     /// iOS asks only once. After that, this answers what was chosen then.
     func ask() async -> Bool
     func post(_ alert: ShareAlert) async
@@ -32,8 +32,11 @@ protocol AlertCenter: Sendable {
 final class ShareAlerts {
     /// The alert that was tapped.
     var opened: OpenedShare?
-    /// iOS lets no alerts of the app through.
-    private(set) var isBlocked = false
+    /// What iOS said last. On a new phone it is unasked, also when the setting came from a backup.
+    private var permission = Permission.allowed
+    /// Goes up when iOS asks and when it has the answer. What it said before does not count any more.
+    @ObservationIgnored private var round = 0
+    @ObservationIgnored private var isAsking = false
     @ObservationIgnored var isOnScreen = false
 
     struct OpenedShare: Equatable, Identifiable {
@@ -55,18 +58,24 @@ final class ShareAlerts {
         seen = defaults?.stringArray(forKey: Self.key)
     }
 
-    var isOn: Bool { settings.showsShareAlerts && !isBlocked }
+    var isOn: Bool { settings.showsShareAlerts && permission == .allowed }
     /// The listener wants them, and only iOS stands in the way.
-    var needsPermission: Bool { settings.showsShareAlerts && isBlocked }
+    var needsPermission: Bool { settings.showsShareAlerts && permission == .denied }
 
     func turn(on: Bool) async {
         settings.showsShareAlerts = on
         guard on else { return center.remove(await center.shown()) }
-        isBlocked = !(await center.ask())
+        (permission, isAsking, round) = (.allowed, true, round + 1)
+        let isAllowed = await center.ask()
+        (permission, isAsking, round) = (isAllowed ? .allowed : .denied, false, round + 1)
     }
 
     /// It can change in the settings of iOS at any time.
-    func checkPermission() async { isBlocked = await center.isBlocked() }
+    func checkPermission() async {
+        let round = round
+        let now = await center.permission()
+        if round == self.round, !isAsking { permission = now }
+    }
 
     /// Call when the app leaves the screen, and when a check begins: iOS grants only one at a time.
     func planCheck() { center.planCheck(settings.showsShareAlerts) }
@@ -103,7 +112,13 @@ struct SystemAlerts: AlertCenter {
     static let check = (Bundle.main.bundleIdentifier ?? "") + ".shares"
     private var center: UNUserNotificationCenter { .current() }
 
-    func isBlocked() async -> Bool { await center.notificationSettings().authorizationStatus == .denied }
+    func permission() async -> Permission {
+        switch await center.notificationSettings().authorizationStatus {
+        case .notDetermined: .unasked
+        case .denied: .denied
+        default: .allowed
+        }
+    }
 
     func ask() async -> Bool { (try? await center.requestAuthorization(options: [.alert, .sound])) ?? false }
 
