@@ -478,7 +478,6 @@ struct ScreenPictures {
             if name == "songs", look == .classic {
                 #expect((try stage.edge(at: 0.88) == [0, 0, 0]) == (theme == .pureBlack))
             }
-            if name == "settings" { _ = try stage.coveredAtTheEnd(); try await stage.settle() }
             try stage.save("theme-\(name)-\(theme)-\(look)")
         }
     }
@@ -1486,12 +1485,19 @@ struct SheetPictures {
                 settings: FfiEndlessSettings(
                     enabled: true, feel: .balanced, batchSize: 5, triggerRemaining: 2, includeDiscovery: false), sync: .conflict)
         }
-        try await stage.show(SettingsScreen(account: stage.account), size: size)
-        #expect(try stage.overflow().width <= 0.5)
-        try stage.save("settings-\(look)-\(size)")
-        _ = try stage.coveredAtTheEnd()
-        try await stage.settle()
-        try stage.save("settings-end-\(look)-\(size)")
+        let pages: [(String, AnyView)] = [
+            ("home", AnyView(SettingsScreen(account: stage.account))),
+            ("general", AnyView(NavigationStack { GeneralSettings() })), ("library", AnyView(NavigationStack { LibrarySettings() })),
+            ("downloads", AnyView(NavigationStack { DownloadSettings() })),
+            ("discovery", AnyView(NavigationStack { DiscoverySettings() })),
+            ("account", AnyView(NavigationStack { AccountSettings(account: stage.account) })),
+            ("advanced", AnyView(NavigationStack { AdvancedSettings() })), ("about", AnyView(NavigationStack { AboutPage() })),
+        ]
+        for (name, page) in pages {
+            try await stage.show(page, size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-\(name)-\(look)-\(size)")
+        }
     }
 
     /// A line that wraps needs the same room above and below as a short one.

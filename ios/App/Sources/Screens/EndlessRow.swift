@@ -54,31 +54,61 @@ struct EndlessSection: View {
                         title: "Music Variety",
                         selection: Binding { settings.now.feel } set: { feel in settings.change { $0.feel = feel } },
                         options: FfiEndlessFeel.choices)
-                    ChoiceRow(
-                        title: "Songs to Add",
-                        selection: Binding { settings.now.batchSize } set: { count in settings.change { $0.batchSize = count } },
-                        options: (1...20).map { ($0, "\($0)") })
-                    ChoiceRow(
-                        title: "Add When Left",
-                        selection: Binding { settings.now.triggerRemaining } set: { left in
-                            settings.change { $0.triggerRemaining = left }
-                        }, options: (1...10).map { ($0, "\($0)") })
                 }
             }
             .disabled(!settings.isKnown)
-            if settings.state == .conflict {
-                Text("Changed on another device.").role(.small).foregroundStyle(Palette.gold)
-                Button("Keep Mine") { Task { await settings.settle(keepsMine: true) } }
-                Button("Use Account’s") { Task { await settings.settle(keepsMine: false) } }
-            } else if let problem {
-                Text(problem).role(.small).foregroundStyle(Palette.gold)
-            }
+            EndlessProblem()
         } header: {
             ListHeading("Endless")
         } footer: {
             ListNote("Adds similar songs when the queue runs low. For your whole account, on every device.")
         }
         .task(id: services.connection.isOnline) { await settings.load() }
+    }
+}
+
+/// When and how many songs Endless adds. For the whole account, too.
+struct EndlessAmounts: View {
+    @Environment(AppServices.self) private var services
+
+    var body: some View {
+        let settings = services.endlessSettings
+        Section {
+            Group {
+                ChoiceRow(
+                    title: "Songs to Add",
+                    selection: Binding { settings.now.batchSize } set: { count in settings.change { $0.batchSize = count } },
+                    options: (1...20).map { ($0, "\($0)") })
+                ChoiceRow(
+                    title: "Add When Left",
+                    selection: Binding { settings.now.triggerRemaining } set: { left in
+                        settings.change { $0.triggerRemaining = left }
+                    }, options: (1...10).map { ($0, "\($0)") })
+            }
+            .disabled(!settings.isKnown)
+            EndlessProblem()
+        } header: {
+            ListHeading("Endless")
+        } footer: {
+            ListNote("How many similar songs to add, and how many are left in the queue by then. For your whole account, on every device.")
+        }
+        .task(id: services.connection.isOnline) { await settings.load() }
+    }
+}
+
+/// Why a choice is not the account's yet, with a way out.
+private struct EndlessProblem: View {
+    @Environment(AppServices.self) private var services
+
+    var body: some View {
+        let settings = services.endlessSettings
+        if settings.state == .conflict {
+            Text("Changed on another device.").role(.small).foregroundStyle(Palette.gold)
+            Button("Keep Mine") { Task { await settings.settle(keepsMine: true) } }
+            Button("Use Account’s") { Task { await settings.settle(keepsMine: false) } }
+        } else if let problem {
+            Text(problem).role(.small).foregroundStyle(Palette.gold)
+        }
     }
 
     private var problem: String? {
