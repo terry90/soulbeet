@@ -22,7 +22,7 @@ struct LibraryPreferencesTests {
     @Test func knowsWhatTheServerDoesNotOffer() async {
         core.answers.preferences?.lrclibWordTiming = nil
         await preferences.load()
-        #expect(preferences.isOn(.shares) == true && preferences.isOn(.wordTiming) == nil)
+        #expect(preferences.isOn(.shares) == true && preferences.isOn(.wordTiming) == nil && !preferences.offersWordTiming)
     }
 
     @Test(arguments: [(LibraryPreferences.Choice.shares, false, "accept shares false"), (.wordTiming, true, "word timing true")])
@@ -43,12 +43,45 @@ struct LibraryPreferencesTests {
     /// The switch must show what the server really does.
     @Test func goesBackWhenSavingFails() async {
         await preferences.load()
-        core.answers.preferenceError = .Http(detail: "")
+        core.answers.saveError = .Http(detail: "")
         await preferences.set(.shares, false)
         #expect(preferences.isOn(.shares) == true && preferences.notSaved == .shares && preferences.saving == nil)
-        core.answers.preferenceError = nil
+        core.answers.saveError = nil
         await preferences.set(.shares, false)
         #expect(preferences.isOn(.shares) == false && preferences.notSaved == nil)
+    }
+
+    /// The server has the change, and only its answer got lost.
+    @Test(arguments: [(LibraryPreferences.Choice.shares, false), (.wordTiming, true)])
+    func aLostAnswerIsLookedUp(choice: LibraryPreferences.Choice, on: Bool) async {
+        await preferences.load()
+        (core.answers.saveError, core.answers.savesAnyway) = (.Http(detail: ""), true)
+        await preferences.set(choice, on)
+        #expect(preferences.isOn(choice) == on && preferences.notSaved == nil && preferences.saving == nil && !preferences.isMissing)
+    }
+
+    /// Then nobody knows what the server has, and the page must not claim anything.
+    @Test(arguments: [(LibraryPreferences.Choice.shares, false), (.wordTiming, true)])
+    func withoutAnyAnswerItIsNotKnown(choice: LibraryPreferences.Choice, on: Bool) async {
+        await preferences.load()
+        core.answers.preferenceError = .Http(detail: "")
+        await preferences.set(choice, on)
+        #expect(preferences.isOn(choice) == nil && preferences.isMissing && preferences.notSaved == nil && preferences.saving == nil)
+        // Its place on the page stays.
+        #expect(preferences.offersWordTiming)
+        core.answers.preferenceError = nil
+        await preferences.load()
+        #expect(preferences.isOn(choice) == !on && !preferences.isMissing)
+    }
+
+    /// Before the first look there is nothing to worry about.
+    @Test func isNotUnsureBeforeTheFirstLook() async {
+        #expect(!preferences.isUnsure(.oneStar))
+        core.answers.preferenceError = .Http(detail: "")
+        await preferences.load()
+        #expect(preferences.isUnsure(.oneStar))
+        preferences.close()
+        #expect(!preferences.isUnsure(.oneStar))
     }
 
     @Test(arguments: [true, false]) func savesWhetherOneStarDeletes(on: Bool) async {

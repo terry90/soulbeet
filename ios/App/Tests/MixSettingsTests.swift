@@ -114,6 +114,15 @@ struct MixSettingsTests {
         #expect(try mix("balanced").days == 30 && core.answers.sentMixes.count == 1 && !mixes.isSaving)
     }
 
+    /// The server has the change, and only its answer got lost.
+    @Test func aLostAnswerIsNoProblem() async throws {
+        (core.answers.saveError, core.answers.savesAnyway) = (.Http(detail: ""), true)
+        var new = try mix()
+        new.trackCount = 25
+        #expect(await mixes.save(new))
+        #expect(try mixes.problem == nil && mix().trackCount == 25 && !mixes.isSaving)
+    }
+
     /// The page then shows both changes, so saving again puts nothing back.
     @Test func aChangeElsewhereJoinsTheOneOnThePage() throws {
         let old = try mix()

@@ -92,6 +92,9 @@ final class FakeCore: SessionCore {
         // What the account allows. Without it, the server gives no answer.
         var preferences: FfiLibraryPreferences? = FfiLibraryPreferences(acceptShares: true, lrclibWordTiming: false)
         var preferenceError: FfiError?
+        /// Only for changes. They can arrive although the answer gets lost.
+        var saveError: FfiError?
+        var savesAnyway = false
         var holdsPreferences = false
 
         // Transfers
@@ -483,7 +486,7 @@ final class FakeCore: SessionCore {
     func setDiscoveryMixSettings(expected: FfiDiscoveryMixSettings, updated: FfiDiscoveryMixSettings) async throws -> FfiDiscoveryMixSettings {
         state.withLock { $0.sentMixes.append((expected, updated)) }
         if let error = answers.mixError { throw error }
-        state.withLock { $0.mixSettings = updated }
+        try save { $0.mixSettings = updated }
         return updated
     }
 
@@ -711,17 +714,24 @@ final class FakeCore: SessionCore {
         return preferences
     }
 
+    private func save(_ change: (inout Answers) -> Void) throws {
+        try state.withLock { answers in
+            if answers.saveError == nil || answers.savesAnyway { change(&answers) }
+            if let error = answers.saveError { throw error }
+        }
+    }
+
     func getLibraryPreferences() async throws -> FfiLibraryPreferences { try await answerPreferences("ask preferences") }
 
     func setAcceptShares(acceptShares: Bool) async throws -> Bool {
         _ = try await answerPreferences("accept shares \(acceptShares)")
-        state.withLock { $0.preferences?.acceptShares = acceptShares }
+        try save { $0.preferences?.acceptShares = acceptShares }
         return acceptShares
     }
 
     func setLrclibWordTiming(enabled: Bool) async throws -> Bool {
         _ = try await answerPreferences("word timing \(enabled)")
-        state.withLock { $0.preferences?.lrclibWordTiming = enabled }
+        try save { $0.preferences?.lrclibWordTiming = enabled }
         return enabled
     }
 

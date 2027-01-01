@@ -181,7 +181,7 @@ extension AppServices {
         var pages: Set<SettingsPage> = connection.settings.isOfflineOnly ? [.password] : []
         if !advancedPages(changedOnly: false).contains(.history) { pages.insert(.history) }
         return Soulbeet.settingsFound(
-            by: words, without: libraryPreferences.isOn(.wordTiming) == nil ? [.lyrics, .wordTiming] : [], withoutPages: pages)
+            by: words, without: libraryPreferences.offersWordTiming ? [] : [.lyrics, .wordTiming], withoutPages: pages)
     }
 
     /// Asks what the server offers.

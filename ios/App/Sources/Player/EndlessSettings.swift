@@ -18,8 +18,15 @@ final class EndlessSettings {
     /// How much is added, when and from what, as at first. Every app has the same numbers.
     var hasUsualQueue: Bool { now.batchSize == 5 && now.triggerRemaining == 2 && !now.includeDiscovery }
 
+    /// Nobody knows yet what the account has.
+    var isLoading: Bool { !isKnown && state == .loading }
+
     /// Only the answer to the latest question counts.
     @ObservationIgnored private var turn = 0
+    /// What the core said last. A refused change goes back to it, also when the one before was refused too.
+    @ObservationIgnored private var confirmed = unknown
+    /// Goes up when the account changes.
+    @ObservationIgnored private var round = 0
     @ObservationIgnored private var running: Task<Void, Never>?
     @ObservationIgnored private let core: () -> (any SessionCore)?
 
@@ -45,6 +52,8 @@ final class EndlessSettings {
     /// Call when the account changes.
     func close() {
         turn += 1
+        round += 1
+        confirmed = Self.unknown
         now = Self.unknown
         state = .loading
         isNotSaved = false
@@ -55,7 +64,7 @@ final class EndlessSettings {
         before: FfiEndlessSettings, edit: FfiEndlessSettings? = nil, replay: Bool = false, useLocal: Bool? = nil
     ) -> Task<Void, Never> {
         turn += 1
-        let turn = turn
+        let (turn, round) = (turn, round)
         let previous = running
         let asked = core()
         let task = Task {
@@ -64,6 +73,7 @@ final class EndlessSettings {
             do {
                 let answer = try await asked.syncEndlessSettings(
                     previous: before, edit: edit, replay: replay, useLocal: useLocal)
+                if round == self.round, answer.sync != .unavailable { confirmed = answer.settings }
                 guard turn == self.turn else { return }
                 state = answer.sync
                 if answer.sync != .unavailable { return now = answer.settings }
@@ -72,7 +82,7 @@ final class EndlessSettings {
                 if edit == nil { state = .unavailable }
             }
             guard edit != nil else { return }
-            now = before
+            now = confirmed
             isNotSaved = true
         }
         running = task

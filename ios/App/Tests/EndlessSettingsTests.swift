@@ -66,6 +66,38 @@ struct EndlessSettingsTests {
         #expect(!settings.now.enabled && !settings.isNotSaved)
     }
 
+    /// The second one starts from the first, which the account never had.
+    @Test func twoRefusedChangesBothGoBack() async {
+        await settings.load()
+        core.answers.endlessError = .Http(detail: "")
+        let first = settings.change { $0.batchSize = 9 }
+        let second = settings.change { $0.triggerRemaining = 4 }
+        await first.value
+        await second.value
+        #expect(settings.now == account && settings.isNotSaved)
+    }
+
+    @Test func aRefusedChangeKeepsTheOneBefore() async {
+        await settings.load()
+        let first = settings.change { $0.batchSize = 9 }
+        while asked.count < 2 { await Task.yield() }
+        core.answers.endlessError = .Http(detail: "")
+        let second = settings.change { $0.triggerRemaining = 4 }
+        await first.value
+        await second.value
+        #expect(settings.now.batchSize == 9 && settings.now.triggerRemaining == 2 && settings.isNotSaved)
+    }
+
+    @Test func saysThatItLoads() async {
+        #expect(settings.isLoading)
+        await settings.load()
+        #expect(!settings.isLoading)
+        settings.close()
+        core.answers.endlessState.sync = .unavailable
+        await settings.load()
+        #expect(!settings.isLoading && settings.isMissing)
+    }
+
     /// Only what went wrong is red and can be tried again. A conflict waits for an answer first.
     @Test(arguments: [
         (FfiEndlessSync.conflict, SettingsWord.queueConflict, false, false, false), (.offline, .queueOffline, false, false, true),

@@ -40,7 +40,7 @@ struct LibrarySettings: View {
                 ScopeHeading(SettingsWord.yourAccount.text)
             }
             Section { OneStarSwitch() }.listRowBackground(Palette.surface.overlay(Palette.redSurface))
-            if preferences.isOn(.wordTiming) != nil {
+            if preferences.offersWordTiming {
                 Section {
                     AccountSwitch(
                         choice: .wordTiming, title: SettingsWord.wordTiming.text, detail: SettingsWord.aboutWordTiming.text,

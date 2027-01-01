@@ -196,7 +196,11 @@ struct QueueSettings: View {
                     ScopeHeading(SettingsWord.yourAccount.text)
                 }
             }
-            if !endless.isMissing {
+            if endless.isLoading {
+                Section { SettingNote(text: SettingsWord.loadingChoice.text).listRowBackground(Color.clear) } header: {
+                    ScopeHeading(SettingsWord.yourAccount.text)
+                }
+            } else if !endless.isMissing {
                 Section {
                     Group {
                         ChoiceRow(

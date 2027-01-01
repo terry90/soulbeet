@@ -134,6 +134,7 @@ final class MixSettings {
             let now = try? await core.discoveryMixSettings()
             guard round == self.round else { return false }
             if let now { known = now }
+            if let now, now.hasSameChoices(as: new) { return true }
             problem = .mixesFailed
             return false
         }
@@ -146,6 +147,12 @@ final class MixSettings {
         wanted = nil
         isOffered = true
         problem = nil
+    }
+}
+
+extension FfiDiscoveryMixSettings {
+    fileprivate func hasSameChoices(as other: Self) -> Bool {
+        enabled == other.enabled && seasonal == other.seasonal && skipLive == other.skipLive && mixes == other.mixes
     }
 }
 
