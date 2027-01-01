@@ -1,3 +1,4 @@
+import SoulbeetCore
 import SwiftUI
 
 struct LibrarySettings: View {
@@ -10,7 +11,12 @@ struct LibrarySettings: View {
         CardList {
             Section {
                 NavigationLink(value: SettingsPage.downloads) {
-                    LabeledContent(SettingsPage.downloads.title, value: services.downloads.stats.map { sizeText($0.totalAudioBytes) } ?? "")
+                    VStack(alignment: .leading, spacing: 3) {
+                        LabeledContent(SettingsPage.downloads.title, value: room)
+                        if services.downloads.pause == .limitReached {
+                            SettingNote(text: SettingsWord.limitReached.text, isProblem: true, hasSign: true)
+                        }
+                    }
                 }
                 Switch(
                     SettingsWord.offlineOnly.text, detail: SettingsWord.aboutOfflineOnly.text,
@@ -52,6 +58,13 @@ struct LibrarySettings: View {
         .pageTop(SettingsPage.library.title)
         .task(id: services.moment) { await loadChanges() }
         .task(id: services.connection.isOnline) { if services.connection.isOnline { await preferences.load() } }
+    }
+
+    /// What is used, and of how much when there is a limit.
+    private var room: String {
+        guard let used = services.downloads.stats?.totalAudioBytes else { return "" }
+        let limit = services.connection.settings.musicLimit.map { AppSettings.maxBytes(limit: $0) }
+        return [used, limit].compactMap { $0.map { sizeText($0, locale: AppLanguage.shared.locale) } }.joined(separator: " / ")
     }
 
     private func loadChanges() async { changes = await services.waitingChanges() }
@@ -186,4 +199,101 @@ private struct SyncSection: View {
         case .idle, .syncing: nil
         }
     }
+}
+
+struct DownloadSettings: View {
+    @Environment(AppServices.self) private var services
+
+    var body: some View {
+        @Bindable var settings = services.connection.settings
+        let qualities = StreamQuality.allCases.map { ($0, $0.name) }
+        CardList {
+            Section {
+                LimitRow()
+                ChoiceRow(
+                    title: SettingsWord.concurrentDownloads.text, selection: $settings.concurrentDownloads,
+                    options: AppSettings.downloadChoices.map { ($0, "\($0)") })
+            } header: {
+                ScopeHeading(SettingsWord.thisDevice.text)
+            }
+            Section {
+                ChoiceRow(title: SettingsWord.wifi.text, selection: $settings.wifiQuality, options: qualities)
+                ChoiceRow(title: SettingsWord.mobileData.text, selection: $settings.mobileQuality, options: qualities)
+            } header: {
+                ScopeHeading(SettingsWord.playbackQuality.text)
+            }
+            Section {
+                Switch(
+                    SettingsWord.favorites.text,
+                    isOn: Binding { services.downloads.keepsFavorites } set: { services.setKeepsFavorites($0) })
+            } header: {
+                ScopeHeading(SettingsWord.automaticDownloads.text)
+            } footer: {
+                ListNote(SettingsWord.onWiFiOnly.text)
+            }
+        }
+        .pageTop(SettingsPage.downloads.title)
+    }
+}
+
+/// How much room all downloads may take. Kept music is never deleted for it: a limit below that is refused.
+private struct LimitRow: View {
+    @Environment(AppServices.self) private var services
+    @Environment(\.scenePhase) private var scene
+    @State private var available: UInt64?
+    /// The choice on its way to the core.
+    @State private var wanted: Int??
+    @State private var problem: SettingsWord?
+
+    private struct Request: Equatable {
+        let used: UInt64?
+        /// The user may have made room in another app.
+        let scene: ScenePhase
+    }
+
+    var body: some View {
+        let stats = services.downloads.stats
+        VStack(alignment: .leading, spacing: 3) {
+            ChoiceRow(
+                title: SettingsWord.limit.text,
+                selection: Binding { wanted ?? services.connection.settings.musicLimit } set: { limit in Task { await choose(limit) } },
+                options: [(nil, SettingsWord.noLimit.text)]
+                    + AppSettings.limitChoices.map { ($0, sizeText(AppSettings.maxBytes(limit: $0), locale: AppLanguage.shared.locale)) }
+            )
+            // Otherwise the title is cut off at the largest sizes.
+            .fixedSize(horizontal: false, vertical: true)
+            if let problem {
+                SettingNote(text: problem.text, isProblem: true, hasSign: true)
+            } else if services.downloads.pause == .limitReached {
+                SettingNote(text: SettingsWord.limitReached.text, isProblem: true, hasSign: true)
+            }
+            if let stats {
+                SettingNote(text: roomText(used: stats.totalAudioBytes, songs: Int(stats.cachedTrackCount), available: available))
+            }
+        }
+        .task(id: Request(used: stats?.totalAudioBytes, scene: scene)) { available = services.downloads.available }
+    }
+
+    private func choose(_ limit: Int?) async {
+        guard wanted == nil, limit != services.connection.settings.musicLimit else { return problem = nil }
+        wanted = .some(limit)
+        problem = nil
+        do {
+            try await services.downloads.setLimit(limit)
+        } catch FfiError.AudioStorageFull {
+            problem = .limitTooLow
+        } catch {
+            problem = .downloadsNotSaved
+        }
+        wanted = nil
+    }
+}
+
+func roomText(used: UInt64, songs: Int, available: UInt64?, locale: Locale = AppLanguage.shared.locale) -> String {
+    let used = SettingsWord.storageUsed.text(["used": sizeText(used, locale: locale), "tracks": SettingsWord.tracks.text(count: songs)])
+    return ([used] + (available.map { [SettingsWord.storageFree.text(["free": sizeText($0, locale: locale)])] } ?? [])).joined(separator: " · ")
+}
+
+extension StreamQuality {
+    fileprivate var name: String { bitRate.map { "MP3, \($0) kbps" } ?? SettingsWord.original.text }
 }

@@ -22,11 +22,19 @@ struct AppSettingsTests {
         #expect(settings.concurrentDownloads == 2 && !settings.showsLyricsInPlayer)
         settings.showsLyricsInPlayer = true
         settings.concurrentDownloads = 4
+        #expect(settings.musicLimit == nil)
+        settings.musicLimit = 8
         let next = AppSettings(defaults: defaults)
         #expect(next.wifiQuality == .medium && next.mobileQuality == .low)
         #expect(next.isOfflineOnly && next.lookChoice == .classic && next.theme == .pureBlack)
         #expect(AppSettings.isOfflineOnly(in: defaults))
         #expect(next.concurrentDownloads == 4 && next.showsLyricsInPlayer)
+        #expect(next.musicLimit == 8 && AppSettings.maxBytes(in: defaults) == 8_000_000_000)
+        next.musicLimit = nil
+        #expect(AppSettings(defaults: defaults).musicLimit == nil && AppSettings.maxBytes(in: defaults) == UInt64(Int64.max))
+        // Not one of the choices.
+        defaults.set(3, forKey: "musicLimit")
+        #expect(AppSettings(defaults: defaults).musicLimit == nil && AppSettings.maxBytes(in: defaults) == UInt64(Int64.max))
         for (saved, used) in [(0, 1), (9, 4)] {
             defaults.set(saved, forKey: "concurrentDownloads")
             #expect(AppSettings(defaults: defaults).concurrentDownloads == used)

@@ -50,6 +50,9 @@ final class AppSettings {
     var theme: Theme { didSet { defaults?.set(theme.rawValue, forKey: "theme") } }
     /// How many songs load at the same time.
     var concurrentDownloads: Int { didSet { defaults?.set(concurrentDownloads, forKey: "concurrentDownloads") } }
+    /// How much room all downloads may take, in GB. Nil when only the phone limits them.
+    var musicLimit: Int? { didSet { defaults?.set(musicLimit, forKey: "musicLimit") } }
+    nonisolated static let limitChoices = [1, 2, 4, 8, 16, 32]
     /// The line that is sung, between the cover and the title.
     var showsLyricsInPlayer: Bool { didSet { defaults?.set(showsLyricsInPlayer, forKey: "lyricsInPlayer") } }
     static let downloadChoices = 1...4
@@ -74,6 +77,7 @@ final class AppSettings {
         theme = defaults?.string(forKey: "theme").flatMap(Theme.init) ?? .midnight
         deviceName = defaults.map(Self.deviceName) ?? "iPhone"
         showsLyricsInPlayer = defaults?.bool(forKey: "lyricsInPlayer") ?? false
+        musicLimit = defaults.flatMap(Self.musicLimit)
         let saved = defaults?.object(forKey: "concurrentDownloads") as? Int ?? 2
         concurrentDownloads = min(max(saved, Self.downloadChoices.lowerBound), Self.downloadChoices.upperBound)
     }
@@ -81,6 +85,15 @@ final class AppSettings {
     nonisolated static func deviceName(in defaults: UserDefaults) -> String {
         defaults.string(forKey: "deviceName") ?? "iPhone"
     }
+
+    private nonisolated static func musicLimit(in defaults: UserDefaults) -> Int? {
+        let saved = defaults.integer(forKey: "musicLimit")
+        return limitChoices.contains(saved) ? saved : nil
+    }
+
+    nonisolated static func maxBytes(in defaults: UserDefaults) -> UInt64 { maxBytes(limit: musicLimit(in: defaults)) }
+    /// The core always wants a limit.
+    nonisolated static func maxBytes(limit: Int?) -> UInt64 { limit.map { UInt64($0) * 1_000_000_000 } ?? UInt64(Int64.max) }
 
     nonisolated static func isOfflineOnly(in defaults: UserDefaults) -> Bool { defaults.bool(forKey: "offlineOnly") }
 }

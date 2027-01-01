@@ -70,6 +70,22 @@ enum SettingsWord: String, CaseIterable {
     case classic = "ios.settings.look_classic"
     case alertsBlocked = "ios.settings.alerts_blocked"
     case openPhoneSettings = "ios.settings.open_phone_settings"
+    case limit = "android_settings_offline_cache"
+    case noLimit = "ios.settings.no_limit"
+    case storageUsed = "ios.settings.storage_used"
+    case storageFree = "ios.settings.storage_free"
+    case tracks = "android_plural_tracks"
+    case limitReached = "android_settings_storage_full"
+    case limitTooLow = "ios.settings.limit_too_low"
+    case downloadsNotSaved = "android_settings_download_save_failed"
+    case concurrentDownloads = "ios.settings.concurrent_downloads"
+    case playbackQuality = "ios.settings.playback_quality"
+    case wifi = "ios.settings.wifi"
+    case mobileData = "ios.settings.mobile_data"
+    case original = "ios.settings.quality_original"
+    case automaticDownloads = "android_settings_auto_download"
+    case favorites = "android_settings_autopin_starred"
+    case onWiFiOnly = "ios.settings.wifi_only"
     case offlineOnly = "modal.offline_only"
     case aboutOfflineOnly = "modal.offline_hint_phone"
     case receiveShares = "android_settings_accept_shares"
@@ -111,6 +127,10 @@ enum SettingsWord: String, CaseIterable {
     var text: String { text(in: AppLanguage.shared.bundle) }
 
     func text(in bundle: Bundle) -> String { bundle.localizedString(forKey: rawValue, value: nil, table: "Settings") }
+
+    func text(count: Int, in bundle: Bundle = AppLanguage.shared.bundle, locale: Locale = AppLanguage.shared.locale) -> String {
+        String(format: bundle.localizedString(forKey: rawValue, value: nil, table: "Settings"), locale: locale, count)
+    }
 
     /// With names in the places of `{name}`.
     func text(_ values: [String: String]) -> String {

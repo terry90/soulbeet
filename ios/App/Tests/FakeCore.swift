@@ -64,6 +64,7 @@ final class FakeCore: SessionCore {
         /// Only these are held.
         var heldSongs: Set<String> = []
         var maxBytes: UInt64 = 4_294_967_296
+        var limitError: FfiError?
         var retryAt: Int64?
 
         // Hearts and ratings
@@ -255,6 +256,7 @@ final class FakeCore: SessionCore {
         return state.withLock { answers in
             let kept = Set(answers.pins.flatMap { answers.members[$0] ?? [] })
             let before = answers.files.count
+            answers.paused = []
             answers.files.formIntersection(kept)
             return UInt64(before - answers.files.count)
         }
@@ -283,6 +285,8 @@ final class FakeCore: SessionCore {
                 answers.downloadErrors[trackId]?.removeFirst()
                 switch error {
                 case .Offline: break
+                // No song fits any more.
+                case .AudioStorageFull: answers.paused.formUnion(answers.members.values.joined())
                 default: answers.paused.insert(trackId)
                 }
                 throw error
@@ -305,6 +309,16 @@ final class FakeCore: SessionCore {
         FfiCachePolicy(
             maxBytes: answers.maxBytes, coverArtMaxBytes: 0, wifiOnlyAutoCache: true, prefetchQueueCount: 0,
             autoPinStarred: false, autoPinWeeklyRadar: false, autoPinActiveSeasonal: false, autoPinDriveMix: false)
+    }
+
+    /// Kept songs stay, so a limit below them is refused. A higher one tries again what did not fit.
+    func setCachePolicy(policy: FfiCachePolicy) async throws {
+        journal.add("limit \(policy.maxBytes)")
+        try state.withLock { answers in
+            if let error = answers.limitError { throw error }
+            if policy.maxBytes > answers.maxBytes { answers.paused = [] }
+            answers.maxBytes = policy.maxBytes
+        }
     }
 
     private static func name(_ profile: FfiAudioQualityProfile) -> String {

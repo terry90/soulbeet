@@ -95,6 +95,7 @@ protocol SessionCore: AnyObject, Sendable {
     ) async throws -> FfiDownloadOutcome
     func cacheStats() async throws -> FfiCacheStats
     func cachePolicy() async throws -> FfiCachePolicy
+    func setCachePolicy(policy: FfiCachePolicy) async throws
 
     func listNotifications(limit: UInt32?, offset: UInt32?, unreadOnly: Bool?) async throws -> FfiNotificationListPage
     func markNotificationsRead(ids: [String], all: Bool) async throws -> UInt64
@@ -218,7 +219,7 @@ struct CoreStore: CoreOpening {
                 platform: .android,  // The core has no iOS type.
                 offlineOnly: AppSettings.isOfflineOnly(in: defaults),
                 cachePolicy: FfiCachePolicy(
-                    maxBytes: UInt64(Int64.max),  // Only the phone limits downloads.
+                    maxBytes: AppSettings.maxBytes(in: defaults),
                     coverArtMaxBytes: 268_435_456,
                     wifiOnlyAutoCache: true,
                     prefetchQueueCount: 0,

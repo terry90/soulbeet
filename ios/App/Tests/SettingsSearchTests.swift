@@ -12,10 +12,11 @@ struct SettingsSearchTests {
     }
 
     @Test(arguments: [
-        ("quality", SettingsPage.downloads, "Wi-Fi Quality"), (" THEME ", .general, "Theme"), ("offline", .library, "Offline only"),
-        ("concurrent", .downloads, "Concurrent Downloads"), ("sign out", .account, "Sign Out"), ("songs to", .queue, "Songs to add"),
+        ("quality", SettingsPage.downloads, "Playback quality"), (" THEME ", .general, "Theme"), ("offline", .library, "Offline only"),
+        ("concurrent", .downloads, "Concurrent downloads"), ("sign out", .account, "Sign Out"), ("songs to", .queue, "Songs to add"),
         ("method", .volume, "Volume method"), ("previews", .queue, "Include Discovery previews"),
         ("licen", .about, "License"), ("receive", .library, "Receive shared music"), ("word", .library, "Look up word timing"),
+        ("limit", .downloads, "Music storage limit"), ("favorites", .downloads, "Favorites"),
         ("one star", .library, "Delete library songs I rate one star"),
     ])
     func findsThePageOfASetting(words: String, page: SettingsPage, setting: String) {

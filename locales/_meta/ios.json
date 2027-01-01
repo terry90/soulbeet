@@ -249,5 +249,45 @@
   "ios.settings.last_synced": {
     "max_chars": 32,
     "context": "Row in Settings > My Library. The time of the last library sync stands at its end"
+  },
+  "ios.settings.concurrent_downloads": {
+    "max_chars": 36,
+    "context": "Settings row: how many songs download at the same time"
+  },
+  "ios.settings.no_limit": {
+    "max_chars": 20,
+    "context": "First choice of the music storage limit, before 1 GB, 2 GB and so on"
+  },
+  "ios.settings.playback_quality": {
+    "max_chars": 36,
+    "context": "Heading above Wi-Fi and Mobile data: the quality of songs that are not on the phone"
+  },
+  "ios.settings.wifi": {
+    "max_chars": 16,
+    "context": "Settings row below Playback quality"
+  },
+  "ios.settings.mobile_data": {
+    "max_chars": 24,
+    "context": "Settings row below Playback quality"
+  },
+  "ios.settings.quality_original": {
+    "max_chars": 16,
+    "context": "The quality of the file itself. The other choices are MP3, 320 kbps and so on"
+  },
+  "ios.settings.wifi_only": {
+    "max_chars": 40,
+    "context": "Below the switches for automatic downloads"
+  },
+  "ios.settings.storage_used": {
+    "max_chars": 48,
+    "context": "Below the music storage limit. {used} is a size such as 2 GB, {tracks} is android_plural_tracks"
+  },
+  "ios.settings.storage_free": {
+    "max_chars": 32,
+    "context": "Follows storage_used after a dot: the room that is left on the phone, such as 12 GB"
+  },
+  "ios.settings.limit_too_low": {
+    "max_chars": 110,
+    "context": "Below the music storage limit, when a lower one was refused. Like android_settings_limit_too_low, without the download folder"
   }
 }

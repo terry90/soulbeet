@@ -1,43 +1,5 @@
 import SwiftUI
 
-struct DownloadSettings: View {
-    @Environment(AppServices.self) private var services
-    @State private var favorites = 0
-
-    var body: some View {
-        @Bindable var settings = services.connection.settings
-        CardList {
-            Section {
-                ChoiceRow(title: "Wi-Fi Quality", selection: $settings.wifiQuality, options: StreamQuality.allCases.map { ($0, $0.name) })
-                ChoiceRow(
-                    title: "Mobile Data Quality", selection: $settings.mobileQuality, options: StreamQuality.allCases.map { ($0, $0.name) })
-            } header: {
-                ListHeading("Streaming")
-            } footer: {
-                ListNote("For songs that are not on this iPhone.")
-            }
-            Section {
-                StorageRow()
-                ChoiceRow(
-                    title: "Concurrent Downloads", selection: $settings.concurrentDownloads,
-                    options: AppSettings.downloadChoices.map { ($0, "\($0)") })
-                Switch(
-                    "Download Favorites",
-                    isOn: Binding { services.downloads.keepsFavorites } set: { services.setKeepsFavorites($0) })
-            } header: {
-                ListHeading("On This iPhone")
-            } footer: {
-                ListNote(
-                    favorites == 0
-                        ? "Downloads songs as you add them to your favorites. On Wi-Fi only."
-                        : "Downloads your \(favorites == 1 ? "favorite" : "\(favorites) favorites") now, and new ones as you add them. On Wi-Fi only.")
-            }
-        }
-        .pageTop(SettingsPage.downloads.title)
-        .task(id: services.moment) { favorites = (try? await services.library.favorites().count) ?? 0 }
-    }
-}
-
 struct DiscoverySettings: View {
     @Environment(AppServices.self) private var services
 
@@ -155,10 +117,6 @@ struct AboutPage: View {
         let info = Bundle.main.infoDictionary
         return "\(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))"
     }
-}
-
-extension StreamQuality {
-    fileprivate var name: String { bitRate.map { "MP3, \($0) kbps" } ?? "Original" }
 }
 
 struct LicenseScreen: View {

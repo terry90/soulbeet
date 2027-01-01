@@ -29,7 +29,7 @@ final class DownloadService {
     }
 
     /// Why nothing loads although songs are missing.
-    enum Pause: Equatable { case offline, needsWiFi, phoneFull }
+    enum Pause: Equatable { case offline, needsWiFi, phoneFull, limitReached }
 
     private static let reserve: Int64 = 1_000_000_000
 
@@ -62,6 +62,12 @@ final class DownloadService {
     private var mayBreakOff: Set<String> = []
     private var triedAgain: Set<String> = []
     private var extraTime = UIBackgroundTaskIdentifier.invalid
+
+    /// The next song did not fit below the limit. The core asks for none until there is room, also after a restart.
+    private var isFull: Bool {
+        get { defaults.bool(forKey: "downloadsAreFull") }
+        set { if newValue != isFull { defaults.set(newValue, forKey: "downloadsAreFull") } }
+    }
 
     private let session: SessionService
     private let connection: Connection
@@ -108,6 +114,16 @@ final class DownloadService {
         if on { try await download(.starred) } else { try await remove(.starred) }
     }
 
+    /// In GB. Throws and keeps the old limit when the music on this phone needs more.
+    func setLimit(_ limit: Int?) async throws {
+        guard let core = library(isOpenFor: nil) else { return }
+        var policy = try await core.cachePolicy()
+        policy.maxBytes = AppSettings.maxBytes(limit: limit)
+        try await core.setCachePolicy(policy: policy)
+        connection.settings.musicLimit = limit
+        await refresh()
+    }
+
     /// Reads everything again, then goes on. Call at the start and after every sync.
     func refresh(afterSync: Bool = false) async {
         await read()
@@ -135,6 +151,7 @@ final class DownloadService {
         reads += 1
         retry?.cancel()
         favorites = nil
+        isFull = false
         collections = [:]
         songIDs = []
         loading = []
@@ -213,7 +230,8 @@ final class DownloadService {
         }
         self.change = nil
         await read()
-        if library(isOpenFor: core) != nil { pause = round.pause }
+        guard library(isOpenFor: core) != nil else { return }
+        pause = round.pause ?? (isFull && collections.values.contains { $0 != .complete } ? .limitReached : nil)
     }
 
     /// The core lists the newest first. Favorites come after everything the user chose.
@@ -265,6 +283,7 @@ final class DownloadService {
         loading.append(song)
         if !isOnScreen { mayBreakOff.insert(song.id) }
         pause = nil
+        isFull = false
         Task {
             await read()
             await load(song, in: round)
@@ -284,7 +303,7 @@ final class DownloadService {
                 trackId: entry.id, profile: entry.isConverted ? mp3Fallback(.original) : .losslessFlac,
                 pinned: false, pinSource: nil)
         } catch {
-            return await failed(entry, in: round)
+            return await failed(entry, error, in: round)
         }
         guard library(isOpenFor: core) != nil else { return round.stop() }
         onSaved(entry.song)
@@ -292,9 +311,13 @@ final class DownloadService {
         if await !isKept(entry.target, core) { _ = try? await core.clearUnpinnedCache() }
     }
 
-    private func failed(_ entry: LoadingSong, in round: Round) async {
+    private func failed(_ entry: LoadingSong, _ error: any Error, in round: Round) async {
         let core = round.core
         guard library(isOpenFor: core) != nil else { return round.stop() }
+        if case FfiError.AudioStorageFull = error {
+            isFull = true
+            return round.stop(.limitReached)
+        }
         if mayBreakOff.contains(entry.id), triedAgain.insert(entry.id).inserted, await isKept(entry.target, core) {
             // The core would wait 15 minutes. Asking again allows it now.
             _ = try? await core.pin(target: entry.target)

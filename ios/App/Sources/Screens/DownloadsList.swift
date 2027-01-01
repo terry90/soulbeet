@@ -135,6 +135,7 @@ struct PauseRows: View {
         case .needsWiFi:
             Label("Downloads wait for Wi-Fi.", systemImage: "wifi")
             Button("Use Mobile Data") { services.downloads.usesMobileData = true }
+        case .limitReached: Label(SettingsWord.limitReached.text, systemImage: "internaldrive")
         case .phoneFull:
             Label("Your iPhone is almost full. Free up some space, then try again.", systemImage: "iphone.slash")
             Button("Try Again") { Task { await services.downloads.refresh() } }

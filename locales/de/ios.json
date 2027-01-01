@@ -65,5 +65,15 @@
   "ios.settings.look_classic": "Klassisch",
   "ios.settings.alerts_blocked": "iOS blockiert Benachrichtigungen von Soulbeet.",
   "ios.settings.open_phone_settings": "iPhone-Einstellungen öffnen",
-  "ios.settings.last_synced": "Zuletzt synchronisiert"
+  "ios.settings.last_synced": "Zuletzt synchronisiert",
+  "ios.settings.concurrent_downloads": "Gleichzeitige Downloads",
+  "ios.settings.no_limit": "Kein Limit",
+  "ios.settings.playback_quality": "Wiedergabequalität",
+  "ios.settings.wifi": "WLAN",
+  "ios.settings.mobile_data": "Mobile Daten",
+  "ios.settings.quality_original": "Original",
+  "ios.settings.wifi_only": "Nur im WLAN.",
+  "ios.settings.storage_used": "{used} belegt · {tracks}",
+  "ios.settings.storage_free": "{free} frei",
+  "ios.settings.limit_too_low": "Zu wenig Platz für deine Downloads. Entferne gespeicherte Musik oder wähle ein höheres Limit."
 }

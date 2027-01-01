@@ -1547,6 +1547,26 @@ struct SheetPictures {
         try await show("offline")
     }
 
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func downloadSettingsWithALimit(look: Look, size: DynamicTypeSize) async throws {
+        let album = FfiPinTarget.album(id: "x")
+        let stage = try await Stage(look: look) {
+            $0.songs = [.fake("a"), .fake("b")]
+            $0.members = [album: ["a", "b"]]
+            $0.downloadErrors = ["b": [.AudioStorageFull]]
+        }
+        let downloads = stage.services.downloads
+        try await downloads.setLimit(8)
+        try await downloads.download(album)
+        for _ in 0..<300 where downloads.pause == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(downloads.pause == .limitReached)
+        for (name, page) in [("downloads", AnyView(DownloadSettings())), ("library", AnyView(LibrarySettings()))] {
+            try await stage.show(NavigationStack { page }, size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-\(name)-full-\(look)-\(size)")
+        }
+    }
+
     /// Without the account's answer there is nothing to choose, only Retry.
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
     func queueSettingsThatCannotLoad(look: Look, size: DynamicTypeSize) async throws {

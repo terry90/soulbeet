@@ -373,6 +373,71 @@ final class DownloadServiceTests {
         #expect(asked.isEmpty)
     }
 
+    // MARK: The limit
+
+    @Test func changesTheLimit() async throws {
+        try await downloads.setLimit(8)
+        #expect(core.answers.maxBytes == 8_000_000_000 && connection.settings.musicLimit == 8)
+        try await downloads.setLimit(nil)
+        #expect(core.answers.maxBytes == UInt64(Int64.max) && connection.settings.musicLimit == nil)
+    }
+
+    /// The core keeps the old limit then, and the setting has to say so.
+    @Test func aLimitBelowTheKeptMusicChangesNothing() async throws {
+        try await downloads.setLimit(8)
+        core.answers.limitError = .AudioStorageFull
+        await #expect(throws: FfiError.self) { try await downloads.setLimit(1) }
+        #expect(core.answers.maxBytes == 8_000_000_000 && connection.settings.musicLimit == 8)
+    }
+
+    @Test func aHigherLimitContinuesTheDownloads() async throws {
+        try await downloads.setLimit(1)
+        core.answers.downloadErrors = ["a": [.AudioStorageFull]]
+        try await downloads.download(album)
+        try await eventually { downloads.pause == .limitReached }
+        #expect(asked == ["download a original false"])
+        // A sync in the meantime neither hides that nor asks the server again.
+        await downloads.refresh(afterSync: true)
+        try await aMoment()
+        #expect(downloads.pause == .limitReached && asked.count == 1)
+        try await downloads.setLimit(2)
+        try await eventually { downloads.collections[album] == .complete }
+        #expect(downloads.pause == nil)
+    }
+
+    @Test func aRemovedDownloadMakesRoomForTheNext() async throws {
+        let other = FfiPinTarget.album(id: "y")
+        core.answers.members[other] = ["c"]
+        try await downloads.download(other)
+        try await eventually { downloads.collections[other] == .complete }
+        core.answers.downloadErrors = ["a": [.AudioStorageFull]]
+        try await downloads.download(album)
+        try await eventually { downloads.pause == .limitReached }
+        try await downloads.remove(other)
+        try await eventually { downloads.collections[album] == .complete && downloads.pause == nil }
+    }
+
+    @Test func nothingWaitsForRoomWhenNothingIsMissing() async throws {
+        core.answers.downloadErrors = ["a": [.AudioStorageFull]]
+        try await downloads.download(album)
+        try await eventually { downloads.pause == .limitReached }
+        core.answers.files = ["a", "b"]
+        await downloads.refresh()
+        try await eventually { downloads.pause == nil }
+    }
+
+    @Test func stillSaysThatTheLimitIsReachedAfterARestart() async throws {
+        core.answers.downloadErrors = ["a": [.AudioStorageFull]]
+        try await downloads.download(album)
+        try await eventually { downloads.pause == .limitReached }
+        let next = DownloadService(
+            session: session, connection: connection, library: LibraryStore { [session] in session.core }, defaults: defaults,
+            freeSpace: { 50_000_000_000 })
+        await next.refresh()
+        for _ in 0..<300 where next.pause == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(next.pause == .limitReached && asked.count == 1)
+    }
+
     @Test func tellsHowMuchRoomThePhoneHas() {
         #expect(downloads.available == 50_000_000_000)
         space = .max  // iOS did not say.
@@ -385,6 +450,14 @@ final class DownloadServiceTests {
         #expect(storageText(used: 25_600_000, available: 38_200_000_000) == "25.6 MB used. 38.2 GB Available")
         #expect(storageText(used: 0, available: 0) == "0 MB used. 0 MB Available")
         #expect(storageText(used: 3_000_000_000, available: nil) == "3 GB used")
+    }
+
+    @Test func tellsHowManySongsUseIt() {
+        #expect(roomText(used: 25_600_000, songs: 1, available: 38_200_000_000) == "25.6 MB used · 1 track · 38.2 GB available")
+        #expect(roomText(used: 0, songs: 0, available: 0) == "0 MB used · 0 tracks · 0 MB available")
+        #expect(roomText(used: 3_000_000_000, songs: 79, available: nil) == "3 GB used · 79 tracks")
+        let french = Locale(identifier: "fr")
+        #expect(sizeText(0, locale: french).hasSuffix("Mo") && sizeText(8_000_000_000, locale: french).hasSuffix("Go"))
     }
 
     @Test func aSongThatFailsDoesNotStopTheOthers() async throws {

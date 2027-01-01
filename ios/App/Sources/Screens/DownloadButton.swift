@@ -61,6 +61,11 @@ func progressText(_ progress: DownloadService.Progress) -> String {
 }
 
 /// As in the iPhone's own settings, where a GB has 1,000 MB.
-func sizeText(_ bytes: UInt64) -> String {
-    bytes == 0 ? "0 MB" : Int64(clamping: bytes).formatted(.byteCount(style: .file, allowedUnits: [.mb, .gb]))
+func sizeText(_ bytes: UInt64, locale: Locale = .autoupdatingCurrent) -> String {
+    // The style below says "Zero kB".
+    if bytes == 0 {
+        return Measurement(value: 0, unit: UnitInformationStorage.megabytes).formatted(.measurement(width: .abbreviated, usage: .asProvided).locale(locale))
+    }
+    let style = ByteCountFormatStyle(style: .file, allowedUnits: [.mb, .gb], spellsOutZero: false, locale: locale)
+    return Int64(clamping: bytes).formatted(style)
 }
