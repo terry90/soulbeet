@@ -183,6 +183,17 @@ final class Stage {
         }
     }
 
+    /// The rows at the top of a page that the glass around the buttons covers, and those of the green number on it.
+    func glassAndNumber() throws -> (glass: ClosedRange<Int>, number: ClosedRange<Int>) {
+        let (bytes, width, _) = try pixels()
+        func color(_ x: Int, _ y: Int) -> [Int] { (0..<3).map { Int(bytes[(y * width + x) * 4 + $0]) } }
+        let (rows, columns) = (40..<120, width / 2..<width)
+        let canvas = color(width / 2, 44)
+        let glass = rows.filter { y in columns.count { x in zip(color(x, y), canvas).contains { abs($0 - $1) > 12 } } > 90 }
+        let number = rows.filter { y in columns.contains { x in let c = color(x, y); return c[0] < 80 && c[1] > 200 } }
+        return (try #require(glass.first)...(try #require(glass.last)), try #require(number.first)...(try #require(number.last)))
+    }
+
     /// How many bright points this picture has from the first row that differs in the other one.
     func brightPointsFromTheFirstChange(to other: [UInt8]) throws -> Int {
         let (bytes, width, _) = try pixels()
@@ -298,6 +309,18 @@ struct ScreenPictures {
         navigator.select(area)
         try await stage.show(MainScreen(account: stage.account, navigator: navigator))
         try stage.save("\(area)-\(look)")
+    }
+
+    @Test(arguments: Look.allCases, [3, 12])
+    func theUnreadNumberStaysInsideTheGlass(look: Look, count: Int) async throws {
+        let stage = try await Stage(look: look) { $0.notifications = (0..<count).map { .share("n\($0)") } }
+        await stage.services.inbox.refresh()
+        try await stage.show(MainScreen(account: stage.account))
+        try stage.save("home-unread-\(count)-\(look)")
+        // Classic has no glass.
+        guard look == .glass else { return }
+        let (glass, number) = try stage.glassAndNumber()
+        #expect(number.lowerBound >= glass.lowerBound + 3, "\(glass) \(number)")
     }
 
     /// Right after signing in there is nothing to show yet.
