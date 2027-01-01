@@ -55,6 +55,8 @@
 "android_settings_volume_reset" = "Réinitialiser le volume sur ce téléphone ?";
 "android_common_save" = "Enregistrer";
 "android_common_cancel" = "Annuler";
+"settings.language.label" = "Langue d'affichage";
+"settings.language.auto" = "Automatique (Système)";
 "ios.settings.about" = "À propos";
 "ios.settings.about_summary" = "Version et licence";
 "ios.settings.look" = "Style";

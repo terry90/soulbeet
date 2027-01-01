@@ -48,7 +48,7 @@ enum SettingsPage: CaseIterable {
     var settings: [String] {
         switch self {
         case .general:
-            [SettingsWord.keepVolume, .keepPlaying, .variety].map(\.text) + (Look.supportsGlass ? [SettingsWord.look.text] : [])
+            [SettingsWord.keepVolume, .keepPlaying, .variety, .language].map(\.text) + (Look.supportsGlass ? [SettingsWord.look.text] : [])
                 + [SettingsWord.theme.text]
         case .library: ["Offline Only", "Last Synced", "Waiting Changes"]
         case .discovery: ["Discovery Mixes"]

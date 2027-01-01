@@ -55,6 +55,8 @@
 "android_settings_volume_reset" = "Сбросить настройки громкости на этом телефоне?";
 "android_common_save" = "Сохранить";
 "android_common_cancel" = "Отмена";
+"settings.language.label" = "Язык интерфейса";
+"settings.language.auto" = "Авто (система)";
 "ios.settings.about" = "О приложении";
 "ios.settings.about_summary" = "Версия и лицензия";
 "ios.settings.look" = "Стиль";

@@ -50,6 +50,10 @@ struct GeneralSettings: View {
                 ScopeHeading(SettingsWord.yourAccount.text)
             }
             Section {
+                ChoiceRow(
+                    title: SettingsWord.language.text,
+                    selection: Binding { AppLanguage.shared.choice } set: { AppLanguage.shared.choice = $0 },
+                    options: [(nil, SettingsWord.languageAuto.text)] + AppLanguage.choices.map { ($0.code, $0.name) })
                 // Older phones have only one look.
                 if Look.supportsGlass {
                     ChoiceRow(title: SettingsWord.look.text, selection: $settings.lookChoice, options: Look.allCases.map { ($0, $0.name) })

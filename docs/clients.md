@@ -106,7 +106,7 @@ Some choices follow you when you change players. Others stay where you made them
 
 - **Account settings** include [Discovery mixes](discovery.md#soulbeet-configuration), music variety, queue timing, preview history, lyric timing lookups and whether you accept shared music. Edit a mix directly under **Settings > Discovery** on web, desktop or Android while connected to a compatible Soulbeet server.
 - **Each player** keeps its own theme, volume adjustments, notification permissions and offline downloads. Receiving a shared song and showing an alert for it are separate choices.
-- **Language** in **General** follows your account. Choose **Auto (System)** to use each device’s language. On Android and desktop, both selecting a language and returning to Auto work offline. If your server lacks language support, the change stays local until you reconnect to a compatible server. Disconnecting the account clears the local choice.
+- **Language** in **General** follows your account. Choose **Auto (System)** to use each device’s language. On Android and desktop, both selecting a language and returning to Auto work offline. If your server lacks language support, the change stays local until you reconnect to a compatible server. Disconnecting the account clears the local choice. On iPhone, the choice applies to that iPhone only and matches the language iOS has for Soulbeet in its own settings.
 
 **Advanced** contains **Listening history**, **Volume** and **Queue and radio**. Android phones also have [Follow other devices](#soulbeet-connect). The [web app](configuration.md#settings-in-the-web-ui) adds **Ratings from other apps**. Desktop adds **Device details** for playback and file locations.
 

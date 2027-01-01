@@ -55,6 +55,8 @@
 "android_settings_volume_reset" = "Lautstärke auf diesem Telefon zurücksetzen?";
 "android_common_save" = "Speichern";
 "android_common_cancel" = "Abbrechen";
+"settings.language.label" = "Anzeigesprache";
+"settings.language.auto" = "Automatisch (System)";
 "ios.settings.about" = "Info";
 "ios.settings.about_summary" = "Version und Lizenz";
 "ios.settings.look" = "Stil";

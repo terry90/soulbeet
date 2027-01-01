@@ -60,10 +60,14 @@ enum SettingsWord: String, CaseIterable {
     case askRestore = "android_settings_volume_reset"
     case save = "android_common_save"
     case cancel = "android_common_cancel"
+    case language = "settings.language.label"
+    case languageAuto = "settings.language.auto"
     case about = "ios.settings.about"
     case aboutAbout = "ios.settings.about_summary"
     case look = "ios.settings.look"
     case classic = "ios.settings.look_classic"
 
-    var text: String { Bundle.main.localizedString(forKey: rawValue, value: nil, table: "Settings") }
+    var text: String { text(in: AppLanguage.shared.bundle) }
+
+    func text(in bundle: Bundle) -> String { bundle.localizedString(forKey: rawValue, value: nil, table: "Settings") }
 }

@@ -78,13 +78,13 @@ enum SignInWord: String, CaseIterable {
     var text: String { text([:]) }
 
     /// With names in the places of `{name}`.
-    func text(_ values: [String: String], in bundle: Bundle = .main) -> String {
+    func text(_ values: [String: String], in bundle: Bundle = AppLanguage.shared.bundle) -> String {
         values.reduce(bundle.localizedString(forKey: rawValue, value: nil, table: "SignIn")) { text, value in
             text.replacing("{\(value.key)}", with: value.value)
         }
     }
 
-    func text(count: Int, in bundle: Bundle = .main, locale: Locale = .current) -> String {
+    func text(count: Int, in bundle: Bundle = AppLanguage.shared.bundle, locale: Locale = AppLanguage.shared.locale) -> String {
         String(format: bundle.localizedString(forKey: rawValue, value: nil, table: "SignIn"), locale: locale, count)
     }
 }
