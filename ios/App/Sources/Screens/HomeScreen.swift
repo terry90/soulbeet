@@ -87,8 +87,8 @@ struct HomeScreen: View {
         VStack(alignment: .leading, spacing: 12) {
             Heading("Jump Back In")
             LazyVGrid(
-                columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: textSize.isAccessibilitySize ? 1 : 2),
-                spacing: 12
+                columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: textSize.isAccessibilitySize ? 1 : 2),
+                spacing: 8
             ) {
                 // The place moves on while music plays, but it stays the same tile.
                 ForEach(tiles, id: \.collection) { ResumeTile(tile: $0) }
@@ -163,17 +163,20 @@ private struct ResumeTile: View {
     }
 
     var body: some View {
-        let isDimmed = services.isOffline && !services.downloads.songIDs.contains(tile.songId)
+        let sign = services.sign(of: tile)
+        let isDimmed = sign == .play && services.isOffline && !services.downloads.songIDs.contains(tile.songId)
         Button { services.resume(tile) } label: {
-            HStack(spacing: 8) {
-                CoverView(id: tile.coverArtId, side: 48, icon: tile.playlist ? "music.note.list" : "square.stack")
+            // Tight, so that a long word of the name fits beside the disc on a narrow iPhone.
+            HStack(spacing: 4) {
+                CoverView(id: tile.coverArtId, side: 44, icon: tile.playlist ? "music.note.list" : "square.stack")
                 VStack(alignment: .leading, spacing: 3) {
                     Text(tile.title).role(.small, weight: .semibold).foregroundStyle(Palette.text)
                         .lineLimit(textSize.isAccessibilitySize ? 3 : 2).minimumScaleFactor(0.85)
                     Text(tile.subtitle).role(.small).foregroundStyle(Palette.textSecondary).lineLimit(1)
                 }
-                Spacer(minLength: 0)
-                Image(systemName: "play.fill").font(.system(size: 11)).foregroundStyle(Palette.green)
+                .padding(.leading, 4)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                PlayDisc(size: .item, sign: sign)
             }
             .multilineTextAlignment(.leading)
             .padding(8)
@@ -192,7 +195,8 @@ private struct ResumeTile: View {
         .buttonStyle(.plain)
         .opacity(isDimmed ? 0.4 : 1)
         .accessibilityElement(children: .combine)
-        .accessibilityHint(isDimmed ? "Not on your iPhone" : "Continues where you stopped")
+        .accessibilityLabel("\(sign.word) \(tile.title), \(tile.subtitle)")
+        .accessibilityHint(isDimmed ? "Not on your iPhone" : sign == .play ? "Continues where you stopped" : "")
         .holdMenu {
             if tile.playlist {
                 Button("Go to Playlist", systemImage: "music.note.list") {

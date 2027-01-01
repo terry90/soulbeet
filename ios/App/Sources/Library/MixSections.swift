@@ -55,6 +55,8 @@ private func kind(_ mix: FfiPlaylist) -> MixKind {
     }
 }
 
+func isSeasonal(_ mix: FfiPlaylist) -> Bool { kind(mix) == .seasonal }
+
 /// The server writes the same mix as `rainy_day`, `rainy-day` or `mix.moment.rainy_day`.
 func plainSlug(_ slug: String) -> String {
     var slug = slug.lowercased().replacingOccurrences(of: "-", with: "_")

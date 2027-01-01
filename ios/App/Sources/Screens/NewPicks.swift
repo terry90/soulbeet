@@ -76,8 +76,7 @@ struct NewPicks: View {
     }
 
     private func play(_ card: WaitingSong, in deck: [WaitingSong]) {
-        if services.shown.currentSong?.id == card.song.id { return services.shown.togglePlay() }
-        services.play(deck.map(\.song), at: deck.firstIndex(of: card))
+        services.press(card.song) { services.play(deck.map(\.song), at: deck.firstIndex(of: card)) }
     }
 }
 
@@ -139,19 +138,14 @@ private struct PickCard: View {
     }
 
     private var cover: some View {
-        let isPlaying = services.shown.isActive && services.shown.currentSong?.id == pick.song.id
+        let sign = services.sign(of: pick.song)
         return Button(action: play) {
             CoverView(id: pick.song.coverArtId, side: 72)
-                .overlay {
-                    Image(systemName: isPlaying ? "pause.fill" : "play.fill").font(.system(size: 14, weight: .bold))
-                        .foregroundStyle(isPlaying ? Palette.greenInk : .white)
-                        .frame(width: 34, height: 34)
-                        .background(isPlaying ? Palette.greenSolid : .black.opacity(0.65), in: .circle)
-                }
+                .overlay { PlayDisc(size: .item, sign: sign) }
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(isPlaying ? "Pause" : "Play") \(pick.song.title)")
+        .accessibilityLabel("\(sign.word) \(pick.song.title)")
     }
 }
 

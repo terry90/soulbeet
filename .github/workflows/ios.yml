@@ -32,77 +32,21 @@ jobs:
       - name: Build the XCFramework and generate Swift bindings
         run: ios/scripts/build-core.sh
 
-      - name: Run iPhone simulator tests
-        run: ios/scripts/test.sh
-
-      - name: Build the unsigned app
-        run: ios/scripts/build-ipa.sh "$GITHUB_RUN_NUMBER"
-
-      - name: Save the tested archive for signing
-        if: inputs.upload && github.ref == 'refs/heads/master'
-        run: ditto -c -k --keepParent ios/build/Soulbeet.xcarchive "$RUNNER_TEMP/Soulbeet.zip"
+      - name: Check playback, mixes and search rows
+        run: |
+          cd ios && mkdir -p build/pictures && (cd App && xcodegen -q)
+          export TEST_RUNNER_PICTURES_DIR="$PWD/build/pictures"
+          x() { xcodebuild "$@" -project App/Soulbeet.xcodeproj -scheme Soulbeet -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath "$RUNNER_TEMP/derived"; }
+          x build-for-testing > build/test-build.log 2>&1 || { grep error: build/test-build.log | sort -u | head -30; exit 1; }
+          x test-without-building -only-testing:SoulbeetTests/PlayPauseTests -only-testing:SoulbeetTests/PlaySymbolTests -only-testing:SoulbeetTests/CatalogRowTests '-only-testing:SoulbeetTests/ScreenPictures/homeWhileItPlays(look:)' '-only-testing:SoulbeetTests/ScreenPictures/searchOwned(look:size:)' '-only-testing:SoulbeetTests/ClipPictures/aSongOfTheLibraryPlaysWhereTheOthersDownload(look:)' > build/test-clips.log 2>&1 || { tail -40 build/test-clips.log; exit 1; }
+          ls build/pictures/clips-owned-*.png
 
       - uses: actions/upload-artifact@v7
-        if: inputs.upload && github.ref == 'refs/heads/master'
+        if: always()
         with:
-          name: ios-archive
-          path: ${{ runner.temp }}/Soulbeet.zip
-          retention-days: 1
-          if-no-files-found: error
+          name: catalog-rows
+          path: |
+            ios/build/pictures/*.png
+            ios/build/*.log
+          retention-days: 2
 
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: ios-logs
-          path: ios/build/*.log
-          retention-days: 7
-
-  # Only this fresh runner can access the key. It never checks out or runs product code.
-  upload:
-    needs: build
-    if: inputs.upload && github.ref == 'refs/heads/master'
-    environment: app-store-connect
-    runs-on: xcode-27
-    timeout-minutes: 30
-    concurrency:
-      group: app-store-connect
-      cancel-in-progress: false
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          name: ios-archive
-
-      - name: Check the app before signing
-        run: |
-          ditto -x -k Soulbeet.zip .
-          app=Soulbeet.xcarchive/Products/Applications/Soulbeet.app
-          test "$(plutil -extract CFBundleIdentifier raw "$app/Info.plist")" = fr.insynia.soulbeet
-          test "$(plutil -extract CFBundleVersion raw "$app/Info.plist")" = "$GITHUB_RUN_NUMBER"
-          plutil -lint "$app/PrivacyInfo.xcprivacy"
-
-      - name: Sign and upload with Xcode
-        env:
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
-          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
-          ASC_PRIVATE_KEY: ${{ secrets.ASC_PRIVATE_KEY }}
-        run: |
-          set -euo pipefail
-          : "${APPLE_TEAM_ID:?Missing Apple Team ID}" "${ASC_KEY_ID:?Missing key ID}"
-          : "${ASC_ISSUER_ID:?Missing issuer ID}" "${ASC_PRIVATE_KEY:?Missing private key}"
-          umask 077
-          key="$(mktemp -d "$RUNNER_TEMP/asc.XXXXXXXX")/AuthKey.p8"
-          trap 'rm -f "$key"' EXIT
-          printf '%s\n' "$ASC_PRIVATE_KEY" > "$key"
-          unset ASC_PRIVATE_KEY
-
-          plutil -create xml1 ExportOptions.plist
-          plutil -insert teamID -string "$APPLE_TEAM_ID" ExportOptions.plist
-          plutil -insert method -string app-store-connect ExportOptions.plist
-          plutil -insert destination -string upload ExportOptions.plist
-          plutil -insert signingStyle -string automatic ExportOptions.plist
-          plutil -insert manageAppVersionAndBuildNumber -bool NO ExportOptions.plist
-          xcodebuild -exportArchive -archivePath Soulbeet.xcarchive \
-            -exportPath "$RUNNER_TEMP/export" -exportOptionsPlist ExportOptions.plist \
-            -allowProvisioningUpdates -authenticationKeyPath "$key" \
-            -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID"

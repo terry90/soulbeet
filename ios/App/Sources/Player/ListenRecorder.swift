@@ -28,6 +28,8 @@ final class ListenRecorder {
     @ObservationIgnored private var last: Place?
     @ObservationIgnored private var recorded: Date?
     @ObservationIgnored private var writing: Task<Void, Never>?
+    /// The last song of each album and playlist that has a place from here.
+    @ObservationIgnored private var heard: [String: String] = [:]
 
     @ObservationIgnored private let player: PlayerService
     @ObservationIgnored private let library: LibraryStore
@@ -52,6 +54,9 @@ final class ListenRecorder {
     }
 
     func finishWriting() async { await writing?.value }
+
+    /// False when another device played on.
+    func isFromHere(_ tile: FfiResumeTile) -> Bool { heard[tile.collectionId] == tile.songId }
 
     /// Sends the new places and gets those of other devices. Call after every sync.
     func send() async {
@@ -108,6 +113,7 @@ final class ListenRecorder {
                     songId: place.song.id, playlistId: playlist, index: UInt32(index),
                     positionMs: UInt64(place.seconds * 1000), durationMs: UInt64(max(0, place.duration) * 1000),
                     playedAtMs: Int64(place.date.timeIntervalSince1970 * 1000)))
+            if !place.song.isDiscovery, let collection = playlist ?? place.song.albumId { heard[collection] = place.song.id }
             version += 1
         }
     }
