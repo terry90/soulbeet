@@ -1526,6 +1526,29 @@ struct SheetPictures {
         }
     }
 
+    /// Without the account's answer there is nothing to choose, only Retry.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func queueSettingsThatCannotLoad(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look) { $0.endlessState.sync = .unavailable }
+        func rows(in view: UIView?) -> [Int]? {
+            (view as? UICollectionView).map { list in (0..<list.numberOfSections).map(list.numberOfItems) }
+                ?? view?.subviews.lazy.compactMap(rows).first
+        }
+        try await stage.show(NavigationStack { QueueSettings() }, size: size)
+        #expect(try stage.overflow().width <= 0.5)
+        #expect(rows(in: stage.window) == [1])
+        try stage.save("settings-queue-unavailable-\(look)-\(size)")
+        try await stage.show(NavigationStack { GeneralSettings() }, size: size)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("settings-general-unavailable-\(look)-\(size)")
+        stage.core.answers.endlessState = FfiEndlessState(
+            settings: FfiEndlessSettings(enabled: true, feel: .balanced, batchSize: 5, triggerRemaining: 2, includeDiscovery: false),
+            sync: .current)
+        await stage.services.endlessSettings.load(replay: true)
+        try await stage.show(NavigationStack { QueueSettings() }, size: size)
+        #expect(rows(in: stage.window) == [3])
+    }
+
     /// Each row leads to its own page, also after a search.
     @Test(arguments: [("", 0, SettingsPage.general), ("", 1, .library), ("", 2, .discovery), ("", 3, .account), ("", 4, .advanced), ("", 5, .about), ("down", 0, .downloads)])
     func aSettingsRowOpensItsPage(words: String, row: Int, page: SettingsPage) async throws {

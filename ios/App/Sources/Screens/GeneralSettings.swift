@@ -26,8 +26,10 @@ struct GeneralSettings: View {
                     isOn: Binding { endless.now.enabled } set: { on in endless.change { $0.enabled = on } }
                 )
                 .disabled(!endless.canChange)
+                // Retry belongs to the words above it.
+                .listRowSeparator(endless.canRetry ? .hidden : .automatic, edges: .bottom)
                 if endless.canRetry {
-                    RetryQueue().alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }
+                    RetryQueue().alignmentGuide(.listRowSeparatorLeading) { $0[.leading] }.listRowSeparator(.hidden, edges: .top)
                 } else {
                     NavigationLink(SettingsPage.queue.title, value: SettingsPage.queue)
                 }
@@ -186,23 +188,27 @@ struct QueueSettings: View {
                     ScopeHeading(SettingsWord.yourAccount.text)
                 }
             }
-            Section {
-                Group {
-                    ChoiceRow(
-                        title: SettingsWord.songsToAdd.text,
-                        selection: Binding { endless.now.batchSize } set: { count in endless.change { $0.batchSize = count } },
-                        options: (1...20).map { ($0, "\($0)") })
-                    ChoiceRow(
-                        title: SettingsWord.addWhenLeft.text,
-                        selection: Binding { endless.now.triggerRemaining } set: { left in endless.change { $0.triggerRemaining = left } },
-                        options: (1...10).map { ($0, "\($0)") })
-                    Switch(
-                        SettingsWord.previews.text, detail: SettingsWord.aboutPreviews.text,
-                        isOn: Binding { endless.now.includeDiscovery } set: { on in endless.change { $0.includeDiscovery = on } })
+            if !endless.isMissing {
+                Section {
+                    Group {
+                        ChoiceRow(
+                            title: SettingsWord.songsToAdd.text,
+                            selection: Binding { endless.now.batchSize } set: { count in endless.change { $0.batchSize = count } },
+                            options: (1...20).map { ($0, "\($0)") })
+                        ChoiceRow(
+                            title: SettingsWord.addWhenLeft.text,
+                            selection: Binding { endless.now.triggerRemaining } set: { left in
+                                endless.change { $0.triggerRemaining = left }
+                            },
+                            options: (1...10).map { ($0, "\($0)") })
+                        Switch(
+                            SettingsWord.previews.text, detail: SettingsWord.aboutPreviews.text,
+                            isOn: Binding { endless.now.includeDiscovery } set: { on in endless.change { $0.includeDiscovery = on } })
+                    }
+                    .disabled(!endless.canChange)
+                } header: {
+                    if endless.note == nil { ScopeHeading(SettingsWord.yourAccount.text) }
                 }
-                .disabled(!endless.canChange)
-            } header: {
-                if endless.note == nil { ScopeHeading(SettingsWord.yourAccount.text) }
             }
         }
         .pageTop(SettingsPage.queue.title)
@@ -233,13 +239,18 @@ private struct RetryQueue: View {
     @Environment(AppServices.self) private var services
 
     var body: some View {
-        Button(SettingsWord.retry.text) { Task { await services.endlessSettings.load(replay: true) } }.buttonStyle(OutlinedButton())
+        Button { Task { await services.endlessSettings.load(replay: true) } } label: {
+            Text(SettingsWord.retry.text).frame(maxWidth: .infinity)
+        }
+        .buttonStyle(OutlinedButton())
     }
 }
 
 extension EndlessSettings {
     var canChange: Bool { isKnown && state != .conflict }
-    var canRetry: Bool { state == .failed || state == .unavailable && !isKnown }
+    var canRetry: Bool { state == .failed || isMissing }
+    /// The account's choices did not load, and there is no copy of them.
+    var isMissing: Bool { state == .unavailable && !isKnown }
 
     /// Why a choice is not the account's yet.
     var note: (word: SettingsWord, isProblem: Bool)? {
