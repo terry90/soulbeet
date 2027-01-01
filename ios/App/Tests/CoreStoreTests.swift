@@ -52,6 +52,18 @@ struct CoreStoreTests {
         try await core.shutdown()
     }
 
+    /// The switch for seasonal mixes is a download without songs, so it has to last like the others.
+    @Test func keepsTheSwitchForSeasonalMixes() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let core = try await store.open(session)
+        #expect(try await core.pin(target: .seasonalMixes).isEmpty)
+        try await core.shutdown()
+        let next = try await store.open(session)
+        #expect(try await next.listPinnedTargets().map(\.target) == [.seasonalMixes])
+        #expect(try await next.pendingManualPinTracks(target: .seasonalMixes).missing.isEmpty)
+        try await next.shutdown()
+    }
+
     @Test func opensWithOfflineOnly() async throws {
         let name = folder.lastPathComponent
         defer {

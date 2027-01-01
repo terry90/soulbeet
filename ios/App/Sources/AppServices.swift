@@ -437,8 +437,8 @@ final class AppServices {
         if downloads.collections[.playlist(id: id)] != nil { removeDownload(.playlist(id: id)) }
     }
 
-    func setKeepsFavorites(_ on: Bool) {
-        Task { do { try await downloads.setKeepsFavorites(on) } catch { player.tell(plainText(error)) } }
+    func setKeeps(_ target: FfiPinTarget, _ on: Bool) {
+        Task { do { try await downloads.setKeeps(target, on) } catch { player.tell(plainText(error)) } }
     }
 
     func removeDownload(_ target: FfiPinTarget) {

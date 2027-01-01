@@ -57,7 +57,10 @@ enum SettingsPage: CaseIterable {
         case .advanced: ["Count Plays"]
         case .about: ["Version", "License"]
         case .downloads:
-            [SettingsWord.limit, .concurrentDownloads, .playbackQuality, .wifi, .mobileData, .automaticDownloads, .favorites].map(\.text)
+            [
+                SettingsWord.limit, .concurrentDownloads, .playbackQuality, .wifi, .mobileData, .automaticDownloads, .favorites, .driveMix,
+                .weeklyRadar, .seasonalMixes,
+            ].map(\.text)
         case .volume: [SettingsWord.volumeMethod, .adjustment].map(\.text)
         case .queue: [SettingsWord.songsToAdd, .addWhenLeft, .previews].map(\.text)
         }

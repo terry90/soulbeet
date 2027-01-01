@@ -223,9 +223,10 @@ struct DownloadSettings: View {
                 ScopeHeading(SettingsWord.playbackQuality.text)
             }
             Section {
-                Switch(
-                    SettingsWord.favorites.text,
-                    isOn: Binding { services.downloads.keepsFavorites } set: { services.setKeepsFavorites($0) })
+                automatic(SettingsWord.favorites.text, .starred)
+                automatic(SettingsWord.driveMix.text, .driveMix)
+                automatic(SettingsWord.weeklyRadar.text, .weeklyRadar)
+                automatic(SettingsWord.seasonalMixes.text, .seasonalMixes)
             } header: {
                 ScopeHeading(SettingsWord.automaticDownloads.text)
             } footer: {
@@ -233,6 +234,10 @@ struct DownloadSettings: View {
             }
         }
         .pageTop(SettingsPage.downloads.title)
+    }
+
+    private func automatic(_ title: String, _ target: FfiPinTarget) -> some View {
+        Switch(title, isOn: Binding { services.downloads.keeps(target) } set: { services.setKeeps(target, $0) })
     }
 }
 

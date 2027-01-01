@@ -79,6 +79,9 @@
 "ios.settings.quality_original" = "Originale";
 "android_settings_auto_download" = "Téléchargements automatiques";
 "android_settings_autopin_starred" = "Favoris";
+"android_settings_autopin_drive" = "Mix Route";
+"android_settings_autopin_radar" = "Sélection fraîche";
+"android_settings_autopin_seasonal" = "Mix saisonniers";
 "ios.settings.wifi_only" = "Uniquement en Wi-Fi.";
 "modal.offline_only" = "Hors ligne uniquement";
 "modal.offline_hint_phone" = "Lit la musique enregistrée sur ce téléphone";

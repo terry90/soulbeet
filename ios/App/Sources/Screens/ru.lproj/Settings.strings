@@ -79,6 +79,9 @@
 "ios.settings.quality_original" = "Оригинал";
 "android_settings_auto_download" = "Автозагрузка";
 "android_settings_autopin_starred" = "Избранное";
+"android_settings_autopin_drive" = "Микс в дорогу";
+"android_settings_autopin_radar" = "Радар недели";
+"android_settings_autopin_seasonal" = "Сезонные миксы";
 "ios.settings.wifi_only" = "Только по Wi-Fi.";
 "modal.offline_only" = "Только офлайн";
 "modal.offline_hint_phone" = "Играет музыка, сохранённая на этом телефоне";

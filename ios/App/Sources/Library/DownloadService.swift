@@ -14,6 +14,21 @@ struct LoadingSong: Identifiable, Equatable {
     var id: String { song.id }
 }
 
+extension FfiPinTarget {
+    /// Stands for all seasonal mixes. The core keeps it with the library, also between two seasons.
+    static let seasonalMixes = FfiPinTarget.seasonalPack(slug: "")
+
+    /// Chosen in the settings. Loads on Wi-Fi only, and follows what the server has.
+    var isAutomatic: Bool { self == .starred || isMix }
+
+    var isMix: Bool {
+        switch self {
+        case .weeklyRadar, .driveMix, .seasonalPack: true
+        default: false
+        }
+    }
+}
+
 /// Loads what the user wants to keep on this phone, as many songs at a time as the user chose.
 /// The core knows what is kept and which songs are missing, also after a restart.
 @MainActor
@@ -43,9 +58,9 @@ final class DownloadService {
     private(set) var remaining = 0
     /// After each song that was saved.
     @ObservationIgnored var onSaved: (FfiTrack) -> Void = { _ in }
-    /// Whether favorites download by themselves.
-    var keepsFavorites: Bool { collections[.starred] != nil }
-    /// Until the app is closed. Favorites wait for Wi-Fi anyway.
+    /// Whether favorites or a mix download by themselves.
+    func keeps(_ target: FfiPinTarget) -> Bool { collections[target] != nil }
+    /// Until the app is closed. What downloads by itself waits for Wi-Fi anyway.
     var usesMobileData = false { didSet { start() } }
 
     /// Wakes the round that runs.
@@ -74,18 +89,20 @@ final class DownloadService {
     private let library: LibraryStore
     private let defaults: UserDefaults
     private let freeSpace: () -> Int64
+    private let now: () -> Date
     private let storage: DownloadStorage
 
     init(
         session: SessionService, connection: Connection, library: LibraryStore, defaults: UserDefaults = .standard,
         storage: DownloadStorage = CoreStore().storage,
-        freeSpace: @escaping () -> Int64 = { DownloadService.freeSpaceOnThisPhone }
+        freeSpace: @escaping () -> Int64 = { DownloadService.freeSpaceOnThisPhone }, now: @escaping () -> Date = { .now }
     ) {
         self.session = session
         self.connection = connection
         self.library = library
         self.defaults = defaults
         self.freeSpace = freeSpace
+        self.now = now
         self.storage = storage
         follow({ [weak self] in self.map { [$0.connection.isOnline, $0.connection.isLimited] } }) { [weak self] _ in
             self?.start()
@@ -110,8 +127,17 @@ final class DownloadService {
         await refresh()
     }
 
-    func setKeepsFavorites(_ on: Bool) async throws {
-        if on { try await download(.starred) } else { try await remove(.starred) }
+    /// For favorites and mixes.
+    func setKeeps(_ target: FfiPinTarget, _ on: Bool) async throws {
+        guard let core = library(isOpenFor: nil) else { return }
+        if target == .seasonalMixes, !on {
+            for season in try await seasons(core) { _ = try await core.unpin(target: season) }
+        }
+        guard on else { return try await remove(target) }
+        _ = try await core.pin(target: target)
+        if target == .seasonalMixes { await followSeasons(core) }
+        if target.isMix { contents[key(target)] = await content(of: target) }
+        await refresh()
     }
 
     /// In GB. Throws and keeps the old limit when the music on this phone needs more.
@@ -128,12 +154,13 @@ final class DownloadService {
     func refresh(afterSync: Bool = false) async {
         await read()
         await followHearts(afterSync: afterSync)
+        if afterSync { await followMixes() }
         start()
     }
 
     /// Deletes the songs whose heart is gone. Only a sync makes that final: the server may refuse the change.
     private func followHearts(afterSync: Bool) async {
-        guard keepsFavorites, let core = library(isOpenFor: nil) else { return favorites = nil }
+        guard keeps(.starred), let core = library(isOpenFor: nil) else { return favorites = nil }
         guard let now = try? await Set(library.songs(in: .starred).map(\.id)), library(isOpenFor: core) != nil else {
             return
         }
@@ -144,6 +171,67 @@ final class DownloadService {
         _ = try? await core.pin(target: .starred)
         _ = try? await core.clearUnpinnedCache()
         await read()
+    }
+
+    // MARK: Mixes
+
+    /// What was in each mix when its old songs were deleted the last time.
+    private var contents: [String: String] {
+        get { defaults.dictionary(forKey: "mixContents") as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: "mixContents") }
+    }
+
+    private func key(_ mix: FfiPinTarget) -> String {
+        if case .seasonalPack(let slug) = mix { "seasonal \(slug)" } else { "\(mix)" }
+    }
+
+    /// Nil while the mix is empty: the server may be writing it anew.
+    private func content(of mix: FfiPinTarget) async -> String? {
+        guard let songs = try? await library.songs(in: mix) else { return nil }
+        if songs.isEmpty { return mix == .driveMix ? "day \(Int(now().timeIntervalSince1970 / 86_400))" : nil }
+        return Set(songs.map(\.id)).sorted().joined(separator: " ")
+    }
+
+    /// Deletes the songs that are no longer in a mix, once the new ones are here or need the room.
+    private func followMixes() async {
+        guard let core = library(isOpenFor: nil) else { return }
+        if keeps(.seasonalMixes) { await followSeasons(core) }
+        var isCleaning = false
+        for mix in (try? await core.listPinnedTargets().map(\.target)) ?? [] where mix.isMix {
+            guard let content = await content(of: mix), content != contents[key(mix)] else { continue }
+            // `collections` can be a moment old, and the old songs would go too early.
+            guard let pending = try? await core.pendingManualPinTracks(target: mix), pending.missing.isEmpty || isFull,
+                library(isOpenFor: core) != nil
+            else { continue }
+            // As with favorites, the core notices only when it is pinned again.
+            guard (try? await core.pin(target: mix)) != nil else { continue }
+            contents[key(mix)] = content
+            isCleaning = true
+        }
+        if isCleaning { _ = try? await core.clearUnpinnedCache() }
+        await read()
+    }
+
+    private func seasons(_ core: any SessionCore) async throws -> [FfiPinTarget] {
+        try await core.listPinnedTargets().map(\.target).filter {
+            if case .seasonalPack(let slug) = $0 { !slug.isEmpty } else { false }
+        }
+    }
+
+    /// Adds the mixes of a new season, and removes those that are over.
+    private func followSeasons(_ core: any SessionCore) async {
+        guard let playlists = try? await library.playlists(), !playlists.isEmpty, let kept = try? await seasons(core),
+            library(isOpenFor: core) != nil
+        else { return }
+        let current = playlists.filter { $0.kind == "seasonal" }.compactMap(\.slug).filter { !$0.isEmpty }.map { FfiPinTarget.seasonalPack(slug: $0) }
+        for season in current where !kept.contains(season) { _ = try? await core.pin(target: season) }
+        let over = kept.filter { !current.contains($0) }
+        guard !over.isEmpty else { return }
+        for season in over {
+            _ = try? await core.unpin(target: season)
+            contents[key(season)] = nil
+        }
+        _ = try? await core.clearUnpinnedCache()
     }
 
     /// Before the library closes. The core finishes the songs it is loading, but a closed library takes none.
@@ -234,10 +322,10 @@ final class DownloadService {
         pause = round.pause ?? (isFull && collections.values.contains { $0 != .complete } ? .limitReached : nil)
     }
 
-    /// The core lists the newest first. Favorites come after everything the user chose.
+    /// The core lists the newest first. Favorites come after everything the user chose, and mixes after them.
     private func targets(_ core: any SessionCore) async -> [FfiPinTarget] {
         let targets = (try? await core.listPinnedTargets().map(\.target)) ?? []
-        return targets.reversed().filter { $0 != .starred } + targets.filter { $0 == .starred }
+        return targets.reversed().filter { !$0.isAutomatic } + targets.filter { $0 == .starred } + targets.filter(\.isMix)
     }
 
     private func nextSong(in round: Round) async -> LoadingSong? {
@@ -254,7 +342,7 @@ final class DownloadService {
                 round.stop()
                 break
             }
-            if target == .starred, connection.isOnline, connection.isLimited {
+            if target.isAutomatic, connection.isOnline, connection.isLimited {
                 round.due = []
                 continue
             }
