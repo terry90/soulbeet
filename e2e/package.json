@@ -20,9 +20,9 @@
 		"@playwright/test": "^1.66.1",
 		"@types/node": "^22.20.8",
 		"eslint": "^9.39.0",
-		"tsx": "^4.23.16",
+		"tsx": "^4.23.18",
 		"typescript": "^5.9.0",
-		"typescript-eslint": "^8.77.0",
+		"typescript-eslint": "^8.79.0",
 		"yaml": "^2.9.1"
 	}
 }
