@@ -6,8 +6,8 @@ enum Theme: String, CaseIterable {
 
     var name: String {
         switch self {
-        case .midnight: "Midnight"
-        case .pureBlack: "Pure Black"
+        case .midnight: SettingsWord.midnight.text
+        case .pureBlack: SettingsWord.pureBlack.text
         }
     }
 }

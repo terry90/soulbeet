@@ -81,37 +81,17 @@ struct SearchScreen: View {
 
     private var field: some View {
         let direct = services.direct
-        let words = direct.isOpen ? Bindable(direct).words : Bindable(services.catalog).words
-        let prompt = direct.isOpen ? "Artist, album, track or file name" : "Songs, albums and artists"
-        return HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").font(.system(size: 17)).foregroundStyle(Palette.textSecondary)
-                .accessibilityHidden(true)
-            TextField(direct.isOpen ? "Search sources" : "Search", text: words, prompt: Text(prompt).foregroundStyle(Palette.textMuted))
-                .role(.body).foregroundStyle(Palette.text)
-                .autocorrectionDisabled().textInputAutocapitalization(direct.isOpen ? TextInputAutocapitalization.never : nil)
-                .submitLabel(.search)
-                .onSubmit { if direct.isOpen { searchSources() } }
-                .focused($isTyping)
-                .accessibilityAddTraits(.isSearchField)
-            if !words.wrappedValue.isEmpty {
-                Button {
-                    words.wrappedValue = ""
-                    guard direct.isOpen else { return }
-                    direct.search()
-                    isTyping = true
-                } label: {
-                    Image(systemName: "xmark.circle.fill").font(.system(size: 17)).foregroundStyle(Palette.textSecondary)
-                        .frame(width: 44, height: 44).contentShape(.rect)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Clear")
-            }
+        return SearchField(
+            title: direct.isOpen ? "Search sources" : "Search",
+            prompt: direct.isOpen ? "Artist, album, track or file name" : "Songs, albums and artists", clear: "Clear",
+            words: direct.isOpen ? Bindable(direct).words : Bindable(services.catalog).words, isTyping: $isTyping
+        ) {
+            guard direct.isOpen else { return }
+            direct.search()
+            isTyping = true
         }
-        .padding(.leading, 14).padding(.trailing, words.wrappedValue.isEmpty ? 14 : 2)
-        .frame(minHeight: 48)
-        .card()
-        .contentShape(.rect)
-        .onTapGesture { isTyping = true }
+        .textInputAutocapitalization(direct.isOpen ? TextInputAutocapitalization.never : nil)
+        .onSubmit { if direct.isOpen { searchSources() } }
     }
 
     private func results(_ catalog: CatalogStore) -> some View {

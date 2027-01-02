@@ -30,10 +30,15 @@ final class AppServices {
     let imports: ImportActions
     let care: CareStore
     let discoveryPlays: DiscoveryPlays
+    let taste: TasteSettings
+    let deviceLink: DeviceLink
+    let weather: WeatherPlace
+    let libraryPreferences: LibraryPreferences
     let mixSettings: MixSettings
     let recorder: ListenRecorder
     let transfers: TransferStore
     let inbox: Inbox
+    let alerts: ShareAlerts
     let activity: ServerActivity
     let lyrics: LyricsStore
     let devices: DeviceService
@@ -47,6 +52,7 @@ final class AppServices {
     let picks: SourcePicks
     let direct: DirectSearch
     let remote: RemotePlayer
+    private let follower: DeviceFollower
     let route: AudioRoute
     let cast: CastService
     private let arriving: ArrivingMusic
@@ -67,7 +73,9 @@ final class AppServices {
         picked: PickedLyrics = PickedLyrics(file: CoreStore().lyrics),
         past: TransferMemory = TransferMemory(file: CoreStore().transfers), phone: any PhoneVolume = SystemVolume(),
         silence: any Silence = SystemSilence(), clipOutput: any ClipOutput = ClipPlayer(), network: URLSessionConfiguration = .ephemeral,
-        storage: DownloadStorage = CoreStore().storage, noticeTime: Duration = .seconds(4), deleteUndoTime: Duration = .seconds(5)
+        storage: DownloadStorage = CoreStore().storage, alerts center: any AlertCenter = SystemAlerts(),
+        places: any PlaceFinder = SystemPlaces(),
+        noticeTime: Duration = .seconds(4), deleteUndoTime: Duration = .seconds(5)
     ) {
         self.session = session
         self.route = route
@@ -86,12 +94,17 @@ final class AppServices {
         library = LibraryStore(choices: choices) { session.core }
         artwork = ArtworkStore { session.core }
         discoveryPlays = DiscoveryPlays { session.core }
+        let libraryPreferences = LibraryPreferences { session.core }
+        self.libraryPreferences = libraryPreferences
         mixSettings = MixSettings(connection: connection) { session.core }
         let records = TransferRecords(writer: ServerWriter(session: session, connection: connection))
         let transfers = TransferStore(memory: past, end: { try await records.end(of: $0) }) { session.core }
         self.transfers = transfers
         let inbox = Inbox(connection: connection) { session.core }
         self.inbox = inbox
+        let alerts = ShareAlerts(settings: settings, center: center, defaults: defaults)
+        self.alerts = alerts
+        inbox.onRefresh = { await alerts.received($0) }
         let catalog = CatalogStore(library: library, connection: connection) { session.core }
         self.catalog = catalog
         let covers = CatalogCovers(
@@ -174,6 +187,9 @@ final class AppServices {
             offers: { session.offersClips }, isElsewhere: { [player] in remote.device != nil || player.isElsewhere },
             isOutputTaken: { silent.ownsSession }
         ) { session.core }
+        follower = DeviceFollower(devices: devices, remote: remote, mover: mover, player: player, settings: connection.settings) { [weak clips] in
+            cast.state != .none || clips?.isHeard == true || AVAudioSession.sharedInstance().isOtherAudioPlaying
+        }
         devices.isPreviewHeard = { [weak clips] in clips?.isHeard ?? false }
         let outside = OutsidePress(player: player, cast: cast, devices: devices, remote: remote, silent: silent)
         self.outside = outside
@@ -193,6 +209,11 @@ final class AppServices {
             choices: { arriving.turn + remote.starts }
         ) { session.core }
         self.requests = requests
+        taste = TasteSettings(reader: reader, writer: writer, connection: connection, sync: { await sync.syncNow() })
+        deviceLink = DeviceLink(reader: reader, writer: writer)
+        let weather = WeatherPlace(settings: settings, finder: places, sync: { await sync.syncNow() }) { session.core }
+        self.weather = weather
+        sync.beforeSync = { weather.prepare() }
         moods = MoodStore(
             server: MoodServer(reader: reader, writer: writer), library: library, connection: connection,
             choices: { arriving.turn + remote.starts }, tell: { [player] in player.tell($0) })
@@ -236,7 +257,7 @@ final class AppServices {
         }
         player.isDownloaded = { downloads.songIDs.contains($0) }
         follow({ connection.isOnline }) { isOnline in if isOnline { sync.syncSoon() } }
-        session.beforeClosing = { [weak self, radio, keeper, edits, deleting, recorder, playlists, importer, imports, care, library, endless, moods, mixSettings, clips] in
+        session.beforeClosing = { [weak self, radio, keeper, edits, deleting, recorder, playlists, importer, imports, care, library, endless, moods, mixSettings, discoveryPlays, taste, weather, clips, alerts] in
             clips.close()
             cast.close()
             remote.close()
@@ -245,6 +266,7 @@ final class AppServices {
             mover.close()
             transfers.close()
             inbox.close()
+            await alerts.close()
             activity.close()
             lyrics.close()
             playlists.close()
@@ -261,6 +283,9 @@ final class AppServices {
             radio?.close()
             moods.close()
             mixSettings.close()
+            discoveryPlays.close()
+            taste.close()
+            weather.close()
             self?.openedSong = nil
             // The last changes can still go out, and the next account must be able to sign in.
             if connection.settings.isOfflineOnly { sync.setOfflineOnly(false) }
@@ -271,6 +296,7 @@ final class AppServices {
             // Only now, so that the saved queue keeps its songs.
             endless.close()
             endlessSettings.close()
+            libraryPreferences.close()
             // Closing stopped the music, which records and sends the last place.
             await recorder.finishWriting()
         }
@@ -475,10 +501,6 @@ final class AppServices {
         if downloads.collections[.playlist(id: id)] != nil { removeDownload(.playlist(id: id)) }
     }
 
-    func setKeepsFavorites(_ on: Bool) {
-        Task { do { try await downloads.setKeepsFavorites(on) } catch { player.tell(plainText(error)) } }
-    }
-
     func removeDownload(_ target: FfiPinTarget) {
         Task { do { try await downloads.remove(target) } catch { player.tell(plainText(error)) } }
     }
@@ -501,15 +523,30 @@ final class AppServices {
         downloads.screenChanged(isOnScreen: isOnScreen)
         cast.screenChanged(isOnScreen: isOnScreen)
         devices.screenChanged(isOnScreen: isOnScreen)
+        follower.isOnScreen = isOnScreen
         edits.isOnScreen = isOnScreen
         outside.isOnScreen = isOnScreen
+        alerts.isOnScreen = isOnScreen
+        weather.isOnScreen = isOnScreen
         if isOnScreen, !AVAudioSession.sharedInstance().isOtherAudioPlaying { silent.cameToFront() }
         guard !isOnScreen else { return }
+        alerts.planCheck()
         clips.leave()
         keeper.save()
         Task { await recorder.flush() }
         Task { await edits.sendDrop() }
         Task { await deleting.send() }
+    }
+
+    /// Call when iOS grants a moment in the background. It may have started the app only for this.
+    func checkShares() async {
+        alerts.planCheck()
+        guard connection.settings.showsShareAlerts else { return }
+        await session.start()
+        // The page may be opening the library at the same time.
+        for _ in 0..<50 where session.state == .opening { try? await Task.sleep(for: .milliseconds(200)) }
+        guard case .signedIn = session.state else { return }
+        await inbox.refresh()
     }
 
     /// Call when a library was opened.

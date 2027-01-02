@@ -1,3 +1,4 @@
+import Foundation
 import Observation
 import SoulbeetCore
 
@@ -5,19 +6,21 @@ import SoulbeetCore
 @MainActor
 @Observable
 final class MixSettings {
-    /// What a change does that cannot be taken back.
-    enum Risk { case fewerDays, turnsOff }
+    /// What can be turned off. A mix goes by its profile.
+    enum Part: Equatable { case all, seasonal, mix(String) }
 
     static let counts = 1...50
     static let days = 1...90
     static let longestName = 255
 
-    /// Nil until the server has answered.
+    /// What the server said last. Nil until then.
     private(set) var known: FfiDiscoveryMixSettings?
+    /// The same with the change that is on its way.
+    var now: FfiDiscoveryMixSettings? { wanted ?? known }
+    private var wanted: FfiDiscoveryMixSettings?
     /// An older server cannot do it.
     private(set) var isOffered = true
-    private(set) var isSaving = false
-    private(set) var problem: String?
+    private(set) var problem: SettingsWord?
     /// Goes up when the account changes.
     @ObservationIgnored private var round = 0
     private let connection: Connection
@@ -28,7 +31,17 @@ final class MixSettings {
         self.core = core
     }
 
+    var isSaving: Bool { wanted != nil }
     var canChange: Bool { known != nil && !isSaving && connection.isOnline }
+
+    /// What the listener should know about them.
+    var note: (word: SettingsWord, isProblem: Bool)? {
+        if !connection.isOnline { return (.mixesOffline, false) }
+        if let problem { return (problem, true) }
+        if !isOffered { return (.updateServer, false) }
+        guard let known else { return (.loadingChoice, false) }
+        return known.playlistRepairNeeded ? (.playlistFailed, true) : nil
+    }
 
     /// Asks each time: another device may have changed them.
     func load() async {
@@ -41,33 +54,59 @@ final class MixSettings {
             isOffered = found != nil
             problem = nil
         } catch {
-            if round == self.round, !isSaving, !Task.isCancelled { problem = "Your account could not be reached." }
+            if round == self.round, !isSaving, !Task.isCancelled { problem = .mixesFailed }
         }
     }
 
-    func risks(of new: FfiDiscoveryMix) -> [Risk] {
-        guard let old = known?.mixes.first(where: { $0.profile == new.profile }) else { return [] }
-        return (new.days < old.days ? [.fewerDays] : []) + (old.enabled && !new.enabled ? [.turnsOff] : [])
+    // MARK: Turning on and off
+
+    /// The only mix that is on. It stays on: the switch above stops everything.
+    var last: String? {
+        let on = now?.mixes.filter(\.enabled) ?? []
+        return on.count == 1 ? on.first?.profile : nil
     }
 
-    /// Says what is wrong with it.
-    func objection(to new: FfiDiscoveryMix) -> String? {
-        let name = new.name.unlessBlank ?? ""
-        if name.isEmpty { return "The mix needs a name." }
-        if name.unicodeScalars.count > Self.longestName { return "The name is too long." }
-        guard Self.counts.contains(Int(new.trackCount)), Self.days.contains(Int(new.days)) else { return "Choose 1 to 50 songs and 1 to 90 days." }
-        if !new.enabled, let known, !known.mixes.contains(where: { $0.enabled && $0.profile != new.profile }) {
-            return "To stop all mixes, turn off Discovery Mixes."
+    /// The names of what stops with it.
+    func stopped(by part: Part) -> [String] {
+        guard let known else { return [] }
+        let active = known.enabled ? known.mixes.filter(\.enabled) : []
+        switch part {
+        case .all: return active.map { $0.shownName() }
+        case .mix(let profile): return active.filter { $0.profile == profile }.map { $0.shownName() }
+        case .seasonal: return [SettingsWord.seasonal.text]
         }
-        return nil
+    }
+
+    /// Whether the server has it now.
+    @discardableResult func turn(_ part: Part, on: Bool) async -> Bool {
+        if !on, let last, part == .mix(last) { return false }
+        return await change { settings in
+            switch part {
+            case .all: settings.enabled = on
+            case .seasonal: settings.seasonal = on
+            case .mix(let profile):
+                guard let place = settings.mixes.firstIndex(where: { $0.profile == profile }) else { return }
+                settings.mixes[place].enabled = on
+            }
+        }
+    }
+
+    @discardableResult func skipLive(_ on: Bool) async -> Bool { await change { $0.skipLive = on } }
+
+    // MARK: One mix
+
+    /// Songs that were not kept can then be deleted sooner.
+    func shortens(_ new: FfiDiscoveryMix) -> Bool { known?.mixes.contains { $0.profile == new.profile && new.days < $0.days } ?? false }
+
+    func canName(_ name: String) -> Bool { (1...Self.longestName).contains((name.unlessBlank ?? "").unicodeScalars.count) }
+
+    func canSave(_ new: FfiDiscoveryMix) -> Bool {
+        canName(new.name) && Self.counts.contains(Int(new.trackCount)) && Self.days.contains(Int(new.days))
     }
 
     /// Whether the server has it now.
     func save(_ mix: FfiDiscoveryMix) async -> Bool {
-        if let objection = objection(to: mix) {
-            problem = objection
-            return false
-        }
+        guard canSave(mix) else { return false }
         return await change { settings in
             guard let place = settings.mixes.firstIndex(where: { $0.profile == mix.profile }) else { return }
             settings.mixes[place] = mix
@@ -75,21 +114,15 @@ final class MixSettings {
         }
     }
 
-    func setOn(_ on: Bool) async -> Bool { await change { $0.enabled = on } }
-
     private func change(_ edit: (inout FfiDiscoveryMixSettings) -> Void) async -> Bool {
-        guard let core = core(), let old = known, !isSaving else { return false }
-        guard connection.isOnline else {
-            problem = "This needs a connection to your server."
-            return false
-        }
+        guard let core = core(), let old = known, canChange else { return false }
         var new = old
         edit(&new)
         guard new != old else { return true }
         let round = round
-        isSaving = true
+        wanted = new
         problem = nil
-        defer { if round == self.round { isSaving = false } }
+        defer { if round == self.round { wanted = nil } }
         do {
             let saved = try await core.setDiscoveryMixSettings(expected: old, updated: new)
             guard round == self.round else { return false }
@@ -101,11 +134,8 @@ final class MixSettings {
             let now = try? await core.discoveryMixSettings()
             guard round == self.round else { return false }
             if let now { known = now }
-            if case FfiError.ServerHttp(let status, _) = error, status == 409 {
-                problem = "Changed on another device. Check it and save again."
-            } else {
-                problem = "Not saved. \(plainText(error))"
-            }
+            if let now, now.hasSameChoices(as: new) { return true }
+            problem = .mixesFailed
             return false
         }
     }
@@ -114,9 +144,15 @@ final class MixSettings {
     func close() {
         round += 1
         known = nil
+        wanted = nil
         isOffered = true
-        isSaving = false
         problem = nil
+    }
+}
+
+extension FfiDiscoveryMixSettings {
+    fileprivate func hasSameChoices(as other: Self) -> Bool {
+        enabled == other.enabled && seasonal == other.seasonal && skipLive == other.skipLive && mixes == other.mixes
     }
 }
 
@@ -130,9 +166,18 @@ extension FfiDiscoveryMix {
         if days != old.days { both.days = days }
         return both
     }
+
+    /// The names that the server gives by itself follow the language.
+    func shownName(in bundle: Bundle = AppLanguage.shared.bundle) -> String {
+        switch (profile, name) {
+        case ("conservative", "Comfort Zone"): SettingsWord.comfortZone.text(in: bundle)
+        case ("balanced", "Fresh Picks"): SettingsWord.freshPicks.text(in: bundle)
+        case ("adventurous", "Deep Cuts"): SettingsWord.deepCuts.text(in: bundle)
+        default: name
+        }
+    }
 }
 
 func mixText(_ mix: FfiDiscoveryMix) -> String {
-    guard mix.enabled else { return "Off" }
-    return "\(mix.trackCount == 1 ? "1 song" : "\(mix.trackCount) songs") · \(mix.days == 1 ? "1 day" : "\(mix.days) days")"
+    "\(SettingsWord.songs.text(count: Int(mix.trackCount))) · \(SettingsWord.daysToDecide.text(count: Int(mix.days)))"
 }

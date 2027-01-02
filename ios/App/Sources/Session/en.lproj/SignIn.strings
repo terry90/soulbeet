@@ -17,7 +17,6 @@
 "android_onboarding_show_pw_cd" = "Show password";
 "android_onboarding_hide_pw_cd" = "Hide password";
 "android_onboarding_sign_in" = "Sign In";
-"settings.session.sign_out_btn" = "Sign Out";
 "care.replace" = "Replace";
 "auth.code_unreadable" = "That isn’t a Soulbeet pairing code.";
 "auth.wait_a_while" = "Too many attempts. Wait a few minutes, then try again.";
@@ -40,7 +39,6 @@
 "ios.sign_in.scan_exposed" = "This server is not encrypted. Others on the network can read what you send.";
 "ios.sign_in.replace_title" = "Replace the Library?";
 "ios.sign_in.replace_message" = "You are signing in as {username}, which is another account.";
-"ios.sign_out.title" = "Sign Out?";
 "ios.loss.library" = "This deletes the library on this iPhone. Changes that were not sent to the server may be lost.";
 "ios.error.no_server" = "No server was found at this address. Check the spelling.";
 "ios.error.no_answer" = "The server does not answer. Check the address and its port, and that the server is running.";
@@ -62,6 +60,5 @@
 "ios.error.other_server" = "This address leads to {server}, so nothing was sent there. If you trust it, enter that address instead.";
 "ios.error.server" = "The server answered with error {code}.";
 "ios.error.navidrome" = "Navidrome answered with error {code}.";
-"ios.error.connection" = "The connection to the server failed.";
 "ios.error.database" = "The database on the phone could not be used.";
 "ios.error.file" = "A file on the phone could not be read or written.";

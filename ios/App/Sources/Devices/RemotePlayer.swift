@@ -23,6 +23,17 @@ final class RemotePlayer: ShownPlayer {
     }
     /// Away for so long that waiting for it is not worth the battery.
     private(set) var isLost = false
+    /// Nobody has chosen this device, and control goes where the music goes.
+    @ObservationIgnored private(set) var isFollowing = false
+    enum Turn {
+        /// The listener has chosen a device.
+        case chosen
+        /// The iPhone is back, and the music stays with the device of this id.
+        case left(String)
+        case playsHere
+        case musicMoved
+    }
+    @ObservationIgnored var onTurn: (Turn) -> Void = { _ in }
     @ObservationIgnored private var losing: Task<Void, Never>?
 
     private(set) var queue = PlayQueue()
@@ -74,14 +85,14 @@ final class RemotePlayer: ShownPlayer {
         }
         mover.onArrived = { [weak self] in self?.control($0.deviceId) }
         mover.onControl = { [weak self] in self?.control($0) }
-        mover.onBack = { [weak self] in self?.stopControlling() }
+        mover.onBack = { [weak self] in self?.stopControlling(.playsHere) }
         devices.observe { [weak self] in self?.received($0) }
         // Somebody pressed Play for the iPhone itself, for example on another device.
         player.observe { [weak self] in
-            if case .state = $0, let self, self.player.isActive { stopControlling() }
+            if case .state = $0, let self, self.player.isActive { stopControlling(.playsHere) }
         }
         // The other device is out of reach on purpose, and downloaded songs have to play here.
-        follow({ devices.reach == .offlineOnly }) { [weak self] in if $0 { self?.stopControlling() } }
+        follow({ devices.reach == .offlineOnly }) { [weak self] in if $0 { self?.stopControlling(.musicMoved) } }
         follow({ library.version }) { [weak self] _ in self?.libraryChanged() }
         follow({ library.hidden }) { [weak self] in
             // Undo is still possible, so the song stays in the queue.
@@ -91,27 +102,35 @@ final class RemotePlayer: ShownPlayer {
 
     // MARK: Control
 
-    /// Pauses the iPhone and moves nothing.
-    func control(_ id: String) {
+    /// Pauses the iPhone and moves nothing. With `isFollowing`, it was not the listener who chose the device.
+    func control(_ id: String, isFollowing: Bool = false) {
         guard let found = devices.devices.first(where: { $0.deviceId == id }) else {
             return player.tell(notReachedText(devices.name(of: id)))
         }
-        arriving.musicChosen()
+        if !isFollowing {
+            arriving.musicChosen()
+            onTurn(.chosen)
+        }
         player.pause()
         reset()
+        self.isFollowing = isFollowing
         device = FfiMoveEnd(deviceId: id, name: devices.name(of: id))
         if let music = found.snapshot { show(music) }
     }
 
     /// The iPhone's own queue is back, still paused. The other device plays on.
-    func stopControlling() {
+    func stopControlling() { if let device { stopControlling(.left(device.deviceId)) } }
+
+    func stopControlling(_ turn: Turn) {
         guard device != nil else { return }
         reset()
+        isFollowing = false
         device = nil
+        onTurn(turn)
     }
 
     /// Call when the account changes.
-    func close() { stopControlling() }
+    func close() { stopControlling(.playsHere) }
 
     private func reset() {
         for task in [holding, ticking, leaving?.task] { task?.cancel() }
@@ -283,6 +302,8 @@ final class RemotePlayer: ShownPlayer {
             // Nobody knows whether it plays on.
             anchor = (exactPosition, clock())
             isAway = true
+            // Another device becomes the active one meanwhile. That ends no control.
+            isFollowing = false
             tick()
         }
         if counts {

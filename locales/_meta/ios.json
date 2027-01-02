@@ -84,11 +84,6 @@
   "ios.sign_in.replace_message": {
     "context": "Before the sentences that say what is lost"
   },
-  "ios.sign_out.title": {
-    "slot": "dialog_title",
-    "max_chars": 24,
-    "context": "Question before signing out"
-  },
   "ios.loss.library": {
     "context": "What is lost by signing out or changing accounts, when it could not be counted",
     "protected_terms": [
@@ -201,9 +196,6 @@
       "Navidrome"
     ]
   },
-  "ios.error.connection": {
-    "context": "The connection broke off"
-  },
   "ios.error.database": {
     "context": "The library on the iPhone cannot be opened"
   },
@@ -221,5 +213,111 @@
     "protected_terms": [
       "Soulbeet"
     ]
+  },
+  "ios.permission.location": {
+    "context": "iOS shows this when it asks for the location",
+    "protected_terms": [
+      "Soulbeet"
+    ]
+  },
+  "ios.settings.about": {
+    "max_chars": 24,
+    "context": "Settings group and title of its page: the app version and its license"
+  },
+  "ios.settings.about_summary": {
+    "max_chars": 40,
+    "context": "Below About in Settings: what is inside"
+  },
+  "ios.settings.look": {
+    "max_chars": 24,
+    "context": "Settings row: how the buttons and bars of the iPhone app look, Liquid Glass or Classic"
+  },
+  "ios.settings.look_classic": {
+    "max_chars": 20,
+    "context": "The other choice next to Liquid Glass, which is a name of Apple and stays as it is"
+  },
+  "ios.settings.alerts_blocked": {
+    "max_chars": 80,
+    "context": "Below the switch for alerts about shared music, when they are turned off in the settings of iOS"
+  },
+  "ios.settings.open_phone_settings": {
+    "max_chars": 40,
+    "context": "Row that opens the page of Soulbeet in the settings of the iPhone"
+  },
+  "ios.settings.last_synced": {
+    "max_chars": 32,
+    "context": "Row in Settings > My Library. The time of the last library sync stands at its end"
+  },
+  "ios.settings.concurrent_downloads": {
+    "max_chars": 36,
+    "context": "Settings row: how many songs download at the same time"
+  },
+  "ios.settings.no_limit": {
+    "max_chars": 20,
+    "context": "First choice of the music storage limit, before 1 GB, 2 GB and so on"
+  },
+  "ios.settings.playback_quality": {
+    "max_chars": 36,
+    "context": "Heading above Wi-Fi and Mobile data: the quality of songs that are not on the phone"
+  },
+  "ios.settings.wifi": {
+    "max_chars": 16,
+    "context": "Settings row below Playback quality"
+  },
+  "ios.settings.mobile_data": {
+    "max_chars": 24,
+    "context": "Settings row below Playback quality"
+  },
+  "ios.settings.quality_original": {
+    "max_chars": 16,
+    "context": "The quality of the file itself. The other choices are MP3, 320 kbps and so on"
+  },
+  "ios.settings.wifi_only": {
+    "max_chars": 40,
+    "context": "Below the switches for automatic downloads"
+  },
+  "ios.settings.storage_used": {
+    "max_chars": 48,
+    "context": "Below the music storage limit. {used} is a size such as 2 GB, {tracks} is android_plural_tracks"
+  },
+  "ios.settings.storage_free": {
+    "max_chars": 32,
+    "context": "Follows storage_used after a dot: the room that is left on the phone, such as 12 GB"
+  },
+  "ios.settings.limit_too_low": {
+    "max_chars": 110,
+    "context": "Below the music storage limit, when a lower one was refused. Like android_settings_limit_too_low, without the download folder"
+  },
+  "ios.settings.home_country": {
+    "max_chars": 32,
+    "context": "Settings row in Taste & Weather, with the chosen country beside it. Like android_discover_home_country_label, without the code"
+  },
+  "ios.settings.country_not_set": {
+    "max_chars": 24,
+    "context": "Beside Home Country and in the list of countries: no country is chosen"
+  },
+  "ios.settings.city_not_found": {
+    "max_chars": 80,
+    "context": "Below the weather city, when Save did not find it"
+  },
+  "ios.settings.local_share": {
+    "max_chars": 36,
+    "context": "Beside Local Music Balance. The end of android_discover_local_balance"
+  },
+  "ios.settings.disconnect_body": {
+    "max_chars": 160,
+    "context": "Question before disconnecting. The first sentence of android_settings_disconnect_body: the iPhone app has no shared folders"
+  },
+  "ios.settings.version": {
+    "max_chars": 24,
+    "context": "About page, row label: the version of the iPhone app"
+  },
+  "ios.settings.privacy_policy": {
+    "max_chars": 40,
+    "context": "About page, row that opens the privacy policy in the browser"
+  },
+  "ios.settings.license": {
+    "max_chars": 24,
+    "context": "About page, row and title of its page: the licenses of the app, its libraries and its fonts"
   }
 }

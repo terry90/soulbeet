@@ -56,7 +56,8 @@ targets:
         CFBundleDisplayName: Soulbeet
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        UIBackgroundModes: [audio]
+        UIBackgroundModes: [audio, fetch]
+        BGTaskSchedulerPermittedIdentifiers: [$(PRODUCT_BUNDLE_IDENTIFIER).shares]
         AVInitialRouteSharingPolicy: LongFormAudio
         UILaunchScreen: {UIColorName: Canvas}
         UIUserInterfaceStyle: Dark
@@ -66,6 +67,9 @@ targets:
           NSAllowsArbitraryLoads: true
         NSLocalNetworkUsageDescription: Soulbeet connects to your music server at home and finds speakers on your Wi-Fi.
         NSBonjourServices: [_googlecast._tcp]
+        # iOS asks only for the approximate location.
+        NSLocationWhenInUseUsageDescription: Soulbeet uses your approximate location to choose mixes for your weather.
+        NSLocationDefaultAccuracyReduced: true
         NSCameraUsageDescription: Scan the code shown on the Soulbeet website to sign in.
   SoulbeetTests:
     type: bundle.unit-test

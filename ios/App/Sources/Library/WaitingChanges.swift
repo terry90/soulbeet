@@ -25,14 +25,13 @@ private func text(of row: FfiOutboxRow) -> String {
     }
     let details = try? JSONDecoder().decode(Details.self, from: Data(row.payloadJson.utf8))
     switch (row.kind, details?.starred, details?.rating) {
-    case ("star", true?, _): return "Favorite"
-    case ("star", false?, _): return "Remove from Favorites"
-    case ("rate", _, 0?): return "Remove rating"
-    case ("rate", _, 1?): return "Rate 1 star"
-    case ("rate", _, let stars?): return "Rate \(stars) stars"
-    case ("keep", _, _): return "Keep"
-    case ("drop", _, _): return "Drop"
-    case ("scrobble", _, _): return "Count a play"
-    default: return "Change"
+    case ("star", true?, _): return SettingsWord.hearted.text
+    case ("star", false?, _): return SettingsWord.unhearted.text
+    case ("rate", _, 0?): return SettingsWord.unrated.text
+    case ("rate", _, let stars?): return SettingsWord.rated.text(["rating": "\(stars)"])
+    case ("keep", _, _): return SettingsWord.kept.text
+    case ("drop", _, _): return SettingsWord.dropped.text
+    case ("scrobble", _, _): return SettingsWord.played.text
+    default: return SettingsWord.pendingChanges.text
     }
 }

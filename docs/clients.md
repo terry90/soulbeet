@@ -104,15 +104,15 @@ Open Home on another player signed in to the same Soulbeet account to pick up a 
 
 Some choices follow you when you change players. Others stay where you made them. No single switch changes how all your settings sync.
 
-- **Account settings** include [Discovery mixes](discovery.md#soulbeet-configuration), music variety, queue timing, preview history, lyric timing lookups and whether you accept shared music. Edit a mix directly under **Settings > Discovery** on web, desktop or Android while connected to a compatible Soulbeet server.
+- **Account settings** include [Discovery mixes](discovery.md#soulbeet-configuration), music variety, queue timing, preview history, lyric timing lookups and whether you accept shared music. Edit a mix directly under **Settings > Discovery** on web, desktop, Android or iPhone while connected to a compatible Soulbeet server.
 - **Each player** keeps its own theme, volume adjustments, notification permissions and offline downloads. Receiving a shared song and showing an alert for it are separate choices.
-- **Language** in **General** follows your account. Choose **Auto (System)** to use each device’s language. On Android and desktop, both selecting a language and returning to Auto work offline. If your server lacks language support, the change stays local until you reconnect to a compatible server. Disconnecting the account clears the local choice.
+- **Language** in **General** follows your account. Choose **Auto (System)** to use each device’s language. On Android and desktop, both selecting a language and returning to Auto work offline. If your server lacks language support, the change stays local until you reconnect to a compatible server. Disconnecting the account clears the local choice. On iPhone, the choice applies to that iPhone only and matches the language iOS has for Soulbeet in its own settings.
 
-**Advanced** contains **Listening history**, **Volume** and **Queue and radio**. Android phones also have [Follow other devices](#soulbeet-connect). The [web app](configuration.md#settings-in-the-web-ui) adds **Ratings from other apps**. Desktop adds **Device details** for playback and file locations.
+**Advanced** contains **Listening history**, **Volume** and **Queue and radio**. Android phones and iPhones also have [Follow other devices](#soulbeet-connect). The [web app](configuration.md#settings-in-the-web-ui) adds **Ratings from other apps**. Desktop adds **Device details** for playback and file locations.
 
 ## Discovery previews in listening history
 
-To count songs you try even if you drop them later, go online and turn on **Settings > Advanced > Listening history > Include Discovery previews in listening history**. This account setting starts off. It applies to new plays of rolling and seasonal previews, including ones you queue yourself. It does not keep a song, change its rating or send a live Now Playing announcement to Navidrome.
+To count songs you try even if you drop them later, go online and turn on **Settings > Advanced > Listening history > Include Discovery previews in listening history**. On iPhone, it is also under **Settings > Discovery > Listening history**. This account setting starts off. It applies to new plays of rolling and seasonal previews, including ones you queue yourself. It does not keep a song, change its rating or send a live Now Playing announcement to Navidrome.
 
 **Check sharing first.** Even if you stream directly, Soulbeet sends qualifying previews through its server. The server’s player in Navidrome may share plays with linked services even if sharing is off for your browser or phone. [Public feedback](discovery.md#soulbeet-configuration) and including previews in **Queue and radio** are separate choices.
 
@@ -147,7 +147,7 @@ The web player uses the connection details returned by `/api/client/bootstrap` t
 - **Inline star rating & fast curation:** Rate tracks inline or with `1` to `5`, favorite with `S`, triage pending Discovery tracks with `P` (Keep) and `X` (Drop with 5-second undo), and inspect or retag tracks in place from **Library > Library Care**.
 - **Discover Studio:** Switch between **For You**, **Play a Mood**, **Living Mixes**, and **Your Sound**, or open any track's **Sound Profile & Similar** (`Sounds Like This` / `Drift From Here`). See [Discovery](discovery.md).
 - **Web PWA Share Target:** When installed as a PWA (`manifest.webmanifest`), Soulbeet registers `/share-capture` as an OS share target so links shared from Spotify, YouTube Music, Deezer, or ListenBrainz open straight into Soulbeet for instant playback or library acquisition. A playlist or album opens in the [review](#reviewing-a-playlist-before-importing-it). If you are signed out, the link is still there after you sign in.
-- **Shared music** appears under the bell, on the website, in the desktop app and on Android. A dot marks what you have not opened yet. It goes, and the number on the bell with it, once the server has it. If that fails, the list says so and offers **Retry**. **Mark all read** covers everything that was there when you pressed it. On the website, turn on **Shared music alerts** under **Settings > General** for [browser notifications](configuration.md#browser-notifications-web-push). Opening a notification or `/shared/:batch_id` lets you preview, play or queue the music. Opening the notification leaves playback alone.
+- **Shared music** appears under the bell, on the website, in the desktop app and on Android. A dot marks what you have not opened yet. It goes, and the number on the bell with it, once the server has it. If that fails, the list says so and offers **Retry**. **Mark all read** covers everything that was there when you pressed it. On the website, turn on **Shared music alerts** under **Settings > General** for [browser notifications](configuration.md#browser-notifications-web-push). Opening a notification or `/shared/:batch_id` lets you preview, play or queue the music. Opening the notification leaves playback alone. On iPhone, **Shared music alerts** start off. iOS decides when the app may look for shared music in the background, so an alert can come hours later, and none comes after you close the app in the app switcher.
 
 ### Reviewing a playlist before importing it
 
@@ -244,7 +244,7 @@ Soulbeet Connect uses a live connection (`WS /api/ws/connect`) to show your play
 
 On Android, reopening the app brings back the phone's queue and your place in the song. If Android stopped the player, the queue comes back paused. If the widget or notification showed another device while the app was closed, the app keeps controlling it.
 
-By default, the phone automatically controls the device playing music only when its own queue is empty. To use your phone as a remote even with a paused queue, turn on **Settings > Advanced > Follow other devices**. This setting applies only to this phone. To return to your saved position without moving the music, open **Devices**, tap **This phone** and choose your paused song.
+By default, an Android phone automatically controls the device playing music only when its own queue is empty, and an iPhone only when you choose the device. To use your phone as a remote even with a paused queue, turn on **Settings > Advanced > Follow other devices**. This setting applies only to this phone. An iPhone follows while Soulbeet is open, and not while a Cast speaker is connected or another app plays sound. To return to your saved position without moving the music, open **Devices**, tap **This phone** and choose your paused song. On iPhone, choose **Stop Controlling** in the menu of the device.
 
 **Devices** shows where the music is and every other place to listen:
 
@@ -429,7 +429,7 @@ When Discovery is off for your account, **Discover** explains why **Refresh Disc
 You can connect the desktop player in three ways.
 
 1. **Browser Sign-In (native loopback SSO):** Opens your system browser to your server's OIDC login flow and listens on an ephemeral IPv4 loopback socket (`http://127.0.0.1:<port>/callback`) with S256 PKCE verification and single-use handoff code exchange. Requires **zero** additional redirect URIs in your identity provider (see [sso.md](sso.md#native-browser-sso-and-qr-device-pairing)).
-2. For a **pairing code**, open **Settings > Account > Link a Device** on any device that is already signed in: a browser, the desktop app or the Android app. On desktop, paste the complete pairing link or enter the server address and the eight-character code.
+2. For a **pairing code**, open **Settings > Account > Link a Device** on any device that is already signed in: a browser, the desktop app, the Android app or the iPhone app. On desktop, paste the complete pairing link or enter the server address and the eight-character code.
 3. **Password:** Sign in with your Soulbeet or Navidrome username and password (or paste a session token).
 
 Desktop saves credentials in its configuration directory with `0600` permissions on Unix. Pin music to keep it on this device. Pinned songs count toward the [audio limit](#offline-storage-limits). If the address of your server changes, sign in with the new one and your pinned songs and waiting changes are still there, as long as Desktop and the server were both up to date when they last connected.

@@ -17,6 +17,10 @@ final class FakeCore: SessionCore {
         var bootstrap: Result<FfiClientBootstrap?, FfiError> = .success(.with(navidrome: .fake))
         var drain: Result<Void, FfiError> = .success(())
         var drainHangs = false
+        /// The new session that comes with a new password.
+        var password: Result<String?, FfiError> = .success("fresh")
+        /// Runs while a request is on its way.
+        var onTheWay: (@Sendable () async -> Void)?
         var summary: Result<FfiOutboxSummary, FfiError> = .success(
             FfiOutboxSummary(pendingCount: 0, deadLetterCount: 0, oldestPendingAt: nil, lastError: nil))
         var downloads = 0
@@ -42,8 +46,10 @@ final class FakeCore: SessionCore {
         var history: FfiDiscoveryHistory?
         var mixSettings: FfiDiscoveryMixSettings?
         var mixError: FfiError?
+        var mixReadError: FfiError?
         var sentMixes: [(expected: FfiDiscoveryMixSettings, updated: FfiDiscoveryMixSettings)] = []
         var historyError: FfiError?
+        var historyReadError: FfiError?
         var waiting: [FfiOutboxRow] = []
         var tiles: [FfiResumeTile] = []
 
@@ -64,6 +70,8 @@ final class FakeCore: SessionCore {
         /// Only these are held.
         var heldSongs: Set<String> = []
         var maxBytes: UInt64 = 4_294_967_296
+        var limitError: FfiError?
+        var pinError: FfiError?
         var retryAt: Int64?
 
         // Hearts and ratings
@@ -73,9 +81,21 @@ final class FakeCore: SessionCore {
         /// What the server says when it is asked.
         var oneStarOnServer: Bool?
         var oneStarHangs = false
+        /// The setting itself, also while nobody would tell of a change.
+        var oneStarRead: Bool?
+        /// What is known after the next change. Without it, the change is saved.
+        var oneStarRefusal: (error: FfiError, read: Bool?)?
         var refusedHearts: [RefusedHeart] = []
         var refusedRatings: [RefusedRating] = []
         var refusedDecisions: [FfiRefusedDecision] = []
+
+        // What the account allows. Without it, the server gives no answer.
+        var preferences: FfiLibraryPreferences? = FfiLibraryPreferences(acceptShares: true, lrclibWordTiming: false)
+        var preferenceError: FfiError?
+        /// Only for changes. They can arrive although the answer gets lost.
+        var saveError: FfiError?
+        var savesAnyway = false
+        var holdsPreferences = false
 
         // Transfers
         var transfers = FfiTransferSnapshot.fake()
@@ -147,6 +167,7 @@ final class FakeCore: SessionCore {
         /// What the account says. A change is taken over.
         var endlessState = FfiEndlessState(settings: EndlessSettings.unknown, sync: .current)
         var endlessError: FfiError?
+        var holdsEndlessSettings = false
         var endlessChanges: [EndlessChange] = []
     }
 
@@ -193,9 +214,18 @@ final class FakeCore: SessionCore {
         if case .sessionCookie(let token) = auth { journal.add("auth \(token)") }
     }
 
+    func changePassword(currentPassword: String, newPassword: String) async throws -> String? {
+        journal.add("password \(currentPassword) \(newPassword)")
+        let answer = answers.password
+        await answers.onTheWay?()
+        return try answer.get()
+    }
+
     func fetchBootstrap() async throws -> FfiClientBootstrap? {
         journal.add("bootstrap")
-        return try answers.bootstrap.get()
+        let answer = answers.bootstrap
+        await answers.onTheWay?()
+        return try answer.get()
     }
 
     func setNavidromeCredentials(creds: FfiNavidromeCredentials) async throws { journal.add("navidrome") }
@@ -223,6 +253,7 @@ final class FakeCore: SessionCore {
 
     func pin(target: FfiPinTarget) async throws -> [String] {
         journal.add("pin \(target.name)")
+        if let error = answers.pinError { throw error }
         return state.withLock { answers in
             let songs = answers.members[target] ?? []
             answers.pins.removeAll { $0 == target }
@@ -246,6 +277,7 @@ final class FakeCore: SessionCore {
         return state.withLock { answers in
             let kept = Set(answers.pins.flatMap { answers.members[$0] ?? [] })
             let before = answers.files.count
+            answers.paused = []
             answers.files.formIntersection(kept)
             return UInt64(before - answers.files.count)
         }
@@ -274,6 +306,8 @@ final class FakeCore: SessionCore {
                 answers.downloadErrors[trackId]?.removeFirst()
                 switch error {
                 case .Offline: break
+                // No song fits any more.
+                case .AudioStorageFull: answers.paused.formUnion(answers.members.values.joined())
                 default: answers.paused.insert(trackId)
                 }
                 throw error
@@ -298,6 +332,16 @@ final class FakeCore: SessionCore {
             autoPinStarred: false, autoPinWeeklyRadar: false, autoPinActiveSeasonal: false, autoPinDriveMix: false)
     }
 
+    /// Kept songs stay, so a limit below them is refused. A higher one tries again what did not fit.
+    func setCachePolicy(policy: FfiCachePolicy) async throws {
+        journal.add("limit \(policy.maxBytes)")
+        try state.withLock { answers in
+            if let error = answers.limitError { throw error }
+            if policy.maxBytes > answers.maxBytes { answers.paused = [] }
+            answers.maxBytes = policy.maxBytes
+        }
+    }
+
     private static func name(_ profile: FfiAudioQualityProfile) -> String {
         if case .customTranscode(let format, let rate) = profile { "\(format)\(rate)" } else { "original" }
     }
@@ -313,7 +357,8 @@ final class FakeCore: SessionCore {
     func syncEndlessSettings(
         previous: FfiEndlessSettings, edit: FfiEndlessSettings?, replay: Bool, useLocal: Bool?
     ) async throws -> FfiEndlessState {
-        try state.withLock {
+        while answers.holdsEndlessSettings { try? await Task.sleep(for: .milliseconds(5)) }
+        return try state.withLock {
             $0.endlessChanges.append(EndlessChange(edit: edit, replay: replay, useLocal: useLocal))
             if let error = $0.endlessError { throw error }
             if let edit { $0.endlessState.settings = edit }
@@ -435,17 +480,21 @@ final class FakeCore: SessionCore {
         return 0
     }
 
-    func discoveryMixSettings() async throws -> FfiDiscoveryMixSettings? { answers.mixSettings }
+    func discoveryMixSettings() async throws -> FfiDiscoveryMixSettings? {
+        if let error = answers.mixReadError { throw error }
+        return answers.mixSettings
+    }
 
     func setDiscoveryMixSettings(expected: FfiDiscoveryMixSettings, updated: FfiDiscoveryMixSettings) async throws -> FfiDiscoveryMixSettings {
         state.withLock { $0.sentMixes.append((expected, updated)) }
         if let error = answers.mixError { throw error }
-        state.withLock { $0.mixSettings = updated }
+        try save { $0.mixSettings = updated }
         return updated
     }
 
     func refreshDiscoveryHistory() async throws -> FfiDiscoveryHistory? {
         journal.add("ask history")
+        if let error = answers.historyReadError { throw error }
         return answers.history
     }
 
@@ -657,7 +706,54 @@ final class FakeCore: SessionCore {
         answers.triage.filter { !pendingOnly || $0.status == "pending" }
     }
 
+    // MARK: What the account allows
+
+    private func answerPreferences(_ line: String) async throws -> FfiLibraryPreferences {
+        journal.add(line)
+        while answers.holdsPreferences { try? await Task.sleep(for: .milliseconds(5)) }
+        if let error = answers.preferenceError { throw error }
+        guard let preferences = answers.preferences else { throw FfiError.Http(detail: "") }
+        return preferences
+    }
+
+    private func save(_ change: (inout Answers) -> Void) throws {
+        try state.withLock { answers in
+            if answers.saveError == nil || answers.savesAnyway { change(&answers) }
+            if let error = answers.saveError { throw error }
+        }
+    }
+
+    func getLibraryPreferences() async throws -> FfiLibraryPreferences { try await answerPreferences("ask preferences") }
+
+    func setAcceptShares(acceptShares: Bool) async throws -> Bool {
+        _ = try await answerPreferences("accept shares \(acceptShares)")
+        try save { $0.preferences?.acceptShares = acceptShares }
+        return acceptShares
+    }
+
+    func setLrclibWordTiming(enabled: Bool) async throws -> Bool {
+        _ = try await answerPreferences("word timing \(enabled)")
+        try save { $0.preferences?.lrclibWordTiming = enabled }
+        return enabled
+    }
+
     func oneStarDeletion() -> Bool? { answers.oneStar }
+
+    func oneStarDeletionRead() -> Bool? { answers.oneStarRead }
+
+    func setWeatherCoordinates(lat: Double?, lon: Double?) {
+        journal.add("weather " + (lat.flatMap { lat in lon.map { "\(lat) \($0)" } } ?? "none"))
+    }
+
+    func setOneStarDeletion(on: Bool) async throws {
+        journal.add("one star deletes \(on)")
+        while answers.holdsPreferences { try? await Task.sleep(for: .milliseconds(5)) }
+        try state.withLock { answers in
+            guard let refusal = answers.oneStarRefusal else { return answers.oneStarRead = on }
+            answers.oneStarRead = refusal.read
+            throw refusal.error
+        }
+    }
 
     func refreshOneStarDeletion() async throws -> Bool? {
         journal.add("ask one star")
@@ -960,6 +1056,14 @@ extension FfiClientBootstrap {
             userId: "u1", username: "alice", isAdmin: false, navidrome: navidrome, promoteThreshold: 4,
             autoDeleteEnabled: nil, discoveryEnabled: true, locale: nil, scrobbleDiscoveryPreviews: nil,
             scrobbleDiscoveryGeneration: nil, catalogCovers: covers, clips: clips)
+    }
+}
+
+extension FfiOutboxRow {
+    static func fake(_ seq: Int64, failed: Bool = false) -> FfiOutboxRow {
+        FfiOutboxRow(
+            seq: seq, idempotencyKey: "", kind: "keep", songId: "s\(seq)", payloadJson: "{}", createdAt: 0, attempts: 1, lastError: nil,
+            nextRetryAt: 0, deadLetter: failed)
     }
 }
 

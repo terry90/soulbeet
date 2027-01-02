@@ -1,0 +1,6 @@
+"notifications.someone" = "Кто-то";
+"notifications.untitled_track" = "Трек без названия";
+"notifications.unknown_artist" = "Неизвестный исполнитель";
+"notifications.album_fallback" = "Альбом";
+"notifications.share.album_title" = "{sender} поделился альбомом";
+"notifications.share.track_title" = "{sender} поделился треком";

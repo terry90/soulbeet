@@ -66,6 +66,70 @@ struct EndlessSettingsTests {
         #expect(!settings.now.enabled && !settings.isNotSaved)
     }
 
+    /// The second one starts from the first, which the account never had.
+    @Test func twoRefusedChangesBothGoBack() async {
+        await settings.load()
+        core.answers.endlessError = .Http(detail: "")
+        let first = settings.change { $0.batchSize = 9 }
+        let second = settings.change { $0.triggerRemaining = 4 }
+        await first.value
+        await second.value
+        #expect(settings.now == account && settings.isNotSaved)
+    }
+
+    @Test func aRefusedChangeKeepsTheOneBefore() async {
+        await settings.load()
+        let first = settings.change { $0.batchSize = 9 }
+        while asked.count < 2 { await Task.yield() }
+        core.answers.endlessError = .Http(detail: "")
+        let second = settings.change { $0.triggerRemaining = 4 }
+        await first.value
+        await second.value
+        #expect(settings.now.batchSize == 9 && settings.now.triggerRemaining == 2 && settings.isNotSaved)
+    }
+
+    @Test func theTimingCanBeRestored() async {
+        core.answers.endlessState.settings.includeDiscovery = true
+        await settings.load()
+        #expect(settings.hasUsualTiming)
+        await settings.change { ($0.batchSize, $0.triggerRemaining) = (9, 4) }.value
+        #expect(!settings.hasUsualTiming)
+        await settings.restoreTiming().value
+        // What is added is another choice.
+        #expect(settings.now.batchSize == 5 && settings.now.triggerRemaining == 2 && settings.now.includeDiscovery && settings.hasUsualTiming)
+        #expect(asked.last?.edit?.batchSize == 5)
+    }
+
+    @Test func saysThatItLoads() async {
+        #expect(settings.isLoading)
+        await settings.load()
+        #expect(!settings.isLoading)
+        settings.close()
+        core.answers.endlessState.sync = .unavailable
+        await settings.load()
+        #expect(!settings.isLoading && settings.isMissing)
+    }
+
+    /// Only what went wrong is red and can be tried again. A conflict waits for an answer first.
+    @Test(arguments: [
+        (FfiEndlessSync.conflict, SettingsWord.queueConflict, false, false, false), (.offline, .queueOffline, false, false, true),
+        (.failed, .queueFailed, true, true, true),
+    ])
+    func saysWhatIsTheMatter(state: FfiEndlessSync, word: SettingsWord, isProblem: Bool, canRetry: Bool, canChange: Bool) async {
+        await settings.load()
+        #expect(settings.note == nil && settings.canChange && !settings.canRetry)
+        core.answers.endlessState.sync = state
+        await settings.load()
+        #expect(settings.note?.word == word && settings.note?.isProblem == isProblem)
+        #expect(settings.canRetry == canRetry && settings.canChange == canChange)
+    }
+
+    @Test func anUnknownAccountCanBeAskedAgain() async {
+        core.answers.endlessState.sync = .unavailable
+        await settings.load()
+        #expect(settings.note?.word == .queueUnavailable && settings.canRetry && !settings.canChange)
+    }
+
     @Test(arguments: [true, false]) func aConflictAsks(keepsMine: Bool) async {
         await settings.load()
         core.answers.endlessState.sync = .conflict

@@ -2,7 +2,7 @@ import SoulbeetCore
 import SwiftUI
 
 func memberText(_ key: String) -> String {
-    Bundle.main.localizedString(forKey: key, value: nil, table: "MemberRemote")
+    AppLanguage.shared.bundle.localizedString(forKey: key, value: nil, table: "MemberRemote")
 }
 
 /// A shared player is never selected in the list of the listener's own devices.

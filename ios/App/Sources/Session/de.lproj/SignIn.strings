@@ -17,7 +17,6 @@
 "android_onboarding_show_pw_cd" = "Passwort anzeigen";
 "android_onboarding_hide_pw_cd" = "Passwort ausblenden";
 "android_onboarding_sign_in" = "Anmelden";
-"settings.session.sign_out_btn" = "Abmelden";
 "care.replace" = "Ersetzen";
 "auth.code_unreadable" = "Das ist kein Kopplungscode von Soulbeet.";
 "auth.wait_a_while" = "Zu viele Versuche. Warte ein paar Minuten und versuch es dann erneut.";
@@ -40,7 +39,6 @@
 "ios.sign_in.scan_exposed" = "Die Verbindung zu diesem Server ist nicht verschlüsselt. Andere im Netzwerk können mitlesen, was du sendest.";
 "ios.sign_in.replace_title" = "Mediathek ersetzen?";
 "ios.sign_in.replace_message" = "Du meldest dich als {username} an. Das ist ein anderes Konto.";
-"ios.sign_out.title" = "Abmelden?";
 "ios.loss.library" = "Die Mediathek wird von diesem iPhone gelöscht. Änderungen, die noch nicht an den Server gesendet wurden, können verloren gehen.";
 "ios.error.no_server" = "Unter dieser Adresse wurde kein Server gefunden. Prüfe die Schreibweise.";
 "ios.error.no_answer" = "Der Server antwortet nicht. Prüfe die Adresse mit Port und ob der Server läuft.";
@@ -62,6 +60,5 @@
 "ios.error.other_server" = "Diese Adresse führt zu {server}, deshalb wurde nichts dorthin gesendet. Wenn du ihr vertraust, gib stattdessen diese Adresse ein.";
 "ios.error.server" = "Der Server hat mit Fehler {code} geantwortet.";
 "ios.error.navidrome" = "Navidrome hat mit Fehler {code} geantwortet.";
-"ios.error.connection" = "Die Verbindung zum Server ist fehlgeschlagen.";
 "ios.error.database" = "Die Datenbank auf dem Telefon konnte nicht verwendet werden.";
 "ios.error.file" = "Eine Datei auf dem Telefon konnte nicht gelesen oder geschrieben werden.";

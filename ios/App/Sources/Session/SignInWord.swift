@@ -22,7 +22,6 @@ enum SignInWord: String, CaseIterable {
     case showPassword = "android_onboarding_show_pw_cd"
     case hidePassword = "android_onboarding_hide_pw_cd"
     case signIn = "android_onboarding_sign_in"
-    case signOut = "settings.session.sign_out_btn"
     case replace = "care.replace"
     case notACode = "auth.code_unreadable"
     case waitAWhile = "auth.wait_a_while"
@@ -45,7 +44,6 @@ enum SignInWord: String, CaseIterable {
     case scanExposed = "ios.sign_in.scan_exposed"
     case replaceTitle = "ios.sign_in.replace_title"
     case replaceMessage = "ios.sign_in.replace_message"
-    case signOutTitle = "ios.sign_out.title"
     case lossLibrary = "ios.loss.library"
     case lossChanges = "ios.loss.changes"
     case lossDownloads = "ios.loss.downloads"
@@ -71,20 +69,19 @@ enum SignInWord: String, CaseIterable {
     case otherServer = "ios.error.other_server"
     case server = "ios.error.server"
     case navidrome = "ios.error.navidrome"
-    case connection = "ios.error.connection"
     case database = "ios.error.database"
     case file = "ios.error.file"
 
     var text: String { text([:]) }
 
     /// With names in the places of `{name}`.
-    func text(_ values: [String: String], in bundle: Bundle = .main) -> String {
+    func text(_ values: [String: String], in bundle: Bundle = AppLanguage.shared.bundle) -> String {
         values.reduce(bundle.localizedString(forKey: rawValue, value: nil, table: "SignIn")) { text, value in
             text.replacing("{\(value.key)}", with: value.value)
         }
     }
 
-    func text(count: Int, in bundle: Bundle = .main, locale: Locale = .current) -> String {
+    func text(count: Int, in bundle: Bundle = AppLanguage.shared.bundle, locale: Locale = AppLanguage.shared.locale) -> String {
         String(format: bundle.localizedString(forKey: rawValue, value: nil, table: "SignIn"), locale: locale, count)
     }
 }

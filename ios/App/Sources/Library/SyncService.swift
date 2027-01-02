@@ -20,6 +20,7 @@ final class SyncService {
     var isPlaying = false { didSet { updateConnection() } }
     /// After a sync, when the changes that waited were sent.
     @ObservationIgnored var onSent: () async -> Void = {}
+    @ObservationIgnored var beforeSync: () -> Void = {}
 
     /// What the server downloads has changed.
     @ObservationIgnored var onTransfers: (FfiTransferSnapshot) -> Void = { _ in }
@@ -96,8 +97,10 @@ final class SyncService {
         guard !connection.settings.isOfflineOnly else { return status = .offline }
         status = .syncing
         let result: Status
+        let renewals = session.renewals
         do {
             if !session.isConnected { try await connect() }
+            beforeSync()
             do {
                 _ = try await core.syncNow(forceFull: false)
             } catch where isRefusal(error) {
@@ -106,6 +109,9 @@ final class SyncService {
                 _ = try await core.syncNow(forceFull: false)
             }
             result = .idle
+        } catch SignInError.sessionEnded where session.renewals != renewals {
+            syncAgain = true
+            return status = .idle
         } catch {
             result = outcome(of: error)
         }

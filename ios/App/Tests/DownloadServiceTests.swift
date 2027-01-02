@@ -15,6 +15,7 @@ final class DownloadServiceTests {
     private let defaults: UserDefaults
     private let downloads: DownloadService
     private var space: Int64 = 50_000_000_000
+    private var today = Date(timeIntervalSince1970: 1_800_000_000)
     private let album = FfiPinTarget.album(id: "x")
 
     init() async throws {
@@ -34,7 +35,7 @@ final class DownloadServiceTests {
         weak var owner: DownloadServiceTests?
         downloads = DownloadService(
             session: session, connection: connection, library: LibraryStore { session.core }, defaults: defaults,
-            freeSpace: { owner?.space ?? 0 })
+            freeSpace: { owner?.space ?? 0 }, now: { owner?.today ?? .now })
         owner = self
         // The order is easier to see this way.
         connection.settings.concurrentDownloads = 1
@@ -180,7 +181,7 @@ final class DownloadServiceTests {
         core.answers.members[.starred] = ["a", "b"]
         core.answers.holdsDownloads = true
         downloads.usesMobileData = true
-        try await downloads.setKeepsFavorites(true)
+        try await downloads.setKeeps(.starred, true)
         try await eventually { asked.sorted() == original("a") }
         connection.update(isOnline: true, isLimited: true)
         core.answers.holdsDownloads = false
@@ -373,6 +374,100 @@ final class DownloadServiceTests {
         #expect(asked.isEmpty)
     }
 
+    // MARK: The limit
+
+    @Test func changesTheLimit() async throws {
+        try await downloads.setLimit(8)
+        #expect(core.answers.maxBytes == 8_000_000_000 && connection.settings.musicLimit == 8)
+        try await downloads.setLimit(nil)
+        #expect(core.answers.maxBytes == UInt64(Int64.max) && connection.settings.musicLimit == nil)
+    }
+
+    /// The core keeps the old limit then, and the setting has to say so.
+    @Test func aLimitBelowTheKeptMusicChangesNothing() async throws {
+        try await downloads.setLimit(8)
+        core.answers.limitError = .AudioStorageFull
+        await #expect(throws: FfiError.self) { try await downloads.setLimit(1) }
+        #expect(core.answers.maxBytes == 8_000_000_000 && connection.settings.musicLimit == 8)
+    }
+
+    @Test func aHigherLimitContinuesTheDownloads() async throws {
+        try await downloads.setLimit(1)
+        core.answers.downloadErrors = ["a": [.AudioStorageFull]]
+        try await downloads.download(album)
+        try await eventually { downloads.pause == .limitReached }
+        #expect(asked == ["download a original false"])
+        // A sync in the meantime neither hides that nor asks the server again.
+        await downloads.refresh(afterSync: true)
+        try await aMoment()
+        #expect(downloads.pause == .limitReached && asked.count == 1)
+        try await downloads.setLimit(2)
+        try await eventually { downloads.collections[album] == .complete }
+        #expect(downloads.pause == nil)
+    }
+
+    /// Away from Wi-Fi, favorites do not begin. So nothing else would find out that there is room again.
+    @Test(arguments: [true, false]) func roomIsNoticedAwayFromWiFi(raisesLimit: Bool) async throws {
+        let other = FfiPinTarget.album(id: "y")
+        core.answers.members[other] = ["c"]
+        try await downloads.setLimit(1)
+        try await downloads.download(other)
+        try await eventually { downloads.collections[other] == .complete }
+        core.answers.downloadErrors = ["a": [.AudioStorageFull]]
+        core.answers.members[.starred] = ["a"]
+        try await downloads.setKeeps(.starred, true)
+        try await eventually { downloads.pause == .limitReached }
+        connection.update(isOnline: true, isLimited: true)
+        try await aMoment()
+        #expect(downloads.pause == .limitReached)
+        if raisesLimit { try await downloads.setLimit(nil) } else { try await downloads.remove(other) }
+        try await aMoment()
+        #expect(downloads.pause == nil)
+    }
+
+    @Test func aLowerLimitMakesNoRoom() async throws {
+        try await downloads.setLimit(4)
+        core.answers.downloadErrors = ["a": [.AudioStorageFull]]
+        try await downloads.download(album)
+        try await eventually { downloads.pause == .limitReached }
+        try await downloads.setLimit(2)
+        try await aMoment()
+        #expect(downloads.pause == .limitReached)
+    }
+
+    @Test func aRemovedDownloadMakesRoomForTheNext() async throws {
+        let other = FfiPinTarget.album(id: "y")
+        core.answers.members[other] = ["c"]
+        try await downloads.download(other)
+        try await eventually { downloads.collections[other] == .complete }
+        core.answers.downloadErrors = ["a": [.AudioStorageFull]]
+        try await downloads.download(album)
+        try await eventually { downloads.pause == .limitReached }
+        try await downloads.remove(other)
+        try await eventually { downloads.collections[album] == .complete && downloads.pause == nil }
+    }
+
+    @Test func nothingWaitsForRoomWhenNothingIsMissing() async throws {
+        core.answers.downloadErrors = ["a": [.AudioStorageFull]]
+        try await downloads.download(album)
+        try await eventually { downloads.pause == .limitReached }
+        core.answers.files = ["a", "b"]
+        await downloads.refresh()
+        try await eventually { downloads.pause == nil }
+    }
+
+    @Test func stillSaysThatTheLimitIsReachedAfterARestart() async throws {
+        core.answers.downloadErrors = ["a": [.AudioStorageFull]]
+        try await downloads.download(album)
+        try await eventually { downloads.pause == .limitReached }
+        let next = DownloadService(
+            session: session, connection: connection, library: LibraryStore { [session] in session.core }, defaults: defaults,
+            freeSpace: { 50_000_000_000 })
+        await next.refresh()
+        for _ in 0..<300 where next.pause == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(next.pause == .limitReached && asked.count == 1)
+    }
+
     @Test func tellsHowMuchRoomThePhoneHas() {
         #expect(downloads.available == 50_000_000_000)
         space = .max  // iOS did not say.
@@ -385,6 +480,14 @@ final class DownloadServiceTests {
         #expect(storageText(used: 25_600_000, available: 38_200_000_000) == "25.6 MB used. 38.2 GB Available")
         #expect(storageText(used: 0, available: 0) == "0 MB used. 0 MB Available")
         #expect(storageText(used: 3_000_000_000, available: nil) == "3 GB used")
+    }
+
+    @Test func tellsHowManySongsUseIt() {
+        #expect(roomText(used: 25_600_000, songs: 1, available: 38_200_000_000) == "25.6 MB used · 1 track · 38.2 GB available")
+        #expect(roomText(used: 0, songs: 0, available: 0) == "0 MB used · 0 tracks · 0 MB available")
+        #expect(roomText(used: 3_000_000_000, songs: 79, available: nil) == "3 GB used · 79 tracks")
+        let french = Locale(identifier: "fr")
+        #expect(sizeText(0, locale: french).hasSuffix("Mo") && sizeText(8_000_000_000, locale: french).hasSuffix("Go"))
     }
 
     @Test func aSongThatFailsDoesNotStopTheOthers() async throws {
@@ -462,14 +565,14 @@ final class DownloadServiceTests {
 
     private func keepFavorites(_ ids: [String]) async throws {
         core.answers.members[.starred] = ids
-        try await downloads.setKeepsFavorites(true)
+        try await downloads.setKeeps(.starred, true)
         try await eventually { downloads.collections[.starred] == .complete }
     }
 
     @Test func favoritesFollowTheHearts() async throws {
-        #expect(!downloads.keepsFavorites)
+        #expect(!downloads.keeps(.starred))
         try await keepFavorites(["a"])
-        #expect(downloads.keepsFavorites && downloads.songIDs == ["a"])
+        #expect(downloads.keeps(.starred) && downloads.songIDs == ["a"])
         core.answers.members[.starred] = ["b", "a"]
         await downloads.refresh()
         try await eventually { downloads.songIDs == ["a", "b"] }
@@ -478,7 +581,7 @@ final class DownloadServiceTests {
     @Test func favoritesComeLast() async throws {
         core.answers.members[.starred] = ["c"]
         connection.update(isOnline: false, isLimited: false)
-        try await downloads.setKeepsFavorites(true)
+        try await downloads.setKeeps(.starred, true)
         try await downloads.download(album)
         connection.update(isOnline: true, isLimited: false)
         try await eventually { downloads.collections == [album: .complete, .starred: .complete] }
@@ -489,7 +592,7 @@ final class DownloadServiceTests {
         core.answers.members[.starred] = ["c"]
         connection.update(isOnline: true, isLimited: true)
         downloads.usesMobileData = true
-        try await downloads.setKeepsFavorites(true)
+        try await downloads.setKeeps(.starred, true)
         try await downloads.download(album)
         try await eventually { downloads.collections[album] == .complete }
         try await aMoment()
@@ -517,7 +620,179 @@ final class DownloadServiceTests {
         try await downloads.download(album)
         try await keepFavorites(["b", "c"])
         try await eventually { downloads.songIDs == ["a", "b", "c"] }
-        try await downloads.setKeepsFavorites(false)
-        #expect(!downloads.keepsFavorites && downloads.songIDs == ["a", "b"])
+        try await downloads.setKeeps(.starred, false)
+        #expect(!downloads.keeps(.starred) && downloads.songIDs == ["a", "b"])
+    }
+
+    // MARK: Mixes
+
+    private func put(_ songs: [String], in target: FfiPinTarget, slug: String, kind: String) {
+        core.answers.members[target] = songs
+        core.answers.members[.playlist(id: slug)] = songs
+        core.answers.playlists.removeAll { $0.id == slug }
+        core.answers.playlists.append(.mix(slug, kind: kind, songs: Int64(songs.count)))
+    }
+
+    private func keepWeeklyRadar(_ songs: [String]) async throws {
+        put(songs, in: .weeklyRadar, slug: "balanced", kind: "discovery")
+        try await downloads.setKeeps(.weeklyRadar, true)
+        try await eventually { downloads.collections[.weeklyRadar] == .complete }
+    }
+
+    @Test func mixesComeAfterTheFavorites() async throws {
+        core.answers.members[.starred] = ["c"]
+        core.answers.members[.driveMix] = ["d"]
+        core.answers.songs.append(.fake("d"))
+        connection.update(isOnline: false, isLimited: false)
+        try await downloads.setKeeps(.driveMix, true)
+        try await downloads.setKeeps(.starred, true)
+        try await downloads.download(album)
+        connection.update(isOnline: true, isLimited: false)
+        try await eventually { downloads.collections == [album: .complete, .starred: .complete, .driveMix: .complete] }
+        #expect(asked == ["a", "b", "c", "d"].map { "download \($0) original false" })
+    }
+
+    @Test func mixesNeverUseMobileData() async throws {
+        connection.update(isOnline: true, isLimited: true)
+        downloads.usesMobileData = true
+        put(["a"], in: .weeklyRadar, slug: "balanced", kind: "discovery")
+        try await downloads.setKeeps(.weeklyRadar, true)
+        try await aMoment()
+        #expect(asked.isEmpty && downloads.collections[.weeklyRadar] == .waiting(missing: 1))
+        connection.update(isOnline: true, isLimited: false)
+        try await eventually { downloads.collections[.weeklyRadar] == .complete }
+    }
+
+    /// Away from Wi-Fi, last week's songs are better than none.
+    @Test func lastWeeksSongsStayUntilTheNewOnesAreHere() async throws {
+        try await keepWeeklyRadar(["a", "b"])
+        connection.update(isOnline: true, isLimited: true)
+        put(["b", "c"], in: .weeklyRadar, slug: "balanced", kind: "discovery")
+        await downloads.refresh(afterSync: true)
+        try await aMoment()
+        #expect(downloads.songIDs == ["a", "b"])
+        connection.update(isOnline: true, isLimited: false)
+        try await eventually { downloads.songIDs == ["a", "b", "c"] }
+        await downloads.refresh(afterSync: true)
+        #expect(downloads.songIDs == ["b", "c"] && core.journal.all.suffix(2) == ["pin weeklyRadar", "clear unpinned"])
+        await downloads.refresh(afterSync: true)
+        #expect(core.journal.all.count { $0 == "clear unpinned" } == 1)
+    }
+
+    /// Otherwise the songs of every week the app was closed would stay for good.
+    @Test func aMixThatChangedWhileTheAppWasClosedIsCleanedUp() async throws {
+        try await keepWeeklyRadar(["a"])
+        put(["b"], in: .weeklyRadar, slug: "balanced", kind: "discovery")
+        core.answers.files.insert("b")
+        let next = DownloadService(
+            session: session, connection: connection, library: LibraryStore { [session] in session.core }, defaults: defaults,
+            freeSpace: { 50_000_000_000 })
+        await next.refresh(afterSync: true)
+        #expect(next.songIDs == ["b"])
+    }
+
+    /// The server writes its mixes anew, and a sync can come in between.
+    @Test func anEmptyMixDeletesNothing() async throws {
+        try await keepWeeklyRadar(["a"])
+        put([], in: .weeklyRadar, slug: "balanced", kind: "discovery")
+        await downloads.refresh(afterSync: true)
+        #expect(downloads.songIDs == ["a"] && !core.journal.all.contains("clear unpinned"))
+    }
+
+    /// The new songs could never come if the old ones took their room.
+    @Test func lastWeeksSongsMakeRoomWhenTheLimitIsReached() async throws {
+        try await keepWeeklyRadar(["a"])
+        core.answers.downloadErrors = ["b": [.AudioStorageFull]]
+        put(["b"], in: .weeklyRadar, slug: "balanced", kind: "discovery")
+        await downloads.refresh(afterSync: true)
+        try await eventually { downloads.pause == .limitReached }
+        await downloads.refresh(afterSync: true)
+        try await eventually { downloads.songIDs == ["b"] && downloads.pause == nil }
+    }
+
+    /// Without one from the server, the core makes another Drive Mix each day.
+    @Test func aDriveMixOfThePhoneChangesWithTheDay() async throws {
+        core.answers.members[.driveMix] = ["a"]
+        try await downloads.setKeeps(.driveMix, true)
+        try await eventually { downloads.collections[.driveMix] == .complete }
+        core.answers.members[.driveMix] = ["b"]
+        await downloads.refresh(afterSync: true)
+        try await eventually { downloads.songIDs == ["a", "b"] }
+        await downloads.refresh(afterSync: true)
+        #expect(downloads.songIDs == ["a", "b"])
+        today += 86_400
+        await downloads.refresh(afterSync: true)
+        #expect(downloads.songIDs == ["b"])
+    }
+
+    @Test func seasonalMixesFollowTheSeasons() async throws {
+        let (autumn, winter) = (FfiPinTarget.seasonalPack(slug: "autumn"), FfiPinTarget.seasonalPack(slug: "winter"))
+        // Between two seasons there is nothing to load, and the switch stays on.
+        try await downloads.setKeeps(.seasonalMixes, true)
+        #expect(downloads.keeps(.seasonalMixes) && asked.isEmpty)
+        put(["a"], in: autumn, slug: "autumn", kind: "seasonal")
+        await downloads.refresh(afterSync: true)
+        try await eventually { downloads.collections[autumn] == .complete }
+        core.answers.playlists = []
+        put(["b"], in: winter, slug: "winter", kind: "seasonal")
+        await downloads.refresh(afterSync: true)
+        try await eventually { downloads.collections[winter] == .complete }
+        #expect(downloads.songIDs == ["b"] && downloads.collections[autumn] == nil)
+        try await downloads.setKeeps(.seasonalMixes, false)
+        #expect(downloads.collections.isEmpty && downloads.songIDs.isEmpty && !downloads.keeps(.seasonalMixes))
+    }
+
+    /// A sync looks at the mixes one after the other, and the switch can go off in the middle of it.
+    @Test func aMixTurnedOffDuringASyncStaysOff() async throws {
+        try await keepWeeklyRadar(["a"])
+        put(["b"], in: .weeklyRadar, slug: "balanced", kind: "discovery")
+        core.answers.files.insert("b")
+        let pins = { [core] in core.journal.all.count { $0 == "pin weeklyRadar" } }
+        // As long as it reads, the sync has not reached the mixes.
+        for wait in stride(from: 0, to: 400, by: 2) {
+            core.answers.pins = [.weeklyRadar]
+            await downloads.refresh()
+            defaults.removeObject(forKey: "mixContents")
+            let before = pins()
+            let sync = Task { await downloads.refresh(afterSync: true) }
+            for _ in 0..<wait { await Task.yield() }
+            let isPinned = pins() > before
+            try await downloads.setKeeps(.weeklyRadar, false)
+            await sync.value
+            #expect(!core.answers.pins.contains(.weeklyRadar), "after \(wait)")
+            if isPinned { break }
+        }
+    }
+
+    @Test func aSeasonTurnedOffDuringASyncStaysOff() async throws {
+        let autumn = FfiPinTarget.seasonalPack(slug: "autumn")
+        for wait in stride(from: 0, to: 200, by: 2) {
+            core.answers.playlists = []
+            try await downloads.setKeeps(.seasonalMixes, true)
+            put(["a"], in: autumn, slug: "autumn", kind: "seasonal")
+            let before = core.journal.all.count { $0.hasPrefix("pin seasonalPack") }
+            let sync = Task { await downloads.refresh(afterSync: true) }
+            for _ in 0..<wait { await Task.yield() }
+            let isPinned = core.journal.all.count { $0.hasPrefix("pin seasonalPack") } > before
+            try await downloads.setKeeps(.seasonalMixes, false)
+            await sync.value
+            #expect(core.answers.pins.isEmpty, "after \(wait)")
+            if isPinned { break }
+        }
+    }
+
+    @Test func tellsWhichSwitchWasNotSaved() async {
+        core.answers.pinError = .Database(detail: "")
+        await downloads.choose(.driveMix, true)
+        #expect(downloads.notSaved == .driveMix && !downloads.keeps(.driveMix))
+        core.answers.pinError = nil
+        await downloads.choose(.starred, true)
+        #expect(downloads.notSaved == nil && downloads.keeps(.starred))
+    }
+
+    @Test func aSeasonThatIsAlreadyHereStartsAtOnce() async throws {
+        put(["a"], in: .seasonalPack(slug: "autumn"), slug: "autumn", kind: "seasonal")
+        try await downloads.setKeeps(.seasonalMixes, true)
+        try await eventually { downloads.songIDs == ["a"] }
     }
 }
