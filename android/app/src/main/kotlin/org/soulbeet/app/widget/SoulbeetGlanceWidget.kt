@@ -3,10 +3,17 @@ package org.soulbeet.app.widget
 import android.appwidget.AppWidgetManager
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Canvas
+import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.net.Uri
+import android.os.Build
 import android.util.TypedValue
+import androidx.annotation.DrawableRes
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -15,6 +22,8 @@ import org.soulbeet.app.SoulbeetApplication
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.datastore.preferences.core.Preferences
@@ -71,6 +80,7 @@ import org.soulbeet.media.LocalizedContext
 import org.soulbeet.media.PlaybackNotice
 import org.soulbeet.media.R as MediaR
 import kotlin.math.ceil
+import kotlin.math.roundToInt
 
 /** The margins, the cover with its gap, and Next with the gap before it. */
 private const val WIDGET_EDGES_DP = 20
@@ -94,6 +104,38 @@ private val WidgetTextPrimary = Color(0xFFF6F2FB)
 private val WidgetTextSecondary = Color(0xFFCBB8E2)
 private val WidgetCrimsonText = BeetCrimson
 private val WidgetLeafInk = Color(0xFF041F13)
+
+/** Android cuts the corners of a view from 12 on. Before, a picture of the shape lies behind it. */
+private val cutsCorners = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+
+private enum class Corners(val radius: Dp, @DrawableRes val shape: Int) {
+    WIDGET(20.dp, R.drawable.widget_corners_20),
+    COVER(10.dp, R.drawable.widget_corners_10),
+    ROUND(99.dp, R.drawable.widget_round),
+}
+
+private fun GlanceModifier.filled(color: Color, corners: Corners): GlanceModifier =
+    if (cutsCorners) {
+        cornerRadius(corners.radius).background(ColorProvider(color))
+    } else {
+        // The white shape would show through a tint that is not solid.
+        val solid = color.compositeOver(WidgetBgSurface)
+        background(ImageProvider(corners.shape), colorFilter = ColorFilter.tint(ColorProvider(solid)))
+    }
+
+/** The middle of the cover with its corners cut. */
+private fun Bitmap.cut(edge: Int, radius: Float): Bitmap {
+    val scale = edge.toFloat() / minOf(width, height)
+    val middle = Matrix().apply {
+        setScale(scale, scale)
+        postTranslate((edge - width * scale) / 2, (edge - height * scale) / 2)
+    }
+    val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    paint.shader = BitmapShader(this, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply { setLocalMatrix(middle) }
+    return Bitmap.createBitmap(edge, edge, Bitmap.Config.ARGB_8888).also {
+        Canvas(it).drawRoundRect(0f, 0f, edge.toFloat(), edge.toFloat(), radius, radius, paint)
+    }
+}
 
 /**
  * Compact 4x2 Refined Midnight Studio Glance widget with downsampled artwork, Play/Pause, Next,
@@ -168,8 +210,7 @@ internal fun SoulbeetWidgetContent(
     Box(
         modifier = GlanceModifier
             .fillMaxSize()
-            .cornerRadius(20.dp)
-            .background(ColorProvider(WidgetBgSurface))
+            .filled(WidgetBgSurface, Corners.WIDGET)
             .padding(if (signedOut) 10.dp else 0.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -183,8 +224,7 @@ internal fun SoulbeetWidgetContent(
                 Box(
                     modifier = GlanceModifier
                         .size(46.dp)
-                        .cornerRadius(10.dp)
-                        .background(ColorProvider(WidgetArtBg)),
+                        .filled(WidgetArtBg, Corners.COVER),
                     contentAlignment = Alignment.Center,
                 ) {
                     Image(
@@ -216,7 +256,10 @@ internal fun SoulbeetWidgetContent(
                 }
             }
         } else {
-            val artBitmap = SoulbeetWidgetUpdater.loadDownsampledCoverBitmap(snapshot.coverArtPath)
+            val artBitmap = SoulbeetWidgetUpdater.loadDownsampledCoverBitmap(snapshot.coverArtPath)?.let {
+                val density = context.resources.displayMetrics.density
+                if (cutsCorners) it else it.cut((46 * density).roundToInt(), Corners.COVER.radius.value * density)
+            }
             val hasTrack = snapshot.trackId.isNotBlank() || snapshot.title.isNotBlank()
             val displayTitle = if (hasTrack) {
                 snapshot.title.ifBlank { context.getString(R.string.app_name) }
@@ -251,8 +294,7 @@ internal fun SoulbeetWidgetContent(
                     Box(
                         modifier = GlanceModifier
                             .size(46.dp)
-                            .cornerRadius(10.dp)
-                            .background(ColorProvider(WidgetArtBg)),
+                            .filled(WidgetArtBg, Corners.COVER),
                         contentAlignment = Alignment.Center,
                     ) {
                         if (artBitmap != null) {
@@ -262,7 +304,7 @@ internal fun SoulbeetWidgetContent(
                                 contentScale = ContentScale.Crop,
                                 modifier = GlanceModifier
                                     .size(46.dp)
-                                    .cornerRadius(10.dp),
+                                    .cornerRadius(Corners.COVER.radius),
                             )
                         } else {
                             Image(
@@ -294,8 +336,7 @@ internal fun SoulbeetWidgetContent(
                                 Spacer(GlanceModifier.width(6.dp))
                                 Box(
                                     modifier = GlanceModifier
-                                        .cornerRadius(99.dp)
-                                        .background(ColorProvider(WidgetAccentSurface))
+                                        .filled(WidgetAccentSurface, Corners.ROUND)
                                         .padding(horizontal = 6.dp, vertical = 2.dp),
                                 ) {
                                     Text(
@@ -366,9 +407,8 @@ internal fun SoulbeetWidgetContent(
                         Box(
                             modifier = GlanceModifier
                                 .size(38.dp)
-                                .cornerRadius(99.dp)
-                                .background(ColorProvider(WidgetArtBg))
-                                .clickable(actionRunCallback<WidgetNextAction>(shown)),
+                                .filled(WidgetArtBg, Corners.ROUND)
+                                .clickable(actionRunCallback<WidgetNextAction>(shown), R.drawable.widget_round_press),
                             contentAlignment = Alignment.Center,
                         ) {
                             Image(
@@ -467,8 +507,7 @@ private fun WidgetDecisions(context: Context, snapshot: WidgetPlaybackSnapshot, 
         Row(
             modifier = GlanceModifier
                 .height(38.dp)
-                .cornerRadius(99.dp)
-                .background(ColorProvider(if (snapshot.isPendingDiscovery) WidgetLeafSurface else WidgetArtBg))
+                .filled(if (snapshot.isPendingDiscovery) WidgetLeafSurface else WidgetArtBg, Corners.ROUND)
                 .padding(horizontal = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -505,7 +544,7 @@ private fun WidgetCircle(
     Column(modifier = target.height(WIDGET_ROW_DP.dp).clickable(onClick)) {
         Spacer(GlanceModifier.height(6.dp))
         Box(
-            modifier = GlanceModifier.size(38.dp).cornerRadius(99.dp).background(ColorProvider(fill)),
+            modifier = GlanceModifier.size(38.dp).filled(fill, Corners.ROUND),
             contentAlignment = Alignment.Center,
         ) {
             Image(
@@ -530,8 +569,8 @@ private fun WidgetPlayButton(
     val failure = (notice as? PlaybackNotice.Failed)?.cause
     val waiting = notice == PlaybackNotice.Retrying
     val stuck = failure != null && failure.action == null
-    val button = GlanceModifier.height(38.dp).cornerRadius(99.dp)
-        .background(ColorProvider(if (stuck) WidgetLeafSolid.copy(alpha = 0.5f) else WidgetLeafSolid))
+    val button = GlanceModifier.height(38.dp)
+        .filled(if (stuck) WidgetLeafSolid.copy(alpha = 0.5f) else WidgetLeafSolid, Corners.ROUND)
     if (waiting || failure?.action == FailureAction.RETRY) {
         val word = context.getString(MediaR.string.errors_retry)
         val pill = 48 + textWidthDp(context, word, 13f) <= middleDp
@@ -542,7 +581,10 @@ private fun WidgetPlayButton(
         }
         Row(
             modifier = button
-                .clickable(actionRunCallback<WidgetRetryAction>(actionParametersOf(WidgetSong.PLAYING to waiting)))
+                .clickable(
+                    actionRunCallback<WidgetRetryAction>(actionParametersOf(WidgetSong.PLAYING to waiting)),
+                    R.drawable.widget_round_press,
+                )
                 .padding(horizontal = if (pill) 12.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -586,11 +628,13 @@ private fun WidgetPlayButton(
     Box(
         modifier = button.width(38.dp).run {
             when {
-                failure == null ->
-                    clickable(actionRunCallback<WidgetPlayPauseAction>(actionParametersOf(WidgetSong.PLAYING to pause)))
+                failure == null -> clickable(
+                    actionRunCallback<WidgetPlayPauseAction>(actionParametersOf(WidgetSong.PLAYING to pause)),
+                    R.drawable.widget_round_press,
+                )
                 stuck -> this
                 // Going online happens in the app.
-                else -> clickable(openAction)
+                else -> clickable(openAction, R.drawable.widget_round_press)
             }
         },
         contentAlignment = Alignment.Center,
