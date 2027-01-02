@@ -120,6 +120,30 @@ struct PlayPauseTests {
         #expect(services.sign(of: tile) == .pause && services.sign(of: album) == .pause)
     }
 
+    @Test func thePageStopsAndGoesOnWithADeviceUnderControl() async throws {
+        let (mine, list) = page(ofAlbum: 3)
+        try await control(["s3", "s9", "s15", "s21"], at: 1, seconds: 40)
+        #expect(services.sign(ofPage: list, album: mine) == .play)
+        services.press(page: list, album: mine)
+        #expect(services.sign(ofPage: list, album: mine) == .pause)
+        try await eventually { commands == ["play"] }
+        services.press(page: list, album: mine)
+        #expect(services.sign(ofPage: list, album: mine) == .play)
+        try await eventually { commands == ["play", "pause"] }
+    }
+
+    @Test func thePageStartsAnAlbumThatEndedOnADeviceUnderControl() async throws {
+        let (mine, list) = page(ofAlbum: 3)
+        try await control(["s3", "s9", "s15", "s21"], at: 3, seconds: 200)
+        services.press(page: list, album: mine)
+        try await eventually {
+            commands == [
+                "setShuffle(enabled: false)",
+                "loadQueue(songIds: [\"s3\", \"s9\", \"s15\", \"s21\"], startIndex: 0, startPositionMs: 0, autoplay: true)",
+            ]
+        }
+    }
+
     /// The album has ended there, also shuffled, or one of its songs is in a mix that was started there.
     @Test(arguments: [
         (["s3", "s9", "s15", "s21"], 3, 200, false), (["s3", "s9", "s15", "s21"], 1, 200, true), (["s4", "s5", "s9"], 2, 40, false),
@@ -147,6 +171,12 @@ struct PlayPauseTests {
         services.play(mix: mix)
         try await eventually { player.state == .playing }
         #expect(engine.loaded.count == 1 && engine.position == 70 && services.sign(of: mix) == .pause)
+        // After its last song it begins with its first one, as on its page.
+        try await endQueue(shuffled: true)
+        let loads = engine.loaded.count
+        services.play(mix: mix)
+        try await eventually { engine.loaded.count > loads && player.state == .playing }
+        #expect(player.currentSong?.id == "s3" && !player.queue.isShuffled)
     }
 
     private func quickMood(_ id: String) async throws -> MoodLists.Quick {
@@ -260,10 +290,147 @@ struct PlayPauseTests {
         services.press(album)
         try await eventually { player.state == .playing }
         #expect(engine.loaded.count == 2 && engine.position == 20)
-        // The button at the top of its page begins again, as in the library.
-        services.play(album)
-        try await eventually { engine.loaded.count == 3 }
-        #expect(engine.starts.last == 0)
+        // After its last song it begins with its first one, whatever order the queue had.
+        try await endQueue(shuffled: true)
+        #expect(services.sign(of: album) == .play)
+        let loads = engine.loaded.count
+        services.press(album)
+        try await eventually { engine.loaded.count > loads && player.state == .playing }
+        #expect(player.currentSong?.id == "s3" && !player.queue.isShuffled)
+    }
+
+    /// The last song of the queue plays to its end.
+    private func endQueue(shuffled: Bool) async throws {
+        player.setShuffled(shuffled)
+        let last = try #require(player.queue.entries.last)
+        let loads = engine.loaded.count
+        player.jump(to: last.id)
+        try await eventually { engine.loaded.count > loads && player.state == .playing }
+        engine.finish()
+        try await eventually { player.state == .paused }
+    }
+
+    /// An album of the library and its songs, as its page has them.
+    private func page(ofAlbum index: Int) -> (album: FfiAlbum, songs: [FfiTrack]) {
+        let album = stage.core.answers.albums[index]
+        return (album, songs.filter { $0.albumId == album.id })
+    }
+
+    @Test func thePageOfAnAlbumStopsAndGoesOn() async throws {
+        let (mine, list) = page(ofAlbum: 3)
+        let other = page(ofAlbum: 0)
+        #expect(services.sign(ofPage: list, album: mine) == .play)
+        // A row of the page started it.
+        services.play(list, at: 2)
+        try await eventually { player.state == .playing }
+        #expect(services.sign(ofPage: list, album: mine) == .pause)
+        #expect(services.sign(ofPage: other.songs, album: other.album) == .play)
+        engine.move(to: 70)
+        services.press(page: list, album: mine)
+        #expect(player.state == .paused && services.sign(ofPage: list, album: mine) == .play)
+        services.press(page: list, album: mine)
+        try await eventually { player.state == .playing }
+        #expect(player.currentSong?.id == "s15" && engine.loaded.count == 1 && engine.position == 70)
+    }
+
+    @Test(arguments: [false, true]) func thePageStartsAgainAfterTheLastSong(shuffled: Bool) async throws {
+        let (mine, list) = page(ofAlbum: 3)
+        services.play(list, shuffled: shuffled)
+        try await eventually { player.state == .playing }
+        try await endQueue(shuffled: shuffled)
+        #expect(services.sign(ofPage: list, album: mine) == .play)
+        let loads = engine.loaded.count
+        services.press(page: list, album: mine)
+        try await eventually { engine.loaded.count > loads && player.state == .playing }
+        #expect(player.currentSong?.id == "s3" && !player.queue.isShuffled && engine.starts.last == 0)
+    }
+
+    /// Somebody pressed Play in the player after the last song.
+    @Test func thePageGoesOnWithAQueueThatBeganAgain() async throws {
+        let (mine, list) = page(ofAlbum: 3)
+        services.play(list)
+        try await eventually { player.state == .playing }
+        try await endQueue(shuffled: false)
+        player.resume()
+        try await eventually { player.state == .playing }
+        engine.move(to: 30)
+        let loads = engine.loaded.count
+        services.press(page: list, album: mine)
+        #expect(player.state == .paused)
+        services.press(page: list, album: mine)
+        try await eventually { player.state == .playing }
+        #expect(engine.loaded.count == loads && engine.position == 30)
+    }
+
+    @Test func thePageStopsWhileItsSongLoads() async throws {
+        let (mine, list) = page(ofAlbum: 3)
+        engine.playsAtOnce = false
+        services.press(page: list, album: mine)
+        try await eventually { engine.loaded.count == 1 }
+        #expect(services.sign(ofPage: list, album: mine) == .loading)
+        services.press(page: list, album: mine)
+        #expect(player.state == .paused && !engine.isPlaying && services.sign(ofPage: list, album: mine) == .play)
+    }
+
+    /// The album still counts the songs that are about to be deleted.
+    @Test func thePageOfAnAlbumWithOneSongLeftStops() async throws {
+        let (mine, list) = page(ofAlbum: 3)
+        services.play([list[0]])
+        try await eventually { player.state == .playing }
+        #expect(services.sign(ofPage: list, album: mine) == .play)
+        #expect(services.sign(ofPage: [list[0]], album: mine) == .pause)
+    }
+
+    @Test func thePageOfAMixStartsItsNewSongs() async throws {
+        let mix = try #require(stage.core.answers.playlists.first { $0.id == "drive" })
+        let old = [songs[3], songs[4], songs[5]]
+        services.play(mix: mix)
+        try await eventually { player.state == .playing }
+        #expect(services.sign(ofPage: old, playlist: mix.id) == .pause)
+        services.press(page: old, playlist: mix.id)
+        #expect(player.state == .paused && services.sign(ofPage: old, playlist: mix.id) == .play)
+        services.press(page: old, playlist: mix.id)
+        try await eventually { player.state == .playing }
+        #expect(engine.loaded.count == 1)
+        // Only one song of the queue is still on the page. While it plays, that does not matter.
+        let new = [songs[10], songs[11], songs[3]]
+        #expect(services.sign(ofPage: new, playlist: mix.id) == .pause)
+        services.press(page: new, playlist: mix.id)
+        #expect(player.state == .paused && services.sign(ofPage: new, playlist: mix.id) == .play)
+        services.press(page: new, playlist: mix.id)
+        try await eventually { engine.loaded.count == 2 && player.state == .playing }
+        #expect(player.currentSong?.id == "s10" && services.sign(ofPage: new, playlist: mix.id) == .pause)
+    }
+
+    /// Its songs are gone, and there is nothing else to start.
+    @Test func thePageWithoutSongsStopsAndGoesOn() async throws {
+        services.play([songs[3], songs[4]], playlist: "drive")
+        try await eventually { player.state == .playing }
+        #expect(services.sign(ofPage: [], playlist: "drive") == .pause && !services.holds(page: [], playlist: "late_night"))
+        services.press(page: [], playlist: "drive")
+        #expect(player.state == .paused && services.holds(page: [], playlist: "drive"))
+        services.press(page: [], playlist: "drive")
+        try await eventually { player.state == .playing }
+        #expect(engine.loaded.count == 1)
+    }
+
+    @Test func aListWithoutANameAlwaysStarts() async throws {
+        let list = [songs[3], songs[4]]
+        services.play(list)
+        try await eventually { player.state == .playing }
+        #expect(services.sign(ofPage: list) == .play)
+        services.press(page: list)
+        try await eventually { engine.loaded.count == 2 }
+    }
+
+    @Test func aPausedPlaylistIsStillItsPageWithHalfOfItsSongs() {
+        var queue = PlayQueue()
+        queue.start(["a", "b", "c", "d"], at: 0, shuffled: false)
+        #expect(isStillListed(queue, on: ["a", "b"]) && !isStillListed(queue, on: ["a", "x"]))
+        // What was added does not count.
+        queue.addToQueue(["e", "f", "g"])
+        queue.appendEndless([("h", "")])
+        #expect(isStillListed(queue, on: ["a", "b"]) && !isStillListed(queue, on: ["e", "f", "g", "h"]))
     }
 
     /// Favorites can have several songs of an album.

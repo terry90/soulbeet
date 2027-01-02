@@ -1353,6 +1353,54 @@ struct SheetPictures {
         #expect(element(in: window) { $0.accessibilityLabel == "Play Deep Cuts" } != nil)
     }
 
+    /// The large button of a page, before and while its songs play.
+    @Test(arguments: Look.allCases)
+    func theButtonOfAPagePauses(look: Look) async throws {
+        try nameButtons(true)
+        defer { try? nameButtons(false) }
+        let stage = try await Stage(look: look)
+        let (services, answers) = (stage.services, stage.core.answers)
+        let album = answers.albums[0], playlist = try #require(answers.playlists.first { $0.id == "Road Trip" })
+        let pages = [
+            ("album", AnyView(NavigationStack { AlbumScreen(id: album.id) })),
+            ("playlist", AnyView(NavigationStack { PlaylistScreen(id: playlist.id, name: playlist.name) })),
+        ]
+        for (name, page) in pages {
+            services.player.close()
+            try await stage.show(page, most: 8)
+            let window = try #require(stage.window)
+            func button(_ word: String) throws -> NSObject { try #require(element(in: window) { $0.accessibilityLabel == word }) }
+            let play = try button("Play")
+            let place = play.accessibilityFrame
+            let shuffle = try button("Shuffle").accessibilityFrame
+            try stage.save("page-\(name)-\(look)")
+            #expect(play.accessibilityActivate())
+            for _ in 0..<200 where services.player.state != .playing { try await Task.sleep(for: .milliseconds(20)) }
+            try await stage.settle(most: 8)
+            let pause = try button("Pause")
+            #expect(pause.accessibilityFrame == place, "\(name)")
+            #expect(try button("Shuffle").accessibilityFrame == shuffle, "\(name)")
+            try stage.save("page-\(name)-playing-\(look)")
+            #expect(pause.accessibilityActivate())
+            #expect(services.player.state == .paused, "\(name)")
+        }
+        // The playlist has lost its songs, but they are still in the player.
+        stage.core.answers.members[.playlist(id: playlist.id)] = []
+        services.library.changed()
+        let window = try #require(stage.window)
+        func find(_ word: String, isOff: Bool) -> NSObject? {
+            element(in: window) { $0.accessibilityLabel == word && $0.accessibilityTraits.contains(.notEnabled) == isOff }
+        }
+        for _ in 0..<200 where find("Shuffle", isOff: true) == nil { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(find("Shuffle", isOff: true) != nil)
+        let play = try #require(find("Play", isOff: false))
+        #expect(play.accessibilityActivate())
+        #expect(services.player.isActive)
+        try await stage.settle(most: 8)
+        #expect(find("Pause", isOff: false) != nil)
+        try stage.save("page-empty-playing-\(look)")
+    }
+
     /// One mix of new songs, and the rows in Settings.
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
     func mixSettings(look: Look, size: DynamicTypeSize) async throws {

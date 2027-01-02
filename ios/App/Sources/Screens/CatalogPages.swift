@@ -102,6 +102,7 @@ struct OnlineAlbumScreen: View {
         let album = page.album
         let songs = album.trackCount.map { $0 == 1 ? "1 track" : "\($0) tracks" }
         let facts = editionFacts(album)
+        let sign = slot == .ready ? services.sign(of: album) : .play
         return VStack(spacing: 6) {
             CatalogPicture(source: services.covers.source(of: album), side: 220).padding(.bottom, 8)
             Text(album.title).role(.titleLarge).foregroundStyle(Palette.text).accessibilityAddTraits(.isHeader)
@@ -116,7 +117,7 @@ struct OnlineAlbumScreen: View {
             if !facts.isEmpty { Text(facts.joined(separator: " · ")).role(.small).foregroundStyle(Palette.textMuted) }
             if !isGone || slot == .ready {
                 HStack(spacing: 4) {
-                    SlotButton(slot: slot, title: album.title, isSong: false, isHead: true) { services.play(album) }
+                    SlotButton(slot: slot, title: album.title, isSong: false, sign: sign, isHead: true) { services.press(album) }
                     MoreButton(title: album.title) {
                         AlbumEntries(album: album, slot: slot) { edition = EditionChoice(album: album) }
                     }

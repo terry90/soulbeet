@@ -249,9 +249,11 @@ struct SongRows: View {
 }
 
 /// Starts a list. With `download`, for an album or playlist, there is also a button for that.
+/// With `album` or `playlist`, the large button also pauses it.
 struct PlayRow: View {
     let songs: [FfiTrack]
     var playlist: String?
+    var album: FfiAlbum?
     var download: (target: FfiPinTarget, name: String)?
     @Environment(AppServices.self) private var services
 
@@ -260,18 +262,21 @@ struct PlayRow: View {
             if let download {
                 shuffle
                 DownloadButton(target: download.target, name: download.name).font(.system(size: 20)).modifier(RoundButton())
+                    .disabled(songs.isEmpty)
                 Spacer()
             } else {
                 ListLength(songs: songs)
                 Spacer()
                 shuffle
             }
-            Button { services.play(songs, playlist: playlist) } label: { PlayDisc(size: .page) }.accessibilityLabel("Play")
+            let sign = services.sign(ofPage: songs, album: album, playlist: playlist)
+            Button { services.press(page: songs, album: album, playlist: playlist) } label: { PlayDisc(size: .page, sign: sign) }
+                .accessibilityLabel(sign.word)
+                .disabled(songs.isEmpty && !services.holds(page: songs, album: album, playlist: playlist))
         }
         // Without it, a row of a list is one button.
         .buttonStyle(.borderless)
         .listRowSeparator(.hidden)
-        .disabled(songs.isEmpty)
     }
 
     private var shuffle: some View {
@@ -280,6 +285,7 @@ struct PlayRow: View {
         }
         .modifier(RoundButton())
         .accessibilityLabel("Shuffle")
+        .disabled(songs.isEmpty)
     }
 }
 
@@ -358,7 +364,7 @@ struct AlbumScreen: View {
                     PageHeader(
                         title: found.album.name, subtitle: subtitle(found.album), coverID: found.album.coverArtId,
                         icon: "square.stack", songs: found.songs)
-                    PlayRow(songs: found.songs, download: (.album(id: found.album.id), found.album.name))
+                    PlayRow(songs: found.songs, album: found.album, download: (.album(id: found.album.id), found.album.name))
                     let discs = Dictionary(grouping: found.songs) { $0.discNumber ?? 1 }.sorted { $0.key < $1.key }
                     ForEach(discs, id: \.key) { disc in
                         Section {
@@ -425,12 +431,15 @@ struct PlaylistScreen: View {
                 PageHeader(
                     title: playlist?.name ?? name, subtitle: shownComment(playlist?.comment), coverID: playlist?.coverArtId,
                     icon: "music.note.list", songs: songs, mix: playlist)
+                // Songs that are gone from here can still be in the player.
+                if !songs.isEmpty || services.holds(page: songs, playlist: id) {
+                    PlayRow(songs: songs, playlist: id, download: (.playlist(id: id), playlist?.name ?? name))
+                }
                 if songs.isEmpty {
                     Text(services.playlists.canEdit(playlist) ? "Press a song for a while, then choose Add to Playlist." : "There are no songs yet.")
                         .role(.body).foregroundStyle(Palette.textSecondary).multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity).listRowSeparator(.hidden)
                 } else {
-                    PlayRow(songs: songs, playlist: id, download: (.playlist(id: id), playlist?.name ?? name))
                     SongRows(songs: songs, playlist: id, remove: services.playlists.canEdit(playlist) ? { remove(at: $0, of: songs) } : nil)
                 }
             }

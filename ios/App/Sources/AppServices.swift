@@ -413,9 +413,11 @@ final class AppServices {
         return shown.sign
     }
 
-    /// The one button of an album in a row of the catalog.
+    /// The one button of an album in the catalog, in its row and on its page.
     func press(_ album: FfiOnlineAlbumMatch) {
-        if requests.slot(of: album) == .ready, let mine = catalog.owned.album(album), holds(mine) { return shown.togglePlay() }
+        if requests.slot(of: album) == .ready, let mine = catalog.owned.album(album), holds(mine), !hasRunOut {
+            return shown.togglePlay()
+        }
         play(album)
     }
 
@@ -441,13 +443,13 @@ final class AppServices {
         }
     }
 
-    private func holds(_ mix: FfiPlaylist) -> Bool { shown.source?.id == mix.id && shown.queue.current != nil }
+    private func holds(playlist id: String) -> Bool { shown.source?.id == id && shown.queue.current != nil }
 
-    func sign(of mix: FfiPlaylist) -> PlayDisc.Sign { holds(mix) ? shown.sign : .play }
+    func sign(of mix: FfiPlaylist) -> PlayDisc.Sign { holds(playlist: mix.id) ? shown.sign : .play }
 
     /// Starts a mix, or stops and goes on when it is in the player already.
     func play(mix: FfiPlaylist) {
-        if holds(mix) { return shown.togglePlay() }
+        if holds(playlist: mix.id), !hasRunOut { return shown.togglePlay() }
         Task {
             let songs = (try? await library.songs(ofPlaylist: mix.id)) ?? []
             guard !songs.isEmpty else { return player.tell("This playlist is empty.") }
@@ -502,6 +504,32 @@ final class AppServices {
         guard let song = shown.currentSong else { return false }
         if tile.playlist { return shown.source?.id == tile.collectionId }
         return shown.source == nil && song.albumId == tile.collectionId
+    }
+
+    /// The last song ended, and nothing was started or moved since.
+    private var hasRunOut: Bool { !shown.isActive && shown.isOver }
+
+    /// Whether the player has the songs of a page. A list without an album or playlist has no name to know it by.
+    func holds(page songs: [FfiTrack], album: FfiAlbum? = nil, playlist: String? = nil) -> Bool {
+        if hasRunOut { return false }
+        if var album {
+            // It still counts the songs that are about to be deleted.
+            album.songCount = Int64(songs.count)
+            return holds(album)
+        }
+        guard let playlist, holds(playlist: playlist) else { return false }
+        return shown.isActive || isStillListed(shown.queue, on: songs.map(\.id))
+    }
+
+    /// What the large button of a page shows.
+    func sign(ofPage songs: [FfiTrack], album: FfiAlbum? = nil, playlist: String? = nil) -> PlayDisc.Sign {
+        holds(page: songs, album: album, playlist: playlist) ? shown.sign : .play
+    }
+
+    /// Starts the songs of a page, or stops and goes on when they are in the player already.
+    func press(page songs: [FfiTrack], album: FfiAlbum? = nil, playlist: String? = nil) {
+        if holds(page: songs, album: album, playlist: playlist) { return shown.togglePlay() }
+        play(songs, playlist: playlist)
     }
 
     func download(_ target: FfiPinTarget) {
@@ -604,4 +632,12 @@ final class AppServices {
         // Another device may have changed it, and changes from here may still wait.
         Task { await endlessSettings.load(replay: true) }
     }
+}
+
+/// A paused playlist can get other songs. With fewer than half of the queue's own songs left on its page, it is another list.
+/// A page without songs has nothing else to start.
+func isStillListed(_ queue: PlayQueue, on page: [String]) -> Bool {
+    let own = queue.entries.filter { !queue.isEndless($0.id) && !queue.added.contains($0.id) }
+    let listed = Set(page)
+    return page.isEmpty || own.count { listed.contains($0.songID) } * 2 >= own.count
 }

@@ -42,6 +42,8 @@ final class PlayerService {
     /// Only a deliberate pause of this play lets another member resume it.
     private var pausedByChoice: UUID?
     private(set) var position = 0.0
+    /// The queue ran out, and stands paused at its first song.
+    private(set) var isOver = false
     /// Between two reports of the engine, too. Does not tell when it changes.
     var exactPosition: Double { state == .playing && current != nil ? engine.position : position }
     /// Something the listener should know. Goes away after a few seconds.
@@ -163,6 +165,7 @@ final class PlayerService {
 
     /// The next song, or the same one again. A second try to play a song is not a new play.
     private func newPlay() {
+        isOver = false
         position = 0
         notify(.song)
     }
@@ -286,6 +289,7 @@ final class PlayerService {
 
     private func goOn() {
         guard state == .paused, let song = queue.current?.songID, !library.hidden.contains(song) else { return }
+        isOver = false
         wasStoppedBySystem = false
         wantsToPlay = true
         tell(nil)
@@ -335,6 +339,7 @@ final class PlayerService {
     func seek(to seconds: Double) {
         guard queue.current != nil else { return }
         touched()
+        isOver = false
         position = max(0, duration > 0 ? min(seconds, duration) : seconds)
         if current != nil { engine.seek(to: position) }
         notify(.seeked)
@@ -926,6 +931,7 @@ final class PlayerService {
         engine.stop()
         if let first = queue.entries.first(where: { isShown($0.songID) }) { queue.jump(to: first.id) }
         newPlay()
+        isOver = true
         state = .paused
     }
 }

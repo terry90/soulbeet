@@ -11,6 +11,8 @@ protocol ShownPlayer: AnyObject {
     var position: Double { get }
     var exactPosition: Double { get }
     var duration: Double { get }
+    /// The last song ended.
+    var isOver: Bool { get }
     var canReorder: Bool { get }
     /// False when only the other device knows which song is next.
     var isOrderKnown: Bool { get }
