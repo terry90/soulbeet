@@ -1285,11 +1285,18 @@ struct SheetPictures {
                 moods.filter.toggle(feel: "chill")
                 moods.filter.setEnergy(max: 45)
             }
-            try await stage.show(NavigationStack { MoodScreen() }, size: size, most: 20)
+            try await showMoods(stage, size: size, count: count)
             #expect(try stage.overflow().width <= 0.5, "\(name)")
-            #expect(moods.count == count)
             try stage.save("moods-\(name)-\(look)-\(size)")
         }
+    }
+
+    /// The page can stand still before its count is there.
+    private func showMoods(_ stage: Stage, size: DynamicTypeSize, count: Int) async throws {
+        try await stage.show(NavigationStack { MoodScreen() }, size: size, most: 20)
+        for _ in 0..<200 where stage.services.moods.count != count { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(stage.services.moods.count == count)
+        try await stage.settle(most: 20)
     }
 
     private func moodStage(_ look: Look) async throws -> (stage: Stage, quick: [String: MoodLists.Quick]) {
@@ -1311,7 +1318,7 @@ struct SheetPictures {
         for _ in 0..<200 where services.sign(of: playing) != .pause { try await Task.sleep(for: .milliseconds(20)) }
         #expect(services.sign(of: playing) == .pause && services.sign(of: selected) == .play)
         #expect(services.moods.filter == selected.filter)
-        try await stage.show(NavigationStack { MoodScreen() }, size: size, most: 20)
+        try await showMoods(stage, size: size, count: 120)
         #expect(try stage.overflow().width <= 0.5)
         try stage.save("moods-playing-\(look)-\(size)")
         guard size.isAccessibilitySize else { return }
