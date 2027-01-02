@@ -40,6 +40,9 @@ final class QueueKeeper {
             !songs.isEmpty
         {
             source = PlaylistSource(id: playlist, songIDs: songs.map(\.id))
+        } else if let mood = saved?.sourceLabel, mood.hasPrefix("mood:") {
+            // The library has no list of its songs.
+            source = PlaylistSource(id: mood, songIDs: songs.map(\.id))
         }
         guard self.core() === core else { return }
         defer { isReady = true }

@@ -425,12 +425,20 @@ final class AppServices {
         Task { play((try? await library.album(id: mine.id)?.songs) ?? []) }
     }
 
-    /// Whether the player has this album. One of its songs alone is not the album.
+    /// Whether the player has this album. One of its songs alone is not the album, nor is a list with other music.
     private func holds(_ album: FfiAlbum) -> Bool {
-        guard shown.source == nil, shown.currentSong?.albumId == album.id else { return false }
+        guard shown.source == nil, shown.currentSong?.albumId == album.id, hasOnlySongs(of: album.id) else { return false }
         let queue = shown.queue
         return album.songCount == 1
             || queue.entries.count { !queue.isEndless($0.id) && shown.songs[$0.songID]?.albumId == album.id } > 1
+    }
+
+    /// Apart from what Endless or the listener added.
+    private func hasOnlySongs(of albumID: String) -> Bool {
+        let (queue, songs) = (shown.queue, shown.songs)
+        return queue.entries.allSatisfy {
+            queue.isEndless($0.id) || queue.added.contains($0.id) || songs[$0.songID]?.albumId == albumID
+        }
     }
 
     private func holds(_ mix: FfiPlaylist) -> Bool { shown.source?.id == mix.id && shown.queue.current != nil }
@@ -468,8 +476,7 @@ final class AppServices {
 
     /// Goes on where an album or playlist was left, or stops it.
     func resume(_ tile: FfiResumeTile) {
-        // Another device can have played on since it was stopped here.
-        if holds(tile), shown.isActive || shown.currentSong?.id == tile.songId || recorder.isFromHere(tile) { return shown.togglePlay() }
+        if holds(tile), shown.isActive || canGoOn(with: tile) { return shown.togglePlay() }
         Task {
             let songs = (try? await library.songs(of: tile)) ?? []
             guard !songs.isEmpty else {
@@ -478,6 +485,17 @@ final class AppServices {
             let place = start(of: tile, in: songs.map(\.id))
             play(songs, at: place.index, playlist: tile.playlist ? tile.collectionId : nil, from: place.seconds)
         }
+    }
+
+    /// Whether a press goes on with the paused music, and not at the place of the tile.
+    private func canGoOn(with tile: FfiResumeTile) -> Bool {
+        let isAtItsSong = shown.currentSong?.id == tile.songId
+        // The tile learns nothing from a device under control.
+        if remote.device != nil {
+            return !remote.isOver && (isAtItsSong || tile.playlist || hasOnlySongs(of: tile.collectionId))
+        }
+        // When its song has ended, the next one follows. Another device can have played on since it was stopped here.
+        return isAtItsSong ? !tile.finishing : recorder.isFromHere(tile)
     }
 
     private func holds(_ tile: FfiResumeTile) -> Bool {

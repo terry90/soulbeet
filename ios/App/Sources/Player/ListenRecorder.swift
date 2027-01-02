@@ -5,7 +5,7 @@ import SoulbeetCore
 /// The playlist or mood the music was started from. Its songs tell which of the queue belong to it.
 struct PlaylistSource: Equatable {
     let id: String
-    let songIDs: [String]
+    var songIDs: [String]
 }
 
 /// Remembers how far every album and playlist was heard, for Jump Back In.

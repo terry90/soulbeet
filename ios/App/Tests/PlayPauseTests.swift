@@ -75,6 +75,66 @@ struct PlayPauseTests {
         #expect(engine.starts.last == 42)
     }
 
+    @Test func jumpBackInGoesOnAfterASongThatEndedAlone() async throws {
+        var ended = tile
+        ended.finishing = true
+        services.play([songs[3]])
+        try await eventually { player.state == .playing }
+        engine.move(to: 170)
+        engine.finish()
+        try await eventually { player.state == .paused }
+        await services.recorder.finishWriting()
+        services.resume(ended)
+        try await eventually { player.currentSong?.id == "s9" && player.state == .playing }
+        // The new song has no place yet, so the tile still names the one that ended.
+        services.resume(ended)
+        #expect(player.state == .paused)
+        services.resume(ended)
+        #expect(player.isActive && engine.loaded.count == 2)
+    }
+
+    /// The kitchen is paused, and this iPhone controls it.
+    private func control(_ ids: [String], at index: Int, seconds: Double, shuffled: Bool = false) async throws {
+        services.devices.screenChanged(isOnScreen: true)
+        try await eventually { stage.core.journal.all.contains("link 30") }
+        let music = FfiPlaybackSnapshot.fake(ids, at: index, seconds: seconds, shuffled: shuffled)
+        stage.core.hear([.fake(CoreStore.deviceID(), name: "iPhone"), .fake("kitchen", music: music)], active: "kitchen")
+        try await eventually { services.devices.devices.first?.snapshot != nil }
+        services.remote.control("kitchen")
+        try await eventually { services.remote.isInLibrary(ids[index]) }
+    }
+
+    private var commands: [String] { stage.core.answers.commands.map { "\($0)" } }
+
+    /// The tile hears nothing of what plays there, so it can still name the end of a song.
+    @Test(arguments: [0, 2]) func jumpBackInGoesOnWhereADeviceUnderControlStopped(index: Int) async throws {
+        let ids = ["s3", "s9", "s15", "s21"]
+        var ended = tile
+        ended.finishing = true
+        try await control(ids, at: index, seconds: 40)
+        services.resume(ended)
+        #expect(services.remote.isActive && services.remote.currentSong?.id == ids[index])
+        try await eventually { commands == ["play"] }
+        // It is still the album with a song that was added from here.
+        services.add([songs[4]], asNext: false)
+        #expect(services.sign(of: tile) == .pause && services.sign(of: album) == .pause)
+    }
+
+    /// The album has ended there, also shuffled, or one of its songs is in a mix that was started there.
+    @Test(arguments: [
+        (["s3", "s9", "s15", "s21"], 3, 200, false), (["s3", "s9", "s15", "s21"], 1, 200, true), (["s4", "s5", "s9"], 2, 40, false),
+    ] as [([String], Int, Double, Bool)])
+    func jumpBackInStartsTheAlbumOnADeviceUnderControl(ids: [String], index: Int, seconds: Double, shuffled: Bool) async throws {
+        try await control(ids, at: index, seconds: seconds, shuffled: shuffled)
+        services.resume(tile)
+        try await eventually {
+            commands == [
+                "setShuffle(enabled: false)",
+                "loadQueue(songIds: [\"s3\", \"s9\", \"s15\", \"s21\"], startIndex: 0, startPositionMs: 90000, autoplay: true)",
+            ]
+        }
+    }
+
     @Test func aMixStopsAndGoesOnAtTheSamePlace() async throws {
         let mixes = stage.core.answers.playlists
         let mix = try #require(mixes.first { $0.id == "drive" }), other = try #require(mixes.first { $0.id == "late_night" })
@@ -204,5 +264,20 @@ struct PlayPauseTests {
         services.play(album)
         try await eventually { engine.loaded.count == 3 }
         #expect(engine.starts.last == 0)
+    }
+
+    /// Favorites can have several songs of an album.
+    @Test func aListWithSongsOfAnAlbumIsNotTheAlbum() async throws {
+        services.play([songs[3], songs[9], songs[4]])
+        try await eventually { player.state == .playing }
+        #expect(services.sign(of: album) == .play)
+        services.press(album)
+        try await eventually { engine.loaded.count == 2 && player.state == .playing }
+        #expect(player.queue.entries.count == 4 && services.sign(of: album) == .pause)
+        // It stays the album in another order and with added songs.
+        services.add([songs[4]], asNext: true)
+        services.add([songs[5]], asNext: false)
+        player.setShuffled(true)
+        #expect(services.sign(of: album) == .pause)
     }
 }

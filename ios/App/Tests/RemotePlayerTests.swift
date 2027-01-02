@@ -196,6 +196,20 @@ struct RemotePlayerTests {
         #expect(player.queue.current == nil)
     }
 
+    @Test func aMixStaysKnownWithAddedSongs() async throws {
+        try await control()
+        remote.play(Array(all.bench.songs.prefix(2)), at: 0, shuffled: false, source: PlaylistSource(id: "p", songIDs: ["a", "b"]))
+        remote.playNext([.fake("c")])
+        var music = FfiPlaybackSnapshot.fake(["a", "c", "b", "e"], isPlaying: true)
+        music.queueEndless = [false, false, false, true]
+        core.hear(music)
+        try await all.eventually { remote.state == .playing }
+        #expect(remote.source?.id == "p")
+        // Somebody started other music there.
+        core.hear(.fake(["a", "d"], isPlaying: true))
+        try await all.eventually { remote.source == nil }
+    }
+
     @Test func aDroppedSongLeavesThatQueue() async throws {
         try await control(.fake(["a", "b", "a", "c"], at: 1, isPlaying: true))
         remote.forget("a")
