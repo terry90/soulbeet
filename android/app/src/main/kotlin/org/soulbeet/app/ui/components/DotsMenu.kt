@@ -173,7 +173,7 @@ fun DotsMenu(
 @Composable
 internal fun Modifier.quietCircle(enabled: Boolean): Modifier {
     val colors = LocalSoulbeetColors.current
-    return alpha(if (enabled) 1f else 0.5f)
+    return alpha(if (enabled) 1f else SWITCHED_OFF)
         .clip(SoulbeetShapes.full)
         .background(colors.surfaceHigh)
         .border(1.dp, colors.borderDefault, SoulbeetShapes.full)

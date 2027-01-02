@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -922,7 +921,6 @@ fun MixSleeveBackdrop(
 @Composable
 fun MixSleeveCard(
     mix: ContextualMixUi,
-    layout: MixSleeveLayout,
     onOpenDetail: () -> Unit,
     onPlayClick: () -> Unit,
     modifier: Modifier = Modifier,
@@ -938,36 +936,17 @@ fun MixSleeveCard(
     val isActivelyPreparing = mix.isActivelyPreparing
     val isQueued = mix.isQueued
     val isPreparingEmpty = mix.isPreparing && mix.trackCount == 0
-    val metaLine = localizedMixSleeveMeta(mix, compact = layout == MixSleeveLayout.SQUARE)
-    val scrimBrush = remember(layout) {
-        if (layout == MixSleeveLayout.WIDE) {
-            Brush.horizontalGradient(
-                colorStops = arrayOf(
-                    0.0f to Color(0x8F0B0414),
-                    0.56f to Color(0x3D0B0414),
-                    1.0f to Color(0x0A0B0414),
-                ),
-            )
-        } else {
-            Brush.verticalGradient(
-                colorStops = arrayOf(
-                    0.0f to Color(0x140B0414),
-                    0.48f to Color(0x380B0414),
-                    1.0f to Color(0xAD0B0414),
-                ),
-            )
-        }
+    val metaLine = localizedMixSleeveMeta(mix, compact = false)
+    val scrimBrush = remember {
+        Brush.horizontalGradient(
+            colorStops = arrayOf(
+                0.0f to Color(0x8F0B0414),
+                0.56f to Color(0x3D0B0414),
+                1.0f to Color(0x0A0B0414),
+            ),
+        )
     }
     val cardShape = RoundedCornerShape(14.dp)
-    val sizeModifier = when (layout) {
-        MixSleeveLayout.WIDE -> Modifier
-            .width(272.dp)
-            .height(168.dp)
-
-        MixSleeveLayout.SQUARE -> Modifier
-            .width(172.dp)
-            .height(188.dp)
-    }
     val borderStroke = if (isActive) {
         BorderStroke(1.5.dp, spec.pillForeground.copy(alpha = 0.72f))
     } else {
@@ -979,12 +958,12 @@ fun MixSleeveCard(
         shape = cardShape,
         color = spec.gradientEnd,
         border = borderStroke,
-        modifier = modifier.then(sizeModifier),
+        modifier = modifier.size(272.dp, 168.dp),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             MixSleeveBackdrop(
                 slug = mix.slug,
-                layout = layout,
+                layout = MixSleeveLayout.WIDE,
                 isActive = isActive,
                 modifier = Modifier.matchParentSize(),
             )
@@ -996,298 +975,128 @@ fun MixSleeveCard(
                     .background(scrimBrush),
             )
 
-            when (layout) {
-                MixSleeveLayout.WIDE -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(start = 16.dp, top = 10.dp, end = 10.dp, bottom = 16.dp),
-                        verticalArrangement = Arrangement.SpaceBetween,
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 16.dp, top = 10.dp, end = 10.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Box(
+                        modifier = Modifier.weight(1f),
+                        contentAlignment = Alignment.CenterStart,
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier.weight(1f),
-                                contentAlignment = Alignment.CenterStart,
+                        if (compactPillLabel != null) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                if (compactPillLabel != null) {
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        MixSleeveTagPill(
-                                            text = tag,
-                                            background = spec.pillBackground,
-                                            foreground = spec.pillForeground,
-                                            border = spec.borderColor,
-                                        )
-                                        PreparingStatusChip(
-                                            label = compactPillLabel,
-                                            isActive = isActivelyPreparing,
-                                            isQueued = isQueued,
-                                            compact = true,
-                                            containerColor = Color(0xCC1E0A33),
-                                            modifier = Modifier.weight(1f, fill = false),
-                                        )
-                                    }
-                                } else {
-                                    MixSleeveTagPill(
-                                        text = tag,
-                                        background = spec.pillBackground,
-                                        foreground = spec.pillForeground,
-                                        border = spec.borderColor,
-                                    )
-                                }
+                                MixSleeveTagPill(
+                                    text = tag,
+                                    background = spec.pillBackground,
+                                    foreground = spec.pillForeground,
+                                    border = spec.borderColor,
+                                )
+                                PreparingStatusChip(
+                                    label = compactPillLabel,
+                                    isActive = isActivelyPreparing,
+                                    isQueued = isQueued,
+                                    compact = true,
+                                    containerColor = Color(0xCC1E0A33),
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
                             }
-                            if (isPreparingEmpty) {
-                                val pendingCd = compactPillLabel
-                                    ?: stringResource(org.soulbeet.app.R.string.android_mix_prep_pending)
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .clickable(role = Role.Button, onClick = onOpenDetail)
-                                        .semantics {
-                                            contentDescription = pendingCd
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = Color(0xCC1E0A33),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (isActivelyPreparing || isQueued) {
-                                                colors.accentText.copy(alpha = 0.5f)
-                                            } else {
-                                                colors.borderDefault
-                                            },
-                                        ),
-                                        modifier = Modifier.size(36.dp),
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            if (isActivelyPreparing) {
-                                                CircularProgressIndicator(
-                                                    color = colors.accentText,
-                                                    trackColor = colors.surfaceHighest,
-                                                    strokeWidth = 2.dp,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            } else {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Schedule,
-                                                    contentDescription = null,
-                                                    tint = if (isQueued) colors.accentText else colors.textMuted,
-                                                    modifier = Modifier.size(18.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .clickable(role = Role.Button, onClick = onPlayClick),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = colors.leafSolid,
-                                        modifier = Modifier.size(36.dp),
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Filled.PlayArrow,
-                                                contentDescription = stringResource(org.soulbeet.app.R.string.android_common_play_item_cd, mixTitle),
-                                                tint = colors.leafInk,
-                                                modifier = Modifier.size(20.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Column(
-                            modifier = Modifier.fillMaxWidth(0.68f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            Text(
-                                text = mixTitle,
-                                style = type.titleMd.copy(fontWeight = FontWeight.Bold),
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = mix.subtitle,
-                                style = type.bodySm.copy(lineHeight = 16.5.sp),
-                                color = Color(0xCCEBE4F6),
-                                minLines = 2,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-
-                        Text(
-                            text = metaLine,
-                            style = type.monoXs,
-                            color = Color(0xB3D8C2F5),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-
-                MixSleeveLayout.SQUARE -> {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(start = 14.dp, top = 6.dp, end = 6.dp, bottom = 14.dp),
-                        verticalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier.weight(1f),
-                                contentAlignment = Alignment.CenterStart,
-                            ) {
-                                if (compactPillLabel != null) {
-                                    PreparingStatusChip(
-                                        label = compactPillLabel,
-                                        isActive = isActivelyPreparing,
-                                        isQueued = isQueued,
-                                        compact = true,
-                                        containerColor = Color(0xCC1E0A33),
-                                    )
-                                } else {
-                                    MixSleeveTagPill(
-                                        text = tag,
-                                        background = spec.pillBackground,
-                                        foreground = spec.pillForeground,
-                                        border = spec.borderColor,
-                                    )
-                                }
-                            }
-                            if (isPreparingEmpty) {
-                                val pendingCd = compactPillLabel
-                                    ?: stringResource(org.soulbeet.app.R.string.android_mix_prep_pending)
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .clickable(role = Role.Button, onClick = onOpenDetail)
-                                        .semantics {
-                                            contentDescription = pendingCd
-                                        },
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = Color(0xCC1E0A33),
-                                        border = BorderStroke(
-                                            1.dp,
-                                            if (isActivelyPreparing || isQueued) {
-                                                colors.accentText.copy(alpha = 0.5f)
-                                            } else {
-                                                colors.borderDefault
-                                            },
-                                        ),
-                                        modifier = Modifier.size(32.dp),
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            if (isActivelyPreparing) {
-                                                CircularProgressIndicator(
-                                                    color = colors.accentText,
-                                                    trackColor = colors.surfaceHighest,
-                                                    strokeWidth = 2.dp,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            } else {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Schedule,
-                                                    contentDescription = null,
-                                                    tint = if (isQueued) colors.accentText else colors.textMuted,
-                                                    modifier = Modifier.size(16.dp),
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            } else {
-                                Box(
-                                    modifier = Modifier
-                                        .size(48.dp)
-                                        .clip(CircleShape)
-                                        .clickable(role = Role.Button, onClick = onPlayClick),
-                                    contentAlignment = Alignment.Center,
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = colors.leafSolid,
-                                        modifier = Modifier.size(32.dp),
-                                    ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = Icons.Filled.PlayArrow,
-                                                contentDescription = stringResource(org.soulbeet.app.R.string.android_common_play_item_cd, mixTitle),
-                                                tint = colors.leafInk,
-                                                modifier = Modifier.size(18.dp),
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
-                        Spacer(modifier = Modifier.weight(1f))
-
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(
-                                text = mixTitle,
-                                style = TextStyle(
-                                    fontFamily = SpaceGroteskFamily,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp,
-                                    lineHeight = 19.sp,
-                                    letterSpacing = (-0.02).em,
-                                ),
-                                color = colors.textPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Text(
-                                text = mix.subtitle,
-                                style = TextStyle(
-                                    fontFamily = SpaceGroteskFamily,
-                                    fontWeight = FontWeight.Normal,
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 15.sp,
-                                ),
-                                color = Color(0xCCEBE4F6),
-                                minLines = 2,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = metaLine,
-                                style = type.monoXs.copy(fontSize = 10.sp),
-                                color = Color(0xB3D8C2F5),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
+                        } else {
+                            MixSleeveTagPill(
+                                text = tag,
+                                background = spec.pillBackground,
+                                foreground = spec.pillForeground,
+                                border = spec.borderColor,
                             )
                         }
                     }
+                    if (isPreparingEmpty) {
+                        val pendingCd = compactPillLabel
+                            ?: stringResource(org.soulbeet.app.R.string.android_mix_prep_pending)
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button, onClick = onOpenDetail)
+                                .semantics {
+                                    contentDescription = pendingCd
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = Color(0xCC1E0A33),
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (isActivelyPreparing || isQueued) {
+                                        colors.accentText.copy(alpha = 0.5f)
+                                    } else {
+                                        colors.borderDefault
+                                    },
+                                ),
+                                modifier = Modifier.size(36.dp),
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    if (isActivelyPreparing) {
+                                        CircularProgressIndicator(
+                                            color = colors.accentText,
+                                            trackColor = colors.surfaceHighest,
+                                            strokeWidth = 2.dp,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Schedule,
+                                            contentDescription = null,
+                                            tint = if (isQueued) colors.accentText else colors.textMuted,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        PlayButton(playName(mixTitle, isActive), PlaySize.ITEM, onPlayClick, isPlaying = isActive)
+                    }
                 }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(0.68f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Text(
+                        text = mixTitle,
+                        style = type.titleMd.copy(fontWeight = FontWeight.Bold),
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = mix.subtitle,
+                        style = type.bodySm.copy(lineHeight = 16.5.sp),
+                        color = Color(0xCCEBE4F6),
+                        minLines = 2,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Text(
+                    text = metaLine,
+                    style = type.monoXs,
+                    color = Color(0xB3D8C2F5),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
@@ -1437,28 +1246,7 @@ fun DailyMixSleeveCard(
                             foreground = spec.pillForeground,
                             border = spec.borderColor,
                         )
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .clickable(role = Role.Button, onClick = onPlayClick),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = colors.leafSolid,
-                                modifier = Modifier.size(36.dp),
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Filled.PlayArrow,
-                                        contentDescription = stringResource(org.soulbeet.app.R.string.android_common_play_item_cd, mix.title),
-                                        tint = colors.leafInk,
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
-                            }
-                        }
+                        PlayButton(playName(mix.title, isActive), PlaySize.ITEM, onPlayClick, isPlaying = isActive)
                     }
 
                     Text(

@@ -10,13 +10,13 @@ use soulbeet_i18n::format::format_number;
 use soulbeet_i18n::Locale;
 use soulbeet_i18n::{use_i18n, Translator};
 use ui::{
-    dashboard::StatsOverview, friendly_error, normalize_mix_slug, playlist_mix_sleeve, use_player,
-    web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, DecisionSong, IconLoader,
-    IconPencil, IconPlay, IconRefreshCw, IconSearch, IconTrash2, IconX, LibraryCareStudio,
+    dashboard::StatsOverview, friendly_error, playlist_mix_sleeve, use_player,
+    web_cover_art_url, ArtFallbackKind, ConfirmModal, CoverImage, DecisionSong, HoverPlay, IconLoader,
+    IconPencil, IconPlay, IconRefreshCw, IconSearch, IconTrash2, IconX, InPlayer, LibraryCareStudio,
     LibraryEmptyActions, LibraryImportModal, LibrarySection, MenuTone, PlayerTrack, PlaylistArtwork,
     PlaylistCategory, PlaylistImportModal, PlaylistLibraryButtons, SectionCount, SectionPicker,
     SongRowsLoading, StripTab, StudioMenuButton, StudioMenuDivider, StudioMenuItem, TrackRow,
-    TrackRowState, SONG_ROWS,
+    TrackRowState, ON_COVER, SONG_ROWS,
 };
 
 use crate::auth::use_auth;
@@ -689,9 +689,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                             {render_playlist_grid_skeletons(t)}
                         } else {
                             {
-                                let active_mix_slug = player.active_mix_slug();
-                                let active_playlist_id = player.active_playlist_id();
-
                                 if playlists.is_empty() && synth_preparing_mixes.is_empty() {
                                     rsx! {
                                         div { class: "rounded-[12px] bg-beet-surface border border-beet-border-subtle p-8 text-center space-y-4",
@@ -742,18 +739,13 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                                     delete_playlist_target.set(Some(pl_for_delete.clone()));
                                                                 })
                                                             });
-                                                            let pl_is_active = active_playlist_id.as_deref() == Some(pl.id.as_str())
-                                                                || mix_slug.as_deref().is_some_and(|s| {
-                                                                    active_mix_slug.as_deref().is_some_and(|a| {
-                                                                        normalize_mix_slug(a) == normalize_mix_slug(s)
-                                                                    })
-                                                                });
+                                                            let now = player.playlist_in_player(&pl.id, mix_slug.as_deref());
                                                             rsx! {
                                                                 PlaylistGridCard {
                                                                     key: "lib-pl-{pl.id}",
                                                                     playlist: (*pl).clone(),
                                                                     mix_slug,
-                                                                    is_active: pl_is_active,
+                                                                    now,
                                                                     on_open: move |pid: String| {
                                                                         navigator.push(Route::PlaylistDetailPage { id: pid });
                                                                     },
@@ -796,18 +788,13 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                                 .is_some_and(|m| m.is_queued());
                                                             let mix_slug =
                                                                 pl.mix_sleeve(&overlaid_mixes);
-                                                            let pl_is_active = active_playlist_id.as_deref() == Some(pl.id.as_str())
-                                                                || mix_slug.as_deref().is_some_and(|s| {
-                                                                    active_mix_slug.as_deref().is_some_and(|a| {
-                                                                        normalize_mix_slug(a) == normalize_mix_slug(s)
-                                                                    })
-                                                                });
+                                                            let now = player.playlist_in_player(&pl.id, mix_slug.as_deref());
                                                             rsx! {
                                                                 PlaylistGridCard {
                                                                     key: "lib-mix-{pl.id}",
                                                                     playlist,
                                                                     mix_slug,
-                                                                    is_active: pl_is_active,
+                                                                    now,
                                                                     preparing_label,
                                                                     preparing_active,
                                                                     preparing_queued,
@@ -865,7 +852,6 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                                     key: "lib-mix-prep-{mix.slug}",
                                                                     playlist: synth_pl,
                                                                     mix_slug: Some(mix.slug.clone()),
-                                                                    is_active: false,
                                                                     preparing_label,
                                                                     preparing_active,
                                                                     preparing_queued,
@@ -1075,15 +1061,11 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                             kind: ArtFallbackKind::Album,
                                                             icon_size: 28,
                                                         }
-                                                        button {
-                                                            r#type: "button",
-                                                            aria_label: t.player_play_track_aria(&alb.name),
-                                                            title: t.player_play_track_aria(&alb.name),
-                                                            class: "hidden [@media(hover:hover)]:md:flex absolute bottom-2 right-2 z-10 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
-                                                            onclick: move |_| {
-                                                                play_album_now.call((aid_play.clone(), name_play.clone()));
-                                                            },
-                                                            IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
+                                                        HoverPlay {
+                                                            name: alb.name.clone(),
+                                                            now: player.album_in_player(&alb.id),
+                                                            class: ON_COVER,
+                                                            on_play: move |()| play_album_now.call((aid_play.clone(), name_play.clone())),
                                                         }
                                                     }
                                                     div { class: "flex items-start justify-between gap-1.5",
@@ -1278,7 +1260,7 @@ pub fn LibraryPage(#[props(default)] tab: Option<String>) -> Element {
                                                 artist: track.artist.clone(),
                                                 album: track.album.clone(),
                                                 cover_art_url: track.cover_art_url.clone(),
-                                                is_playing: !track.id.is_empty() && player.is_track_playing(&track.id),
+                                                now: player.song_in_player(&track.id),
                                                 state: TrackRowState::of(&track, false),
                                                 on_play: move |_| {
                                                     studio.play_or_toggle_triage(
@@ -1424,7 +1406,9 @@ pub(super) fn WaysToStart(
 fn PlaylistGridCard(
     playlist: SubsonicPlaylistSummary,
     #[props(default)] mix_slug: Option<String>,
-    #[props(default)] is_active: bool,
+    /// Its songs in the player.
+    #[props(default)]
+    now: InPlayer,
     #[props(default)] preparing_label: Option<String>,
     #[props(default)] preparing_active: bool,
     #[props(default)] preparing_queued: bool,
@@ -1503,7 +1487,7 @@ fn PlaylistGridCard(
                         alt: playlist.name.clone(),
                         svg_id_prefix: format!("lib-pl-{}", playlist.id),
                         icon_size: 19,
-                        is_active,
+                        is_active: now.pauses(),
                     }
                 }
                 div { class: "min-w-0 space-y-1",
@@ -1544,15 +1528,11 @@ fn PlaylistGridCard(
             }
             div { class: "flex items-center gap-1 shrink-0",
                 if !is_empty_preparing {
-                    button {
-                        r#type: "button",
-                        aria_label: t.player_play_track_aria(&playlist.name),
-                        title: t.player_play_track_aria(&playlist.name),
-                        class: "relative z-10 hidden [@media(hover:hover)]:md:flex min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shrink-0 cursor-pointer",
-                        onclick: move |_| {
-                            on_play.call((pid_play.clone(), name_play.clone()));
-                        },
-                        IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
+                    HoverPlay {
+                        name: playlist.name.clone(),
+                        now,
+                        class: "relative -m-[4px]",
+                        on_play: move |()| on_play.call((pid_play.clone(), name_play.clone())),
                     }
                 }
                 if has_menu {
@@ -1562,7 +1542,7 @@ fn PlaylistGridCard(
                         size: 16,
                         title: playlist.name.clone(),
                         StudioMenuItem {
-                            icon: rsx! { IconPlay { size: 16 } },
+                            icon: rsx! { IconPlay { size: 16, filled: true } },
                             label: t.library_play_playlist(),
                             on_pick: move |()| on_play.call((pid_menu_play.clone(), name_menu_play.clone())),
                         }

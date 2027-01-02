@@ -3,6 +3,7 @@ package org.soulbeet.app.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Arrangement
@@ -26,8 +27,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CalendarMonth
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Pause
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -49,6 +48,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.soulbeet.app.AppTab
@@ -58,6 +59,8 @@ import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.R
 import org.soulbeet.app.data.ContextualMixUi
 import org.soulbeet.app.data.partitionDiscoverMixes
+import org.soulbeet.app.playsMix
+import org.soulbeet.app.playsSong
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -65,13 +68,16 @@ import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.LibraryRefreshBox
 import org.soulbeet.app.ui.components.DailyMixSleeveCard
 import org.soulbeet.app.ui.components.MixSleeveCard
-import org.soulbeet.app.ui.components.MixSleeveLayout
 import org.soulbeet.app.ui.components.OfflineDot
+import org.soulbeet.app.ui.components.PlayDisc
+import org.soulbeet.app.ui.components.PlaySize
 import org.soulbeet.app.ui.components.PlaylistArtwork
 import org.soulbeet.app.ui.components.SlimSeasonalHeroStrip
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.isActiveMixSlug
+import org.soulbeet.app.ui.components.isAimedAt
+import org.soulbeet.app.ui.components.playSign
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.components.songRow
@@ -200,7 +206,7 @@ fun HomeScreen(
                                             QuickResumeTile(
                                                 item = item,
                                                 artAuthority = artAuthority,
-                                                isActive = item.isCurrent(state) && state.playback.isPlaying,
+                                                isActive = item.isCurrent(state) && state.playback.playsSong,
                                                 onClick = { onResumeItem(item) },
                                                 modifier = Modifier.weight(1f),
                                             )
@@ -219,7 +225,7 @@ fun HomeScreen(
                 item(key = "seasonal_hero_${hero.slug}") {
                     SlimSeasonalHeroStrip(
                         mix = hero,
-                        isActive = isActiveMixSlug(state.activePlayingMixSlug, hero.slug),
+                        isActive = state.playsMix(hero),
                         onOpenDetail = { onOpenMix(hero) },
                         onPlay = { onPlayMix(hero) },
                         modifier = Modifier.animateItem().then(landsOn("hero")),
@@ -314,8 +320,7 @@ fun HomeScreen(
                             ) { _, mix ->
                                 MixSleeveCard(
                                     mix = mix,
-                                    layout = MixSleeveLayout.WIDE,
-                                    isActive = isActiveMixSlug(state.activePlayingMixSlug, mix.slug),
+                                    isActive = state.playsMix(mix),
                                     onOpenDetail = { onOpenMix(mix) },
                                     onPlayClick = { onPlayMix(mix) },
                                 )
@@ -362,7 +367,7 @@ fun HomeScreen(
                             ) { _, mix ->
                                 DailyMixSleeveCard(
                                     mix = mix,
-                                    isActive = isActiveMixSlug(state.activePlayingMixSlug, mix.slug),
+                                    isActive = state.playsMix(mix),
                                     onOpenDetail = { onOpenMix(mix) },
                                     onPlayClick = { onPlayMix(mix) },
                                 )
@@ -539,11 +544,14 @@ private fun QuickResumeTile(
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
+    val action = stringResource(if (isActive) R.string.android_player_pause_cd else R.string.android_common_play)
+    val presses = remember { MutableInteractionSource() }
     Surface(
         onClick = onClick,
         color = colors.surface,
         shape = SoulbeetShapes.sm,
         border = BorderStroke(1.dp, colors.borderSubtle),
+        interactionSource = presses,
         modifier = modifier.heightIn(min = 64.dp),
     ) {
         Row(
@@ -622,22 +630,12 @@ private fun QuickResumeTile(
                     }
                 }
             }
-            Box(
-                modifier = Modifier.size(32.dp).background(
-                    if (isActive) colors.leafSolid else colors.leafSurface,
-                    RoundedCornerShape(50),
-                ),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = if (isActive) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = stringResource(
-                        if (isActive) R.string.android_player_pause_cd else R.string.android_common_play,
-                    ),
-                    tint = if (isActive) colors.leafInk else colors.leafText,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
+            PlayDisc(
+                size = PlaySize.ITEM,
+                sign = playSign(isActive),
+                isAimedAt = presses.isAimedAt(),
+                modifier = Modifier.semantics { contentDescription = action },
+            )
         }
     }
 }

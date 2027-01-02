@@ -139,12 +139,6 @@ pub fn FavoritesLine(
     // The box ends where the words end, for Retry.
     let two_lines = (refresh_failed && words().in_two_lines)
         .then(|| format!("max-width: {}px", widths().reason.ceil()));
-    // Nothing to play has no main button, so that the one that helps stands out.
-    let play_look = if held {
-        ButtonVariant::Secondary.classes().to_string()
-    } else {
-        format!("border-transparent {}", ButtonVariant::Primary.classes())
-    };
 
     rsx! {
         div {
@@ -216,7 +210,7 @@ pub fn FavoritesLine(
                     worded: words().play,
                     held,
                     working: false,
-                    class: play_look,
+                    class: "border-transparent {ButtonVariant::Primary.classes()}",
                     onclick: move |()| on_play.call(false),
                     icon: rsx! { IconPlay { size: 16, filled: true } },
                 }

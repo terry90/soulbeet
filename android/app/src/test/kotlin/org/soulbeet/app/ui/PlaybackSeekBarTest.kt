@@ -584,9 +584,10 @@ class PlaybackSeekBarTest {
                 assertEquals(
                     "${buttons.indexOf(target)} while the pointer is on ${buttons.indexOf(button)}",
                     button == target,
-                    changed(image, target.left + 5 * dp, target.center.y),
+                    // The one of Play shows around its disc.
+                    changed(image, target.left + (if (target == play) -1 else 5) * dp, target.center.y),
                 )
-                assertTrue(!changed(image, target.left, target.center.y))
+                assertTrue(!changed(image, target.left - (if (target == play) 3 else 0) * dp, target.center.y))
             }
         }
         root.performMouseInput { exit(Offset(-1f, -1f)) }

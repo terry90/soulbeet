@@ -17,6 +17,12 @@ struct CatalogRowTests {
         #expect(slotLabel(slot, title: "Zombie", isSong: isSong) == words)
     }
 
+    @Test(arguments: [(PlayDisc.Sign.play, "Play Zombie"), (.pause, "Pause Zombie"), (.loading, "Pause Zombie")])
+    func whatPlaysCanBePaused(sign: PlayDisc.Sign, words: String) {
+        #expect(slotLabel(.ready, title: "Zombie", isSong: true, sign: sign) == words)
+        #expect(slotLabel(.get, title: "Zombie", isSong: false, sign: sign) == "Download Zombie")
+    }
+
     @Test(arguments: [
         (CatalogSlot.get, nil), (.ready, nil), (.getting(percent: nil, isOld: true), nil),
         (.getting(percent: 7, isOld: false), "Downloading"), (.getting(percent: 7, isOld: true), "Last update · 7%"),

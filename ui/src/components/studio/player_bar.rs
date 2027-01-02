@@ -10,10 +10,10 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     format_duration, sleep_ms, use_device_moves, use_one_task, use_player, DecisionSong, DeviceAct,
-    DeviceMoves, FailureAction, IconCar, IconDiscover, IconInfo, IconLaptop, IconMonitor,
-    IconMusic, IconPictureInPicture2, IconPlay, IconRepeat, IconRepeatOne, IconShuffle,
+    DeviceMoves, DiscSize, FailureAction, IconCar, IconDiscover, IconInfo, IconLaptop, IconMonitor,
+    IconMusic, IconPictureInPicture2, IconRepeat, IconRepeatOne, IconShuffle,
     IconSkipBack, IconSkipForward, IconSmartphone, IconStar, IconVolume1, IconVolume2, IconVolumeX,
-    PlaybackNotice, PlayerTrack, PlayingBars, RepeatMode, SongDecision, StarStrip, StarStripSize,
+    PlayPill, PlaybackNotice, PlayerTrack, PlayingBars, RepeatMode, SongDecision, StarStrip, StarStripSize,
 };
 
 use super::device_words::{DeviceNames, Elsewhere, Shown, ThisDevice};
@@ -1095,11 +1095,10 @@ pub fn StudioPlayerBar(
                         status: state.status.clone(),
                         notice,
                         song: song_title.clone(),
-                        icon: 18,
+                        size: DiscSize::Finger,
                         tooltip: t.player_play_pause_title(),
                         disabled: !has_track && state.queue.is_empty(),
                         away,
-                        class: "size-[44px] shrink-0 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
                         on_toggle: move |_| player.toggle_play_pause(),
                         on_action: recover,
                     }
@@ -1108,28 +1107,21 @@ pub fn StudioPlayerBar(
 
             // Desktop (md+): floating centered one-click pill when browser blocked reload autoplay
             if show_autoplay_resume {
-                button {
-                    r#type: "button",
-                    title: "{t.player_autoplay_resume_tooltip()}",
-                    aria_label: "{t.player_autoplay_resume_label()}",
-                    class: "hidden md:inline-flex items-center gap-1.5 absolute -top-9 left-1/2 -translate-x-1/2 z-40 h-7 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold shadow-lg ring-1 ring-beet-leaf-glow/40 hover:brightness-105 active:scale-95 cursor-pointer transition-[filter,transform] whitespace-nowrap",
-                    onclick: move |_| player.toggle_play_pause(),
-                    IconPlay { size: 12, filled: true }
-                    span { "{t.player_autoplay_resume_label()}" }
+                PlayPill {
+                    word: t.player_autoplay_resume_label(),
+                    title: t.player_autoplay_resume_tooltip(),
+                    class: "max-md:hidden absolute -top-[48px] left-1/2 -translate-x-1/2 z-40 shadow-lg",
+                    onclick: move |()| player.toggle_play_pause(),
                 }
             }
 
             // Mobile & Tablet (< md): compact centered one-click pill when browser blocked reload autoplay
             if show_autoplay_resume {
                 div { class: "w-full flex justify-center md:hidden pb-0.5",
-                    button {
-                        r#type: "button",
-                        title: "{t.player_autoplay_resume_tooltip()}",
-                        aria_label: "{t.player_autoplay_resume_label()}",
-                        class: "inline-flex items-center gap-1.5 min-h-[36px] py-1.5 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-semibold shadow-sm hover:brightness-105 active:scale-95 cursor-pointer transition-[filter,transform] whitespace-nowrap",
-                        onclick: move |_| player.toggle_play_pause(),
-                        IconPlay { size: 12, filled: true }
-                        span { "{t.player_autoplay_resume_label()}" }
+                    PlayPill {
+                        word: t.player_autoplay_resume_label(),
+                        title: t.player_autoplay_resume_tooltip(),
+                        onclick: move |()| player.toggle_play_pause(),
                     }
                 }
             }
@@ -1485,15 +1477,11 @@ pub fn StudioPlayerBar(
                         status: state.status.clone(),
                         notice,
                         song: song_title.clone(),
-                        icon: 18,
+                        size: DiscSize::Bar,
                         tooltip: t.player_play_pause_shortcut(),
                         disabled: !has_track && state.queue.is_empty(),
                         away,
-                        class: if action_beside_song {
-                            "md:mx-[12px] size-[40px] rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 cursor-pointer transition-[filter,transform] lg:invisible"
-                        } else {
-                            "md:mx-[12px] size-[40px] rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:pointer-events-none cursor-pointer transition-[filter,transform]"
-                        },
+                        class: if action_beside_song { "md:mx-[12px] lg:invisible" } else { "md:mx-[12px]" },
                         onmounted: move |evt: MountedEvent| wide_play.set(Some(evt.data())),
                         onfocus: move |_| play_focused.set(true),
                         onblur: move |_| {

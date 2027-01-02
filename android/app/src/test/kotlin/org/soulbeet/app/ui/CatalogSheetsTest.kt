@@ -8,6 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsSelected
@@ -50,6 +51,7 @@ import org.soulbeet.app.ui.screens.CatalogPageSheet
 import org.soulbeet.app.ui.screens.RemoteAlbumDetailSheet
 import org.soulbeet.app.ui.screens.RemoteArtistDetailSheet
 import org.soulbeet.app.ui.screens.RemoteSongSheet
+import org.soulbeet.core.FfiAlbum
 import org.soulbeet.core.FfiCatalogWhy
 import org.soulbeet.core.FfiOnlineArtistMatch
 import org.soulbeet.core.FfiRemoteArtistDetail
@@ -194,6 +196,31 @@ class CatalogSheetsTest {
         button("Download and play Tidal Memory").performClick()
         button("Download Night Ferry Timetable").performClick()
         assertEquals(listOf("press Tidal Memory", "press Night Ferry Timetable"), asked)
+    }
+
+    /** The one button of the album page in the library, in the place of the download. */
+    @Test
+    fun anAlbumOfTheLibraryHasThePlayButtonOfItsPageThereAndNothingMovesWhenItComes() {
+        val album = catalogAlbum("Driftwood Codes")
+        val own = FfiAlbum(
+            id = "own", name = album.title, artistId = "a", artistName = album.artist, year = 2019L, genre = null, songCount = 3L,
+            durationSecs = 0L, coverArtId = null, starred = false, createdAt = null, updatedAt = 0L, libraryKey = album.libraryKey,
+        )
+        var state by mutableStateOf(state)
+        val page = RemoteAlbumDetailUi(album, tracks = listOf(catalogSong("Tidal Memory")), isLoading = false)
+        val plays = CatalogActions(playAlbum = { asked += "play ${it.title}" }, pressAlbum = { asked += "press ${it.title}" })
+        show { RemoteAlbumDetailSheet(page, state, plays, onDismiss = {}, onRetry = {}, onSettings = {}) }
+        fun places() = listOf(compose.onNodeWithText("Driftwood Codes"), button("More options for Driftwood Codes"))
+            .map { it.getUnclippedBoundsInRoot() }
+        val before = places()
+        val download = button("Download Driftwood Codes").getUnclippedBoundsInRoot()
+
+        state = state.copy(albums = listOf(own))
+        val play = compose.onNodeWithText("Play")
+        assertEquals(before, places())
+        assertEquals(download.right, play.getUnclippedBoundsInRoot().right)
+        play.assertHeightIsEqualTo(48.dp).performClick()
+        assertEquals(listOf("play Driftwood Codes"), asked)
     }
 
     @Test

@@ -70,6 +70,8 @@ import org.soulbeet.app.acquireTrackKey
 import org.soulbeet.app.cover
 import org.soulbeet.app.data.FolderCheck
 import org.soulbeet.app.data.FormattingUtils
+import org.soulbeet.app.playsAlbum
+import org.soulbeet.app.playsSong
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -81,13 +83,17 @@ import org.soulbeet.app.ui.components.SongGap
 import org.soulbeet.app.ui.components.SongReach
 import org.soulbeet.app.ui.components.TextTabs
 import org.soulbeet.app.ui.components.LocalCoverLoading
+import org.soulbeet.app.ui.components.PlayPillIcon
+import org.soulbeet.app.ui.components.PlayPillSides
 import org.soulbeet.app.ui.components.VinylCover
 import org.soulbeet.app.ui.components.WidePage
 import org.soulbeet.app.ui.components.canRetry
+import org.soulbeet.app.ui.components.playWord
 import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.app.ui.components.rememberClipView
 import org.soulbeet.app.ui.components.requestFocusIfPresent
 import org.soulbeet.app.ui.components.sheetSection
+import org.soulbeet.app.ui.components.wordWidth
 import org.soulbeet.app.ui.editionFacts
 import org.soulbeet.core.FfiCatalogEnd
 import org.soulbeet.core.FfiOnlineArtistMatch
@@ -197,6 +203,7 @@ internal fun RemoteAlbumDetailSheet(
                 onArtist = { place.actionsOf(ARTIST, actions).openArtistNamed(artistId, album.artist, album.provider) },
                 artistReturned = place.returnedTo == ARTIST,
                 onSlot = { actions.pressAlbum(album) },
+                onPlay = { actions.playAlbum(album) },
             ) { AlbumEntries(album, slot, state.folder, actions, states.isListed(album), onAlbumPage = true) }
         }
         when {
@@ -227,6 +234,7 @@ internal fun RemoteAlbumDetailSheet(
                             number = song.position?.toInt() ?: (nth + 1),
                             listed = states.isListed(song),
                             clips = clips,
+                            isPlaying = state.playsSong(states.songId(song)),
                         )
                     }
                 }
@@ -325,6 +333,7 @@ internal fun RemoteArtistDetailSheet(
                             listed = states.isListed(song),
                             returned = place.returnedTo == row,
                             clips = clips,
+                            isPlaying = state.playsSong(states.songId(song)),
                         )
                     }
                 }
@@ -374,6 +383,7 @@ internal fun RemoteArtistDetailSheet(
                             ofArtist = true,
                             listed = states.isListed(album),
                             returned = place.returnedTo == row || firstLate == album.id,
+                            isPlaying = state.playsAlbum(states.inLibrary(album)),
                         )
                     }
                 }
@@ -432,6 +442,7 @@ internal fun RemoteSongSheet(
                 folder = state.folder,
                 onArtist = { place.actionsOf(ARTIST, actions).openArtistNamed(song.artistId, song.artist, song.provider) },
                 artistReturned = place.returnedTo == ARTIST,
+                isPlaying = state.playsSong(states.songId(song)),
                 onSlot = { actions.pressSong(song) },
             ) { SongEntries(song, slot, state.folder, actions, states.isListed(song), onAlbumPage = false) }
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
@@ -492,7 +503,13 @@ private fun BackTo(name: String, onBack: () -> Unit) {
     }
 }
 
-/** Cover, name and artist of what is shown, with the same button and dots as on its row. */
+/** With less room than this for the name of the album, Play is a disc. */
+private val NameBesidePlay = 140.dp
+
+/**
+ * Cover, name and artist of what is shown, with the same button and dots as on its row. An album of
+ * the library has the Play button of its page there instead.
+ */
 @Composable
 private fun CatalogDetailHead(
     title: String,
@@ -507,13 +524,18 @@ private fun CatalogDetailHead(
     onArtist: () -> Unit,
     artistReturned: Boolean,
     onSlot: () -> Unit,
+    isPlaying: Boolean = false,
+    onPlay: () -> Unit = {},
     /** With it the title can take the focus. */
     focus: FocusRequester? = null,
     entries: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
-    Box(Modifier.fillMaxWidth()) {
+    val pill = PlayPillSides * 2 + PlayPillIcon + wordWidth(stringResource(R.string.android_common_play), playWord)
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // The dots reach 16 dp past the margin.
+        val main = if (isAlbum) MainPlay(pill.takeIf { maxWidth - 116.dp - it >= NameBesidePlay }, onPlay) else null
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             VinylCover(cover, size = 64.dp, shape = SoulbeetShapes.sm)
             Spacer(Modifier.width(12.dp))
@@ -559,7 +581,7 @@ private fun CatalogDetailHead(
                 edition?.let { Text(text = it, style = type.bodySm, color = colors.textMuted) }
             }
             Spacer(Modifier.width(8.dp))
-            SlotAndDots(title, artist, slot, isAlbum, folder == FolderCheck.READY, onSlot, entries)
+            SlotAndDots(title, artist, slot, isPlaying, isAlbum, folder == FolderCheck.READY, onSlot, main, entries)
         }
         SlotSeam(slot, Modifier.align(Alignment.BottomStart))
     }

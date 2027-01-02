@@ -9,11 +9,12 @@ struct PlaySymbolTests {
     @Observable final class Player {
         var isPlaying = false
         var isLoading = false
+        var sign: PlayDisc.Sign { isLoading ? .loading : isPlaying ? .pause : .play }
     }
 
     private struct Page: View {
         let player: Player
-        var body: some View { PlayCircle(isPlaying: player.isPlaying, size: 64, isLoading: player.isLoading) }
+        var body: some View { PlayDisc(size: .player, sign: player.sign) }
     }
 
     private let player = Player()
@@ -29,6 +30,12 @@ struct PlaySymbolTests {
     private var hasSpinner: Bool {
         func all(_ view: UIView) -> [UIView] { [view] + view.subviews.flatMap(all) }
         return all(window).contains { $0 is UIActivityIndicatorView }
+    }
+
+    /// A menu shows nothing but a picture, in its own color.
+    @Test func theCloudIsAPictureForAMenu() {
+        let cloud = CloudPlay.forMenu
+        #expect(cloud.renderingMode == .alwaysTemplate && (16...28).contains(cloud.size.width), "\(cloud.size)")
     }
 
     @Test func noSpinnerForAShortWait() async throws {

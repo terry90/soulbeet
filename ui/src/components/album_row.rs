@@ -4,7 +4,7 @@ use soulbeet_i18n::use_i18n;
 use super::album_facts::{Fact, FactGap, RowChoices};
 use crate::{
     format_duration, format_urgent_discovery_expiry_localized, AlbumFacts, DecisionOff, Decisions, IconClock,
-    IconCloudOff, IconHeart, IconPause, IconStar, PlayingBars, TrackIndex, TrackRowState,
+    IconCloudOff, IconHeart, IconStar, InPlayer, NumberSign, TrackIndex, TrackRowState,
     WaitingSongs,
 };
 
@@ -68,9 +68,7 @@ pub(super) fn AlbumRow(
     format: Option<String>,
     duration_secs: Option<u32>,
     rating: u8,
-    is_playing: bool,
-    /// The song of the player, also while it is paused.
-    is_current: bool,
+    now: InPlayer,
     is_offline_cached: bool,
     is_unavailable: bool,
     /// The song waits for Drop or Keep.
@@ -86,7 +84,7 @@ pub(super) fn AlbumRow(
     menu: Element,
 ) -> Element {
     let t = use_i18n();
-    let is_current = is_current || is_playing;
+    let is_current = now.is_here();
     let guest = facts.guest(&artist).map(String::from);
     let format = facts.own_format(format.as_deref()).map(String::from);
     let length = duration_secs.filter(|secs| *secs > 0).map(format_duration);
@@ -94,7 +92,7 @@ pub(super) fn AlbumRow(
 
     let label = if is_unavailable {
         t.track_row_not_cached_number_aria(number, &title, &artist)
-    } else if is_playing {
+    } else if now.pauses() {
         t.track_row_now_playing_number_aria(number, &title, &artist)
     } else if is_current {
         t.track_row_paused_number_aria(number, &title, &artist)
@@ -135,7 +133,7 @@ pub(super) fn AlbumRow(
             role: "listitem",
             aria_current: is_current.then_some("true"),
             aria_disabled: if is_unavailable { "true" } else { "false" },
-            class: "{ROW} {surface} transition-[background-color,border-color,opacity] duration-150",
+            class: "group {ROW} {surface} transition-[background-color,border-color,opacity] duration-150",
             onpointerdown: move |_| presses.began(true),
             onkeydown: move |_| presses.began(false),
             div { class: INSIDE,
@@ -154,11 +152,7 @@ pub(super) fn AlbumRow(
                         },
                     }
                     span { class: "relative pointer-events-none w-[24px] shrink-0 flex items-center", aria_hidden: "true",
-                        if is_playing {
-                            PlayingBars { bar: "w-[3px]", class: "gap-[2.5px] h-[14px]" }
-                        } else if is_current {
-                            IconPause { size: 14, filled: true, class: "text-beet-leaf-text" }
-                        } else {
+                        NumberSign { now, can_play, align: "justify-start",
                             TrackIndex { number, on_margin: true }
                         }
                     }
@@ -371,8 +365,11 @@ mod tests {
                 codec_badge: song.codec_badge,
                 duration_secs: song.duration_secs,
                 state,
-                is_playing: playing == Some(true),
-                is_current: playing.is_some(),
+                now: match playing {
+                    None => InPlayer::No,
+                    Some(false) => InPlayer::Paused,
+                    Some(true) => InPlayer::Playing,
+                },
                 on_play: |_| {},
                 on_star: |_| {},
                 on_drop: |_| {},
@@ -602,7 +599,7 @@ mod tests {
             rsx! {
                 TrackRow { title: "In a playlist", artist: "Hollow Pines", album: "Night Garden", cover_art_url: "/c", codec_badge: "FLAC 24/96", duration_secs: 303, track_number: 1, state: OWN, on_play: |_| {}, on_move_up: |_| {} }
                 TrackRow { title: "In a search", artist: "Hollow Pines", album: "Night Garden", cover_art_url: "/c", codec_badge: "FLAC 24/96", duration_secs: 303, state: OWN, on_play: |_| {} }
-                TrackRow { title: "At an artist", artist: "Hollow Pines", album: "Night Garden", cover_art_url: "/c", codec_badge: "FLAC 24/96", duration_secs: 303, state: OWN, on_play: |_| {}, is_playing: true }
+                TrackRow { title: "At an artist", artist: "Hollow Pines", album: "Night Garden", cover_art_url: "/c", codec_badge: "FLAC 24/96", duration_secs: 303, state: OWN, on_play: |_| {}, now: InPlayer::Playing }
                 TrackRow { title: "In a mix", artist: "Hollow Pines", album: "Night Garden", cover_art_url: "/c", codec_badge: "FLAC 24/96", duration_secs: 303, state: mix, on_play: |_| {}, on_drop: |_| {} }
             }
         }

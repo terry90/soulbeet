@@ -328,8 +328,8 @@ class MiniPlayerStatesTest {
         val picture = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         compose.runOnIdle { view.draw(Canvas(picture)) }
         val row = button.center.y.roundToInt()
-        fun mint(x: Int) = picture.getPixel(x, row).let { android.graphics.Color.green(it) > 230 && android.graphics.Color.red(it) < 140 }
-        val ink = (view.width - 1 downTo view.width / 2).first(::mint) + 1
+        fun green(x: Int) = picture.getPixel(x, row).let { android.graphics.Color.green(it) > 220 && android.graphics.Color.red(it) < 140 }
+        val ink = (view.width - 1 downTo view.width / 2).first(::green) + 1
         val inside = with(compose.density) { (card.right - ink).toDp() }
         val begins = with(compose.density) { (cover.left - card.left).toDp() }
         assertEquals("the cover begins", 10f, begins.value, 0.6f)

@@ -17,11 +17,11 @@ use ui::{
     use_collection_presses, use_player, web_cover_art_url, CatalogSlot, ChangingWords,
     AlbumEditionsPickerModal, AlbumFactLine, AlbumFactLineLoading, AlbumRowsLoading, IconActivity, IconCheck,
     IconRefreshCw, IconSlidersHorizontal,
-    ArtFallbackKind, CollectionActions, ConfirmModal, CoverImage, DecisionSong, IconChevronLeft,
+    ArtFallbackKind, CollectionActions, ConfirmModal, CoverImage, DecisionSong, HoverPlay, IconChevronLeft,
     IconCopy, IconDisc3, IconDownload, IconListMusic, IconListPlus, IconLoader,
-    IconPencil, IconPlay, IconRadio, IconSearch, IconShare2, IconTrash2, IconUser, IconX, MenuTone,
+    IconPencil, IconRadio, IconSearch, IconShare2, IconTrash2, IconUser, IconX, MenuTone,
     PlayerTrack, PlaylistArtwork, RowPresses, ShareModalTarget, SongDecision, SongRowsLoading, StudioMenuDivider,
-    StudioMenuItem, TrackIndex, TrackRow, TrackRowState, LOADING_LINE, SONG_ROWS,
+    StudioMenuItem, TrackIndex, TrackRow, TrackRowState, LOADING_LINE, ON_COVER, SONG_ROWS,
 };
 
 use crate::auth::use_auth;
@@ -729,7 +729,7 @@ pub fn PlaylistDetailPage(id: String) -> Element {
                                                 cover_art_url: track.cover_art_url.clone(),
                                                 duration_secs: track.duration_secs,
                                                 codec_badge: track.codec_badge.clone(),
-                                                is_playing: player.is_track_playing(&track.id),
+                                                now: player.song_in_player(&track.id),
                                                 state: row_state,
                                                 on_play: move |_| {
                                                     player.play_queue(all.as_ref().clone(), idx);
@@ -1347,8 +1347,7 @@ pub fn AlbumDetailPage(id: String) -> Element {
                                             in_album: facts.clone(),
                                             duration_secs: track.duration_secs,
                                             codec_badge: track.codec_badge.clone(),
-                                            is_playing: player.is_track_playing(&track.id),
-                                            is_current: player.is_track_current(&track.id),
+                                            now: player.song_in_player(&track.id),
                                             state: row_state,
                                             on_play: move |_| {
                                                 player.play_queue(all.clone(), idx);
@@ -1710,15 +1709,11 @@ pub fn ArtistDetailPage(id: String) -> Element {
                                                             kind: ArtFallbackKind::Album,
                                                             icon_size: 28,
                                                         }
-                                                        button {
-                                                            r#type: "button",
-                                                            aria_label: t.player_play_track_aria(&alb.name),
-                                                            title: t.player_play_track_aria(&alb.name),
-                                                            class: "hidden [@media(hover:hover)]:md:flex absolute bottom-2 right-2 z-10 min-w-[36px] min-h-[36px] w-[36px] h-[36px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:scale-105 transition-[opacity,transform] shadow-lg cursor-pointer",
-                                                            onclick: move |_| {
-                                                                play_album.call((aid_play.clone(), aname_play.clone()));
-                                                            },
-                                                            IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
+                                                        HoverPlay {
+                                                            name: alb.name.clone(),
+                                                            now: player.album_in_player(&alb.id),
+                                                            class: ON_COVER,
+                                                            on_play: move |()| play_album.call((aid_play.clone(), aname_play.clone())),
                                                         }
                                                     }
                                                     div { class: "flex items-start justify-between gap-1.5",

@@ -300,9 +300,15 @@ Beside the search field you choose where Search looks. **Music** is your library
 - **Music** stays as you left it: words, tab, results, open page and scroll position. Words you change in **Sources** do not change it.
 - With **Offline only** on, or without a service that can be searched, **Sources** says so and asks nobody.
 
+### Play and pause while browsing
+
+The small white triangle on a song or mix plays it. Its button turns bright green and shows Pause while it plays. Press it to pause, then press again to continue from the same spot. The main Play button on a page and the player controls stay bright green.
+
+In Search, the outlined circle plays a preview. The cloud downloads the song and plays it.
+
 ### Previews of songs you do not have
 
-With [song previews](configuration.md#song-previews) on, every song under **Music** that is not in your library has a round Play button, in every app. It plays up to 30 seconds straight from Apple. The button is dimmed while Soulbeet looks for a preview, when there is none and while there is no connection. Press it again to stop.
+With [song previews](configuration.md#song-previews) on, every song under **Music** that is not in your library has an outlined preview button in every app. It plays up to 30 seconds straight from Apple. The button is dimmed while Soulbeet looks for a preview, when there is none and while there is no connection. Press it again to stop.
 
 Sometimes only another edition of the album has a preview of the song. From the press until it ends, the line below the title then says so and names that edition, in place of the artist. It stays on its line, so a narrow screen cuts off the end. Screen readers read all of it with the button, before you press too.
 

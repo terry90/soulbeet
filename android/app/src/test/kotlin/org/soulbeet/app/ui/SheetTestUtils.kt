@@ -35,6 +35,7 @@ import org.junit.Assert.assertTrue
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.soulbeet.app.R
+import kotlin.math.roundToInt
 
 /** Robolectric creates the dialog without the focus event Android sends to the foreground window. */
 internal fun ComposeTestRule.focusSheet() {
@@ -146,6 +147,11 @@ internal fun ComposeTestRule.saveScreen(name: String) {
     val bitmap = drawScreen()
     File(dir).mkdirs()
     File(dir, "android-$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+}
+
+/** What is drawn at the place of [node]. */
+internal fun ComposeTestRule.draw(node: SemanticsNodeInteraction): Bitmap = node.fetchSemanticsNode().boundsInRoot.run {
+    Bitmap.createBitmap(drawScreen(), left.roundToInt(), top.roundToInt(), width.roundToInt(), height.roundToInt())
 }
 
 internal fun SemanticsNodeInteraction.layout(): TextLayoutResult {

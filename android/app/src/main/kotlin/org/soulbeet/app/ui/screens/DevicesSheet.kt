@@ -34,7 +34,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.CastConnected
 import androidx.compose.material.icons.outlined.Check
@@ -142,6 +141,7 @@ import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.GoOnlineWords
 import org.soulbeet.app.ui.components.MenuEntry
+import org.soulbeet.app.ui.components.PlayTriangle
 import org.soulbeet.app.ui.components.PressPlace
 import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SheetContent
@@ -957,7 +957,7 @@ private fun BoxScope.WaitsForListener(
         modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(top = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        WideButton(stay, colors.leafSolid, colors.leafInk, Modifier.weight(1f), Icons.Filled.PlayArrow) {
+        WideButton(stay, colors.leafSolid, colors.leafInk, Modifier.weight(1f), PlayTriangle) {
             onPress()
             actions.stay()
         }

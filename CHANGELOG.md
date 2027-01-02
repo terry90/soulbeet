@@ -4,7 +4,7 @@
 
 ### Search from your own server, share the living room remote and cast from Android
 
-Your server can now keep its own copy of the music listings to search in. You can let someone else control a player you choose, or send music from your Android phone to a speaker or TV. Soulbeet also resumes queuing songs after a brief Soulseek disconnect. On Linux, media keys keep working when the player is on another workspace.
+Your server can now keep its own copy of the music listings to search in. You can let someone else control a player you choose, or send music from your Android phone to a speaker or TV. You can pause and resume a song or mix from the same button that started it. Soulbeet also resumes queuing songs after a brief Soulseek disconnect. On Linux, media keys keep working when the player is on another workspace.
 
 - **Music catalog**: Admins can install it in Settings > System once the first one is published. New music is then found faster, also while online services are down. An album shows all of its editions.
 - **Music and Sources**: In Search, look for artists, albums and songs under Music, or for files in your download services under Sources. Music no longer asks Deezer, so artists show their initials in place of a photo. Without the catalog, they have no Top Tracks. With it, you can also hear 30 seconds of a song before you add it. Admins can turn that off in Settings > System.

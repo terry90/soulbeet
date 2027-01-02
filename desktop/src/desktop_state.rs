@@ -4328,6 +4328,21 @@ impl DesktopStudio {
         self.play_collection_from_source(player, tracks, start_index, label, None, None);
     }
 
+    /// Runs what starts the songs of an album, so that its card knows what plays.
+    pub fn start_album(
+        &mut self,
+        player: PlayerContext,
+        album_id: &str,
+        start: impl FnOnce(&mut Self),
+    ) {
+        let choice = player.music_choice();
+        start(self);
+        // Offline there may be nothing to start.
+        if player.music_choice() != choice {
+            player.set_album_source(Some(album_id.to_string()));
+        }
+    }
+
     /// Plays `tracks` respecting `player.offline_only()` and records the originating mix/playlist
     /// source on `PlayerState` so active Mix Sleeve cards animate while playing.
     pub fn play_collection_from_source(

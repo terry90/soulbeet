@@ -2,6 +2,7 @@ package org.soulbeet.app.ui
 
 import android.content.Context
 import android.content.res.Configuration
+import android.graphics.Color
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
@@ -81,6 +82,7 @@ import org.soulbeet.core.FfiSearchResults
 import org.soulbeet.core.FfiTrack
 import java.time.Duration
 import java.util.Locale
+import kotlin.math.abs
 import org.robolectric.RuntimeEnvironment
 import org.soulbeet.app.R
 import org.soulbeet.app.nameKey
@@ -150,6 +152,7 @@ class SearchScreenTest {
                         bottomContentPadding = PaddingValues(bottom = inset),
                         onSubmitQuery = {}, onClearRecents = {}, onSelectFilter = { state = state.copy(searchFilter = it) },
                         onPlayTrack = { opened += "library ${it.title}" },
+                        onPressTrack = { opened += "press ${it.title}" },
                         onAddToPlaylist = {}, onShareTrack = {},
                         onOpenAlbum = {}, onOpenArtist = {}, onOpenPlaylist = {},
                         catalog = actions,
@@ -546,7 +549,7 @@ class SearchScreenTest {
         compose.onNodeWithText("Rust and Salt").assertDoesNotExist()
         compose.saveScreen("search-offline")
         compose.onNodeWithContentDescription("Play Tidal Memory").performClick()
-        assertEquals(listOf("library Tidal Memory"), opened)
+        assertEquals(listOf("press Tidal Memory"), opened)
     }
 
     @Test
@@ -558,7 +561,45 @@ class SearchScreenTest {
         assertEquals("the triangle stands over the clouds", cloud().box().left, play.box().left, 1f)
         compose.saveScreen("search-mixed")
         play.performClick()
-        assertEquals(listOf("library Low Tide"), opened)
+        compose.onNodeWithText("Low Tide").performClick()
+        assertEquals(listOf("press Low Tide", "library Low Tide"), opened)
+    }
+
+    @Test
+    fun aSongOfTheLibraryHasOneButtonInBothParts() {
+        query = "tidal"
+        state = state.copy(
+            searchResults = found(local = listOf(owned("s-1", "Low Tide"))),
+            ownedRemoteTrackIds = mapOf(acquireTrackKey(tidal) to "s-2"),
+        )
+        show()
+        /** The inside of the disc. What is around it belongs to the row. */
+        fun disc(name: String): List<Int> {
+            val pixels = compose.draw(compose.onNodeWithContentDescription(name))
+            val inside = (pixels.width / 3) until (pixels.width * 2 / 3)
+            return inside.flatMap { y -> inside.map { x -> pixels.getPixel(x, y) } }
+        }
+        /** Two rows can stand half a pixel apart, which only the edges of the triangle show. */
+        fun assertSame(state: String, one: List<Int>, other: List<Int>) =
+            assertEquals(state, 0.0, one.indices.map { abs(Color.green(one[it]) - Color.green(other[it])) }.average(), 8.0)
+        val quiet = disc("Play Low Tide")
+        assertSame("at rest", quiet, disc("Play Tidal Memory"))
+        compose.saveScreen("search-owned")
+
+        fun plays(id: String, isPlaying: Boolean) {
+            state = state.copy(playback = state.playback.copy(currentTrackId = id, isPlaying = isPlaying, playWhenReady = isPlaying))
+            compose.waitForIdle()
+        }
+        plays("s-1", isPlaying = true)
+        val pause = disc("Pause · Low Tide")
+        assertTrue("another look while it plays", Color.green(pause.first()) - Color.green(quiet.first()) > 150)
+        assertSame("only one plays", quiet, disc("Play Tidal Memory"))
+        plays("s-2", isPlaying = true)
+        assertSame("while it plays", pause, disc("Pause · Tidal Memory"))
+        compose.onNodeWithContentDescription("Pause · Tidal Memory").performClick()
+        assertEquals(listOf("press Tidal Memory"), opened)
+        plays("s-2", isPlaying = false)
+        assertSame("paused", quiet, disc("Play Tidal Memory"))
     }
 
     @Test

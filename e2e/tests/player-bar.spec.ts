@@ -59,6 +59,13 @@ test('Play, the progress and the buttons beside it stand in the middle of a wide
   await page.setViewportSize({ width: 1200, height: 900 });
   await expect(format).toBeHidden();
   expect((await box(button(bar, /^Pause/))).middle).toBeCloseTo(600, 0);
+  await page.setViewportSize({ width: 1024, height: 900 });
+  await expect.poll(async () => (await box(button(bar, /^Pause/))).middle).toBeCloseTo(512, 0);
+  await button(bar, /^Pause/).click();
+  const resume = button(bar, /^Play$/);
+  await expect(resume).toBeVisible();
+  expect((await box(resume)).middle).toBeCloseTo(512, 0);
+  expect((await box(resume.locator('svg'))).middle).toBeCloseTo(512, 0);
 });
 
 test('both rows of the bar on a small tablet end on one margin', async ({ page }) => {

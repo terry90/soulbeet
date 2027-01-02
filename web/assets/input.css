@@ -1118,3 +1118,40 @@ body {
 @keyframes beet-notice-arrive {
     from { opacity: 0; transform: translateY(-8px); }
 }
+
+/* The shared remote button normally scales its entire hit area. */
+button.play-disc:active { scale: 1; }
+
+/* Only a playing item gets the player's mint fill. Keep the rim inside the disc. */
+.play-idle {
+    color: #fffbff;
+    background: #0d091bb3;
+    box-shadow: inset 0 0 0 1px #ffffff52;
+}
+
+.play-disc > svg[width="18"]:not(.animate-spin) {
+    /* 17 px of artwork inside an even, centered 18 px box. */
+    scale: calc(17 / 18);
+}
+
+.group\/play:focus-visible .play-disc, button.play-disc:focus-visible {
+    outline: 2px solid white;
+    outline-offset: 3px;
+}
+
+@media (hover: hover) {
+    .group\/play:enabled:not([aria-disabled=true]):hover .play-disc,
+    button.play-disc:enabled:not([aria-disabled=true]):hover {
+        box-shadow: inset 0 0 0 1.5px #ffffff99;
+    }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .play-disc { transition: box-shadow 110ms ease-out; }
+    .play-disc > svg:not(.animate-spin) { transition: transform 108ms ease-out; }
+    .group\/play:enabled:not([aria-disabled=true]):active .play-disc > svg:not(.animate-spin),
+    button.play-disc:enabled:not([aria-disabled=true]):active > svg:not(.animate-spin) {
+        transform: scale(.94);
+        transition-duration: 65ms;
+    }
+}

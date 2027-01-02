@@ -2,6 +2,7 @@ package org.soulbeet.app.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -21,7 +22,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material3.AlertDialog
@@ -61,6 +61,9 @@ import org.soulbeet.app.ui.components.OfflineStrip
 import org.soulbeet.app.ui.localizedLabel
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.MixSleeveLayout
+import org.soulbeet.app.ui.components.PlayButton
+import org.soulbeet.app.ui.components.PlaySize
+import org.soulbeet.app.ui.components.playName
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
 import org.soulbeet.app.ui.components.rememberThroughTurn
 
@@ -74,6 +77,7 @@ fun LivingMixesView(
     onSelectFilterTab: (LivingMixFilterTab) -> Unit,
     onNewMix: () -> Unit,
     onPlayMix: (ContextualMixDefinitionUi) -> Unit,
+    isPlaying: (ContextualMixDefinitionUi) -> Boolean = { false },
     onToggleEnabled: (ContextualMixDefinitionUi, Boolean) -> Unit,
     onDuplicateMix: (ContextualMixDefinitionUi) -> Unit,
     onEditMix: (ContextualMixDefinitionUi) -> Unit,
@@ -292,6 +296,7 @@ fun LivingMixesView(
                                 isMutating = mix.slug in vibeState.mutatingMixSlugs,
                                 isOfflineOnly = isOfflineOnly,
                                 onPlay = { onPlayMix(mix) },
+                                playing = isPlaying(mix),
                                 onToggleEnabled = { enabled -> onToggleEnabled(mix, enabled) },
                                 onDuplicate = { onDuplicateMix(mix) },
                                 onEdit = { onEditMix(mix) },
@@ -324,6 +329,7 @@ fun LivingMixesView(
                             isMutating = mix.slug in vibeState.mutatingMixSlugs,
                             isOfflineOnly = isOfflineOnly,
                             onPlay = { onPlayMix(mix) },
+                            playing = isPlaying(mix),
                             onToggleEnabled = { enabled -> onToggleEnabled(mix, enabled) },
                             onDuplicate = { onDuplicateMix(mix) },
                             onEdit = { onEditMix(mix) },
@@ -421,6 +427,7 @@ private fun LivingMixCard(
     isMutating: Boolean,
     isOfflineOnly: Boolean,
     onPlay: () -> Unit,
+    playing: Boolean,
     onToggleEnabled: (Boolean) -> Unit,
     onDuplicate: () -> Unit,
     onEdit: () -> Unit,
@@ -464,13 +471,19 @@ private fun LivingMixCard(
                     ),
                     modifier = Modifier.size(56.dp),
                 ) {
-                    MixSleeveBackdrop(
-                        slug = mix.slug,
-                        layout = MixSleeveLayout.SQUARE,
-                        isActive = false,
-                        accentOverride = customAccent,
-                        modifier = Modifier.size(56.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        MixSleeveBackdrop(
+                            slug = mix.slug,
+                            layout = MixSleeveLayout.SQUARE,
+                            isActive = false,
+                            accentOverride = customAccent,
+                            modifier = Modifier.size(56.dp),
+                        )
+                        PlayButton(
+                            playName(mix.displayTitle, playing), PlaySize.ITEM, onPlay,
+                            isPlaying = playing, enabled = !isMutating,
+                        )
+                    }
                 }
 
                 Column(
@@ -614,31 +627,6 @@ private fun LivingMixCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Button(
-                    onClick = onPlay,
-                    enabled = !isMutating,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = colors.leafSolid,
-                        contentColor = colors.leafInk,
-                    ),
-                    shape = SoulbeetShapes.full,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                    modifier = Modifier.heightIn(min = 38.dp),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp),
-                    )
-                    Spacer(Modifier.width(4.dp))
-                    Text(
-                        text = stringResource(R.string.android_common_play),
-                        style = type.bodySm.copy(fontWeight = FontWeight.Bold),
-                        maxLines = 1,
-                        softWrap = false,
-                    )
-                }
-
                 if (!canEdit) {
                     OutlinedButton(
                         onClick = onDuplicate,

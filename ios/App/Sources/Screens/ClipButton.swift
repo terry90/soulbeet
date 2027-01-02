@@ -31,31 +31,30 @@ private struct ClipFace: View {
     let phase: FfiClipPhase
     let part: () -> Double
     @Environment(\.accessibilityReduceMotion) private var reducesMotion
+    private let line: CGFloat = 1.75
 
     var body: some View {
+        let side = PlayDisc.Size.item.rawValue
         ZStack {
-            Circle().stroke(Palette.textMuted.opacity(phase == .idle ? 1 : 0.4), lineWidth: 2)
-            ring.tint(Palette.green)
-            // A triangle looks off when it stands in the exact middle.
-            Image(systemName: phase == .idle ? "play.fill" : "stop.fill").font(.system(size: 12))
+            Circle().strokeBorder(Palette.textMuted.opacity(0.65), lineWidth: line)
+            ring.padding(line / 2).tint(Palette.green)
+            PlaySymbol(isPlaying: phase != .idle, side: side, active: "stop.fill")
                 .foregroundStyle(phase == .idle ? Palette.textSecondary : Palette.text)
-                .offset(x: phase == .idle ? 1 : 0)
         }
-        .padding(1) // Keep both 2 pt strokes inside the same diameter as the full-song button.
-        .frame(width: 28, height: 28)
+        .frame(width: side, height: side)
     }
 
     @ViewBuilder private var ring: some View {
         switch phase {
         case .idle, .starting: EmptyView()
-        case .busy where reducesMotion: Arc(part: 0.25, width: 2)
+        case .busy where reducesMotion: Arc(part: 0.25, width: line)
         case .busy:
             TimelineView(.animation) { time in
                 let turn = time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 1)
-                Arc(part: 0.25, width: 2).rotationEffect(.degrees(turn * 360))
+                Arc(part: 0.25, width: line).rotationEffect(.degrees(turn * 360))
             }
-        case .playing where reducesMotion: Arc(part: 1, width: 2)
-        case .playing: TimelineView(.animation(minimumInterval: 0.1)) { _ in Arc(part: part(), width: 2) }
+        case .playing where reducesMotion: Arc(part: 1, width: line)
+        case .playing: TimelineView(.animation(minimumInterval: 0.1)) { _ in Arc(part: part(), width: line) }
         }
     }
 }

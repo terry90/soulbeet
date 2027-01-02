@@ -3,8 +3,8 @@ use shared::recommendation::CultureSteering;
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    mix_sleeve_theme, render_mix_sleeve_stage, IconCloudCheck, IconDownload, IconPlay,
-    MixSleeveLayout,
+    mix_sleeve_theme, render_mix_sleeve_stage, try_use_player, IconCloudCheck, IconDownload,
+    InPlayer, MixSleeveLayout, PlayPill,
 };
 
 /// Formats the localized cultural mix ratio pill (e.g. `45% FR · 55% INTL`).
@@ -67,7 +67,9 @@ pub fn SeasonalHeroCard(
     #[props(default)] steering: CultureSteering,
     #[props(default)] is_pinned_offline: bool,
     #[props(default = true)] exclude_from_core_taste: bool,
-    #[props(default)] is_active: bool,
+    /// The mix of the card in the player.
+    #[props(default)]
+    now: InPlayer,
     #[props(default = true)] enable_hover: bool,
     #[props(default)] preparing_label: Option<String>,
     #[props(default)] preparing_active: bool,
@@ -132,7 +134,9 @@ pub fn SeasonalHeroCard(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
-    let play_disabled = track_count == 0;
+    let player = try_use_player();
+    let is_active = now.pauses();
+    let play_disabled = track_count == 0 && !now.is_here();
     let card_aria_label = match (clean_window.as_deref(), clean_preparing.as_deref()) {
         (Some(win), Some(prep)) if track_count == 0 => {
             t.mix_card_open_win_status_aria(&title, win, prep)
@@ -348,26 +352,21 @@ pub fn SeasonalHeroCard(
                 if show_inline_controls {
                     div { class: "flex flex-wrap items-center justify-between gap-2.5",
                         div { class: "flex flex-wrap items-center gap-2",
-                            button {
-                                r#type: "button",
+                            PlayPill {
+                                word: t.discover_culture_play_mix(),
+                                name: title.clone(),
+                                now,
                                 disabled: play_disabled,
-                                class: "inline-flex items-center gap-2 h-10 px-5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 active:scale-[0.98] disabled:opacity-45 disabled:cursor-not-allowed disabled:pointer-events-none transition-[filter,transform] duration-150 cursor-pointer",
-                                onclick: move |_| {
-                                    if !play_disabled {
-                                        on_play.call(());
-                                    }
-                                },
-                                IconPlay { size: 15, filled: true, class: "ml-0.5".to_string() }
-                                span { "{t.discover_culture_play_mix()}" }
+                                onclick: move |()| now.press(player, || on_play.call(())),
                             }
                             if let Some(pin_cb) = on_pin_offline {
                                 button {
                                     r#type: "button",
                                     aria_pressed: if is_pinned_offline { "true" } else { "false" },
                                     class: if is_pinned_offline {
-                                        "inline-flex items-center gap-2 h-10 px-4 rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text text-[13px] font-medium transition-colors duration-150 cursor-pointer"
+                                        "inline-flex items-center gap-[8px] h-[44px] md:h-[40px] px-[16px] rounded-full bg-beet-leaf-surface border border-beet-leaf-solid/40 text-beet-leaf-text text-[13px] font-medium transition-colors duration-150 cursor-pointer"
                                     } else {
-                                        "inline-flex items-center gap-2 h-10 px-4 rounded-full bg-beet-surface-high/90 border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium transition-colors duration-150 cursor-pointer"
+                                        "inline-flex items-center gap-[8px] h-[44px] md:h-[40px] px-[16px] rounded-full bg-beet-surface-high/90 border border-beet-border-default text-beet-text-primary hover:bg-beet-surface-highest text-[13px] font-medium transition-colors duration-150 cursor-pointer"
                                     },
                                     onclick: move |_| pin_cb.call(()),
                                     if is_pinned_offline {

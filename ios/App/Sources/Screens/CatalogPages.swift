@@ -116,7 +116,7 @@ struct OnlineAlbumScreen: View {
             if !facts.isEmpty { Text(facts.joined(separator: " · ")).role(.small).foregroundStyle(Palette.textMuted) }
             if !isGone || slot == .ready {
                 HStack(spacing: 4) {
-                    SlotButton(slot: slot, title: album.title, isSong: false) { services.press(album) }
+                    SlotButton(slot: slot, title: album.title, isSong: false, isHead: true) { services.play(album) }
                     MoreButton(title: album.title) {
                         AlbumEntries(album: album, slot: slot) { edition = EditionChoice(album: album) }
                     }

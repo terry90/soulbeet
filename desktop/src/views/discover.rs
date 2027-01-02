@@ -19,7 +19,7 @@ use ui::i18n::{
 use ui::soulbeet_i18n::use_locale_signal;
 use ui::{
     normalize_mix_slug, use_i18n, use_mood_mixer, use_player, CoverArtMode,
-    DiscoverSubPanel, IconListMusic, IconLoader, IconRefreshCw, IconSettings, LivingMixesStudio,
+    DiscoverSubPanel, IconListMusic, IconLoader, IconRefreshCw, IconSettings, InPlayer, LivingMixesStudio,
     Locale, MixSleeveCard, MixSleeveLayout, MoodSource, MoodStart, MoodStartEnd, NewPick, NewPicks,
     NoAnswer, NoNewPicks, PlayAMoodPanel, PlayerTrack, SeasonalHeroCard,
     StudioNavSection, TasteDnaBar, Translator, YourSoundPortraitPanel,
@@ -379,12 +379,7 @@ pub fn DiscoverView() -> Element {
                         .unwrap_or_else(|| t.discover_seasonal_offline_subtitle().to_string());
                     let pl_id_inspect = seasonal.playlist.id.clone();
                     let slug_play = slug_art.clone();
-                    let hero_is_active = player.active_playlist_id().as_deref()
-                        == Some(seasonal.playlist.id.as_str())
-                        || player
-                            .active_mix_slug()
-                            .as_deref()
-                            .is_some_and(|a| normalize_mix_slug(a) == normalize_mix_slug(&slug_art));
+                    let now = player.playlist_in_player(&seasonal.playlist.id, Some(&slug_art));
                     let matched_seasonal = listed_mix(&seasonal.playlist.id, &overlaid_mixes);
                     let seasonal_prep_label =
                         matched_seasonal.and_then(|m| format_mix_prep_status_localized(m, t));
@@ -404,7 +399,7 @@ pub fn DiscoverView() -> Element {
                                 steering: steering(),
                                 is_pinned_offline: is_pinned,
                                 exclude_from_core_taste: true,
-                                is_active: hero_is_active,
+                                now,
                                 preparing_label: seasonal_prep_label,
                                 preparing_active: seasonal_prep_active,
                                 preparing_queued: seasonal_prep_queued,
@@ -520,14 +515,11 @@ pub fn DiscoverView() -> Element {
                             .map(|pl| u32::try_from(pl.song_count.max(0)).unwrap_or(0))
                             .unwrap_or(0)
                     };
-                    let radar_is_active = radar_id
-                        .as_deref()
-                        .is_some_and(|rid| player.active_playlist_id().as_deref() == Some(rid))
-                        || player
-                            .active_mix_slug()
-                            .as_deref()
-                            .zip(slug.as_deref())
-                            .is_some_and(|(active, current)| normalize_mix_slug(active) == normalize_mix_slug(current));
+                    let now = match (radar_id.as_deref(), slug.as_deref()) {
+                        (Some(id), slug) => player.playlist_in_player(id, slug),
+                        (None, Some(slug)) => player.mix_in_player(slug),
+                        (None, None) => InPlayer::No,
+                    };
                     rsx! {
                         div { class: "space-y-2",
                             SeasonalHeroCard {
@@ -540,7 +532,7 @@ pub fn DiscoverView() -> Element {
                                 local_label: local_code.clone(),
                                 is_pinned_offline: is_pinned,
                                 exclude_from_core_taste: false,
-                                is_active: radar_is_active,
+                                now,
                                 on_play: move |_| {
                                     let label = title_play.clone();
                                     let source = play_slug.clone();
@@ -748,6 +740,7 @@ fn DesktopPlayAMoodView() -> Element {
         let Some(start) = start else { return };
         let seed = chrono::Utc::now().timestamp_millis().unsigned_abs();
         let reply = fetch_mood_preview(studio, connection, start.request(seed));
+        let mood = start.filter.clone();
         spawn(async move {
             let cached_ids = offline_track_ids(studio).await;
             let t = peek_translator(locale);
@@ -757,7 +750,7 @@ fn DesktopPlayAMoodView() -> Element {
                         .iter()
                         .map(|song| studio.song_of_mix(song, &cached_ids))
                         .collect();
-                    player.play_queue(songs, 0);
+                    player.play_mood(songs, mood);
                 }
                 MoodStartEnd::Empty => studio.notices.show(t.discover_no_mood_matches_toast().into()),
                 MoodStartEnd::Failed => studio.notices.show(t.vibe_mood_start_failed().into()),

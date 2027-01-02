@@ -303,7 +303,7 @@ fn ClipButton(
                 if is_on {
                     span { aria_hidden: "true", class: "w-[10px] h-[10px] rounded-[2px] bg-current" }
                 } else {
-                    IconPlay { size: 12, filled: true, class: "ml-[2px]" }
+                    IconPlay { size: 14, filled: true }
                 }
             }
             if let Some((id, text)) = &hint {
@@ -326,19 +326,19 @@ fn ClipRing(phase: ClipPhase, seconds: u32) -> Element {
             "aria-hidden": "true",
             class: "absolute inset-0 -rotate-90",
             circle {
-                class: "stroke-beet-border-strong transition-[stroke] duration-150",
-                class: if phase == ClipPhase::Idle { "group-hover/clip:stroke-current group-aria-disabled/clip:stroke-beet-border-strong" },
+                class: "stroke-beet-text-tertiary/65 transition-[stroke] duration-150",
+                class: if phase == ClipPhase::Idle { "group-hover/clip:stroke-current group-aria-disabled/clip:stroke-beet-text-tertiary/65" },
                 cx: "16",
                 cy: "16",
-                r: "14",
+                r: "15.125",
             }
             if phase == ClipPhase::Playing {
                 circle {
-                    class: "beet-clip-ring stroke-beet-accent-text",
+                    class: "beet-clip-ring stroke-beet-leaf-text",
                     style: "--beet-clip-duration: {seconds}s",
                     cx: "16",
                     cy: "16",
-                    r: "14",
+                    r: "15.125",
                     path_length: "100",
                 }
             }
@@ -347,7 +347,7 @@ fn ClipRing(phase: ClipPhase, seconds: u32) -> Element {
                     class: "origin-center animate-spin motion-reduce:animate-none stroke-current",
                     cx: "16",
                     cy: "16",
-                    r: "14",
+                    r: "15.125",
                     path_length: "100",
                     stroke_dasharray: "25 75",
                     stroke_linecap: "round",

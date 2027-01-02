@@ -8,9 +8,9 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
     classify_guard_mode, format_duration, protection_kind_label, use_player, CoverArtMode, DecisionSong,
-    GuardModalMode, IconDiscover, IconInfo, IconListMusic, IconListPlus,
-    IconLoader, IconPencil, IconPlay, IconRadio, IconRefreshCw, IconShare2, IconShieldAlert,
-    IconShieldCheck, IconTrash2, IconX, PlayerTrack, SongDecision, StarStrip,
+    GuardModalMode, IconDiscover, IconInfo, IconListPlus, IconListStart,
+    IconLoader, IconPencil, IconRadio, IconRefreshCw, IconShare2, IconShieldAlert,
+    IconShieldCheck, IconTrash2, IconX, PlayPill, PlayerTrack, SongDecision, StarStrip,
     StarStripSize, TextTabs, TrackSoundProfileSection, UndoNotices, UndoPlace,
 };
 
@@ -433,12 +433,10 @@ fn InspectorTabBody(
                     if show_playback_actions {
                         div { class: "space-y-2",
                             if let Some(play_cb) = on_play_inspected {
-                                button {
-                                    r#type: "button",
-                                    class: "w-full inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-3 rounded-full bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 text-[12px] font-semibold cursor-pointer transition-[filter]",
-                                    onclick: move |_| play_cb.call(track_play_now.clone()),
-                                    IconPlay { size: 13, filled: true }
-                                    span { "{t.player_play_now()}" }
+                                PlayPill {
+                                    word: t.player_play_now(),
+                                    class: "w-full",
+                                    onclick: move |()| play_cb.call(track_play_now.clone()),
                                 }
                             }
                             if on_play_next_inspected.is_some() || on_add_to_queue_inspected.is_some() {
@@ -448,7 +446,7 @@ fn InspectorTabBody(
                                             r#type: "button",
                                             class: "flex-auto min-w-fit inline-flex items-center justify-center gap-1.5 min-h-[44px] sm:min-h-[36px] py-1.5 px-2 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary hover:border-beet-leaf-solid/40 hover:text-beet-leaf-text text-[12px] font-medium whitespace-nowrap cursor-pointer transition-colors",
                                             onclick: move |_| play_next_cb.call(track_play_next.clone()),
-                                            IconListMusic { size: 13 }
+                                            IconListStart { size: 13 }
                                             span { class: "truncate", "{t.player_play_next()}" }
                                         }
                                     }

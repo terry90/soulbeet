@@ -4,8 +4,8 @@ use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
 use crate::{
-    mix_sleeve_theme, render_mix_sleeve_stage, use_press_place, IconCheck, IconChevronDown,
-    IconChevronUp, IconLoader, IconPlay, MixSleeveLayout,
+    mix_sleeve_theme, render_mix_sleeve_stage, try_use_player, use_press_place, DiscState,
+    IconCheck, IconChevronDown, IconChevronUp, InPlayer, MixSleeveLayout, PlayDisc,
 };
 
 /// Advance of each letter from space to tilde in Space Grotesk 600, in thousandths of the size.
@@ -101,17 +101,26 @@ pub fn MoodCard(
     starting: bool,
     /// Whether there is a library to play from.
     can_start: bool,
+    /// The mood in the player.
+    now: InPlayer,
     on_select: EventHandler<()>,
     on_play: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
     let theme = mix_sleeve_theme(sleeve);
     let mut place = use_press_place();
+    let player = try_use_player();
+    let play = if now.pauses() { t.mix_card_pause_aria(&title) } else { t.vibe_mood_play_title(&title) };
+    let state = match now {
+        _ if starting => DiscState::Loading,
+        InPlayer::No if !can_start => DiscState::Off,
+        now => now.into(),
+    };
     rsx! {
         div {
             "data-mix-sleeve-host": "true",
             "data-testid": "mood-card",
-            class: "relative h-[104px] min-w-0 rounded-[14px] border transition-[filter] duration-150 hover:brightness-110",
+            class: "relative h-[104px] min-w-0 rounded-[14px] border",
             style: "background:{theme.background};border-color:{theme.border};",
             div { class: "absolute inset-0 overflow-hidden rounded-[13px] pointer-events-none", "aria-hidden": "true",
                 {render_mix_sleeve_stage(sleeve, &format!("mood-{sleeve}"), MixSleeveLayout::Wide, false, true)}
@@ -129,33 +138,24 @@ pub fn MoodCard(
                 onclick: move |_| on_select.call(()),
             }
             if selected {
-                div { class: "absolute -inset-px rounded-[14px] border-[3px] border-beet-accent-text pointer-events-none" }
-                span { class: "absolute left-[11px] top-[11px] size-[24px] rounded-full bg-beet-accent-text text-beet-canvas inline-flex items-center justify-center pointer-events-none",
-                    IconCheck { size: 14 }
-                }
+                div { class: "absolute -inset-px rounded-[14px] border-2 border-beet-accent-text pointer-events-none" }
             }
             p { class: "absolute inset-x-[11px] bottom-[11px] text-[15px] max-[359px]:text-[14px] font-bold leading-[18px] text-beet-text-primary line-clamp-2 hyphens-manual pointer-events-none",
                 "{title}"
             }
             button {
                 r#type: "button",
-                aria_label: "{t.vibe_mood_play_title(&title)}",
-                title: "{t.vibe_mood_play_title(&title)}",
+                aria_label: "{play}",
+                title: "{play}",
                 aria_busy: starting,
-                aria_disabled: !can_start,
-                class: "absolute right-[7px] top-[7px] size-[44px] rounded-full inline-flex items-center justify-center cursor-pointer aria-disabled:cursor-not-allowed group/play",
+                aria_disabled: state == DiscState::Off,
+                class: "absolute right-[3px] top-[3px] size-[48px] rounded-full inline-flex items-center justify-center cursor-pointer aria-disabled:cursor-not-allowed group/play",
                 onclick: move |_| {
-                    if place.press() && can_start {
-                        on_play.call(());
+                    if place.press() && state != DiscState::Off {
+                        now.press(player, || on_play.call(()));
                     }
                 },
-                span { class: "size-[36px] rounded-full bg-black/55 text-white inline-flex items-center justify-center transition-colors group-hover/play:bg-black/75 group-aria-disabled/play:bg-black/55 group-aria-disabled/play:text-white/50",
-                    if starting {
-                        IconLoader { size: 16, class: "animate-spin motion-reduce:animate-none".to_string() }
-                    } else {
-                        IconPlay { size: 16, filled: true, class: "translate-x-px".to_string() }
-                    }
-                }
+                PlayDisc { state }
             }
         }
     }

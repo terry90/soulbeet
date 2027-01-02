@@ -13,7 +13,7 @@ use ui::i18n::{
 };
 use ui::soulbeet_i18n::use_locale_signal;
 use ui::{
-    friendly_error, normalize_mix_slug, partition_discover_mixes, use_i18n, use_player,
+    friendly_error, partition_discover_mixes, use_i18n, use_player,
     DiscoverSubPanel, IconChevronRight, IconLoader, IconRefreshCw, IconSlidersHorizontal, Locale,
     Modal, NewPick, NewPicks, NoNewPicks, TasteDnaBar, Translator,
 };
@@ -352,12 +352,6 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
 
     let visible_triage = studio.visible_triage_tracks();
     let triage_loading = !triage_loaded && visible_triage.is_empty();
-    let active_mix_norm = player.active_mix_slug().map(|s| normalize_mix_slug(&s));
-    let is_mix_active = |slug: &str| {
-        active_mix_norm
-            .as_deref()
-            .is_some_and(|a| a == normalize_mix_slug(slug))
-    };
 
     let open_taste_modal = {
         let culture = culture.clone();
@@ -708,7 +702,6 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                             if let Some(ref pack) = groups.seasonal {
                                 SeasonalSpotlightStrip {
                                     pack: pack.clone(),
-                                    is_active: is_mix_active(&pack.slug),
                                     on_play: move |slug| studio.play_contextual_mix(auth, player, slug),
                                     on_open: move |slug| {
                                         nav.push(Route::MixDetailPage { slug });
@@ -723,7 +716,6 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                             key: "disc-rn-{idx}-{mix.slug}",
                                             mix: mix.clone(),
                                             id_prefix: format!("disc-rn-{idx}"),
-                                            is_active: is_mix_active(&mix.slug),
                                             class: "shrink-0 w-[264px] sm:w-[280px] md:w-auto snap-start".to_string(),
                                             on_play: move |slug| studio.play_contextual_mix(auth, player, slug),
                                             on_open: move |slug| {
@@ -795,7 +787,6 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                             key: "disc-dm-{idx}-{mix.slug}",
                                             mix: mix.clone(),
                                             id_prefix: format!("disc-dm-{idx}"),
-                                            is_active: is_mix_active(&mix.slug),
                                             class: "shrink-0 w-[236px] md:w-auto snap-start".to_string(),
                                             on_play: move |slug| studio.play_contextual_mix(auth, player, slug),
                                             on_open: move |slug| {
@@ -819,7 +810,6 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                             key: "disc-roll-{idx}-{mix.slug}",
                                             mix: mix.clone(),
                                             id_prefix: format!("disc-roll-{idx}"),
-                                            is_active: is_mix_active(&mix.slug),
                                             class: "shrink-0 w-[216px] md:w-auto snap-start".to_string(),
                                             on_play: move |slug| studio.play_contextual_mix(auth, player, slug),
                                             on_open: move |slug| {
@@ -851,7 +841,6 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                     VaultSleeveCard {
                                         mix: fg.clone(),
                                         id_prefix: "disc-vault-fg".to_string(),
-                                        is_active: is_mix_active(&fg.slug),
                                         on_play: move |slug| studio.play_contextual_mix(auth, player, slug),
                                         on_open: move |slug| {
                                             nav.push(Route::MixDetailPage { slug });
@@ -862,7 +851,6 @@ pub fn DiscoverPage(#[props(default)] panel: Option<String>) -> Element {
                                     VaultSleeveCard {
                                         mix: fa.clone(),
                                         id_prefix: "disc-vault-fa".to_string(),
-                                        is_active: is_mix_active(&fa.slug),
                                         on_play: move |slug| studio.play_contextual_mix(auth, player, slug),
                                         on_open: move |slug| {
                                             nav.push(Route::MixDetailPage { slug });

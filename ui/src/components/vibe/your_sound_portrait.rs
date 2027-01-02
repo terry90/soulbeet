@@ -9,7 +9,7 @@ use shared::vibe::{VibeFilter, YourSoundPortrait};
 use soulbeet_i18n::{format as i18n_format, use_i18n};
 
 use crate::{
-    ArtFallbackKind, CoverImage, IconPlay, IconRefreshCw, IconSlidersHorizontal, IconTrendingUp,
+    ArtFallbackKind, CoverImage, IconRefreshCw, IconSlidersHorizontal, IconTrendingUp,
     OfflineMessage,
 };
 
@@ -181,7 +181,7 @@ pub fn YourSoundPortraitPanel(
                     r#type: "button",
                     class: "inline-flex items-center justify-center gap-2 h-10 px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12.5px] font-bold hover:brightness-105 cursor-pointer transition-[filter] shrink-0",
                     onclick: move |_| on_open_play_a_mood.call(core_sound_filter.clone()),
-                    IconPlay { size: 13, filled: true }
+                    IconSlidersHorizontal { size: 16 }
                     span { "{t.vibe_portrait_mix_core_cta()}" }
                 }
             }

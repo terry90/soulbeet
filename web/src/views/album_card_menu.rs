@@ -26,7 +26,7 @@ pub fn AlbumCardMenu(
             title: name.clone(),
             subtitle: artist.clone(),
             StudioMenuItem {
-                icon: rsx! { IconPlay { size: 16 } },
+                icon: rsx! { IconPlay { size: 16, filled: true } },
                 label: t.library_play_album(),
                 on_pick: on_play,
             }

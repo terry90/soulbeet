@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use dioxus::prelude::*;
 
+use super::in_player::STARTED;
 use super::{PlayerCommand, PlayerContext, PlayerState, PlayerTrack, QueueItemOrigin};
 
 /// Songs that left for good since the queue was put aside. Not part of [`Preview`], because the
@@ -220,6 +221,7 @@ impl PlayerContext {
             let state = state.peek();
             (state.behind_picks(*self.position_secs.peek()), state.queue_epoch, state.queue_waits())
         };
+        let before = STARTED.peek().clone();
         start();
         let started = {
             let state = state.peek();
@@ -230,6 +232,7 @@ impl PlayerContext {
                 GONE.write().clear();
             }
             state.write().begin_preview(behind);
+            *STARTED.write() = before;
         }
     }
 

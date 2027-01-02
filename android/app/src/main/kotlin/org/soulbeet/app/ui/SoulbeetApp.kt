@@ -94,6 +94,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
@@ -148,12 +149,10 @@ import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
 import org.soulbeet.app.ui.components.LocalClips
 import org.soulbeet.app.ui.components.LocalPageEnd
 import org.soulbeet.app.ui.components.MultiListenerGuardSheet
-import org.soulbeet.app.ui.components.MiniPlayerMint
 import org.soulbeet.app.ui.components.MusicStrip
 import org.soulbeet.app.ui.components.PickNoticeCard
 import org.soulbeet.app.ui.components.PickNoticeTime
 import org.soulbeet.app.ui.components.PickNoticePopup
-import org.soulbeet.app.ui.components.PlayControlIcon
 import org.soulbeet.app.ui.components.PlaybackNoticeLine
 import org.soulbeet.app.ui.components.PlaybackSeekBar
 import org.soulbeet.app.ui.components.SeamLightBar
@@ -167,7 +166,6 @@ import org.soulbeet.app.ui.components.hidesSongTools
 import org.soulbeet.app.ui.components.noticeWords
 import org.soulbeet.app.ui.components.overlapping
 import org.soulbeet.app.ui.components.playControl
-import org.soulbeet.app.ui.components.switchedOff
 import org.soulbeet.app.ui.components.forPlaylist
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.findActivity
@@ -216,6 +214,9 @@ import org.soulbeet.media.PlaybackFailure
 import org.soulbeet.media.PlaybackNotice
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import org.soulbeet.app.playsSong
+import org.soulbeet.app.ui.components.PlayControlDisc
+import org.soulbeet.app.ui.components.PlaySize
 
 @Composable
 fun SoulbeetApp(
@@ -508,6 +509,7 @@ private fun MainStudioShell(
         CatalogActions(
             pressSong = viewModel::pressRemoteTrack,
             pressAlbum = viewModel::pressRemoteAlbum,
+            playAlbum = viewModel::playRemoteAlbum,
             getSong = viewModel::getRemoteTrack,
             getAlbum = viewModel::downloadRemoteAlbum,
             chooseSong = viewModel::openDownloadOptions,
@@ -687,7 +689,7 @@ private fun MainStudioShell(
                         bottomContentPadding = contentPadding,
                         onResumeItem = viewModel::resumeItem,
                         onOpenMix = viewModel::openMixDetail,
-                        onPlayMix = viewModel::playContextualMix,
+                        onPlayMix = viewModel::pressMix,
                         onOpenTriage = { viewModel.selectTab(AppTab.DISCOVER) },
                         onOpenPlaylist = viewModel::openPlaylistDetail,
                         onPlayTrack = { track -> viewModel.playTrack(track, sourceLabel = quickPlayLabel) },
@@ -710,7 +712,8 @@ private fun MainStudioShell(
                     artAuthority = viewModel.artAuthority,
                     bottomContentPadding = contentPadding,
                     onOpenMix = viewModel::openMixDetail,
-                    onPlayMix = viewModel::playContextualMix,
+                    onPlayMix = viewModel::pressMix,
+                    onStartMix = viewModel::playContextualMix,
                     onRefreshDiscover = viewModel::refreshDiscoverNow,
                     onGoOnline = { viewModel.setOfflineOnly(false) },
                     onPreviewTriageCard = viewModel::playTriageFrom,
@@ -788,6 +791,7 @@ private fun MainStudioShell(
                     onClearRecents = viewModel::clearRecentSearches,
                     onSelectFilter = viewModel::setSearchFilter,
                     onPlayTrack = { track -> viewModel.playTrack(track, sourceLabel = "Search") },
+                    onPressTrack = viewModel::pressSearchTrack,
                     onAddToPlaylist = viewModel::openAddToPlaylist,
                     onShareTrack = viewModel::openShareTrack,
                     onPlayNextTrack = viewModel::enqueueTrackNext,
@@ -812,7 +816,7 @@ private fun MainStudioShell(
                         onShowAll = { viewModel.setSearchFilter(SearchFilter.ALL) },
                     ),
                     onOpenMix = viewModel::openMixDetail,
-                    onPlayMix = viewModel::playContextualMix,
+                    onPlayMix = viewModel::pressMix,
                 )
 
                 AppTab.LIBRARY -> LibraryScreen(
@@ -1415,6 +1419,7 @@ private fun MainStudioShell(
             onPlayNextAll = viewModel::enqueueSharedBatchNext,
             onAddAllToQueue = viewModel::enqueueSharedBatchLast,
             onOpenAlbum = viewModel::openSharedBatchAlbum,
+            playsSong = state::playsSong,
             onPlayTrack = viewModel::playSharedBatchTrack,
             onPlayTrackNext = viewModel::enqueueSharedBatchTrackNext,
             onAddTrackToQueue = viewModel::enqueueSharedBatchTrackLast,
@@ -1680,17 +1685,22 @@ internal fun SoulbeetTopAppBar(
 internal const val MiniPlayerHighlightAlpha = 0.13f
 
 @Composable
-private fun Modifier.playerHighlight(alpha: Float, verticalInset: Dp): Modifier {
+private fun Modifier.playerHighlight(alpha: Float, verticalInset: Dp, aroundDisc: Boolean = false): Modifier {
     val opacity = animateFloatAsState(alpha, tween(90), label = "Mini-player highlight")
     return drawBehind {
         if (opacity.value > 0f) {
+            val color = Color.White.copy(alpha = opacity.value)
             val inset = verticalInset.toPx()
-            drawRoundRect(
-                color = Color.White.copy(alpha = opacity.value),
-                topLeft = Offset(0f, -inset),
-                size = Size(size.width, size.height + 2 * inset),
-                cornerRadius = CornerRadius(14.dp.toPx()),
-            )
+            if (aroundDisc) {
+                drawCircle(color, size.minDimension / 2 + inset)
+            } else {
+                drawRoundRect(
+                    color = color,
+                    topLeft = Offset(0f, -inset),
+                    size = Size(size.width, size.height + 2 * inset),
+                    cornerRadius = CornerRadius(14.dp.toPx()),
+                )
+            }
         }
     }
 }
@@ -1701,6 +1711,7 @@ internal fun Modifier.playerFeedback(
     rowActive: Boolean,
     verticalInset: Dp = 0.dp,
     padding: PaddingValues = PaddingValues(0.dp),
+    aroundDisc: Boolean = false,
 ): Modifier {
     val pointer = remember { MutableInteractionSource() }
     val hovered by pointer.collectIsHoveredAsState()
@@ -1713,7 +1724,7 @@ internal fun Modifier.playerFeedback(
         hovered -> 0.085f
         else -> 0f
     }
-    return playerHighlight(opacity, verticalInset).padding(padding).hoverable(pointer)
+    return playerHighlight(opacity, verticalInset, aroundDisc).padding(padding).hoverable(pointer)
 }
 
 /** Can neither be seen nor pressed, and nothing beside it moves. */
@@ -1730,14 +1741,16 @@ private fun Modifier.reachingBeside(free: Dp): Modifier = if (free == 0.dp) this
 }
 
 /**
- * Lets the row reach over its end, so that the sign of Play ends 10 dp inside, as far as the cover
- * begins on the other side. It takes no value: a new one would be measured again under the pointer.
+ * Lets the row reach to the edge of the bar, so that the button of Play is there as well. It takes
+ * no value: a new one would be measured again under the pointer.
  */
 private fun Modifier.reachingToTheEdge(): Modifier = layout { measurable, constraints ->
-    val width = constraints.maxWidth + 8.5.dp.roundToPx()
+    val width = constraints.maxWidth + MiniPlayerSide.roundToPx()
     val row = measurable.measure(constraints.copy(minWidth = width, maxWidth = width))
     layout(constraints.maxWidth, row.height) { row.placeRelative(0, 0) }
 }
+
+private val MiniPlayerSide = 2.dp
 
 // The 48 dp targets reach above the 44 dp row.
 private val MiniPlayerReach = 4.dp
@@ -1749,9 +1762,12 @@ private fun MiniPlayerButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
+    /** Set for a disc: how far it stays away from the end of the 48 dp. */
+    discEnd: Dp? = null,
     content: @Composable () -> Unit,
 ) {
     val action = remember { MutableInteractionSource() }
+    val end = discEnd ?: 4.dp
     Box(
         modifier = modifier
             .then(MiniPlayerOverlap)
@@ -1763,8 +1779,9 @@ private fun MiniPlayerButton(
                 role = Role.Button,
                 onClick = onClick,
             )
-            .padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 2.dp)
-            .playerFeedback(action, rowActive),
+            .padding(start = 8.dp - end, end = end, top = 6.dp, bottom = 2.dp)
+            // Its highlight has to be seen around the disc.
+            .playerFeedback(action, rowActive, verticalInset = if (discEnd == null) 0.dp else 2.dp, aroundDisc = discEnd != null),
         contentAlignment = Alignment.Center,
     ) {
         content()
@@ -1839,9 +1856,8 @@ internal fun MiniPlayer(
     var playerHeightPx by remember { mutableIntStateOf(0) }
 
     BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("MiniPlayerCard")) {
-        // The name of the song keeps at least 80 dp. The button is in the full player as well.
+        // The button is in the full player as well.
         val showConnect = !state.config.offlineOnly && maxWidth >= 336.dp
-        val nameEnds = if (showConnect && maxWidth < 344.dp) 4.dp else 12.dp
         val song = state.playingSong
         val compact = maxWidth <= 276.dp
         // The cover, the line above it and the progress begin here.
@@ -1849,6 +1865,10 @@ internal fun MiniPlayer(
         val artistStyle = if (compact) type.bodySm.copy(fontSize = 12.sp, lineHeight = 16.sp) else type.bodySm
         // Drop and Keep have their two places with every song and with none.
         val songPlaces = 2
+        val nameStarts = if (compact) 4.dp else 8.dp
+        // Before the name of the song has less than 80 dp, its highlight ends with it.
+        val nameEnds = (maxWidth - MiniPlayerSide * 2 - nameStarts * 2 - 44.dp - 48.dp * (1 + songPlaces + if (showConnect) 1 else 0) - 80.dp)
+            .coerceIn(0.dp, 12.dp)
         val message = rememberMiniPlayerMessage(maxWidth - if (compact) 66.dp else 82.dp, showConnect, songPlaces, artistStyle)
         // A reason reaches into the places beside it. Their buttons go, nothing moves.
         val connectGivesWay = showConnect && notice.hidesSongTools && !message.castStays
@@ -1900,7 +1920,7 @@ internal fun MiniPlayer(
                         )
                     }
                     .clickable(interactionSource = expand, indication = null, role = Role.Button, onClick = onExpand)
-                    .padding(start = 2.dp, end = 2.dp, top = topPadding)
+                    .padding(start = MiniPlayerSide, end = MiniPlayerSide, top = topPadding)
                     .playerHighlight(if (rowActive) MiniPlayerHighlightAlpha else 0f, trackPadding)
                     .reachingToTheEdge(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1914,7 +1934,7 @@ internal fun MiniPlayer(
                             target = expand,
                             rowActive = rowActive,
                             verticalInset = trackPadding,
-                            padding = if (compact) PaddingValues(horizontal = 4.dp) else PaddingValues(start = 8.dp, end = nameEnds),
+                            padding = PaddingValues(start = nameStarts, end = nameEnds),
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -1928,7 +1948,7 @@ internal fun MiniPlayer(
                             shape = SoulbeetShapes.xs,
                             onArtworkTint = onArtworkTint,
                         )
-                        Spacer(modifier = Modifier.width(if (compact) 6.dp else 10.dp))
+                        Spacer(modifier = Modifier.width(nameStarts))
                     }
 
                     Column(
@@ -2017,21 +2037,19 @@ internal fun MiniPlayer(
 
                 val showPause = pb.isPlaying || (!isRemote && pb.playWhenReady && (pb.isBuffering || pb.isSeekPending))
                 val play = playControl(notice, pb.title, showPause)
+                val isAway = state.awayDevice != null
                 MiniPlayerButton(
                     rowActive = rowActive,
-                    modifier = Modifier.switchedOff(state.awayDevice != null),
+                    modifier = Modifier.semantics { if (isAway) disabled() },
                     enabled = play.enabled,
+                    // The disc ends as far inside as the cover begins on the other side.
+                    discEnd = inside - 2.dp,
                     onClick = {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                         play.press(onTogglePlayPause, onRecover)
                     },
                 ) {
-                    PlayControlIcon(
-                        control = play,
-                        tint = if (idle && pb.queueTrackIds.isEmpty()) MiniPlayerSecondary else MiniPlayerMint,
-                        size = 28.dp,
-                        modifier = Modifier.alpha(play.alpha),
-                    )
+                    PlayControlDisc(play, PlaySize.MINI, isOff = isAway || (idle && pb.queueTrackIds.isEmpty()))
                 }
             }
             if (idle) {

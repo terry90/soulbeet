@@ -725,7 +725,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                                                 cover_art_url: track.cover_art_url.clone(),
                                                 duration_secs: track.duration_secs,
                                                 codec_badge: track.codec_badge.clone(),
-                                                is_playing: !track.id.is_empty() && player.is_track_playing(&track.id),
+                                                now: player.song_in_player(&track.id),
                                                 state: row_state,
                                                 on_play: move |_| {
                                                     player.play_queue(all.clone(), idx);

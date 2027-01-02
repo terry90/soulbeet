@@ -1,7 +1,7 @@
 import SoulbeetCore
 import SwiftUI
 
-/// A mix in its own colors. The green button plays it, the rest opens it.
+/// A mix in its own colors. The round button plays it, the rest opens it.
 struct MixCard: View {
     enum Shape {
         /// From edge to edge.
@@ -32,7 +32,8 @@ struct MixCard: View {
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)
         .accessibilitySortPriority(1)
-        .overlay(alignment: shape == .strip ? .trailing : .bottomTrailing) { playButton.padding(shape == .strip ? 14 : 10) }
+        // The smaller disc stands in a larger place to press.
+        .overlay(alignment: shape == .strip ? .trailing : .bottomTrailing) { playButton.padding(isSeasonal(mix) ? 14 : 10) }
         // The name comes before its button.
         .accessibilityElement(children: .contain)
     }
@@ -87,12 +88,12 @@ struct MixCard: View {
     }
 
     private var playButton: some View {
-        let isPlaying = services.isPlaying(mix)
+        let sign = services.sign(of: mix)
         return Button { services.play(mix: mix) } label: {
-            PlayCircle(isPlaying: isPlaying, size: shape == .small ? 38 : 44).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
+            PlayDisc(size: .item, sign: sign).frame(minWidth: 44, minHeight: 44).contentShape(.rect)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(isPlaying ? "Pause" : "Play") \(mix.name)")
+        .accessibilityLabel("\(sign.word) \(mix.name)")
     }
 }
 

@@ -136,7 +136,7 @@ class ClipButtonTest {
     private fun showSearch() = show(MUSIC_RESULTS) {
         SearchScreen(
             state = state, artAuthority = "test", bottomContentPadding = PaddingValues(bottom = 56.dp),
-            onSubmitQuery = {}, onClearRecents = {}, onSelectFilter = {}, onPlayTrack = {}, onAddToPlaylist = {},
+            onSubmitQuery = {}, onClearRecents = {}, onSelectFilter = {}, onPlayTrack = {}, onPressTrack = {}, onAddToPlaylist = {},
             onShareTrack = {}, onOpenAlbum = {}, onOpenArtist = {}, onOpenPlaylist = {}, catalog = actions,
             onSearchDeepCatalog = {}, noticeActions = CatalogNoticeActions({}, {}, {}, {}, {}, {}),
         )
