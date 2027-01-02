@@ -370,11 +370,13 @@ test('an open menu keeps its size when the copy ends', async ({ context, page })
 });
 
 test('a playlist called like a mix keeps its own cover and menu, and only a mix has the cover of one', async ({ context, page }) => {
-  const sleeve = page.getByRole('main').locator('[id*="detail-pl-p"]');
+  const main = page.getByRole('main');
+  const header = main.locator('section').filter({ has: page.getByRole('heading', { level: 1 }) });
+  const sleeve = header.locator('[data-mix-sleeve-host]');
   await openLibrary(context, page, undefined, 'The drive to work, after Soulbeet Discovery', 'Drive Mix');
   await page.goto('/playlist/p');
-  await expect(page.getByRole('heading', { name: 'Drive Mix' })).toBeVisible();
-  await page.getByRole('main').getByRole('button', { name: 'Playlist actions', exact: true }).click();
+  await expect(header.getByRole('heading', { name: 'Drive Mix' })).toBeVisible();
+  await header.getByRole('button', { name: 'Playlist actions', exact: true }).click();
   await expect(page.getByRole('menuitem')).toHaveText(['Rename / Edit', 'Duplicate', 'Delete Playlist']);
   await expect(sleeve).toHaveCount(0);
 
@@ -385,7 +387,10 @@ test('a playlist called like a mix keeps its own cover and menu, and only a mix 
       : { playlist: { ...mix, entry: songs } }));
   });
   await page.goto('/playlist/p');
-  await expect(sleeve).not.toHaveCount(0);
+  await expect(header.getByRole('heading', { name: 'Deep Focus' })).toBeVisible();
+  const artwork = sleeve.locator('img');
+  await expect(artwork).toBeVisible();
+  await artwork.evaluate((image: HTMLImageElement) => image.decode());
 });
 
 test('a playlist of another listener can be copied, not changed', async ({ context, page }) => {
