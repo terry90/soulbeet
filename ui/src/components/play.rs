@@ -3,7 +3,7 @@
 use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
-use crate::{try_use_player, ChangingWords, IconLoader, IconPause, IconPlay, InPlayer, PlayingBars};
+use crate::{try_use_player, IconLoader, IconPause, IconPlay, InPlayer, PlayingBars};
 
 /// The player, main action, and the item that is playing.
 pub(crate) const SOLID: &str = "bg-beet-leaf-solid text-beet-leaf-ink";
@@ -182,16 +182,13 @@ pub fn MixPlay(
     }
 }
 
-/// The main Play of a page, a sheet or a wide card.
+/// The main Play of a page or a sheet.
 #[component]
 pub fn PlayPill(
     #[props(into)] word: String,
     /// What it plays, where the page around it does not say so.
     #[props(default, into)]
     name: Option<String>,
-    /// For a card that shows when its own mix plays.
-    #[props(default)]
-    now: Option<InPlayer>,
     #[props(default)] disabled: bool,
     /// The press was heard and its songs are on the way.
     #[props(default)]
@@ -201,8 +198,7 @@ pub fn PlayPill(
     onclick: EventHandler<()>,
 ) -> Element {
     let t = use_i18n();
-    let pauses = now.is_some_and(InPlayer::pauses);
-    let label = name.map(|name| if pauses { t.mix_card_pause_aria(&name) } else { t.mix_card_play_aria(&name) });
+    let label = name.map(|name| t.mix_card_play_aria(&name));
     rsx! {
         button {
             r#type: "button",
@@ -225,18 +221,6 @@ pub fn PlayPill(
             if loading {
                 IconLoader { size: 16 }
                 span { class: "min-w-0 truncate", "{word}" }
-            } else if now.is_some() {
-                ChangingWords {
-                    words: vec![word.clone(), t.player_pause().to_string()],
-                    showing: if pauses { t.player_pause().to_string() } else { word },
-                    icon: rsx! {
-                        if pauses {
-                            IconPause { size: 16, filled: true }
-                        } else {
-                            IconPlay { size: 16, filled: true }
-                        }
-                    },
-                }
             } else {
                 PlayWord { word }
             }

@@ -81,22 +81,20 @@ fn a_song_without_a_button_shows_bars_or_a_triangle_and_never_a_pause_sign() {
 }
 
 #[test]
-fn a_busy_main_button_takes_no_press_and_a_card_names_what_it_pauses() {
+fn a_busy_main_button_takes_no_press() {
     thread_local!(static PRESSES: Cell<u8> = const { Cell::new(0) });
     let mut dom = VirtualDom::new(|| {
         let onclick = |()| PRESSES.set(PRESSES.get() + 1);
         rsx! {
             PlayPill { word: "Play", name: "one", onclick }
             PlayPill { word: "Play", name: "two", loading: true, onclick }
-            PlayPill { word: "Play", name: "three", now: InPlayer::Playing, onclick }
         }
     });
     let buttons = Buttons::of(&mut dom);
     click(&mut dom, buttons.named("Play two"));
     assert_eq!(PRESSES.get(), 0);
     click(&mut dom, buttons.named("Play one"));
-    click(&mut dom, buttons.named("Pause three"));
-    assert_eq!(PRESSES.get(), 2);
+    assert_eq!(PRESSES.get(), 1);
 }
 
 thread_local! {

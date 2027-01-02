@@ -3,8 +3,8 @@ use shared::recommendation::CultureSteering;
 use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::{
-    mix_sleeve_theme, render_mix_sleeve_stage, try_use_player, IconCloudCheck, IconDownload,
-    InPlayer, MixSleeveLayout, PlayPill,
+    mix_sleeve_theme, render_mix_sleeve_stage, try_use_player, DiscState, IconCloudCheck,
+    IconDownload, InPlayer, MixSleeveLayout, PlayDiscButton,
 };
 
 /// Formats the localized cultural mix ratio pill (e.g. `45% FR · 55% INTL`).
@@ -323,12 +323,22 @@ pub fn SeasonalHeroCard(
             }
 
             div { class: "relative z-10 p-5 sm:p-6 flex flex-col justify-between gap-4",
-                div { class: "max-w-xl space-y-1.5",
-                    h2 { class: "text-[24px] sm:text-[30px] font-bold leading-[1.12] tracking-[-0.025em] text-beet-text-primary",
-                        "{title}"
-                    }
-                    p { class: "text-[13px] sm:text-[14px] text-beet-text-secondary leading-[1.45]",
-                        "{subtitle}"
+                div { class: "space-y-1.5",
+                    div { class: "flex items-center justify-between gap-4",
+                        div { class: "min-w-0 max-w-xl space-y-1.5",
+                            h2 { class: "text-[24px] sm:text-[30px] font-bold leading-[1.12] tracking-[-0.025em] text-beet-text-primary",
+                                "{title}"
+                            }
+                            p { class: "text-[13px] sm:text-[14px] text-beet-text-secondary leading-[1.45]",
+                                "{subtitle}"
+                            }
+                        }
+                        PlayDiscButton {
+                            name: title.clone(),
+                            state: if play_disabled { DiscState::Off } else { now.into() },
+                            class: "-mr-[6px]",
+                            onclick: move |()| now.press(player, || on_play.call(())),
+                        }
                     }
                     div { class: "pt-1 flex flex-wrap items-center gap-x-2 gap-y-1.5 tabular-nums-mono text-[11px] font-semibold uppercase tracking-[0.05em]",
                         if let Some(ref prep) = clean_preparing {
@@ -352,13 +362,6 @@ pub fn SeasonalHeroCard(
                 if show_inline_controls {
                     div { class: "flex flex-wrap items-center justify-between gap-2.5",
                         div { class: "flex flex-wrap items-center gap-2",
-                            PlayPill {
-                                word: t.discover_culture_play_mix(),
-                                name: title.clone(),
-                                now,
-                                disabled: play_disabled,
-                                onclick: move |()| now.press(player, || on_play.call(())),
-                            }
                             if let Some(pin_cb) = on_pin_offline {
                                 button {
                                     r#type: "button",
@@ -423,6 +426,61 @@ pub fn SeasonalHeroCard(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::simple::testing::opening_tag;
+    use crate::PlayDisc;
+
+    /// The card as desktop shows it.
+    #[component]
+    fn WithControls(track_count: u32, now: InPlayer) -> Element {
+        rsx! {
+            SeasonalHeroCard {
+                title: "Christmas Mix",
+                subtitle: "Festive mix",
+                mix_slug: "winter_holiday",
+                track_count,
+                local_ratio: 0.45,
+                now,
+                on_play: |_| {},
+                on_pin_offline: |_| {},
+                on_steer: |_| {},
+            }
+        }
+    }
+
+    #[test]
+    fn play_is_the_disc_of_the_other_cards_and_only_the_playing_mix_is_green() {
+        for (track_count, now, label, state) in [
+            (24, InPlayer::No, "Play Christmas Mix", DiscState::Play),
+            (24, InPlayer::Playing, "Pause Christmas Mix", DiscState::Pause),
+            (24, InPlayer::Paused, "Play Christmas Mix", DiscState::Play),
+            (0, InPlayer::No, "Play Christmas Mix", DiscState::Off),
+        ] {
+            let mut card = VirtualDom::new_with_props(WithControls, WithControlsProps { track_count, now });
+            card.rebuild_in_place();
+            let html = dioxus_ssr::render(&card);
+            let mut disc = VirtualDom::new_with_props(|state| rsx! { PlayDisc { state } }, state);
+            disc.rebuild_in_place();
+            assert!(html.contains(&dioxus_ssr::render(&disc)), "{state:?}: {html}");
+            assert_eq!(html.contains("bg-beet-leaf-solid"), now.pauses(), "{state:?}: {html}");
+            let button = opening_tag(&html, &format!("aria-label=\"{label}\""));
+            assert_eq!(button.contains(" disabled=true"), state == DiscState::Off, "{button}");
+        }
+    }
+
+    #[test]
+    fn the_line_that_grows_with_the_status_is_not_beside_the_disc() {
+        let html = {
+            let mut card = VirtualDom::new_with_props(
+                WithControls,
+                WithControlsProps { track_count: 24, now: InPlayer::No },
+            );
+            card.rebuild_in_place();
+            dioxus_ssr::render(&card)
+        };
+        let [title, disc, status] =
+            ["Festive mix", "aria-label=\"Play Christmas Mix\"", "24 TRACKS"].map(|part| html.find(part).expect(part));
+        assert!(title < disc && disc < status, "{html}");
+    }
 
     #[test]
     fn formats_culture_split_cleanly() {
@@ -515,6 +573,9 @@ mod tests {
 
     #[test]
     fn preparing_seasonal_hero_respects_three_state_grammar_and_disables_play_when_empty() {
+        let play_is_off = |html: &str| {
+            opening_tag(html, "aria-label=\"Play Christmas Mix\"").contains(" disabled=true")
+        };
         // Active preparing pulses
         let mut dom_active = VirtualDom::new(|| {
             rsx! {
@@ -536,7 +597,7 @@ mod tests {
         let html_active = dioxus_ssr::render(&dom_active);
         assert!(html_active.contains("Downloading 2/15"), "{html_active}");
         assert!(html_active.contains("animate-pulse"), "{html_active}");
-        assert!(html_active.contains("disabled"), "{html_active}");
+        assert!(play_is_off(&html_active), "{html_active}");
         assert!(!html_active.contains("0 TRACKS"), "{html_active}");
 
         // Queued hero does NOT pulse and includes status in aria-label when detail route is set
@@ -589,6 +650,6 @@ mod tests {
         assert!(!html_pending.contains("animate-pulse"), "{html_pending}");
         assert!(html_pending.contains("bg-beet-text-tertiary"), "{html_pending}");
         assert!(html_pending.contains("border-beet-border-default"), "{html_pending}");
-        assert!(html_pending.contains("disabled"), "{html_pending}");
+        assert!(play_is_off(&html_pending), "{html_pending}");
     }
 }

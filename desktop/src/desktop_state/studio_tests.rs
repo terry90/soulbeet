@@ -1399,6 +1399,22 @@ async fn discover_shows_the_mix_of_the_listener_before_the_one_of_somebody_else(
     assert!(!app.html().contains("Bob's Christmas"), "{}", app.html());
 }
 
+#[tokio::test]
+async fn play_on_a_seasonal_mix_that_is_still_filled_says_so() {
+    let mix = json!({
+        "slug": "winter_holiday", "kind": "seasonal", "i18n_key": "", "owned_pct": 40,
+        "exclude_from_core_taste": true, "track_count": 4, "target_tracks": 25,
+        "preparation_state": "preparing", "preparation_phase": "Downloading",
+    });
+    let mut library = Library::default();
+    library.replies.insert("/api/discovery/contextual-mixes", (200, json!([mix])));
+    let mut app = App::with_page(library, || rsx! { crate::views::discover::DiscoverView {} }).await;
+    app.until("the card", |app| app.has_button("Play Christmas Mix")).await;
+    app.click("Play Christmas Mix");
+    let notice = app.t().mix_prep_still_preparing_notice("Christmas Mix");
+    app.until(&notice, |app| app.html().contains(&notice)).await;
+}
+
 /// What the page of a playlist and its menu offer.
 #[tokio::test]
 async fn a_playlist_of_the_listener_named_like_a_mix_keeps_its_name_and_its_menu() {

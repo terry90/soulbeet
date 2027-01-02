@@ -458,9 +458,11 @@ pub fn DiscoverView() -> Element {
                         .clone()
                         .unwrap_or_else(|| local_code.clone());
                     let slug_steer = prep_pack.slug.clone();
+                    let title = format_mix_title_localized(&prep_pack, t);
+                    let notice = t.mix_prep_still_preparing_notice(&title);
                     rsx! {
                         SeasonalHeroCard {
-                            title: format_mix_title_localized(&prep_pack, t),
+                            title,
                             subtitle: format_mix_subtitle_localized(&prep_pack, t),
                             window_badge: format_mix_window_badge_localized(&prep_pack, t),
                             mix_slug: Some(prep_pack.slug.clone()),
@@ -472,7 +474,7 @@ pub fn DiscoverView() -> Element {
                             preparing_label: format_mix_prep_status_localized(&prep_pack, t),
                             preparing_active: prep_pack.is_actively_preparing(),
                             preparing_queued: prep_pack.is_queued(),
-                            on_play: move |_| {},
+                            on_play: move |_| studio.show_notice(notice.clone()),
                             on_steer: move |next| {
                                 steering.set(next);
                                 studio.steer_seasonal_pack(slug_steer.clone(), next);
