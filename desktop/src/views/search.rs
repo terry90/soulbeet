@@ -3,8 +3,6 @@
 
 mod library;
 
-use std::collections::HashMap;
-
 use client_core::catalog::catalog_miss;
 use client_core::models::{LocalAlbum, RemoteCatalogTrack};
 use client_core::SoulbeetCore;
@@ -304,8 +302,6 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
         }
         place.open(shows, row, known);
     };
-    // What the library calls the albums of the catalog that were played here.
-    let mut played_albums = use_signal(HashMap::<String, String>::new);
     let play_album = use_callback(move |album: CatalogAlbum| {
         let Some(core) = studio.core.peek().clone() else {
             return;
@@ -324,7 +320,7 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
             };
             let tracks = load_tracks_for_album(&core, &owned.id).await;
             if player.music_choice() == choice {
-                played_albums.write().insert(album.id, owned.id.clone());
+                albums.found_as(&album, owned.id.clone());
                 studio.start_album(player, &owned.id, |studio| {
                     studio.play_collection(player, tracks, 0, &owned.name);
                 });
@@ -362,9 +358,8 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
             PageOf::Album { album: shown, tracks } if shown.id == album.id => tracks.as_deref(),
             _ => None,
         });
-        let owned = played_albums.read().get(&album.id).cloned();
         let state = CatalogState {
-            now: owned.map(|id| player.album_in_player(&id)).unwrap_or_default(),
+            now: albums.in_player(album, player),
             ..albums.state(album, songs.unwrap_or_default(), &on_its_way.read())
         };
         let query = DownloadQuery::new(Vec::new()).album(album.to_album());

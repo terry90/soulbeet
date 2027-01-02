@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::{
     format_duration, use_i18n, ArtFallbackKind, CoverImage, DiscState, InPlayer,
     PlayDiscButton, PlaybackFailure, PlaybackStatus, PlayerContext, PlaylistArtwork, Source,
@@ -48,6 +50,9 @@ impl Sampler {
     }
 }
 
+/// Where every song was when its place was last saved from here.
+static SAVED: GlobalSignal<HashMap<String, u64>> = Signal::global(HashMap::new);
+
 /// Observe actual local audio, including playback while Home is unmounted.
 pub fn use_listens(player: PlayerContext, mut save: impl FnMut(ResumePoint) + 'static) {
     let mut sampler = use_signal(Sampler::default);
@@ -94,6 +99,7 @@ pub fn use_listens(player: PlayerContext, mut save: impl FnMut(ResumePoint) + 's
         drop(state);
         let point = sampler.write().sample(point, playing);
         if let Some(point) = point {
+            SAVED.write().insert(point.song_id.clone(), point.position_ms);
             save(point);
         }
     });
@@ -137,7 +143,10 @@ impl Card {
             return false;
         }
         let position = self.point.position_ms as f64 / 1000.0;
-        if !InPlayer::of(&player.status()).pauses() && position > 0.0 && (position - player.position_secs()).abs() > 1.0
+        if player.song_in_player(&self.point.song_id) == InPlayer::Paused
+            && !player.is_remote_controlled()
+            && position > 0.0
+            && (position - player.position_secs()).abs() > 1.0
         {
             player.seek(position);
         }
@@ -165,21 +174,30 @@ impl Card {
         };
         let point = &self.point;
         let source = Source::of(&state);
-        let fits = if point.playlist {
-            match source.playlist {
-                Some(id) => id == point.collection_id,
+        let is_known = if point.playlist {
+            match &source.playlist {
+                Some(id) => *id == point.collection_id,
                 None => self.slug.is_some() && self.slug == source.mix,
             }
         } else {
-            source.playlist.is_none()
-                && source.mix.is_none()
-                && source.album.as_ref().is_none_or(|id| *id == point.collection_id)
+            source.album.as_ref() == Some(&point.collection_id)
         };
-        if state.status.is_active() && fits && (point.playlist || source.album.is_some()) {
+        if is_known && state.status.is_active() {
             return true;
         }
-        // Listened to elsewhere since: then the card goes on from there.
         let is_song = !point.song_id.is_empty() && song.id == point.song_id;
+        // Here the player went on since the place was saved: the first seconds of a song and the songs
+        // of Endless have none. Nothing at all is saved for a queue on another device.
+        let went_on = !is_song && SAVED.read().get(&point.song_id) == Some(&point.position_ms);
+        if is_known && (state.remote_device_id.is_some() || went_on) {
+            return player.can_go_on();
+        }
+        // Listened to elsewhere since: then the card goes on from there.
+        let fits = is_known
+            || !point.playlist
+                && source.playlist.is_none()
+                && source.mix.is_none()
+                && state.source_album_id.is_none();
         let index = point.index as usize;
         let is_elsewhere = state.queue_index != Some(index)
             && state.queue.get(index).is_some_and(|song| song.id == point.song_id);
@@ -248,7 +266,9 @@ pub fn ResumeCard(card: Card, on_play: EventHandler<()>, children: Element) -> E
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{PlayerState, PlayerTrack};
+    use crate::components::simple::testing::settle;
+    use crate::{PlayerCommand, PlayerState, PlayerTrack};
+    use std::cell::Cell;
 
     #[test]
     fn a_removed_song_is_not_offered_again() {
@@ -339,5 +359,170 @@ mod tests {
         assert!(!plays(&|player, _| {
             player.state_signal().write().remote_device_id = Some("kitchen".into());
         }));
+    }
+
+    fn songs(ids: &[&str]) -> Vec<PlayerTrack> {
+        let song = |id: &&str| PlayerTrack {
+            id: (*id).into(),
+            album_id: Some("lanterns".into()),
+            duration_secs: Some(180),
+            ..Default::default()
+        };
+        ids.iter().map(song).collect()
+    }
+
+    fn place(song: &str, position_ms: u64) -> ResumePoint {
+        ResumePoint {
+            collection_id: "lanterns".into(),
+            song_id: song.into(),
+            position_ms,
+            ..Default::default()
+        }
+    }
+
+    /// The card of an album with the songs a, b and c.
+    #[derive(Clone, Copy)]
+    struct Home {
+        player: PlayerContext,
+        card: Signal<Card>,
+    }
+
+    impl Home {
+        fn new(point: ResumePoint) -> Self {
+            let mut state = Signal::new(PlayerState::default());
+            let (mut pos, mut dur) = (Signal::new(0.0), Signal::new(0.0));
+            let apply = Callback::new(move |command: PlayerCommand| {
+                let (mut at, mut end) = (*pos.peek(), *dur.peek());
+                state.write().apply_local_command(&command, &mut at, &mut end);
+                pos.set(at);
+                dur.set(end);
+            });
+            let card = Card {
+                point,
+                title: "Paper Lanterns".into(),
+                subtitle: String::new(),
+                cover: None,
+                slug: None,
+            };
+            Self {
+                player: PlayerContext::new(state, pos, dur, Memo::new(|| false), apply),
+                card: Signal::new(card),
+            }
+        }
+
+        fn press(self) {
+            let card = self.card.peek().clone();
+            if !card.toggle_current(self.player) {
+                self.player.resume_collection(songs(&["a", "b", "c"]), &card.point);
+                self.player.set_album_source(Some(card.point.collection_id));
+            }
+        }
+
+        fn plays_at(self, position: f64) {
+            self.player.seek(position);
+            self.player.state_signal().write().status = PlaybackStatus::Playing;
+        }
+
+        fn now(self) -> (String, f64, bool) {
+            let song = self.player.current_track().map(|song| song.id).unwrap_or_default();
+            (song, self.player.position_secs(), self.player.status().is_active())
+        }
+    }
+
+    #[test]
+    fn a_card_goes_on_where_the_device_under_control_is() {
+        for point in [place("a", 42_000), place("", 0)] {
+            let dom = VirtualDom::new(|| rsx! {});
+            dom.in_scope(ScopeId::ROOT, || {
+                let home = Home::new(point.clone());
+                let mut state = home.player.state_signal();
+                state.write().remote_device_id = Some("kitchen".into());
+                home.press();
+                home.plays_at(90.0);
+                home.press();
+                assert_eq!(home.now(), ("a".into(), 90.0, false));
+                home.press();
+                assert_eq!(home.now(), ("a".into(), 90.0, true), "{point:?}");
+
+                home.player.next();
+                home.plays_at(30.0);
+                home.press();
+                home.press();
+                assert_eq!(home.now(), ("b".into(), 30.0, true), "{point:?}");
+
+                home.player.next();
+                home.plays_at(180.0);
+                home.press();
+                home.press();
+                let begins = point.position_ms as f64 / 1000.0;
+                assert_eq!(home.now(), ("a".into(), begins, true), "it was over");
+            });
+        }
+    }
+
+    #[test]
+    fn a_song_that_joined_an_album_still_has_its_own_card() {
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.in_scope(ScopeId::ROOT, || {
+            let home = Home::new(ResumePoint { collection_id: "pines".into(), ..place("x", 20_000) });
+            home.player.play_queue(songs(&["a", "b", "c"]), 0);
+            home.player.set_album_source(Some("lanterns".into()));
+            home.player.enqueue_next(songs(&["x"]).remove(0));
+            home.player.next();
+            home.plays_at(20.0);
+            home.press();
+            assert_eq!(home.now(), ("x".into(), 20.0, false));
+            home.press();
+            assert_eq!(home.now(), ("x".into(), 20.0, true));
+            assert_eq!(home.player.queue_len(), 4, "the album is still there");
+        });
+    }
+
+    #[test]
+    fn a_card_goes_on_with_a_song_that_has_no_saved_place() {
+        thread_local!(static HOME: Cell<Option<Home>> = const { Cell::new(None) });
+        let mut dom = VirtualDom::new(|| {
+            let home = use_hook(|| Home::new(place("a", 42_000)));
+            let mut card = home.card;
+            use_listens(home.player, move |point| card.write().point = point);
+            HOME.set(Some(home));
+            rsx! {}
+        });
+        dom.rebuild_in_place();
+        let home = HOME.get().unwrap();
+        let mut then = |act: &dyn Fn()| {
+            dom.in_scope(ScopeId::APP, act);
+            settle(&mut dom);
+        };
+        let pause_and_go_on = |then: &mut dyn FnMut(&dyn Fn())| {
+            then(&|| home.press());
+            then(&|| home.press());
+        };
+
+        then(&|| home.press());
+        then(&|| home.plays_at(50.0));
+        then(&|| home.player.next());
+        then(&|| home.plays_at(1.5));
+        pause_and_go_on(&mut then);
+        then(&|| assert_eq!(home.now(), ("b".into(), 1.5, true)));
+
+        then(&|| {
+            let mut similar = songs(&["similar"]);
+            similar[0].origin = QueueItemOrigin::Endless;
+            home.player.state_signal().write().queue.extend(similar);
+            home.player.select_queue_index(3);
+        });
+        then(&|| home.plays_at(60.0));
+        pause_and_go_on(&mut then);
+        then(&|| assert_eq!(home.now(), ("similar".into(), 60.0, true)));
+
+        // Another device has played on since.
+        then(&|| home.press());
+        then(&|| {
+            let mut card = home.card;
+            card.write().point = place("c", 70_000);
+        });
+        then(&|| home.press());
+        then(&|| assert_eq!(home.now(), ("c".into(), 70.0, true)));
     }
 }

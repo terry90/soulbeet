@@ -67,6 +67,7 @@ impl Started {
     /// Songs of somebody else in the queue mean that other music was started since.
     fn is_in(&self, state: &PlayerState) -> bool {
         !state.queue.is_empty()
+            && !state.queue_waits()
             && self.device == state.remote_device_id
             && (state.queue.iter())
                 .all(|song| song.origin == QueueItemOrigin::Endless || self.songs.contains(&song.id))
@@ -91,7 +92,11 @@ impl Source {
         Self {
             mix: state.source_mix_slug.clone(),
             playlist: state.source_playlist_id.clone(),
-            album: state.source_album_id.clone(),
+            // The player forgets it once a song of another album joins, for ReplayGain.
+            album: state.source_album_id.clone().or_else(|| {
+                let started = STARTED.read();
+                started.source.album.clone().filter(|_| started.is_in(state))
+            }),
         }
     }
 
@@ -141,7 +146,7 @@ impl PlayerContext {
 
     /// Not after the end of the last song, which would only play again, and not when its song failed
     /// for good.
-    fn can_go_on(&self) -> bool {
+    pub(crate) fn can_go_on(&self) -> bool {
         let state = self.state.peek();
         let duration = *self.duration_secs.peek();
         let is_over = duration > 0.0
@@ -163,7 +168,8 @@ impl PlayerContext {
             PlayerCommand::PlayTrack(song) => (ids(std::slice::from_ref(song)), false),
             PlayerCommand::PlayQueue { tracks, .. }
             | PlayerCommand::LoadQueue { tracks, .. }
-            | PlayerCommand::PlayCollection { tracks, .. } => (ids(tracks), false),
+            | PlayerCommand::PlayCollection { tracks, .. }
+            | PlayerCommand::ReplaceUpcoming { tracks } => (ids(tracks), false),
             PlayerCommand::EnqueueNext(song) | PlayerCommand::EnqueueLast(song) => {
                 (ids(std::slice::from_ref(song)), true)
             }
@@ -172,9 +178,15 @@ impl PlayerContext {
             }
             _ => return,
         };
-        let device = self.state.peek().remote_device_id.clone();
+        let (device, is_empty) = {
+            let state = self.state.peek();
+            let device = state.remote_device_id.clone();
+            // A device under control may not have said yet what it plays.
+            let is_empty = device.is_none() && state.queue.is_empty();
+            (device, is_empty)
+        };
         let mut started = STARTED.write();
-        if joins {
+        if joins && !is_empty {
             started.songs.extend(songs);
         } else if started.device != device || started.songs != songs {
             *started = Started { device, songs, ..Default::default() };

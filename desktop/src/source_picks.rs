@@ -68,6 +68,7 @@ pub fn use_source_picks(transfers_open: Signal<bool>) -> SourcePicks {
         Box::pin(async move {
             let found = core?.search_local(&text, 100).await.ok()?;
             let albums = found.local_albums.into_iter().map(|album| LibraryAlbum {
+                id: album.id,
                 artist: album.artist_name,
                 title: album.name,
                 songs: u32::try_from(album.song_count).unwrap_or(0),

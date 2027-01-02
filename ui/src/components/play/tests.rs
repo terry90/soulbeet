@@ -238,3 +238,63 @@ fn a_mix_pauses_on_the_device_under_control() {
     shown.press();
     assert_eq!(shown.playing().2, 2);
 }
+
+#[test]
+fn a_song_can_join_a_mix_before_the_device_says_that_it_plays() {
+    let mut shown = Shown::new();
+    shown.with(|player| player.state_signal().write().remote_device_id = Some("kitchen".into()));
+    shown.press();
+    shown.with(|player| {
+        let mut state = player.state_signal();
+        let mut reported = state.peek().clone();
+        reported.queue.extend(songs(&["x"]));
+        state.write().queue.clear();
+        player.enqueue_last(songs(&["x"]).remove(0));
+        state.set(reported);
+    });
+    shown.sound_comes();
+    assert!(shown.says(PAUSE));
+}
+
+#[test]
+fn an_album_is_known_as_long_as_its_queue_stays() {
+    let of_album = |ids: &[&str], album: &str| -> Vec<PlayerTrack> {
+        let named = |song| PlayerTrack { album: Some(album.into()), ..song };
+        songs(ids).into_iter().map(named).collect()
+    };
+    let mut shown = Shown::new();
+    shown.with(|player| {
+        let other = of_album(&["x"], "Hollow Pines");
+        let start = || {
+            player.play_queue(of_album(&["a", "b", "c"], "Driftwood"), 0);
+            player.set_album_source(Some("driftwood".into()));
+            player.enqueue_next(other[0].clone());
+        };
+        start();
+        assert!(!player.state_signal().peek().is_album_context(), "for ReplayGain it is mixed");
+        assert!(player.album_in_player("driftwood").is_here());
+        player.next();
+        assert!(player.album_in_player("driftwood").is_here(), "its queue goes on after this song");
+
+        let others: [(&str, &dyn Fn()); 5] = [
+            ("one of its songs", &|| player.play_track(of_album(&["b"], "Driftwood").remove(0))),
+            ("a playlist of its songs", &|| {
+                player.play_queue(of_album(&["a", "b", "c"], "Driftwood"), 0);
+                player.set_playback_source(None, Some("p1".into()));
+            }),
+            ("a radio", &|| player.replace_upcoming(of_album(&["c", "b"], "Driftwood"))),
+            ("an empty queue that is filled again", &|| {
+                player.dispatch(PlayerCommand::ClearQueue);
+                player.enqueue_last(other[0].clone());
+            }),
+            ("a new pick", &|| player.preview(|| player.play_queue(other.clone(), 0))),
+        ];
+        for (what, play) in others {
+            start();
+            play();
+            assert!(!player.album_in_player("driftwood").is_here(), "{what}");
+        }
+        assert!(player.leave_preview());
+        assert!(player.album_in_player("driftwood").is_here(), "it came back");
+    });
+}

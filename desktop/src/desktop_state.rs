@@ -7251,6 +7251,7 @@ impl DesktopStudio {
                                 player,
                                 PlayerCommand::ReplaceUpcoming { tracks: upcoming },
                             );
+                            player.set_playback_source(None, None);
                             if studio.controlled_device_id.peek().is_none() {
                                 studio.show_notice(
                                     t.library_radio_queued(count as u64, radio_name(&seed)),
@@ -8820,6 +8821,7 @@ impl DesktopStudio {
                 w.autoplay_blocked = false;
                 w.source_mix_slug = None;
                 w.source_playlist_id = None;
+                w.source_album_id = None;
                 w.remote_device_id = Some(device.device_id.clone());
                 w.remote_device_name = Some(device.name.clone());
                 w.remote_device_platform = Some(device.platform);
@@ -8838,6 +8840,7 @@ impl DesktopStudio {
                 w.autoplay_blocked = false;
                 w.source_mix_slug = None;
                 w.source_playlist_id = None;
+                w.source_album_id = None;
                 w.remote_device_id = Some(device.device_id.clone());
                 w.remote_device_name = Some(device.name.clone());
                 w.remote_device_platform = Some(device.platform);
@@ -10333,6 +10336,7 @@ fn apply_connect_command(
                     studio.exit_remote_control_mode(player, true);
                 }
                 studio.apply_local_player_command(player, PlayerCommand::ReplaceUpcoming { tracks });
+                player.set_playback_source(None, None);
                 finish_connect_load(&mut studio, player, my_cmd_gen);
             });
         }
@@ -10392,6 +10396,7 @@ fn apply_connect_command(
                     w.endless_loading = false;
                     w.hydrate_restored_session(queue, idx, next_status);
                 }
+                player.set_playback_source(None, None);
                 studio.resume_on_endless_append.set(false);
                 studio.endless_empty_key.set(None);
                 studio.endless_retry_after.set(None);
@@ -10513,6 +10518,7 @@ fn apply_connect_command(
                     w.endless_loading = false;
                     w.hydrate_restored_session(queue, idx, next_status);
                 }
+                player.set_playback_source(None, None);
                 studio.resume_on_endless_append.set(false);
                 studio.endless_empty_key.set(None);
                 studio.endless_retry_after.set(None);

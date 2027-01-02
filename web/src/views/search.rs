@@ -952,14 +952,11 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     });
 
     let on_its_way = use_memo(move || OnItsWay::of(studio.downloads.read().values()));
-    // What the library calls the albums of the catalog that were played here.
-    let mut played_albums = use_signal(HashMap::<String, String>::new);
     let album_state = move |album: &CatalogAlbum| {
         let known = album_cache.read();
         let songs = known.get(&album.id).map(|detail| detail.tracks.as_slice());
-        let owned = played_albums.read().get(&album.id).cloned();
         CatalogState {
-            now: owned.map(|id| player.album_in_player(&id)).unwrap_or_default(),
+            now: albums.in_player(album, player),
             ..albums.state(album, songs.unwrap_or_default(), &on_its_way.read())
         }
     };
@@ -1015,7 +1012,7 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             let owned = (found.into_iter().flatten()).max_by_key(|owned| owned.song_count);
             match owned {
                 Some(owned) if player.music_choice() == choice => {
-                    played_albums.write().insert(album.id, owned.id.clone());
+                    albums.found_as(&album, owned.id.clone());
                     play_local_album.call(owned.id);
                 }
                 Some(_) => {}

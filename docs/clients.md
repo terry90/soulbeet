@@ -304,6 +304,8 @@ Beside the search field you choose where Search looks. **Music** is your library
 
 The small white triangle on a song or mix plays it. Its button turns bright green and shows Pause while it plays. Press it to pause, then press again to continue from the same spot. The main Play button on a page and the player controls stay bright green.
 
+After you reload the website or restart the desktop app, a Quick Mood that plays shows Play again. On Android, albums, mixes and moods show Play while the phone controls another device. Pressing Play there starts them from the beginning.
+
 In Search, the outlined circle plays a preview. The cloud downloads the song and plays it.
 
 ### Previews of songs you do not have
