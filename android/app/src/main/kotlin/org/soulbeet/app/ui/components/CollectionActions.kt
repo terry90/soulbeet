@@ -1,18 +1,13 @@
 package org.soulbeet.app.ui.components
 
-import androidx.compose.material3.LocalTextStyle
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudOff
@@ -21,42 +16,26 @@ import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.InputMode
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalInputModeManager
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import org.soulbeet.app.LocalSongDecisions
 import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.R
 import org.soulbeet.app.theme.LocalSoulbeetColors
-import org.soulbeet.app.theme.LocalSoulbeetTypography
-import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.core.FfiTrack
 import org.soulbeet.media.PinDownloadPhase
 
-private val Height = 48.dp
 private val Between = 8.dp
-
-private val Sides = 16.dp
-private val IconAndSpace = 18.dp + 8.dp
 
 /**
  * Play, Shuffle, [offline] and the dots of an album, a playlist or a mix, always on one line. Shuffle
@@ -73,57 +52,40 @@ fun CollectionActions(
     dots: (@Composable () -> Unit)? = null,
 ) {
     val colors = LocalSoulbeetColors.current
-    val word = LocalSoulbeetTypography.current.body.copy(fontSize = 15.sp, lineHeight = 20.sp)
-    val playWord = word.copy(fontWeight = FontWeight.SemiBold)
-    val shuffleWord = word.copy(fontWeight = FontWeight.Medium)
+    val shuffleWord = pillWord.copy(fontWeight = FontWeight.Medium)
     val play = stringResource(R.string.android_common_play)
     val shuffle = stringResource(R.string.android_common_shuffle)
     val takesPress = rememberTakesPress()
-    val measurer = rememberTextMeasurer()
-    // As Text draws it, with what the theme adds between the letters.
-    val drawn = LocalTextStyle.current
+    val playWidth = wordWidth(play, playWord)
+    val shuffleWidth = wordWidth(shuffle, shuffleWord)
     BoxWithConstraints(modifier.fillMaxWidth()) {
-        @Composable
-        fun width(word: String, style: TextStyle): Dp =
-            with(LocalDensity.current) { measurer.measure(word, drawn.merge(style)).size.width.toDp() }
-        val circles = (Height + Between) * listOfNotNull(offline, dots).size
-        val playWidth = width(play, playWord)
-        val pill = IconAndSpace + Sides * 2
-        val fits = playWidth + pill + Between + width(shuffle, shuffleWord) + pill + circles <= maxWidth
-        val playRoom = maxWidth - Between - Height - circles
+        val circles = (PlayPillHeight + Between) * listOfNotNull(offline, dots).size
+        val pill = PlayPillIcon + PlayPillSides * 2
+        val fits = playWidth + pill + Between + shuffleWidth + pill + circles <= maxWidth
+        val playRoom = maxWidth - Between - PlayPillHeight - circles
         val playHasIcon = fits || playWidth + pill <= playRoom
         // The word goes before it gets cut: first the room at its sides, then the word itself.
-        val tight = !playHasIcon && playWidth + Sides * 2 > playRoom
-        val worded = playHasIcon || playWidth + Sides <= playRoom
+        val tight = !playHasIcon && playWidth + PlayPillSides * 2 > playRoom
+        val worded = playHasIcon || playWidth + PlayPillSides <= playRoom
         Row(
             horizontalArrangement = Arrangement.spacedBy(Between),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Box(
-                contentAlignment = Alignment.Center,
-                modifier = Modifier
-                    .weight(1f, fill = false)
-                    .alpha(if (enabled) 1f else 0.5f)
-                    .clip(SoulbeetShapes.full)
-                    .background(colors.leafSolid)
-                    .clickable(enabled = enabled, role = Role.Button) { if (takesPress()) onPlay() }
-                    .then(if (worded) Modifier else Modifier.size(Height).semantics { contentDescription = play }),
-            ) {
-                if (worded) {
-                    PillWords(
-                        Icons.Filled.PlayArrow.takeIf { playHasIcon }, play, playWord.copy(color = colors.leafInk),
-                        sides = if (tight) Sides / 2 else Sides,
-                    )
-                } else {
-                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(20.dp), colors.leafInk)
-                }
-            }
+            PlayPill(
+                word = play,
+                onClick = { if (takesPress()) onPlay() },
+                enabled = enabled,
+                hasWord = worded,
+                hasSign = playHasIcon,
+                sides = if (tight) PlayPillSides / 2 else PlayPillSides,
+                modifier = Modifier.weight(1f, fill = false),
+            )
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .quietCircle(enabled)
                     .clickable(enabled = enabled, role = Role.Button) { if (takesPress()) onShuffle() }
-                    .then(if (fits) Modifier else Modifier.size(Height).semantics { contentDescription = shuffle }),
+                    .then(if (fits) Modifier else Modifier.size(PlayPillHeight).semantics { contentDescription = shuffle }),
             ) {
                 if (fits) {
                     PillWords(Icons.Filled.Shuffle, shuffle, shuffleWord.copy(color = colors.textPrimary))
@@ -146,18 +108,6 @@ internal fun rememberTakesPress(): () -> Boolean {
     val decisions = LocalSongDecisions.current
     val input = LocalInputModeManager.current
     return remember(decisions, input) { { input.inputMode == InputMode.Keyboard || !decisions.isLocked } }
-}
-
-@Composable
-private fun PillWords(icon: ImageVector?, word: String, style: TextStyle, sides: Dp = Sides) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.height(Height).padding(horizontal = sides),
-    ) {
-        if (icon != null) Icon(icon, contentDescription = null, tint = style.color, modifier = Modifier.size(18.dp))
-        Text(word, style = style, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
-    }
 }
 
 /** Kept music is complete only when each of its songs is on this phone, also those that came in later. */
@@ -221,7 +171,7 @@ fun OfflineCircle(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .size(Height)
+            .size(PlayPillHeight)
             .quietCircle(enabled)
             .clickable(enabled = enabled, role = Role.Button) {
                 if (takesPress()) {

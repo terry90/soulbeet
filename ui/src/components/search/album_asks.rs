@@ -1,7 +1,7 @@
 //! Albums asked for with one press. One place knows how far each of them is, so a row, a page and a
 //! menu show the same and never ask twice.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use dioxus::prelude::*;
 use shared::download::{AutoDownloadEvent, DownloadQuery, DownloadableGroup, ManualReason};
@@ -12,7 +12,7 @@ use shared::standing::{has_whole_album, Asked, OnItsWay};
 use super::catalog_view::{catalog_state, CatalogState};
 use super::{CatalogKind, Pending, PickMessage, PickNotice};
 use crate::i18n::active_translator;
-use crate::{album_failure, sleep_ms};
+use crate::{album_failure, sleep_ms, InPlayer, PlayerContext};
 
 /// By then the files of an album that was sent are among the transfers.
 const LISTED_AFTER_MS: u32 = 5_000;
@@ -66,9 +66,18 @@ impl Ask {
     }
 }
 
+/// What the library has of an album.
+#[derive(Debug, Default)]
+struct InLibrary {
+    songs: u32,
+    /// Of all its editions. They stay after a new look-up, which may not find every one.
+    ids: HashSet<String>,
+}
+
 /// An album of the library, by its names there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LibraryAlbum {
+    pub id: String,
     pub artist: String,
     pub title: String,
     pub songs: u32,
@@ -104,8 +113,7 @@ pub struct AlbumAsks {
     notice: PickNotice,
     send: Callback<CatalogAlbum, Pending<Result<String, String>>>,
     look: Callback<String, Pending<Option<Vec<LibraryAlbum>>>>,
-    /// How many songs the library has of the albums that were looked up.
-    library: Signal<HashMap<(String, String), u32>>,
+    library: Signal<HashMap<(String, String), InLibrary>>,
     run: Callback<Pending<()>>,
 }
 
@@ -178,7 +186,7 @@ impl AlbumAsks {
         let asks = self.asks.read();
         let ask = asks.get(&album.id);
         let names = album_dedup_key(&album.artist, &album.title);
-        let in_library = self.library.read().get(&names).copied().unwrap_or(0);
+        let in_library = self.library.read().get(&names).map_or(0, |album| album.songs);
         let asked = ask.map(Ask::asked).unwrap_or_default();
         let standing = on_its_way.album(
             asked,
@@ -192,6 +200,21 @@ impl AlbumAsks {
         });
         let listed = on_its_way.lists_album(asked, &album.artist, &album.title);
         catalog_state(CatalogKind::Album, standing, why, listed)
+    }
+
+    /// How the album stands in the player, whichever edition of it the library has.
+    pub fn in_player(self, album: &CatalogAlbum, player: PlayerContext) -> InPlayer {
+        let library = self.library.read();
+        let known = library.get(&album_dedup_key(&album.artist, &album.title));
+        let ids = known.into_iter().flat_map(|album| &album.ids);
+        ids.map(|id| player.album_in_player(id)).find(|now| now.is_here()).unwrap_or_default()
+    }
+
+    /// A press found the album in the library.
+    pub fn found_as(self, album: &CatalogAlbum, id: String) {
+        let mut library = self.library;
+        let names = album_dedup_key(&album.artist, &album.title);
+        library.write().entry(names).or_default().ids.insert(id);
     }
 
     /// Asks once, however many times it is called before the album is there.
@@ -287,14 +310,15 @@ impl AlbumAsks {
             let artist_key = canonical_artist_key(&artist);
             let names = title.map(|title| album_dedup_key(&artist, &title));
             let mut library = library.write();
-            library.retain(|known, _| match &names {
-                Some(names) => known != names,
-                None => known.0 != artist_key,
-            });
+            for (known, album) in library.iter_mut() {
+                if names.as_ref().map_or(known.0 == artist_key, |names| known == names) {
+                    album.songs = 0;
+                }
+            }
             for album in found {
-                let songs = library.entry(album_dedup_key(&album.artist, &album.title));
-                let songs = songs.or_default();
-                *songs = album.songs.max(*songs);
+                let known = library.entry(album_dedup_key(&album.artist, &album.title)).or_default();
+                known.songs = album.songs.max(known.songs);
+                known.ids.insert(album.id);
             }
         }));
     }
@@ -455,6 +479,7 @@ mod tests {
     use super::*;
     use crate::components::search::{bare_album, use_pick_notice, CatalogSlot};
     use crate::components::simple::settle;
+    use crate::{PlaybackStatus, PlayerState, PlayerTrack};
     use futures::channel::oneshot;
     use shared::download::{AskedAlbum, DownloadProgress, DownloadState, IndexState};
     use shared::failure::{Failure, FailureCode, RetryAdvice, Stage};
@@ -580,6 +605,7 @@ mod tests {
     async fn an_edition_is_asked_for_once_although_the_library_has_the_album() {
         let mut dom = asked();
         LIBRARY.set(vec![LibraryAlbum {
+            id: "1".into(),
             artist: "Static Harbor".into(),
             title: "Driftwood Codes".into(),
             songs: 12,
@@ -656,6 +682,7 @@ mod tests {
             let mut dom = asked();
             ROWS.set(rows);
             LIBRARY.set(vec![LibraryAlbum {
+                id: "1".into(),
                 artist: "Static Harbor".into(),
                 title: "Driftwood Codes".into(),
                 songs,
@@ -737,6 +764,7 @@ mod tests {
         let mut dom = start();
         let mut state = |songs: u32, track_count: Option<u32>| {
             LIBRARY.set(vec![LibraryAlbum {
+                id: "1".into(),
                 artist: "Static Harbor".into(),
                 title: "Driftwood Codes (Deluxe Edition)".into(),
                 songs,
@@ -763,6 +791,7 @@ mod tests {
             titles
                 .iter()
                 .map(|title| LibraryAlbum {
+                    id: (*title).into(),
                     artist: "Static Harbor".into(),
                     title: (*title).into(),
                     songs: 8,
@@ -787,4 +816,47 @@ mod tests {
         assert_eq!(slot(&mut dom, "1"), CatalogSlot::Ready, "an empty answer");
     }
 
+    #[tokio::test]
+    async fn an_album_is_found_in_the_player_wherever_it_was_started() {
+        let in_library = |id: &str, title: &str| LibraryAlbum {
+            id: id.into(),
+            artist: "Static Harbor".into(),
+            title: title.into(),
+            songs: 1,
+        };
+        let plays = |dom: &mut VirtualDom, id: &str| {
+            let mut plays = false;
+            with(dom, |asks| {
+                let mut state = PlayerState::default();
+                let song = PlayerTrack { id: "a".into(), ..Default::default() };
+                state.hydrate_restored_session(vec![song], 0, PlaybackStatus::Playing);
+                let (at, apply) = (Signal::new(0.0), Callback::new(|_| ()));
+                let player = PlayerContext::new(Signal::new(state), at, at, Memo::new(|| false), apply);
+                player.set_album_source(Some(id.into()));
+                plays = asks.in_player(&album("Driftwood Codes"), player) == InPlayer::Playing;
+            });
+            plays
+        };
+        let look_up = |dom: &mut VirtualDom, title: Option<&str>| {
+            with(dom, |asks| asks.look_up("Static Harbor".into(), title.map(str::to_string)));
+        };
+        let mut dom = start();
+        LIBRARY.set(vec![
+            in_library("first", "Driftwood Codes"),
+            in_library("deluxe", "Driftwood Codes (Deluxe Edition)"),
+            in_library("other", "Lantern Year"),
+        ]);
+        look_up(&mut dom, Some("Driftwood Codes"));
+        assert!(plays(&mut dom, "first") && plays(&mut dom, "deluxe"));
+        assert!(!plays(&mut dom, "other"));
+
+        with(&mut dom, |asks| asks.found_as(&album("Driftwood Codes"), "pressed".into()));
+        LIBRARY.set(vec![in_library("other", "Lantern Year")]);
+        look_up(&mut dom, None);
+        LIBRARY.take();
+        look_up(&mut dom, None);
+        assert!(plays(&mut dom, "deluxe") && plays(&mut dom, "pressed"), "a new look-up");
+        with(&mut dom, AlbumAsks::forget);
+        assert!(!plays(&mut dom, "deluxe"), "another account");
+    }
 }

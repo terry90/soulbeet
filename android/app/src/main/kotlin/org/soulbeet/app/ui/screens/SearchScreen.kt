@@ -87,6 +87,10 @@ import org.soulbeet.app.R
 import org.soulbeet.app.SearchFilter
 import org.soulbeet.app.acquireTrackKey
 import org.soulbeet.app.data.ContextualMixUi
+import org.soulbeet.app.holdsSong
+import org.soulbeet.app.playsAlbum
+import org.soulbeet.app.playsMix
+import org.soulbeet.app.playsSong
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
@@ -109,6 +113,7 @@ import org.soulbeet.app.ui.components.catalogSpoken
 import org.soulbeet.app.ui.components.gapWords
 import org.soulbeet.app.ui.components.letsGoOfFocus
 import org.soulbeet.app.ui.components.LoadingSongRow
+import org.soulbeet.app.ui.components.PlaySlot
 import org.soulbeet.app.ui.components.offers
 import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.app.ui.components.rememberClipView
@@ -144,6 +149,8 @@ internal fun SearchScreen(
     onClearRecents: () -> Unit,
     onSelectFilter: (SearchFilter) -> Unit,
     onPlayTrack: (FfiTrack) -> Unit,
+    /** The Play button of a song in the library, which also pauses it. */
+    onPressTrack: (FfiTrack) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
     onPlayNextTrack: ((FfiTrack) -> Unit)? = null,
@@ -335,6 +342,7 @@ internal fun SearchScreen(
                                     focusManager.clearFocus()
                                     onPlayMix(mix)
                                 },
+                                isPlaying = state::playsMix,
                             )
                         }
                     }
@@ -351,6 +359,7 @@ internal fun SearchScreen(
                         onOpenArtist = onOpenArtist,
                         onOpenPlaylist = onOpenPlaylist,
                     ) { track ->
+                        val isLoaded = state.holdsSong(track.id)
                         val isCached = track.id in state.offlineTrackIds
                         TrackRow(
                             title = track.title,
@@ -359,7 +368,7 @@ internal fun SearchScreen(
                             coverArtId = track.coverArtId,
                             artAuthority = artAuthority,
                             modifier = Modifier.songRow(SongGap, last = false),
-                            isPlaying = state.playback.currentTrackId == track.id,
+                            isPlaying = isLoaded,
                             isOfflineCached = isCached,
                             isUnavailableOffline = state.config.offlineOnly && !isCached,
                             song = DecisionSong.of(track),
@@ -373,7 +382,7 @@ internal fun SearchScreen(
                             onSoundProfileClick = onSoundProfileTrack?.let { cb -> { cb(track) } },
                             onGoToAlbumClick = if (onGoToTrackAlbum != null && !track.albumId.isNullOrBlank()) ({ onGoToTrackAlbum(track) }) else null,
                             onGoToArtistClick = if (onGoToTrackArtist != null && !track.artistId.isNullOrBlank()) ({ onGoToTrackArtist(track) }) else null,
-                            playSlot = true,
+                            playSlot = PlaySlot(state.playsSong(track.id)) { onPressTrack(track) },
                         )
                     }
                 }
@@ -708,7 +717,10 @@ private fun LazyListScope.catalogResults(
                     }
                 }
                 items(block.rows, key = { (at, song) -> foundSongRow(at, song) }) { (_, song) ->
-                    CatalogSong(song, states.of(song), state.folder, actions, wide = wide, listed = states.isListed(song), clips = clips)
+                    CatalogSong(
+                        song, states.of(song), state.folder, actions, wide = wide, listed = states.isListed(song), clips = clips,
+                        isPlaying = state.playsSong(states.songId(song)),
+                    )
                 }
             }
             is FoundRows.Albums -> {
@@ -718,7 +730,10 @@ private fun LazyListScope.catalogResults(
                     }
                 }
                 items(block.rows, key = { (at, album) -> "ral_${at}_${album.id}" }) { (_, album) ->
-                    CatalogAlbum(album, states.of(album), state.folder, actions, listed = states.isListed(album))
+                    CatalogAlbum(
+                        album, states.of(album), state.folder, actions, listed = states.isListed(album),
+                        isPlaying = state.playsAlbum(states.inLibrary(album)),
+                    )
                 }
             }
         }

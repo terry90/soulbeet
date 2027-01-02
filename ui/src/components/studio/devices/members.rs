@@ -8,9 +8,10 @@ use shared::client::{ConnectDevice, DevicePlatform};
 use shared::member_remote::{MemberAccess, MemberAction, MemberPlayer};
 
 use super::{ConnectEqBars, DeviceNames, INSIDE, NAME, SMALL, TILE};
+use crate::components::play::DiscSign;
 use crate::{
     format_duration, monotonic_ms, sleep_ms, use_i18n, use_one_task, Autofill, Button, ButtonShape,
-    ButtonSize, ButtonVariant, FieldLook, IconChevronRight, IconLoader, IconPause, IconPlay,
+    ButtonSize, ButtonVariant, DiscSize, DiscState, FieldLook, IconChevronRight, IconLoader,
     IconSkipBack, IconSkipForward, IconUser, IconVolume2, IconX, TextInput, Translator,
 };
 
@@ -518,10 +519,12 @@ fn Controls(player: MemberPlayer, busy: bool, send: Callback<(String, MemberActi
                 }
                 Button {
                     size: ButtonSize::IconLg, shape: ButtonShape::Pill,
-                    aria_label: toggle, busy,
+                    aria_label: toggle, busy, class: "play-disc",
                     onclick: move |_| press.call(if playing { MemberAction::Pause } else { MemberAction::Play }),
-                    if playing { IconPause { size: 20, filled: true } }
-                    else { IconPlay { size: 20, filled: true } }
+                    DiscSign {
+                        state: if playing { DiscState::Pause } else { DiscState::Play },
+                        size: DiscSize::Finger.sign(),
+                    }
                 }
                 Button {
                     size: ButtonSize::IconLg, shape: ButtonShape::Pill, variant: ButtonVariant::Ghost,

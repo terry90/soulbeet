@@ -6,7 +6,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -36,7 +35,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.rounded.Schedule
@@ -119,6 +117,7 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.DailyMixSleeveCard
 import org.soulbeet.app.ui.components.GoOnlineWords
+import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.MixSleeveCard
 import org.soulbeet.app.ui.components.MixSleeveLayout
@@ -127,7 +126,6 @@ import org.soulbeet.app.ui.components.SheetContent
 import org.soulbeet.app.ui.components.SlimSeasonalHeroStrip
 import org.soulbeet.app.ui.components.TextFieldDialogProperties
 import org.soulbeet.app.ui.components.TrackRow
-import org.soulbeet.app.ui.components.isActiveMixSlug
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
 import org.soulbeet.app.ui.components.normalizeMixSlug
 import org.soulbeet.app.ui.components.songRow
@@ -141,6 +139,13 @@ import org.soulbeet.app.ui.localizedPreparationStatusLabel
 import org.soulbeet.core.FfiTrack
 import java.util.Locale
 import kotlin.math.roundToInt
+import org.soulbeet.app.holdsMood
+import org.soulbeet.app.playsMix
+import org.soulbeet.app.playsSong
+import org.soulbeet.app.ui.components.PlayButton
+import org.soulbeet.app.ui.components.PlayPill
+import org.soulbeet.app.ui.components.PlaySize
+import org.soulbeet.app.ui.components.playName
 
 internal enum class DailyMixTab {
     CORE,
@@ -154,7 +159,10 @@ fun DiscoverScreen(
     artAuthority: String,
     bottomContentPadding: PaddingValues,
     onOpenMix: (ContextualMixUi) -> Unit,
+    /** The Play button of a card, which also pauses its mix. */
     onPlayMix: (ContextualMixUi) -> Unit,
+    /** Starts a mix from its first song. */
+    onStartMix: (ContextualMixUi) -> Unit,
     onRefreshDiscover: () -> Unit,
     onPreviewTriageCard: (TriageCardItem) -> Unit,
     onOpenCultureEditor: () -> Unit,
@@ -417,6 +425,8 @@ fun DiscoverScreen(
                     onPlaySample = onPlayMoodPreviewTrack,
                     onSaveAsNew = onSaveAsNewLivingMix,
                     onRowAboveClosed = { height -> listState.dispatchRawDelta(-height.toFloat()) },
+                    loadedPreset = vibeState.capabilities?.presets?.firstOrNull { state.holdsMood(it.id) }?.id,
+                    isPlaying = state.playback.playsSong,
                     modifier = Modifier.animateItem(),
                 )
             }
@@ -430,6 +440,11 @@ fun DiscoverScreen(
                     onSelectFilterTab = onSelectLivingMixFilterTab,
                     onNewMix = { onSelectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD) },
                     onPlayMix = onPlayLivingMixDefinition,
+                    isPlaying = { definition ->
+                        val mix = state.contextualMixes.firstOrNull { normalizeMixSlug(it.slug) == normalizeMixSlug(definition.slug) }
+                        if (mix != null) state.playsMix(mix)
+                        else state.playback.playsSong && isActiveMixSlug(state.loadedMixSlug, definition.slug)
+                    },
                     onToggleEnabled = onToggleLivingMixEnabled,
                     onDuplicateMix = onDuplicateLivingMix,
                     onEditMix = onEditLivingMix,
@@ -525,7 +540,7 @@ fun DiscoverScreen(
                     sections.seasonalHero?.let { hero ->
                         SlimSeasonalHeroStrip(
                             mix = hero,
-                            isActive = isActiveMixSlug(state.activePlayingMixSlug, hero.slug),
+                            isActive = state.playsMix(hero),
                             onOpenDetail = { onOpenMix(hero) },
                             onPlay = { onPlayMix(hero) },
                         )
@@ -539,8 +554,7 @@ fun DiscoverScreen(
                             ) { _, mix ->
                                 MixSleeveCard(
                                     mix = mix,
-                                    layout = MixSleeveLayout.WIDE,
-                                    isActive = isActiveMixSlug(state.activePlayingMixSlug, mix.slug),
+                                    isActive = state.playsMix(mix),
                                     onOpenDetail = { onOpenMix(mix) },
                                     onPlayClick = { onPlayMix(mix) },
                                 )
@@ -595,7 +609,7 @@ fun DiscoverScreen(
                         ) { _, mix ->
                             DailyMixSleeveCard(
                                 mix = mix,
-                                isActive = isActiveMixSlug(state.activePlayingMixSlug, mix.slug),
+                                isActive = state.playsMix(mix),
                                 onOpenDetail = { onOpenMix(mix) },
                                 onPlayClick = { onPlayMix(mix) },
                             )
@@ -619,7 +633,7 @@ fun DiscoverScreen(
                         sections.rollingMixes.forEach { mix ->
                             RollingMiniSleeveRow(
                                 mix = mix,
-                                isActive = isActiveMixSlug(state.activePlayingMixSlug, mix.slug),
+                                isActive = state.playsMix(mix),
                                 onOpenDetail = { onOpenMix(mix) },
                                 onPlayClick = { onPlayMix(mix) },
                             )
@@ -655,7 +669,7 @@ fun DiscoverScreen(
                                 VaultSleeveCard(
                                     mix = mix,
                                     shortSubtitle = shortDesc,
-                                    isActive = isActiveMixSlug(state.activePlayingMixSlug, mix.slug),
+                                    isActive = state.playsMix(mix),
                                     onOpenDetail = { onOpenMix(mix) },
                                     onPlayClick = { onPlayMix(mix) },
                                     modifier = Modifier.weight(1f),
@@ -711,6 +725,7 @@ fun DiscoverScreen(
             artAuthority = artAuthority,
             onSelectMoment = onLoadInlineMixPreview,
             onPlayMix = onPlayMix,
+            onStartMix = onStartMix,
             onPlayTrackAt = onPlayMixTrackAt,
             onAddToPlaylist = onAddToPlaylist,
             onShareTrack = onShareTrack,
@@ -728,6 +743,7 @@ fun DiscoverScreen(
             artAuthority = artAuthority,
             onSelectDecade = onLoadInlineMixPreview,
             onPlayMix = onPlayMix,
+            onStartMix = onStartMix,
             onPlayTrackAt = onPlayMixTrackAt,
             onAddToPlaylist = onAddToPlaylist,
             onShareTrack = onShareTrack,
@@ -965,28 +981,7 @@ private fun RollingMiniSleeveRow(
                     }
                 }
             } else {
-                Box(
-                    modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .clickable(role = Role.Button, onClick = onPlayClick),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = colors.leafSolid,
-                        modifier = Modifier.size(38.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Filled.PlayArrow,
-                                contentDescription = stringResource(R.string.android_common_play_item_cd, title),
-                                tint = colors.leafInk,
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
-                    }
-                }
+                PlayButton(playName(title, isActive), PlaySize.ITEM, onPlayClick, isPlaying = isActive)
             }
 
             Icon(
@@ -1062,28 +1057,7 @@ private fun VaultSleeveCard(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .clickable(role = Role.Button, onClick = onPlayClick),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = colors.leafSolid,
-                            modifier = Modifier.size(36.dp),
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Filled.PlayArrow,
-                                    contentDescription = stringResource(R.string.android_common_play_item_cd, mix.title),
-                                    tint = colors.leafInk,
-                                    modifier = Modifier.size(18.dp),
-                                )
-                            }
-                        }
-                    }
+                    PlayButton(playName(mix.title, isActive), PlaySize.ITEM, onPlayClick, isPlaying = isActive)
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1310,6 +1284,7 @@ private fun AllMomentsSheet(
     artAuthority: String,
     onSelectMoment: (ContextualMixUi) -> Unit,
     onPlayMix: (ContextualMixUi) -> Unit,
+    onStartMix: (ContextualMixUi) -> Unit,
     onPlayTrackAt: (ContextualMixUi, List<FfiTrack>, Int) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
@@ -1370,6 +1345,7 @@ private fun AllMomentsSheet(
                     ) {
                         rowMixes.forEach { mix ->
                             val isSelected = mix.slug == selectedMix.slug
+                            val isPlaying = state.playsMix(mix)
                             val isFeatured = normalizeMixSlug(mix.slug) in featuredSlugs
                             val spec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
                             val tag = if (isFeatured) {
@@ -1383,7 +1359,7 @@ private fun AllMomentsSheet(
                                 color = spec.gradientEnd,
                                 border = BorderStroke(
                                     width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) colors.leafSolid else spec.borderColor,
+                                    color = if (isSelected) colors.accentText else spec.borderColor,
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
@@ -1393,7 +1369,7 @@ private fun AllMomentsSheet(
                                     MixSleeveBackdrop(
                                         slug = mix.slug,
                                         layout = MixSleeveLayout.WIDE,
-                                        isActive = isActiveMixSlug(state.activePlayingMixSlug, mix.slug),
+                                        isActive = isPlaying,
                                         modifier = Modifier.matchParentSize(),
                                     )
                                     Box(
@@ -1421,42 +1397,21 @@ private fun AllMomentsSheet(
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Surface(
-                                                color = if (isFeatured) colors.leafSurface else spec.pillBackground,
+                                                color = Color.Black.copy(alpha = 0.45f),
                                                 shape = SoulbeetShapes.full,
                                                 modifier = Modifier.weight(1f, fill = false),
                                             ) {
                                                 Text(
                                                     text = tag,
                                                     style = type.monoXs.copy(fontSize = 9.sp, lineHeight = 11.sp),
-                                                    color = if (isFeatured) colors.leafText else spec.pillForeground,
+                                                    color = colors.textPrimary,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
                                                 )
                                             }
                                             Spacer(Modifier.width(4.dp))
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(48.dp)
-                                                    .clip(CircleShape)
-                                                    .clickable(role = Role.Button, onClick = { onPlayMix(mix) }),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Surface(
-                                                    shape = CircleShape,
-                                                    color = colors.leafSolid,
-                                                    modifier = Modifier.size(34.dp),
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            imageVector = Icons.Filled.PlayArrow,
-                                                            contentDescription = stringResource(R.string.android_common_play_item_cd, mix.title),
-                                                            tint = colors.leafInk,
-                                                            modifier = Modifier.size(18.dp),
-                                                        )
-                                                    }
-                                                }
-                                            }
+                                            PlayButton(playName(mix.title, isPlaying), PlaySize.ITEM, { onPlayMix(mix) }, isPlaying = isPlaying)
                                         }
 
                                         Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -1501,7 +1456,7 @@ private fun AllMomentsSheet(
                             if (loadedTracks.isNotEmpty()) {
                                 onPlayTrackAt(selectedMix, loadedTracks, 0)
                             } else {
-                                onPlayMix(selectedMix)
+                                onStartMix(selectedMix)
                             }
                         },
                     )
@@ -1571,6 +1526,7 @@ private fun TimeCapsulesSheet(
     artAuthority: String,
     onSelectDecade: (ContextualMixUi) -> Unit,
     onPlayMix: (ContextualMixUi) -> Unit,
+    onStartMix: (ContextualMixUi) -> Unit,
     onPlayTrackAt: (ContextualMixUi, List<FfiTrack>, Int) -> Unit,
     onAddToPlaylist: (FfiTrack) -> Unit,
     onShareTrack: (FfiTrack) -> Unit,
@@ -1627,6 +1583,7 @@ private fun TimeCapsulesSheet(
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(decades, key = { it.slug }) { mix ->
                             val isSelected = mix.slug == selectedDecade.slug
+                            val isPlaying = state.playsMix(mix)
                             val spec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
                             val eraLabel = remember(mix.slug) { decadeDisplayLabel(mix.slug) }
                             Surface(
@@ -1635,7 +1592,7 @@ private fun TimeCapsulesSheet(
                                 color = spec.gradientEnd,
                                 border = BorderStroke(
                                     width = if (isSelected) 2.dp else 1.dp,
-                                    color = if (isSelected) colors.leafSolid else spec.borderColor,
+                                    color = if (isSelected) colors.accentText else spec.borderColor,
                                 ),
                                 modifier = Modifier
                                     .width(168.dp)
@@ -1645,7 +1602,7 @@ private fun TimeCapsulesSheet(
                                     MixSleeveBackdrop(
                                         slug = mix.slug,
                                         layout = MixSleeveLayout.SQUARE,
-                                        isActive = isActiveMixSlug(state.activePlayingMixSlug, mix.slug),
+                                        isActive = isPlaying,
                                         modifier = Modifier.matchParentSize(),
                                     )
                                     Box(
@@ -1673,42 +1630,30 @@ private fun TimeCapsulesSheet(
                                             verticalAlignment = Alignment.CenterVertically,
                                         ) {
                                             Surface(
-                                                color = if (isSelected) colors.leafSurface else spec.pillBackground,
+                                                color = Color.Black.copy(alpha = 0.45f),
                                                 shape = SoulbeetShapes.full,
                                                 modifier = Modifier.weight(1f, fill = false),
                                             ) {
                                                 Text(
                                                     text = pluralStringResource(R.plurals.android_plural_tracks, mix.trackCount, mix.trackCount),
                                                     style = type.monoXs.copy(fontSize = 9.5.sp),
-                                                    color = if (isSelected) colors.leafText else spec.pillForeground,
+                                                    color = colors.textPrimary,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis,
                                                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
                                                 )
                                             }
                                             Spacer(Modifier.width(6.dp))
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(48.dp)
-                                                    .clip(CircleShape)
-                                                    .clickable(role = Role.Button, onClick = { onPlayMix(mix) }),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Surface(
-                                                    shape = CircleShape,
-                                                    color = colors.leafSolid,
-                                                    modifier = Modifier.size(34.dp),
-                                                ) {
-                                                    Box(contentAlignment = Alignment.Center) {
-                                                        Icon(
-                                                            imageVector = Icons.Filled.PlayArrow,
-                                                            contentDescription = stringResource(R.string.android_discover_play_era_capsule_cd, eraLabel),
-                                                            tint = colors.leafInk,
-                                                            modifier = Modifier.size(18.dp),
-                                                        )
-                                                    }
-                                                }
-                                            }
+                                            PlayButton(
+                                                name = playName(
+                                                    mix.title,
+                                                    isPlaying,
+                                                    play = stringResource(R.string.android_discover_play_era_capsule_cd, eraLabel),
+                                                ),
+                                                size = PlaySize.ITEM,
+                                                onClick = { onPlayMix(mix) },
+                                                isPlaying = isPlaying,
+                                            )
                                         }
 
                                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -1750,7 +1695,7 @@ private fun TimeCapsulesSheet(
                             if (loadedTracks.isNotEmpty()) {
                                 onPlayTrackAt(selectedDecade, loadedTracks, 0)
                             } else {
-                                onPlayMix(selectedDecade)
+                                onStartMix(selectedDecade)
                             }
                         },
                     )
@@ -1846,29 +1791,7 @@ private fun SheetPreviewPanelHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            Button(
-                onClick = onPlay,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = colors.leafSolid,
-                    contentColor = colors.leafInk,
-                ),
-                shape = SoulbeetShapes.full,
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                modifier = Modifier.heightIn(min = 48.dp),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(
-                    text = playLabel,
-                    style = type.bodySm.copy(fontWeight = FontWeight.Bold),
-                    maxLines = 1,
-                    softWrap = false,
-                )
-            }
+            PlayPill(playLabel, onPlay)
         }
     }
 }

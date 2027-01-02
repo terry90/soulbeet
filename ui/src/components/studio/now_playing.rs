@@ -7,7 +7,7 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::player_context::use_clip_ends_below;
 use crate::{
-    use_player, DecisionSong, FailureAction, IconChevronDown, IconDisc3, IconDiscover, IconInfo,
+    use_player, DecisionSong, DiscSize, FailureAction, IconChevronDown, IconDisc3, IconDiscover, IconInfo,
     IconLaptop, IconListMusic, IconListPlus, IconMic2, IconMusic, IconRepeat, IconRepeatOne,
     IconShare2, IconShuffle, IconSkipBack, IconSkipForward, IconUser, PlayerTrack, RepeatMode, SongDecision,
     StarStrip, StarStripSize, UndoNotices, UndoPlace,
@@ -335,10 +335,10 @@ pub(super) fn NowPlayingSheet(
                             status: state.status.clone(),
                             notice,
                             song: current.as_ref().map(|track| track.title.clone()).unwrap_or_default(),
-                            icon: 26,
+                            size: DiscSize::Full,
                             disabled: !has_track && state.queue.is_empty(),
                             away,
-                            class: "size-[64px] shrink-0 rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink shadow-xl hover:brightness-105 active:scale-95 disabled:opacity-40 disabled:pointer-events-none cursor-pointer transition-[filter,transform]",
+                            class: "shadow-xl",
                             on_toggle: move |_| player.toggle_play_pause(),
                             on_action,
                         }

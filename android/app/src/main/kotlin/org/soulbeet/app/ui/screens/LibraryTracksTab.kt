@@ -29,7 +29,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.outlined.CloudOff
@@ -89,6 +88,8 @@ import org.soulbeet.app.ui.components.ListStatus
 import org.soulbeet.app.ui.components.ListStatusText
 import org.soulbeet.app.ui.components.ListStatusTone
 import org.soulbeet.app.ui.components.LoadingSongRow
+import org.soulbeet.app.ui.components.PlayPill
+import org.soulbeet.app.ui.components.SWITCHED_OFF
 import org.soulbeet.app.ui.components.songRow
 import org.soulbeet.app.ui.components.tabIcon
 import org.soulbeet.app.ui.localizedLabel
@@ -128,7 +129,6 @@ internal fun LazyListScope.libraryTracks(
             SortRow(state.libraryTrackSort, state.libraryTrackSortAsc, actions)
             Spacer(Modifier.height(8.dp))
             PlayRow(
-                empty = state.libraryTracks.isEmpty(),
                 enabled = settled && state.libraryTracks.isNotEmpty(),
                 preparing = status.preparing,
                 onPlay = actions.onPlay,
@@ -378,7 +378,6 @@ private fun Direction(ascending: Boolean) {
 
 @Composable
 private fun PlayRow(
-    empty: Boolean,
     enabled: Boolean,
     preparing: LibraryTracksQueue?,
     onPlay: (LibraryTracksQueue) -> Unit,
@@ -401,18 +400,13 @@ private fun PlayRow(
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             PlayPill(
-                icon = Icons.Filled.PlayArrow,
-                label = playAll,
-                worded = playAllWord,
-                enabled = enabled && preparing != LibraryTracksQueue.SHUFFLE,
-                working = preparing == LibraryTracksQueue.PLAY_ALL,
-                // Nothing to play has no main button, so that the one that helps stands out.
-                color = if (empty) colors.surfaceHigh else colors.leafSolid,
-                ink = if (empty) colors.textPrimary else colors.leafInk,
-                border = if (empty) BorderStroke(1.dp, colors.borderDefault) else null,
+                word = playAll,
                 onClick = { onPlay(LibraryTracksQueue.PLAY_ALL) },
+                hasWord = playAllWord,
+                enabled = enabled && preparing != LibraryTracksQueue.SHUFFLE,
+                isLoading = preparing == LibraryTracksQueue.PLAY_ALL,
             )
-            PlayPill(
+            ActionPill(
                 icon = Icons.Filled.Shuffle,
                 label = shuffle,
                 worded = shuffleWord,
@@ -428,7 +422,7 @@ private fun PlayRow(
 }
 
 @Composable
-internal fun PlayPill(
+internal fun ActionPill(
     icon: ImageVector,
     label: String,
     worded: Boolean,
@@ -450,7 +444,7 @@ internal fun PlayPill(
         shape = SoulbeetShapes.full,
         border = border,
         modifier = Modifier
-            .alpha(if (enabled) 1f else 0.5f)
+            .alpha(if (enabled) 1f else SWITCHED_OFF)
             .semantics {
                 if (!worded) contentDescription = label
                 if (working) stateDescription = busy

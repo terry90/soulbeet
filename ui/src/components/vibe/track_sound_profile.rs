@@ -7,8 +7,8 @@ use shared::vibe::{AudioAnalysisTier, SimilarLibraryTrack, TrackSoundProfile};
 use soulbeet_i18n::use_i18n;
 
 use crate::{
-    ArtFallbackKind, CoverImage, IconCloudOff, IconListPlus, IconPlay, IconRadio, IconRefreshCw,
-    PlayerTrack,
+    try_use_player, ArtFallbackKind, CoverImage, DiscState, IconCloudOff,
+    IconListStart, IconRadio, IconRefreshCw, PlayDiscButton, PlayerTrack,
 };
 
 use super::CoverArtMode;
@@ -29,6 +29,7 @@ pub fn TrackSoundProfileSection(
     #[props(default)] on_jump_to_style: Option<EventHandler<String>>,
 ) -> Element {
     let t = use_i18n();
+    let player = try_use_player();
     // Pending discovery previews are excluded from library sound profiles.
     if track.is_discovery || track.id.trim().is_empty() {
         return rsx! {};
@@ -274,6 +275,7 @@ pub fn TrackSoundProfileSection(
                             {
                                 let sim_play = sim.clone();
                                 let sim_next = sim.clone();
+                                let now = player.map(|player| player.song_in_player(&sim.song_id)).unwrap_or_default();
                                 let art_url = cover_mode.url_for(
                                     sim.cover_art_id.as_deref().or(Some(sim.song_id.as_str())),
                                     128,
@@ -307,15 +309,13 @@ pub fn TrackSoundProfileSection(
                                                 "{sim.match_reason}"
                                             }
                                         }
-                                        div { class: "flex items-center gap-1 shrink-0",
+                                        div { class: "flex items-center gap-[12px] shrink-0",
                                             if let Some(play_cb) = on_play_similar {
-                                                button {
-                                                    r#type: "button",
-                                                    title: "{t.vibe_profile_play_now_title()}",
-                                                    aria_label: "{t.mix_card_play_aria(&sim.title)}",
-                                                    class: "w-9 h-9 md:w-7 md:h-7 rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:bg-beet-leaf-solid hover:text-beet-leaf-ink hover:border-beet-leaf-solid cursor-pointer transition-colors",
-                                                    onclick: move |_| play_cb.call(sim_play.clone()),
-                                                    IconPlay { size: 11, filled: true }
+                                                PlayDiscButton {
+                                                    name: sim.title.clone(),
+                                                    state: DiscState::from(now),
+                                                    class: "-m-[6px]",
+                                                    onclick: move |()| now.press(player, || play_cb.call(sim_play.clone())),
                                                 }
                                             }
                                             if let Some(next_cb) = on_play_next_similar {
@@ -323,9 +323,9 @@ pub fn TrackSoundProfileSection(
                                                     r#type: "button",
                                                     title: "{t.vibe_profile_play_next_title()}",
                                                     aria_label: "{t.vibe_profile_play_next_aria(&sim.title)}",
-                                                    class: "w-9 h-9 md:w-7 md:h-7 rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary hover:border-beet-border-strong cursor-pointer transition-colors",
+                                                    class: "relative before:absolute before:content-[''] before:-inset-[6px] size-[32px] rounded-full inline-flex items-center justify-center bg-beet-surface-high border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary hover:border-beet-border-strong cursor-pointer transition-colors",
                                                     onclick: move |_| next_cb.call(sim_next.clone()),
-                                                    IconListPlus { size: 12 }
+                                                    IconListStart { size: 14 }
                                                 }
                                             }
                                         }

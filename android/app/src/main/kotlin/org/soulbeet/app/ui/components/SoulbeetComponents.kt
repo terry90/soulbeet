@@ -64,7 +64,6 @@ import androidx.compose.material.icons.rounded.QueuePlayNext
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.MusicNote
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.outlined.ArrowCircleDown
@@ -580,6 +579,9 @@ fun TrackIndexCell(
     )
 }
 
+/** The Play button at the end of a song row. */
+class PlaySlot(val isPlaying: Boolean, val onPress: () -> Unit)
+
 /** Screen width in dp for each step of text size below which a song row is tight. */
 private const val TightRowWidth = 260f
 
@@ -626,7 +628,7 @@ fun TrackRow(
     /** On the page of its album: a number instead of the cover, and only what the album does not say. */
     inAlbum: AlbumSong? = null,
     /** For Search: a play button where the catalog has its download, the heart in the menu, and a long title whole. */
-    playSlot: Boolean = false,
+    playSlot: PlaySlot? = null,
 ) {
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
@@ -640,7 +642,7 @@ fun TrackRow(
     // A song kept here keeps its buttons as long as the row shows it.
     val waitedHere = remember(song?.trackId) { arrayOf(false) }
     if (isPendingDiscovery) waitedHere[0] = true
-    val hasPlaySlot = playSlot && !waitedHere[0]
+    val playHere = playSlot.takeUnless { waitedHere[0] }
     val swiped by rememberUpdatedState(song)
 
     val swipeModifier = if (isPendingDiscovery && swipes) {
@@ -769,7 +771,7 @@ fun TrackRow(
                             color = if (isPlaying) colors.leafText else colors.textPrimary,
                             maxLines = when {
                                 inAlbum != null -> 2
-                                playSlot -> 3
+                                playSlot != null -> 3
                                 isTight -> 2
                                 else -> 1
                             },
@@ -880,24 +882,19 @@ fun TrackRow(
                         // The dots end on the page margin, their button at the edge of the page. So does a circle.
                         Row(
                             Modifier.reachesOver(
-                                end = if (hasMenu) 16.dp else if (hasPlaySlot) 8.dp else 4.dp,
+                                end = if (hasMenu) 16.dp else if (playHere != null) 8.dp else 4.dp,
                                 vertical = 2.dp,
                             ),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            if (hasPlaySlot) {
-                                IconButton(
-                                    onClick = onClick,
+                            if (playHere != null) {
+                                PlayButton(
+                                    name = playName(title, playHere.isPlaying),
+                                    size = PlaySize.ITEM,
+                                    onClick = playHere.onPress,
+                                    isPlaying = playHere.isPlaying,
                                     enabled = !isUnavailableOffline && !isHeld,
-                                    modifier = Modifier.size(48.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.PlayArrow,
-                                        contentDescription = stringResource(R.string.player_play_track_aria, title),
-                                        tint = colors.textSecondary,
-                                        modifier = Modifier.size(24.dp),
-                                    )
-                                }
+                                )
                             } else {
                                 song?.let {
                                     DiscoveryCurationRow(
@@ -917,7 +914,7 @@ fun TrackRow(
                                     dotsToEnd = 16.dp,
                                     takesPress = takesPress,
                                 ) {
-                                    song?.takeIf { hasPlaySlot }?.let {
+                                    song?.takeIf { playHere != null }?.let {
                                         MenuEntry(
                                             if (it.isStarred) DecisionIcons.HeartFilled else DecisionIcons.Heart,
                                             stringResource(
@@ -1343,21 +1340,7 @@ fun SlimSeasonalHeroStrip(
                 }
 
                 if (canPlayHero) {
-                    Surface(
-                        onClick = onPlay,
-                        shape = CircleShape,
-                        color = colors.leafSolid,
-                        modifier = Modifier.size(48.dp),
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Filled.PlayArrow,
-                                contentDescription = stringResource(R.string.android_common_play_item_cd, mix.title),
-                                tint = colors.leafInk,
-                                modifier = Modifier.size(24.dp),
-                            )
-                        }
-                    }
+                    PlayButton(playName(mix.title, isActive), PlaySize.ITEM, onPlay, isPlaying = isActive)
                 } else {
                     Surface(
                         onClick = onOpenDetail,

@@ -9,12 +9,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.outlined.KeyboardArrowDown
@@ -75,6 +73,8 @@ import org.soulbeet.core.FfiMemberAction
 import org.soulbeet.core.FfiMemberPlayer
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
+import org.soulbeet.app.ui.components.PlayButton
+import org.soulbeet.app.ui.components.PlaySize
 
 internal class MemberActions(
     val grant: (revision: String, deviceId: String, username: String) -> Unit,
@@ -292,19 +292,13 @@ internal fun MemberPlayerPanel(player: FfiMemberPlayer, busy: Boolean, send: (Ff
         IconButton(onClick = { act(FfiMemberAction.Previous) }, enabled = !busy && playing, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Filled.SkipPrevious, stringResource(R.string.android_player_prev_cd), Modifier.size(32.dp))
         }
-        Surface(
+        PlayButton(
+            name = stringResource(if (playing) R.string.android_player_pause_cd else R.string.android_player_play_cd),
+            size = PlaySize.MEMBER,
             onClick = { act(if (playing) FfiMemberAction.Pause else FfiMemberAction.Play) },
-            enabled = !busy, shape = CircleShape, modifier = Modifier.size(56.dp),
-            color = colors.leafSolid, contentColor = colors.leafInk,
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    stringResource(if (playing) R.string.android_player_pause_cd else R.string.android_player_play_cd),
-                    Modifier.size(32.dp),
-                )
-            }
-        }
+            isPlaying = playing,
+            enabled = !busy,
+        )
         IconButton(onClick = { act(FfiMemberAction.Next) }, enabled = !busy && playing, modifier = Modifier.size(48.dp)) {
             Icon(Icons.Filled.SkipNext, stringResource(R.string.android_player_next_cd), Modifier.size(32.dp))
         }

@@ -98,7 +98,9 @@ data class MoodPreview(
 }
 
 /** A mix on its way, and the card it was started with. Without one it was Play mix. */
-data class StartingMood(val filter: VibeFilterUi, val card: String? = null)
+data class StartingMood(val filter: VibeFilterUi, val card: String? = null) {
+    val byPlayMix get() = card == null
+}
 
 /** Why a Living Mix was not saved. */
 enum class NotSaved {

@@ -68,6 +68,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowSystemClock
 import org.soulbeet.app.AppTab
 import org.soulbeet.app.AppUiState
+import org.soulbeet.app.PlaybackOrigin
 import org.soulbeet.app.R
 import org.soulbeet.app.data.AudioAnalysisTierUi
 import org.soulbeet.app.data.ContextualMixDefinitionUi
@@ -207,7 +208,7 @@ class PlayAMoodComposeTest {
                     Box(Modifier.fillMaxSize()) {
                         DiscoverScreen(
                             state = state, artAuthority = "test.art", bottomContentPadding = padding,
-                            onOpenMix = {}, onPlayMix = {}, onRefreshDiscover = {}, onPreviewTriageCard = {},
+                            onOpenMix = {}, onPlayMix = {}, onStartMix = {}, onRefreshDiscover = {}, onPreviewTriageCard = {},
                             onOpenCultureEditor = {}, onDismissCultureEditor = {},
                             onSaveCultureProfile = { _, _, _ -> }, onRetryCultureProfile = {}, onOpenAllMoments = {},
                             onDismissAllMoments = {}, onOpenTimeCapsules = {}, onDismissTimeCapsules = {},
@@ -535,8 +536,9 @@ class PlayAMoodComposeTest {
         val turning = hasAnyDescendant(SemanticsMatcher.keyIsDefined(SemanticsProperties.ProgressBarRangeInfo))
         compose.onNodeWithContentDescription("Play Late Night Calm").assert(turning)
         compose.onNodeWithContentDescription("Play mix").assertExists()
-        compose.onNodeWithTag("MoodSave").assertIsNotEnabled()
+        compose.onNodeWithTag("MoodSave").assertIsEnabled()
         compose.runOnIdle { vibe.value = states.getValue("starting") }
+        compose.onNodeWithTag("MoodSave").assertIsNotEnabled()
         compose.onNodeWithContentDescription("Play Late Night Calm").assert(!turning)
         compose.onNodeWithContentDescription("Starting…").assertExists()
     }
@@ -763,6 +765,27 @@ class PlayAMoodComposeTest {
         compose.onNode(SemanticsMatcher("late night") { it.describedAs("Select Late Night Calm. $named") }).assertIsNotSelected()
     }
 
+    @Test
+    fun thePlayingMoodShowsPauseWhateverThePageHolds() {
+        app.value = app.value.copy(playbackOrigin = PlaybackOrigin.Mood("deep_cuts"))
+        show()
+        val calm = compose.onNode(SemanticsMatcher("late night") { it.describedAs("Select Late Night Calm.") })
+        val cuts = compose.onNode(SemanticsMatcher("deep cuts") { it.describedAs("Select Deep Cuts.") })
+        compose.onNodeWithContentDescription("Pause · Deep Cuts").assertIsEnabled()
+        compose.onNodeWithContentDescription("Play Late Night Calm").assertIsEnabled()
+        calm.assertIsSelected()
+        cuts.assertIsNotSelected()
+        compose.runOnIdle {
+            vibe.value = found.copy(
+                filter = VibeFilterUi(styles = listOf("Jazz")),
+                tuningMix = ContextualMixDefinitionUi("sunday", customName = "Sunday Slow"),
+            )
+        }
+        compose.onNodeWithContentDescription("Pause · Deep Cuts").assertIsEnabled()
+        calm.assertIsNotSelected()
+        cuts.assertIsNotSelected()
+    }
+
     private fun SemanticsNode.describedAs(start: String) =
         config.getOrNull(SemanticsProperties.ContentDescription)?.firstOrNull()?.startsWith(start) == true
 
@@ -857,6 +880,8 @@ class PlayAMoodComposeTest {
         compose.runOnIdle { assertEquals(listOf("save as new"), actions) }
         // It waits for the same things as Save.
         val edited = vibe.value.tuningMix
+        compose.runOnIdle { vibe.value = vibe.value.copy(startingMood = StartingMood(filter, card = "late_night_calm")) }
+        compose.onNodeWithText("Save as new").assertIsEnabled()
         for (name in listOf("updating", "starting", "stale", "none", "empty")) {
             compose.runOnIdle { vibe.value = states.getValue(name).copy(tuningMix = edited) }
             compose.onNodeWithText("Save as new").assertIsNotEnabled().performClick()

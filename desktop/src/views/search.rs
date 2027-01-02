@@ -320,7 +320,10 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
             };
             let tracks = load_tracks_for_album(&core, &owned.id).await;
             if player.music_choice() == choice {
-                studio.play_collection(player, tracks, 0, &owned.name);
+                albums.found_as(&album, owned.id.clone());
+                studio.start_album(player, &owned.id, |studio| {
+                    studio.play_collection(player, tracks, 0, &owned.name);
+                });
             }
         });
     });
@@ -342,8 +345,12 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
             job: job.as_deref(),
             is_unconfirmed: *is_unconfirmed,
         });
-        let has_come = studio.acquired_tracks.read().contains_key(&key);
-        ui::song_state(&on_its_way.read(), asked, has_come, track)
+        let acquired = studio.acquired_tracks.read();
+        let song = acquired.get(&key);
+        CatalogState {
+            now: song.map(|song| player.song_in_player(&song.id)).unwrap_or_default(),
+            ..ui::song_state(&on_its_way.read(), asked, song.is_some(), track)
+        }
     };
     let album_state = move |album: &CatalogAlbum| {
         let pages = pages.read();
@@ -351,7 +358,10 @@ pub fn use_catalog(on_open_settings: Callback<()>) {
             PageOf::Album { album: shown, tracks } if shown.id == album.id => tracks.as_deref(),
             _ => None,
         });
-        let state = albums.state(album, songs.unwrap_or_default(), &on_its_way.read());
+        let state = CatalogState {
+            now: albums.in_player(album, player),
+            ..albums.state(album, songs.unwrap_or_default(), &on_its_way.read())
+        };
         let query = DownloadQuery::new(Vec::new()).album(album.to_album());
         match state.slot {
             // The server still knows what was asked before this page was there.

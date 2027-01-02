@@ -38,11 +38,11 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.pressKey
 import androidx.compose.ui.test.requestFocus
 import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.test.platform.app.InstrumentationRegistry
 import java.time.Duration
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -62,6 +62,7 @@ import org.soulbeet.app.MoveQuestion
 import org.soulbeet.app.R
 import org.soulbeet.app.buildPlaybackSnapshotFromState
 import org.soulbeet.app.data.PersistedAppConfig
+import org.soulbeet.app.shortName
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.screens.DeviceActions
 import org.soulbeet.app.ui.screens.DevicesSheet
@@ -370,7 +371,7 @@ class DevicesSheetTest {
         val split = compose.brokenWords()
         compose.onNodeWithContentDescription(string(R.string.android_player_pause_cd)).performScrollTo().assertIsDisplayed()
         back()
-        row(string(R.string.member_share)).press()
+        row(string(R.string.member_share)).performScrollTo().press()
         compose.saveScreen("devices-narrow-share")
         row(string(R.string.member_allow)).performScrollTo().assertIsDisplayed()
         compose.onNode(hasSetTextAction()).performScrollTo().assertIsDisplayed()
@@ -382,6 +383,16 @@ class DevicesSheetTest {
         compose.onNodeWithContentDescription("${string(R.string.member_remove)} · Alex · Studio")
             .performScrollTo().assertIsDisplayed().assertHeightIsAtLeast(48.dp).press()
         compose.runOnIdle { assertEquals(listOf("revoke rev live"), asked) }
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w360dp-h420dp-xhdpi")
+    fun sharingStaysInSightInHalfAScreenAtNormalTextSize() {
+        open()
+        val share = row(string(R.string.member_share)).assertIsDisplayed()
+        val place = share.getUnclippedBoundsInRoot()
+        row("Bedroom").performScrollTo()
+        assertEquals(place, share.assertIsDisplayed().getUnclippedBoundsInRoot())
     }
 
     @Test
@@ -812,18 +823,108 @@ class DevicesSheetTest {
     @Config(sdk = [34], qualifiers = "ru-w320dp-h640dp-xhdpi")
     fun nothingMovesInRussian() = checkNothingMoves("narrow-ru", 2f)
 
+    @Test
+    @Config(sdk = [34], qualifiers = "es-w320dp-h640dp-xhdpi")
+    fun nothingMovesInSpanish() = checkNothingMoves("narrow-es", 2f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "fr-w320dp-h640dp-xhdpi")
+    fun nothingMovesInFrench() = checkNothingMoves("narrow-fr", 2f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "en-w640dp-h320dp-land-xhdpi")
+    fun nothingMovesInLandscape() = checkNothingMoves("land-en", 2f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w640dp-h320dp-land-xhdpi")
+    fun nothingMovesInLandscapeInGerman() = checkNothingMoves("land-de", 2f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ru-w640dp-h320dp-land-xhdpi")
+    fun nothingMovesInLandscapeInRussian() = checkNothingMoves("land-ru", 2f)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun aLongNameOfOneWordCanBeReadInLargeText() = checkLongName("Wohnzimmerlautsprecher", least = 20.dp)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun aLongNameOfManyWordsCanBeReadInLargeText() = checkLongName("Samsung Internet on Android", least = 26.dp)
+
+    @Test
+    @Config(sdk = [34], qualifiers = "ru-w640dp-h320dp-land-xhdpi")
+    fun aLongNameCanBeReadInLandscape() = checkLongName("Samsung Internet on Android", least = 24.dp)
+
+    /** [least] is the height of the letters that someone with large text still gets. */
+    private fun checkLongName(name: String, least: Dp) {
+        val named = here.connectState!!.run { copy(devices = devices.map { if (it.deviceId == "l") it.copy(name = name) else it }) }
+        val phone = here.copy(connectState = named).known()
+        val locale = RuntimeEnvironment.getApplication().resources.configuration.run { "${locales[0].language}-${if (screenWidthDp > 600) "land" else "narrow"}" }
+        open(phone, text = 2f)
+        val rows = row("Kitchen").getUnclippedBoundsInRoot().top
+        turn { move.value = move(from = MoveEnd("l", name), moving = false); state.value = phone.controls("l") }
+        compose.saveScreen("devices-long-$locale-${name.take(4)}")
+        assertEquals("the list stays", rows, row("Kitchen").getUnclippedBoundsInRoot().top)
+        val stay = string(R.string.player_devices_play_on, shortName(name))
+        for (action in listOf(stay, string(R.string.player_devices_try_again))) {
+            row(action).performScrollTo()
+            assertEquals(emptyList<String>(), cutIn(action))
+        }
+        val letters = with(compose.density) { layoutOf(row(stay).fetchSemanticsNode()).layoutInput.style.fontSize.toDp() }
+        assertTrue("The letters are $letters high", letters >= least)
+    }
+
+    /** "iPad mini im Flur links" has more letters, but the other name takes more lines. */
+    @Test
+    @Config(sdk = [34], qualifiers = "de-w320dp-h640dp-xhdpi")
+    fun theListStaysWhicheverNameNeedsTheMostRoom() {
+        val names = mapOf("l" to "Fernseher Schlafzimmer", "b" to "iPad mini im Flur links")
+        val named = here.connectState!!.run { copy(devices = devices.map { it.copy(name = names[it.deviceId] ?: it.name) }) }
+        val phone = here.copy(connectState = named).known()
+        open(phone, text = 2f)
+        fun top() = row("Kitchen").getUnclippedBoundsInRoot().top
+        val before = top()
+        for ((id, name) in names) {
+            turn { move.value = move(from = MoveEnd(id, name), moving = false); state.value = phone.controls(id) }
+            assertEquals(name, before, top())
+            val connected = state.value
+            val away = connected.controlledDevice?.copy(snapshot = connected.connectState?.snapshots?.get(id))
+            turn { state.value = connected.copy(awayDevice = away, connectState = null) }
+            assertEquals("$name, without a connection", before, top())
+            turn { state.value = connected }
+        }
+    }
+
+    /** What keeps the listener from reading the button with these [words] where it stands. */
+    private fun cutIn(words: String): List<String> {
+        val button = row(words).fetchSemanticsNode()
+        val (seen, all) = button.boundsInWindow.height to button.size.height
+        val text = layoutOf(button)
+        val split = (0 until text.lineCount - 1).map { text.getLineEnd(it) }.filter { !words[it - 1].isWhitespace() && words[it - 1] != '-' }
+        return buildList {
+            if (seen < all - 1) add("$words: $seen of $all px in sight")
+            split.forEach { add(words.substring(0, it) + "/" + words.substring(it)) }
+            if (text.getLineEnd(text.lineCount - 1, visibleEnd = true) < words.length) add("$words: has no end")
+        }
+    }
+
     /** The title, the end of the card and the rows below it stay where they were. */
     private fun checkNothingMoves(case: String, text: Float) {
         open(text = text)
         fun heading(id: Int) = compose.onNode(hasText(string(id)) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
-        fun places() = heading(R.string.player_devices_title).getUnclippedBoundsInRoot().top to
-            row("Living room").getUnclippedBoundsInRoot().top
+        // The device that plays has no row, so the one below it stands for the list.
+        fun places(row: String = "Living room") = heading(R.string.player_devices_title).getUnclippedBoundsInRoot().top to
+            row(row).getUnclippedBoundsInRoot().top
         val before = places()
+        val beforeThere = places("Kitchen")
         val label = heading(R.string.player_devices_move_to).getUnclippedBoundsInRoot()
         compose.saveScreen("devices-$case-here")
         turn { state.value = here.copy(playback = here.playback.copy(castAvailable = true)) }
         if (case == "plain") says("Google Cast") else compose.onNodeWithContentDescription("Google Cast").assertIsDisplayed()
-        assertEquals("while Cast becomes available", before, places())
+        // The title gets smaller beside the icon, and its middle can land half a dp away.
+        val (title, list) = places()
+        assertEquals("while Cast becomes available", before.first.value, title.value, 0.5f)
+        assertEquals("while Cast becomes available", before.second, list)
         compose.saveScreen("devices-$case-cast")
         turn { state.value = here }
         compose.onNodeWithContentDescription(string(R.string.player_connect_rename_aria)).press()
@@ -845,18 +946,34 @@ class DevicesSheetTest {
             compose.saveScreen("devices-$case-$name")
             assertEquals(name, before, places())
         }
-        turn { move.value = move(from = MoveEnd("l", "Living room"), moving = false); state.value = paused.controls("l") }
-        compose.saveScreen("devices-$case-stay")
-        val stay = mutableListOf<TextLayoutResult>()
-        row(string(R.string.player_devices_play_on, "Living room"))
-            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(stay) }
-        val words = stay.single()
-        assertEquals("all of it can be read", words.layoutInput.text.length, words.getLineEnd(words.lineCount - 1, visibleEnd = true))
-        assertFalse(words.didOverflowHeight)
-        turn { move.value = move(moving = false); state.value = paused }
-        listOf(R.string.player_play_here, R.string.player_devices_try_again).forEach { id ->
-            val button = row(string(id)).getUnclippedBoundsInRoot()
-            assertTrue("$button ends with the label $label", button.bottom <= label.bottom + 9.dp)
+        val again = string(R.string.player_devices_try_again)
+        fun top(words: String) = row(words).getUnclippedBoundsInRoot().top
+        val wrong = mutableListOf<String>()
+        fun checkActions(name: String, first: String) {
+            compose.saveScreen("devices-$case-$name")
+            if (places("Kitchen") != beforeThere) wrong += "$name: ${places("Kitchen")} and not $beforeThere"
+            if (text == 1f) assertEquals("beside each other", top(first), top(again))
+            wrong += cutIn(first) + cutIn(again)
+            listOf(first, again).forEach { words ->
+                val button = row(words).getUnclippedBoundsInRoot()
+                assertTrue("$button ends with the label $label", button.bottom <= label.bottom + 9.dp)
+            }
+            val (connected, top) = state.value to top(first)
+            val away = connected.controlledDevice?.copy(snapshot = connected.connectState?.snapshots?.get("l"))
+            for (looking in listOf(true, false)) {
+                turn { state.value = connected.copy(awayDevice = away, connectState = null, isConnectingConnectWs = looking) }
+                compose.saveScreen("devices-$case-$name-${if (looking) "looking" else "cut-off"}")
+                val (now, nowTop) = places("Kitchen") to top(first)
+                if (now != beforeThere || nowTop != top) {
+                    wrong += "$name, without a connection, looking $looking: $now, $nowTop and not $beforeThere, $top"
+                }
+            }
+            turn { state.value = connected }
         }
+        turn { move.value = move(from = MoveEnd("l", "Living room"), moving = false); state.value = paused.controls("l") }
+        checkActions("stay", string(R.string.player_devices_play_on, "Living room"))
+        turn { move.value = move(moving = false); state.value = paused }
+        checkActions("play-here", string(R.string.player_play_here))
+        assertEquals("Both actions stay and can be read where they are", emptyList<String>(), wrong)
     }
 }

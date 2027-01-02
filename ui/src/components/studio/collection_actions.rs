@@ -5,10 +5,10 @@ use soulbeet_i18n::use_i18n;
 
 use super::StudioMenuButton;
 use crate::components::album_row::use_row_presses;
-use crate::{IconPlay, IconShuffle, RowPresses};
+use crate::components::play::{PlayWord, PLAY_PILL, SOLID};
+use crate::{IconShuffle, PlayPill, RowPresses};
 
 const PILL: &str = "shrink-0 inline-flex items-center justify-center gap-[8px] h-[44px] md:h-[40px] rounded-full border text-[14px] leading-[20px] whitespace-nowrap transition-[color,background-color,border-color,filter]";
-const PLAY: &str = "px-[15px] font-semibold border-transparent bg-beet-leaf-solid text-beet-leaf-ink";
 /// The look of every button after Play.
 const QUIET: &str = "border-beet-border-default bg-beet-surface-high hover:bg-beet-surface-highest hover:border-beet-border-strong";
 const CIRCLE: &str = "w-[44px] h-[44px] md:w-[40px] md:h-[40px]";
@@ -34,7 +34,7 @@ pub fn CollectionCircle(
             title: "{label}",
             aria_label: "{label}",
             disabled,
-            class: "{CIRCLE} shrink-0 inline-flex items-center justify-center rounded-full border {QUIET} {class} transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed",
+            class: "{CIRCLE} shrink-0 inline-flex items-center justify-center rounded-full border {QUIET} {class} transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default",
             onclick: move |_| {
                 if presses.is_none_or(RowPresses::count) {
                     on_click.call(());
@@ -81,7 +81,7 @@ pub fn CollectionActions(
     };
     // Sizes are rounded to fractions of a pixel.
     let fits = use_memo(move || words() + extra_width() <= room() + 0.5);
-    let button = "cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
+    let button = "cursor-pointer disabled:opacity-40 disabled:cursor-default";
 
     rsx! {
         div {
@@ -102,9 +102,8 @@ pub fn CollectionActions(
                             words.set(width);
                         }
                     },
-                    span { class: "{PILL} {PLAY}",
-                        IconPlay { size: 16, filled: true }
-                        "{t.vibe_studio_play()}"
+                    span { class: "{PLAY_PILL} {SOLID}",
+                        PlayWord { word: t.vibe_studio_play() }
                     }
                     span { class: "{PILL} px-[15px] font-medium",
                         IconShuffle { size: 16 }
@@ -114,17 +113,14 @@ pub fn CollectionActions(
                 }
             }
             div { class: "flex items-center gap-[8px]",
-                button {
-                    r#type: "button",
+                PlayPill {
+                    word: t.vibe_studio_play(),
                     disabled,
-                    class: "{PILL} {PLAY} {button} hover:brightness-105",
-                    onclick: move |_| {
+                    onclick: move |()| {
                         if presses.count() {
                             on_play.call(());
                         }
                     },
-                    IconPlay { size: 16, filled: true }
-                    "{t.vibe_studio_play()}"
                 }
                 button {
                     r#type: "button",
@@ -170,7 +166,7 @@ pub fn CollectionActions(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::simple::testing::{finger_down, key_down};
+    use crate::components::simple::testing::{finger_down, key_down, listening_now};
     use crate::components::simple::{click, listeners, resize};
     use crate::{use_decisions_provider, Decisions, SongDecision};
     use dioxus::html::Code;
@@ -212,7 +208,8 @@ mod tests {
         }
         for by_pointer in [true, false] {
             let mut dom = VirtualDom::new(card);
-            let buttons = listeners(&mut dom, "click");
+            dom.rebuild_in_place();
+            let buttons = listening_now(&dom, "click");
             assert_eq!(buttons.len(), 4);
             let decisions = dom.in_scope(ScopeId::APP, consume_context::<Decisions>);
             let song = ["a".to_string()];

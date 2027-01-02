@@ -6,11 +6,11 @@ use client_core::models::{LocalAlbum, PinTarget};
 use dioxus::prelude::*;
 use soulbeet_i18n::Translator;
 use ui::{
-    songs_for_playlist, use_album_facts, use_i18n, use_player, AlbumFactLine, AlbumFactLineLoading, AlbumRowsLoading,
-    ArtFallbackKind, CollectionActions, CoverImage, DecisionSong, IconDisc3, IconListMusic,
-    IconListPlus, IconPlay, IconShare2, IconTrash2, MenuTone, PlayerContext, PlayerTrack,
+    songs_for_playlist, try_use_player, use_album_facts, use_i18n, use_player, AlbumFactLine, AlbumFactLineLoading, AlbumRowsLoading,
+    ArtFallbackKind, CollectionActions, CoverImage, DecisionSong, HoverPlay, IconDisc3, IconListMusic,
+    IconListPlus, IconShare2, IconTrash2, MenuTone, PlayerContext, PlayerTrack,
     ShareModalTarget, SongDecision, StudioMenuDivider, StudioMenuItem, TrackRow, TrackRowState,
-    WaitingSongs, LOADING_LINE,
+    WaitingSongs, LOADING_LINE, ON_COVER,
 };
 
 use crate::album_editions::AlbumEditions;
@@ -29,7 +29,9 @@ pub fn play_local_album(
     if let Some(core) = studio.core.peek().clone() {
         spawn(async move {
             let tracks = load_tracks_for_album(&core, &album_id).await;
-            studio.play_collection(player, tracks, 0, &album_name);
+            studio.start_album(player, &album_id, |studio| {
+                studio.play_collection(player, tracks, 0, &album_name);
+            });
         });
     }
 }
@@ -46,10 +48,9 @@ pub fn LocalAlbumCard(
     returned: bool,
     #[props(default)] action: Option<Element>,
 ) -> Element {
-    let t = use_i18n();
     let art = desktop_cover_art_url(album.cover_art_id.as_deref());
     let year_text = album.year.filter(|y| *y > 0).map(|y| y.to_string());
-    let play_aria = t.player_play_track_aria(&album.name);
+    let now = try_use_player().map(|player| player.album_in_player(&album.id)).unwrap_or_default();
 
     rsx! {
         article {
@@ -61,18 +62,7 @@ pub fn LocalAlbumCard(
                     kind: ArtFallbackKind::Album,
                     icon_size: 26,
                 }
-                button {
-                    r#type: "button",
-                    title: play_aria.clone(),
-                    aria_label: play_aria,
-                    // z-10 lifts the play action above the title button's card-wide ::after hit layer.
-                    class: "absolute bottom-2 right-2 z-10 w-8 h-8 rounded-full bg-beet-leaf-solid text-beet-leaf-ink flex items-center justify-center opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100 [@media(hover:none)]:w-11 [@media(hover:none)]:h-11 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-beet-leaf transition-opacity shadow-lg cursor-pointer hover:brightness-105",
-                    onclick: move |evt: MouseEvent| {
-                        evt.stop_propagation();
-                        on_play.call(());
-                    },
-                    IconPlay { size: 13, filled: true, class: "ml-0.5".to_string() }
-                }
+                HoverPlay { name: album.name.clone(), now, alone: true, class: ON_COVER, on_play }
             }
             div { class: "min-w-0 flex items-start justify-between gap-1",
                 div { class: "min-w-0",
@@ -185,8 +175,6 @@ pub fn LocalAlbumDetail(
     let player = use_player();
     let offline_only = player.offline_only();
     let has_server = studio.has_soulbeet_server();
-    let current_id = player.current_track().map(|t| t.id);
-    let is_playing = player.is_playing();
     let album_facts = use_album_facts();
 
     let album_detail_res = use_resource(use_reactive(&album_id, move |album_id| {
@@ -229,6 +217,7 @@ pub fn LocalAlbumDetail(
         let (song_ids, playlist_hint) = songs_for_playlist(t, &album_tracks);
         let aname_play = album.name.clone();
         let aname_shuffle = album.name.clone();
+        let (id_play, id_shuffle) = (album.id.clone(), album.id.clone());
         let play_tracks = album_tracks.clone();
         let shuffle_tracks = album_tracks.clone();
         let queue_tracks = album_tracks.clone();
@@ -282,8 +271,12 @@ pub fn LocalAlbumDetail(
                         div { class: "pt-[6px]",
                             CollectionActions {
                                 disabled: !can.queue,
-                                on_play: move |()| studio.play_collection(player, play_tracks.as_ref().clone(), 0, &aname_play),
-                                on_shuffle: move |()| studio.shuffle_collection(player, shuffle_tracks.as_ref().clone(), &aname_shuffle),
+                                on_play: move |()| studio.start_album(player, &id_play, |studio| {
+                                    studio.play_collection(player, play_tracks.as_ref().clone(), 0, &aname_play);
+                                }),
+                                on_shuffle: move |()| studio.start_album(player, &id_shuffle, |studio| {
+                                    studio.shuffle_collection(player, shuffle_tracks.as_ref().clone(), &aname_shuffle);
+                                }),
                                 extra: rsx! {
                                     OfflineButton {
                                         target: PinTarget::Album(album.id.clone()),
@@ -388,6 +381,7 @@ pub fn LocalAlbumDetail(
                             {
                                 let queue = album_tracks.clone();
                                 let queue_name = album.name.clone();
+                                let queue_id = album.id.clone();
                                 let t_star = track.clone();
                                 let t_rate = track.clone();
                                 let t_decide = track.clone();
@@ -397,7 +391,6 @@ pub fn LocalAlbumDetail(
                                 let t_pl = track.clone();
                                 let t_next = track.clone();
                                 let t_queue = track.clone();
-                                let row_current = current_id.as_deref() == Some(track.id.as_str());
                                 let can_play = !offline_only || track.is_offline_cached;
                                 let row_state = TrackRowState::of(track, offline_only);
                                 rsx! {
@@ -409,10 +402,11 @@ pub fn LocalAlbumDetail(
                                         duration_secs: track.duration_secs,
                                         codec_badge: track.codec_badge.clone(),
                                         track_number: numbers.get(&track.id).copied().unwrap_or(idx as u32 + 1),
-                                        is_playing: row_current && is_playing,
-                                        is_current: row_current,
+                                        now: player.song_in_player(&track.id),
                                         state: row_state,
-                                        on_play: move |_| studio.play_collection(player, queue.as_ref().clone(), idx, &queue_name),
+                                        on_play: move |_| studio.start_album(player, &queue_id, |studio| {
+                                            studio.play_collection(player, queue.as_ref().clone(), idx, &queue_name);
+                                        }),
                                         on_play_next: can_play.then(|| EventHandler::new(move |()| player.enqueue_next(t_next.clone()))),
                                         on_add_to_queue: can_play.then(|| EventHandler::new(move |()| player.enqueue_last(t_queue.clone()))),
                                         on_add_to_playlist: move |_| studio.open_add_to_playlist(t_pl.clone()),
@@ -586,24 +580,19 @@ mod tests {
             })
             .collect();
 
-        // Outer wrapper + play button + open-album button.
+        // Outer wrapper + open-album button + play button, which is a component of its own.
         assert_eq!(click_targets.len(), 3, "expected 3 click listeners");
-        let play_btn_id = click_targets[1];
-        let open_btn_id = click_targets[2];
+        let open_btn_id = click_targets[1];
+        let play_btn_id = click_targets[2];
 
         let html = dioxus_ssr::render(&dom);
         assert!(html.contains("<article"), "{html}");
         assert!(html.contains("isolate"), "{html}");
         assert!(html.contains("rounded-[12px]"), "{html}");
-        assert!(!html.contains("<span"), "unexpected span in card: {html}");
         assert!(html.contains("aria-label=\"Play Geogaddi\""), "{html}");
         assert!(html.contains("title=\"Play Geogaddi\""), "{html}");
         assert!(html.contains("focus-visible:opacity-100"), "{html}");
         assert!(html.contains("[@media(hover:none)]:opacity-100"), "{html}");
-        assert!(
-            html.contains("focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-beet-leaf"),
-            "{html}"
-        );
         assert!(html.contains("after:absolute after:inset-0"), "{html}");
         assert!(html.contains("after:rounded-[12px]"), "{html}");
         assert!(html.contains("z-10"), "{html}");
@@ -663,6 +652,33 @@ mod tests {
         assert!(html.contains("Boards of Canada"), "{html}");
         assert!(!html.contains("Boards of Canada ·"), "{html}");
         assert!(!html.contains("<img"), "{html}");
+    }
+
+    #[test]
+    fn the_card_of_the_album_that_plays_pauses_it() {
+        let mut dom = VirtualDom::new(|| {
+            let album = sample_local_album(Some(2002), None);
+            let state = use_signal(|| {
+                let mut state = ui::PlayerState::default();
+                state.current_track = Some(PlayerTrack { id: "song".into(), ..Default::default() });
+                state.status = ui::PlaybackStatus::Playing;
+                state.source_album_id = Some(album.id.clone());
+                state
+            });
+            let (position, duration) = (use_signal(|| 0.0), use_signal(|| 180.0));
+            let offline = use_memo(|| false);
+            let commands = use_callback(|_| {});
+            use_context_provider(|| {
+                PlayerContext::new(state, position, duration, offline, commands)
+            });
+            rsx! {
+                LocalAlbumCard { album, on_open: |_| {}, on_play: |_| {} }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus_ssr::render(&dom);
+        assert!(html.contains("aria-label=\"Pause Geogaddi\""), "{html}");
+        assert!(!html.contains("Play Geogaddi"), "{html}");
     }
 
     #[test]

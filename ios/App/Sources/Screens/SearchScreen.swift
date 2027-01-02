@@ -111,7 +111,7 @@ struct SearchScreen: View {
 
     @ViewBuilder private func libraryRows(_ mine: CatalogStore.Rows<FfiTrack, FfiAlbum, FfiArtist>) -> some View {
         ForEach(mine.artists, id: \.id) { ArtistRow(artist: $0) }
-        SongRows(songs: mine.songs)
+        SongRows(songs: mine.songs, hasDiscs: true)
         ForEach(mine.albums, id: \.id) { album in
             NavigationLink(value: Route.album(id: album.id)) {
                 NamedRow(

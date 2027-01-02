@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -34,7 +35,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.KeyboardArrowRight
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.Cast
 import androidx.compose.material.icons.outlined.CastConnected
 import androidx.compose.material.icons.outlined.Check
@@ -142,6 +142,7 @@ import org.soulbeet.app.ui.components.DotsMenu
 import org.soulbeet.app.ui.components.FloatingNotice
 import org.soulbeet.app.ui.components.GoOnlineWords
 import org.soulbeet.app.ui.components.MenuEntry
+import org.soulbeet.app.ui.components.PlayTriangle
 import org.soulbeet.app.ui.components.PressPlace
 import org.soulbeet.app.ui.components.SeamLightBar
 import org.soulbeet.app.ui.components.SheetContent
@@ -475,8 +476,9 @@ internal fun DevicesContent(
             )
             WhyOff(NoDevices.UNREACHABLE, state.offlineShown, actions.reconnect, actions.goOnline, Modifier.leavesItsPlaceEmpty(true))
             // Their room, whatever stands on them.
-            listOf(null, atFirst.names.maxByOrNull { it.length }).distinct().forEach { from ->
-                WaitsForListener(from, true, actions, Modifier.leavesItsPlaceEmpty(true))
+            val empty = Modifier.leavesItsPlaceEmpty(true)
+            (listOf(null) + atFirst.names).forEach { from ->
+                listOf(true, false).forEach { WaitsForListener(from, it, actions, empty, NoDevices.UNREACHABLE) }
             }
             if (waits != null) {
                 val canTry = waits.to?.let { to -> connect != null && online.any { it.deviceId == to.deviceId } } != false
@@ -581,11 +583,14 @@ internal fun DevicesContent(
             }
         } else {
             val both = Modifier.weight(1f, fill = false)
+            // Large letters need the room that it takes from the actions above.
+            val shareScrolls = low && window.fontScale > 1f
             Column(if (low) both.verticalScroll(rememberScrollState()) else both) {
                 card()
                 list(if (low) Modifier else Modifier.weight(1f, fill = false))
+                if (shareScrolls) shareButton()
             }
-            shareButton()
+            if (!shareScrolls) shareButton()
         }
         Spacer(Modifier.height(16.dp))
     }
@@ -953,28 +958,48 @@ private fun BoxScope.WaitsForListener(
     val colors = LocalSoulbeetColors.current
     val stay = from?.let { stringResource(R.string.player_devices_play_on, it) } ?: stringResource(R.string.player_play_here)
     val again = stringResource(R.string.player_devices_try_again)
-    Row(
-        modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(top = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        WideButton(stay, colors.leafSolid, colors.leafInk, Modifier.weight(1f), Icons.Filled.PlayArrow) {
+    val first = @Composable { place: Modifier ->
+        WideButton(stay, colors.leafSolid, colors.leafInk, place, PlayTriangle) {
             onPress()
             actions.stay()
         }
+    }
+    val second = @Composable { place: Modifier ->
         if (canTry) {
             val line = BorderStroke(1.dp, colors.borderDefault)
-            WideButton(again, colors.surface, colors.textPrimary, Modifier.weight(1f), border = line) {
+            WideButton(again, colors.surface, colors.textPrimary, place, border = line) {
                 onPress()
                 actions.tryAgain()
             }
         } else {
             Text(
                 whyOff?.let { stringResource(it.title) }.orEmpty(), style = text(13, 18), color = colors.textSecondary,
-                modifier = Modifier.weight(1f).align(Alignment.CenterVertically),
+                modifier = place,
             )
         }
     }
+    val large = LocalDensity.current.fontScale > 1f
+    BoxWithConstraints(
+        modifier.align(if (large) Alignment.TopCenter else Alignment.BottomCenter).fillMaxWidth().padding(top = 8.dp),
+    ) {
+        val style = text(14, 20, FontWeight.SemiBold)
+        val half = (maxWidth - 8.dp) / 2 - ButtonPadding * 2
+        // Try again counts even where it is not shown, or both would change places when a device leaves.
+        if (!large || listOf(stay, again).all { (linesFor(it, style, half) ?: 3) <= 2 }) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                first(Modifier.weight(1f))
+                second(Modifier.weight(1f).then(if (canTry) Modifier else Modifier.align(Alignment.CenterVertically)))
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                first(Modifier.fillMaxWidth())
+                second(Modifier.fillMaxWidth().heightIn(min = 48.dp).wrapContentHeight())
+            }
+        }
+    }
 }
+
+private val ButtonPadding = 8.dp
 
 /** The icon is the first to go when the words need the room. */
 @Composable
@@ -987,11 +1012,13 @@ private fun WideButton(
     border: BorderStroke? = null,
     onClick: () -> Unit,
 ) {
-    Surface(onClick, modifier.heightIn(min = 48.dp), shape = SoulbeetShapes.full, color = surface, border = border) {
-        Box(Modifier.padding(horizontal = 8.dp, vertical = 4.dp), contentAlignment = Alignment.Center) {
+    Surface(onClick, modifier.heightIn(min = 48.dp), shape = ButtonShape, color = surface, border = border) {
+        Box(Modifier.padding(horizontal = ButtonPadding, vertical = 4.dp), contentAlignment = Alignment.Center) {
             IconIfItFits(icon, ink) {
+                // In sp, large text hardly gets any smaller.
+                val letters = with(LocalDensity.current) { (14.sp.toDp() * it).toSp().value }
                 Text(
-                    words, style = text(14 * it, 20 * it, FontWeight.SemiBold), color = ink,
+                    words, style = text(letters, letters * 20 / 14, FontWeight.SemiBold), color = ink,
                     textAlign = TextAlign.Center,
                 )
             }

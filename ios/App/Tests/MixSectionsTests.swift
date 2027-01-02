@@ -35,6 +35,7 @@ struct MixSectionsTests {
     @Test func readsEveryWayOfWritingASlug() {
         let sections = MixSections([.mix("mix.moment.Rainy-Day"), .mix("mix.seasonal.halloween", kind: "seasonal")])
         #expect(sections.moments.count == 1 && sections.seasonal != nil)
+        #expect(sections.seasonal.map(isSeasonal) == true && !sections.moments.contains(where: isSeasonal))
         #expect(mixStyle("mix.moment.Rainy-Day") == mixStyle("rainy_day"))
         #expect(mixStyle("rainy_day") != mixStyle("something_new"))
     }

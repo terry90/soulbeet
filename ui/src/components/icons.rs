@@ -193,22 +193,13 @@ pub fn IconPlay(
             view_box: "0 0 24 24",
             fill: "{fill}",
             stroke: "currentColor",
-            stroke_width: "1.75",
+            stroke_width: if filled { "0" } else { "1.75" },
             stroke_linecap: "round",
             stroke_linejoin: "round",
             "aria-hidden": "true",
             class: "shrink-0 {class}",
-            polygon { points: "6 3 20 12 6 21 6 3" }
-        }
-    }
-}
-
-/// A solid circle plays the full track or album. An outline plays a preview.
-#[component]
-pub fn PlayDisc() -> Element {
-    rsx! {
-        span { class: "w-[30px] h-[30px] rounded-full inline-flex items-center justify-center bg-beet-leaf-solid text-beet-leaf-ink group-enabled/play:group-hover/play:bg-beet-leaf-text transition-colors duration-150",
-            IconPlay { size: 14, filled: true, class: "ml-[2px]" }
+            // The filled area balances at (12,12), including the rounded corners.
+            path { d: "M6.43 4.7Q6.43 2.45 8.43 3.55L21.03 10.77Q23.08 12 21.03 13.23L8.43 20.45Q6.43 21.55 6.43 19.3Z" }
         }
     }
 }
@@ -227,13 +218,13 @@ pub fn IconPause(
             view_box: "0 0 24 24",
             fill: "{fill}",
             stroke: "currentColor",
-            stroke_width: "1.75",
+            stroke_width: if filled { "0" } else { "1.75" },
             stroke_linecap: "round",
             stroke_linejoin: "round",
             "aria-hidden": "true",
             class: "shrink-0 {class}",
-            rect { x: "14", y: "4", width: "4", height: "16", rx: "1" }
-            rect { x: "6", y: "4", width: "4", height: "16", rx: "1" }
+            rect { x: "14.15", y: "3.2", width: "5.25", height: "17.6", rx: "1.7" }
+            rect { x: "4.6", y: "3.2", width: "5.25", height: "17.6", rx: "1.7" }
         }
     }
 }
@@ -1248,6 +1239,30 @@ pub fn IconListPlus(#[props(default = 18)] size: u32, #[props(default)] class: S
             path { d: "M16 18H3" }
             path { d: "M18 9v6" }
             path { d: "M21 12h-6" }
+        }
+    }
+}
+
+/// The song plays next, before the others of the queue.
+#[component]
+pub fn IconListStart(#[props(default = 18)] size: u32, #[props(default)] class: String) -> Element {
+    rsx! {
+        svg {
+            width: "{size}",
+            height: "{size}",
+            view_box: "0 0 24 24",
+            fill: "none",
+            stroke: "currentColor",
+            stroke_width: "1.75",
+            stroke_linecap: "round",
+            stroke_linejoin: "round",
+            "aria-hidden": "true",
+            class: "shrink-0 {class}",
+            path { d: "M16 12H3" }
+            path { d: "M16 18H3" }
+            path { d: "M10 6H3" }
+            path { d: "M21 18V8a2 2 0 0 0-2-2h-5" }
+            path { d: "m16 8-2-2 2-2" }
         }
     }
 }

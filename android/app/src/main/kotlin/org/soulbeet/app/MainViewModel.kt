@@ -139,6 +139,7 @@ import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WaitingRemovalStore
 import org.soulbeet.app.data.WeatherConditionUi
 import org.soulbeet.app.data.allowsChanges
+import org.soulbeet.app.data.defaultVibePresets
 import org.soulbeet.app.data.deleteCoreStore
 import org.soulbeet.app.data.holdsRequests
 import org.soulbeet.app.data.deletionLooks
@@ -642,6 +643,9 @@ data class ShareHistoryUiState(
 sealed interface PlaybackOrigin {
     data class Mix(val slug: String, val playlistId: String? = null) : PlaybackOrigin
     data class Playlist(val playlistId: String, val sleeveSlug: String? = null) : PlaybackOrigin
+
+    /** One of the quick moods of Play a Mood. */
+    data class Mood(val presetId: String) : PlaybackOrigin
     data object NonMix : PlaybackOrigin
     data object UnknownExternal : PlaybackOrigin
 }
@@ -689,8 +693,12 @@ internal fun reconcilePlaybackOrigin(
             else -> queueChanged || trackChanged
         }
         if (matchesPending) {
-            return pendingDispatch.origin to null
+            // The queue can arrive before its label, which would then look like other music.
+            val awaitsLabel = pendingDispatch.expectedSourceLabel != null && !labelMatches && !sourceLabelChanged
+            return pendingDispatch.origin to pendingDispatch.takeIf { awaitsLabel }
         }
+        val edited = !trackChanged && !sourceLabelChanged && prevPlayback.queueTrackIds == pendingDispatch.expectedQueueIds
+        if (edited) return currentOrigin to pendingDispatch.copy(expectedQueueIds = newPlayback.queueTrackIds)
         // Unrelated external queue change arrived while a pending dispatch was waiting.
         if (queueChanged || sourceLabelChanged) {
             return PlaybackOrigin.UnknownExternal to null
@@ -699,22 +707,22 @@ internal fun reconcilePlaybackOrigin(
     }
 
     // External queue or sourceLabel replacement (including sourceLabel becoming null) clears explicit origin.
-    if (queueChanged || sourceLabelChanged) {
+    // Songs that come in, move or leave around the song that plays do not.
+    if ((queueChanged && trackChanged) || sourceLabelChanged) {
         return PlaybackOrigin.UnknownExternal to null
     }
 
     return currentOrigin to pendingDispatch
 }
 
-internal fun resolveActivePlayingMixSlug(
-    isPlaying: Boolean,
+internal fun resolveLoadedMixSlug(
     currentTrackId: String?,
     playbackOrigin: PlaybackOrigin,
     sourceLabel: String?,
     contextualMixes: List<ContextualMixUi>,
     playlists: List<FfiPlaylist>,
 ): String? {
-    if (!isPlaying || currentTrackId.isNullOrBlank()) return null
+    if (currentTrackId.isNullOrBlank()) return null
 
     return when (playbackOrigin) {
         is PlaybackOrigin.Mix -> normalizeMixSlug(playbackOrigin.slug)
@@ -724,7 +732,7 @@ internal fun resolveActivePlayingMixSlug(
                 ?: playlists.firstOrNull { it.id == playbackOrigin.playlistId }
                     ?.let { pl -> resolvePlaylistSleeveSlug(slug = pl.slug, kind = pl.kind) }
         }
-        PlaybackOrigin.NonMix -> null
+        is PlaybackOrigin.Mood, PlaybackOrigin.NonMix -> null
         PlaybackOrigin.UnknownExternal -> {
             val label = sourceLabel?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             // Only the title is known here, and a playlist of the listener can have the same one.
@@ -744,15 +752,14 @@ internal fun resolveActivePlayingMixSlug(
     }
 }
 
-internal fun resolveActivePlayingPlaylistId(
-    isPlaying: Boolean,
+internal fun resolveLoadedPlaylistId(
     currentTrackId: String?,
     playbackOrigin: PlaybackOrigin,
     sourceLabel: String?,
     contextualMixes: List<ContextualMixUi>,
     playlists: List<FfiPlaylist>,
 ): String? {
-    if (!isPlaying || currentTrackId.isNullOrBlank()) return null
+    if (currentTrackId.isNullOrBlank()) return null
 
     return when (playbackOrigin) {
         is PlaybackOrigin.Playlist -> playbackOrigin.playlistId.trim().takeIf { it.isNotEmpty() }
@@ -766,7 +773,7 @@ internal fun resolveActivePlayingPlaylistId(
                     isActiveMixSlug(playbackOrigin.slug, plSlug)
                 }?.id
         }
-        PlaybackOrigin.NonMix -> null
+        is PlaybackOrigin.Mood, PlaybackOrigin.NonMix -> null
         PlaybackOrigin.UnknownExternal -> {
             val label = sourceLabel?.trim()?.takeIf { it.isNotEmpty() } ?: return null
             playlists.singleOrNull { it.name.equals(label, ignoreCase = true) }?.id
@@ -833,6 +840,10 @@ data class AppUiState(
     val selectedTab: AppTab = AppTab.HOME,
     val playback: MediaPlaybackUiState = MediaPlaybackUiState(),
     val playbackOrigin: PlaybackOrigin = PlaybackOrigin.UnknownExternal,
+    /** Where the queue came from, for its songs that have no [playbackOrigin], like one that was added to it. */
+    val queueOrigin: PlaybackOrigin = PlaybackOrigin.UnknownExternal,
+    /** The quick moods by their names in the language of the app. */
+    val moodNames: Map<String, String> = emptyMap(),
     val shuffleEnabled: Boolean = false,
     val repeatMode: Int = 0,
     val currentTrackDetails: FfiTrack? = null,
@@ -999,27 +1010,29 @@ data class AppUiState(
         }
     val isRemoteControlling: Boolean
         get() = controlledDevice != null
-    val activePlayingMixSlug: String?
+
+    /** The mix that the music of this phone was started from, also while it is paused. */
+    val loadedMixSlug: String?
         get() = if (isRemoteControlling) {
             null
         } else {
-            resolveActivePlayingMixSlug(
-                isPlaying = playback.isPlaying,
+            resolveLoadedMixSlug(
                 currentTrackId = playback.currentTrackId,
-                playbackOrigin = playbackOrigin,
+                playbackOrigin = startedFrom,
                 sourceLabel = playback.sourceLabel,
                 contextualMixes = contextualMixes,
                 playlists = playlists,
             )
         }
+    val activePlayingMixSlug: String?
+        get() = if (playback.playsSong) loadedMixSlug else null
     val activePlayingPlaylistId: String?
-        get() = if (isRemoteControlling) {
+        get() = if (isRemoteControlling || !playback.playsSong) {
             null
         } else {
-            resolveActivePlayingPlaylistId(
-                isPlaying = playback.isPlaying,
+            resolveLoadedPlaylistId(
                 currentTrackId = playback.currentTrackId,
-                playbackOrigin = playbackOrigin,
+                playbackOrigin = startedFrom,
                 sourceLabel = playback.sourceLabel,
                 contextualMixes = contextualMixes,
                 playlists = playlists,
@@ -1877,6 +1890,14 @@ class MainViewModel @JvmOverloads constructor(
             SoulbeetMediaRepository.shared.localeVersion.drop(1)
                 .collect { transferImportController.languageChanged() }
         }
+        viewModelScope.launch {
+            SoulbeetMediaRepository.shared.localeVersion.collect {
+                val names = defaultVibePresets().associate { mood ->
+                    (mood.titleRes()?.let(::savedLanguageString) ?: mood.title).withoutSoftHyphens() to mood.id
+                }
+                _uiState.update { it.copy(moodNames = names) }
+            }
+        }
 
         // Observe shared playback state from SoulbeetMediaLibraryService.
         viewModelScope.launch {
@@ -1900,9 +1921,18 @@ class MainViewModel @JvmOverloads constructor(
                     prevPlayback = prev,
                     newPlayback = pb,
                 )
+                val nextQueueOrigin = when {
+                    prev.currentTrackId == null ->
+                        reconcilePlaybackOrigin(PlaybackOrigin.UnknownExternal, pressedWhileEmpty, prev, pb).first
+                    pb.goesOnFrom(prev) -> prevState.startedFrom.takeIf { it != PlaybackOrigin.NonMix || pb.sourceLabel == prev.sourceLabel }
+                        ?: PlaybackOrigin.UnknownExternal
+                    trackChanged || pb.sourceLabel != prev.sourceLabel -> PlaybackOrigin.UnknownExternal
+                    else -> prevState.queueOrigin
+                }
+                pressedWhileEmpty = if (pb.currentTrackId == null) pendingOriginDispatch ?: pressedWhileEmpty else null
                 pendingOriginDispatch = nextPending
-                if (nextOrigin != prevState.playbackOrigin) {
-                    _uiState.update { it.copy(playbackOrigin = nextOrigin) }
+                if (nextOrigin != prevState.playbackOrigin || nextQueueOrigin != prevState.queueOrigin) {
+                    _uiState.update { it.copy(playbackOrigin = nextOrigin, queueOrigin = nextQueueOrigin) }
                 }
                 if (!trackChanged && pb.isStarred && !prev.isStarred) pb.currentTrackId?.let(::endUndoOfHeartSetAgain)
 
@@ -2765,6 +2795,7 @@ class MainViewModel @JvmOverloads constructor(
         ManualPinDownloads.clear()
         shareController.reset()
         pendingOriginDispatch = null
+        pressedWhileEmpty = null
         // One star that waits for Undo could delete a file, so it is not among what is sent now.
         oneStarRatings.forgetAll()
         oneStarController.forget()
@@ -2827,6 +2858,7 @@ class MainViewModel @JvmOverloads constructor(
             AppUiState(
                 isBooting = false,
                 config = it.config.signedOut(),
+                moodNames = it.moodNames,
                 liveWeatherLocationEnabled = it.config.liveWeatherLocationEnabled,
                 shareNotificationsEnabled = it.shareNotificationsEnabled,
                 shareNotificationPreferenceLoaded = it.shareNotificationPreferenceLoaded,
@@ -4277,9 +4309,14 @@ class MainViewModel @JvmOverloads constructor(
         openAddToPlaylist(shareTrackToFallbackFfiTrack(track))
     }
 
+    /** The Play button of a shared song, which also pauses it. */
     fun playSharedBatchTrack(track: FfiShareBatchTrack) {
         val songId = track.songId?.trim()?.takeIf { it.isNotEmpty() } ?: return
         if (track.status != FfiShareBatchTrackStatus.READY) return
+        if (_uiState.value.holdsSong(songId)) {
+            togglePlayPause()
+            return
+        }
         if (_uiState.value.isRemoteControlling && !playsHereInstead()) {
             sendRemoteLoadQueue(songIds = listOf(songId), startIndex = 0, shuffle = null)
             return
@@ -5406,8 +5443,12 @@ class MainViewModel @JvmOverloads constructor(
         vibeStudioController.applyPreset(preset, _uiState.value.config)
     }
 
+    /** The Play button of a mood. */
     fun quickPlayMoodPreset(preset: VibePresetUi) {
-        vibeStudioController.applyPreset(preset, _uiState.value.config)
+        if (_uiState.value.holdsMood(preset.id)) {
+            togglePlayPause()
+            return
+        }
         playMood(preset)
     }
 
@@ -5428,7 +5469,8 @@ class MainViewModel @JvmOverloads constructor(
                     val resolved = resolveMixTracksToFfi(start.tracks)
                     if (!stillWanted()) return@launch
                     val title = start.preset?.titleRes()?.let(::savedLanguageString) ?: start.title
-                    playQueue(tracks = resolved, startIndex = 0, sourceLabel = title)
+                    val origin = start.preset?.let { PlaybackOrigin.Mood(it.id) } ?: PlaybackOrigin.NonMix
+                    playQueue(tracks = resolved, startIndex = 0, sourceLabel = title, origin = origin)
                 }
                 MoodStart.Empty -> showNotice(savedLanguageString(R.string.vibe_mood_no_match))
                 MoodStart.Failed -> showNotice(savedLanguageString(R.string.vibe_mood_start_failed), isError = true)
@@ -5530,6 +5572,7 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** The Play button of a Living Mix. */
     fun playLivingMixDefinition(def: ContextualMixDefinitionUi) {
         val existing = _uiState.value.contextualMixes.firstOrNull {
             normalizeMixSlug(it.slug) == normalizeMixSlug(def.slug)
@@ -5553,7 +5596,7 @@ class MainViewModel @JvmOverloads constructor(
             trackCount = def.targetTracks,
             targetTracks = def.targetTracks,
         )
-        playContextualMix(target)
+        pressMix(target)
     }
 
     fun tuneLivingMixInMood(mix: ContextualMixDefinitionUi) {
@@ -5773,6 +5816,9 @@ class MainViewModel @JvmOverloads constructor(
     @Volatile
     private var pendingOriginDispatch: PendingOriginDispatch? = null
 
+    /** What was pressed in an empty player. Its queue comes before its first song, and that ends [pendingOriginDispatch]. */
+    private var pressedWhileEmpty: PendingOriginDispatch? = null
+
     private fun recordPlaybackDispatch(
         origin: PlaybackOrigin,
         expectedSourceLabel: String? = null,
@@ -5811,6 +5857,11 @@ class MainViewModel @JvmOverloads constructor(
             isOfflineCached = offlineIds.contains(track.id),
             sourceLabel = sourceLabel,
         )
+    }
+
+    /** The Play button of a song in the library part of Search. */
+    fun pressSearchTrack(track: FfiTrack) {
+        if (_uiState.value.holdsSong(track.id)) togglePlayPause() else playTrack(track, sourceLabel = "Search")
     }
 
     fun playSongFromStats(songId: String) {
@@ -6065,6 +6116,11 @@ class MainViewModel @JvmOverloads constructor(
             )
         }
         mediaBridge.playContainer(mediaId, title)
+    }
+
+    /** The Play button of the card of a mix. */
+    fun pressMix(mix: ContextualMixUi) {
+        if (_uiState.value.holdsMix(mix)) togglePlayPause() else playContextualMix(mix)
     }
 
     /**
@@ -8516,10 +8572,17 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The one button of an album in the catalog. */
     fun pressRemoteAlbum(album: FfiOnlineAlbumMatch) {
-        if (_uiState.value.catalogStates.of(album) == CatalogSlot.Ready) playRemoteAlbum(album) else downloadRemoteAlbum(album)
+        val state = _uiState.value
+        val states = state.catalogStates
+        when {
+            states.of(album) != CatalogSlot.Ready -> downloadRemoteAlbum(album)
+            state.holdsAlbum(states.inLibrary(album)) -> togglePlayPause()
+            else -> playRemoteAlbum(album)
+        }
     }
 
-    private fun playRemoteAlbum(album: FfiOnlineAlbumMatch) {
+    /** Plays an album of the catalog that is in the library, from its first song. */
+    fun playRemoteAlbum(album: FfiOnlineAlbumMatch) {
         fun inLibrary() = _uiState.value.catalogStates.inLibrary(album)
         val asked = musicChoice()
         viewModelScope.launch {
@@ -8698,7 +8761,13 @@ class MainViewModel @JvmOverloads constructor(
 
     /** The one button of a song in the catalog. A second try does what the first one would have done. */
     fun pressRemoteTrack(match: FfiOnlineTrackMatch) {
-        val failed = _uiState.value.trackAcquireStates[acquireTrackKey(match)] as? TrackAcquireState.Failed
+        val state = _uiState.value
+        val states = state.catalogStates
+        if (states.of(match) == CatalogSlot.Ready && state.holdsSong(states.songId(match))) {
+            togglePlayPause()
+            return
+        }
+        val failed = state.trackAcquireStates[acquireTrackKey(match)] as? TrackAcquireState.Failed
         getRemoteTrack(match, play = failed == null || failed.request.plays != null)
     }
 

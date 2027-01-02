@@ -139,12 +139,15 @@ fun PlayAMoodView(
     onSaveAsNew: () -> Unit,
     onRowAboveClosed: (height: Int) -> Unit,
     modifier: Modifier = Modifier,
+    /** The mood whose songs are in the player. */
+    loadedPreset: String? = null,
+    isPlaying: Boolean = false,
 ) {
     val capabilities = vibeState.capabilities
     Column(modifier.reachUp(16.dp).fillMaxWidth().testTag("PlayAMood")) {
         vibeState.tuningMix?.let { mix ->
             Spacer(Modifier.height(8.dp))
-            val canSave = stage.playable && vibeState.startingMood == null
+            val canSave = stage.playable && vibeState.startingMood?.byPlayMix != true
             EditingStrip(mix.displayTitle, canSave, onSaveAsNew)
             Spacer(Modifier.height(8.dp))
         }
@@ -157,11 +160,14 @@ fun PlayAMoodView(
                 preset.asMood().copy(
                     selected = preset.id == selected?.id,
                     starting = preset.id == vibeState.startingMood?.card,
+                    playing = isPlaying && preset.id == loadedPreset,
+                    // What is in the player already goes on without a server.
+                    canPlay = stage.moodsCanStart || preset.id == loadedPreset,
                     onSelect = { onApplyPreset(preset) },
                     onPlay = { onPlayPreset(preset) },
                 )
             }
-            MoodCards(moods) { mood, cell -> MoodCard(mood, canStart = stage.moodsCanStart, cell) }
+            MoodCards(moods) { mood, cell -> MoodCard(mood, cell) }
             Spacer(Modifier.height(16.dp))
             ScanNotice(capabilities.tier)
             MoodFilterCard(

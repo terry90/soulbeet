@@ -124,11 +124,10 @@ struct DevicesScreen: View {
     }
 
     @ViewBuilder private func decisions(_ open: FfiDeviceMove) -> some View {
-        Button { services.mover.stay() } label: {
-            Text(open.from.map { "Play on \(shortName($0.name))" } ?? "Play Here").frame(maxWidth: .infinity)
-        }
-        .buttonStyle(QuietButton())
-        Button { services.mover.moveAgain() } label: { Text("Try Again").frame(maxWidth: .infinity) }.buttonStyle(FilledButton())
+        let stay = open.from.map { "Play on \(shortName($0.name))" } ?? "Play Here"
+        Button { services.mover.stay() } label: { PlayLabel(word: stay).frame(maxWidth: .infinity) }
+            .buttonStyle(FilledButton(plays: true))
+        Button { services.mover.moveAgain() } label: { Text("Try Again").frame(maxWidth: .infinity) }.buttonStyle(QuietButton())
     }
 
     // MARK: Rows

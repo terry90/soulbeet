@@ -58,6 +58,7 @@ class SharedBatchSheetTest {
                     onPlayNextAll = { error("Unexpected queue change") },
                     onAddAllToQueue = { error("Unexpected queue change") },
                     onOpenAlbum = {},
+                    playsSong = { false },
                     onPlayTrack = { error("Unexpected playback") },
                     onPlayTrackNext = { error("Unexpected queue change") },
                     onAddTrackToQueue = { error("Unexpected queue change") },

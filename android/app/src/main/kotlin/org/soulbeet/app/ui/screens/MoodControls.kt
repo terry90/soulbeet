@@ -25,7 +25,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.RangeSlider
@@ -72,10 +71,12 @@ import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetTypography
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
 import org.soulbeet.app.ui.components.MixSleeveLayout
-import org.soulbeet.app.ui.components.PlayTriangle
 import org.soulbeet.app.ui.components.PressPlace
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
 import kotlin.math.roundToInt
+import org.soulbeet.app.ui.components.PlayButton
+import org.soulbeet.app.ui.components.PlaySize
+import org.soulbeet.app.ui.components.playName
 
 private val CardShape = RoundedCornerShape(14.dp)
 private val ChoiceShape = RoundedCornerShape(10.dp)
@@ -89,6 +90,8 @@ internal data class Mood(
     val hint: String,
     val selected: Boolean = false,
     val starting: Boolean = false,
+    val playing: Boolean = false,
+    val canPlay: Boolean = false,
     val onSelect: () -> Unit = {},
     val onPlay: () -> Unit = {},
 )
@@ -140,11 +143,10 @@ private fun moodCardTitleStyle(): TextStyle = LocalSoulbeetTypography.current.bo
 )
 
 @Composable
-internal fun MoodCard(mood: Mood, canStart: Boolean, modifier: Modifier = Modifier) {
+internal fun MoodCard(mood: Mood, modifier: Modifier = Modifier) {
     val colors = LocalSoulbeetColors.current
     val spec = remember(mood.sleeve) { mixSleeveSpecFor(mood.sleeve) }
     val selectName = stringResource(R.string.vibe_mood_select_preset, mood.title)
-    val playName = stringResource(R.string.vibe_mood_play_title, mood.title)
     val place = remember { PressPlace() }
     Box(
         modifier
@@ -168,41 +170,20 @@ internal fun MoodCard(mood: Mood, canStart: Boolean, modifier: Modifier = Modifi
                 },
         )
         if (mood.selected) {
-            Box(Modifier.fillMaxSize().border(3.dp, colors.accentText, CardShape))
-            Box(
-                Modifier.padding(12.dp).size(24.dp).background(colors.accentText, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Filled.Check, contentDescription = null, tint = colors.canvas, modifier = Modifier.size(14.dp))
-            }
+            Box(Modifier.fillMaxSize().border(2.dp, colors.accentText, CardShape))
         }
         Box(Modifier.align(Alignment.BottomStart).padding(CardInset).clearAndSetSemantics {}) {
             Text(mood.title, style = moodCardTitleStyle(), color = colors.textPrimary)
         }
-        Box(
-            Modifier
-                .align(Alignment.TopEnd)
-                .padding(6.dp)
-                .size(48.dp)
-                .clip(CircleShape)
-                .clickable(enabled = canStart, role = Role.Button) { if (place.press()) mood.onPlay() }
-                .semantics { contentDescription = playName },
-            contentAlignment = Alignment.Center,
-        ) {
-            Box(Modifier.size(36.dp).background(Color(0x8C000000), CircleShape), contentAlignment = Alignment.Center) {
-                if (mood.starting) {
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.dp, modifier = Modifier.size(16.dp))
-                } else {
-                    Icon(
-                        PlayTriangle,
-                        contentDescription = null,
-                        tint = if (canStart) Color.White else Color.White.copy(alpha = 0.5f),
-                        // The weight of a triangle lies left of its middle.
-                        modifier = Modifier.offset(x = 1.5.dp).size(18.dp),
-                    )
-                }
-            }
-        }
+        PlayButton(
+            name = playName(mood.title, mood.playing),
+            size = PlaySize.ITEM,
+            onClick = { if (place.press()) mood.onPlay() },
+            isPlaying = mood.playing,
+            isLoading = mood.starting,
+            enabled = mood.canPlay,
+            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp),
+        )
     }
 }
 

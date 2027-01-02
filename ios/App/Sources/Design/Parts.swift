@@ -1,57 +1,5 @@
 import SwiftUI
 
-/// The green button that starts music.
-struct PlayCircle: View {
-    var isPlaying = false
-    var size: CGFloat = 44
-    var isLoading = false
-
-    var body: some View {
-        // A triangle looks off when it stands in the exact middle.
-        PlaySymbol(isPlaying: isPlaying, isLoading: isLoading, shift: size * 0.03)
-            .font(.system(size: size * 0.42, weight: .bold))
-            .foregroundStyle(Palette.greenInk).tint(Palette.greenInk)
-            .frame(width: size, height: size)
-            .background(Palette.greenSolid, in: .circle)
-    }
-}
-
-/// Play and pause turn into each other. Loading shows only when it takes a while,
-/// because the player loads for a moment each time it goes on.
-struct PlaySymbol: View {
-    let isPlaying: Bool
-    var isLoading = false
-    /// How far the triangle stands to the right.
-    var shift: CGFloat = 0
-    @State private var isSlow = false
-    @Environment(\.accessibilityReduceMotion) private var reducesMotion
-    /// One goes before the other comes, so that they never lie on each other.
-    private let leaving = Animation.easeOut(duration: 0.12)
-    private let coming = Animation.easeIn(duration: 0.12).delay(0.14)
-
-    var body: some View {
-        let showsLoading = isLoading && isSlow
-        Image(systemName: isPlaying ? "pause.fill" : "play.fill")
-            .contentTransition(reducesMotion ? .opacity : .symbolEffect(.replace))
-            .offset(x: isPlaying ? 0 : shift)
-            .opacity(showsLoading ? 0 : 1)
-            .animation(showsLoading ? leaving : coming, value: showsLoading)
-            .overlay {
-                if showsLoading {
-                    ProgressView()
-                        .transition(.asymmetric(insertion: .opacity.animation(coming), removal: .opacity.animation(leaving)))
-                }
-            }
-            .animation(.snappy(duration: 0.25), value: isPlaying)
-            .animation(coming, value: showsLoading)
-            .task(id: isLoading) {
-                isSlow = false
-                guard isLoading, (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
-                isSlow = true
-            }
-    }
-}
-
 /// A part of a circle, from the top.
 struct Arc: View {
     let part: Double
@@ -91,18 +39,21 @@ struct Heading: View {
 
 /// The main button of a page.
 struct FilledButton: ButtonStyle {
+    /// Switched off, a button that plays only fades, like the round ones.
+    var plays = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let isGreen = isEnabled || plays
+        return configuration.label
             .role(.body, weight: .semibold)
-            .foregroundStyle(isEnabled ? Palette.greenInk : Palette.textMuted)
+            .foregroundStyle(isGreen ? Palette.greenInk : Palette.textMuted)
             .multilineTextAlignment(.center)
             .padding(.horizontal, 20).padding(.vertical, 12)
             .frame(minHeight: 48)
             // Round enough to stand in a list, which cuts the corners of its rows.
-            .background(isEnabled ? Palette.greenSolid : Palette.surfaceHigh, in: .capsule)
-            .opacity(configuration.isPressed ? 0.8 : 1)
+            .background(isGreen ? Palette.greenSolid : Palette.surfaceHigh, in: .capsule)
+            .opacity(isGreen && !isEnabled ? 0.4 : configuration.isPressed ? 0.8 : 1)
             .contentShape(.rect)
     }
 }

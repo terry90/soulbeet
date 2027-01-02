@@ -29,7 +29,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.CircularProgressIndicator
@@ -76,6 +75,7 @@ import org.soulbeet.app.data.FormattingUtils
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.components.PlayTriangle
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.reachesOver
 import org.soulbeet.media.ENDLESS_FEEL_ADVENTUROUS
@@ -126,7 +126,7 @@ internal fun PlayingCard(
             if (isPlaying) {
                 PlayingBars()
             } else {
-                Icon(Icons.Filled.PlayArrow, null, Modifier.size(14.dp), tint = colors.leafText)
+                Icon(PlayTriangle, null, Modifier.size(14.dp), tint = colors.leafText)
             }
         }
         Spacer(Modifier.width(8.dp))

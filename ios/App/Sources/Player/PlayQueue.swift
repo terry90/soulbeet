@@ -21,7 +21,7 @@ struct PlayQueue: Equatable {
     /// Why Endless added a song. Those that did not play yet stand behind all others.
     private(set) var reasons: [UUID: String] = [:]
     /// What the listener asked to hear next.
-    private var added: Set<UUID> = []
+    private(set) var added: Set<UUID> = []
 
     var isShuffled: Bool { original != nil }
     var current: Entry? { currentIndex.map { entries[$0] } }
@@ -148,13 +148,13 @@ struct PlayQueue: Equatable {
 
     /// In front of the songs that were added before.
     mutating func playNext(_ songIDs: [String]) {
-        guard let currentIndex else { return begin(songIDs) }
+        guard let currentIndex else { return append(songIDs, asAdded: true) }
         add(songIDs, behind: currentIndex)
     }
 
     /// Behind the songs that were added before, and in front of all others.
     mutating func addToQueue(_ songIDs: [String]) {
-        guard let currentIndex else { return begin(songIDs) }
+        guard let currentIndex else { return append(songIDs, asAdded: true) }
         add(songIDs, behind: currentIndex + waiting.count)
     }
 
@@ -167,14 +167,10 @@ struct PlayQueue: Equatable {
         added.formUnion(new.map(\.id))
     }
 
-    private mutating func begin(_ songIDs: [String]) {
-        append(songIDs)
-        added = Set(entries.map(\.id))
-    }
-
     /// In front of what Endless added.
-    mutating func append(_ songIDs: [String]) {
+    mutating func append(_ songIDs: [String], asAdded: Bool = false) {
         let new = songIDs.map(Entry.init)
+        if asAdded { added.formUnion(new.map(\.id)) }
         let place = endlessStart
         if let first = original?.firstIndex(where: { id in entries[place...].contains { $0.id == id } }) {
             original?.insert(contentsOf: new.map(\.id), at: first)

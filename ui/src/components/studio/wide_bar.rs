@@ -11,8 +11,9 @@ use crate::{
 };
 
 /// The song, the middle and the right end. The right end is as wide as the song where it can be,
-/// so that Play stands in the middle of the window.
-pub(super) const COLUMNS: &str = "md:grid md:gap-[12px] md:grid-cols-[max(var(--song),32%)_minmax(206px,1fr)_minmax(max-content,max(var(--song),32%))]";
+/// so that Play stands in the middle of the window. Reserve half the middle
+/// (206 px) and a 12 px gap on either side before making room for the song.
+pub(super) const COLUMNS: &str = "md:grid md:gap-[12px] md:[--side:max(32%,clamp(346px,50%_-_115px,var(--song)))] md:grid-cols-[var(--side)_minmax(206px,1fr)_minmax(max-content,var(--side))]";
 
 /// The song without the buttons for its decision, the middle at its narrowest, and the gaps.
 const SONG_AND_MIDDLE: f64 = 274.0 + 206.0 + 2.0 * 12.0;

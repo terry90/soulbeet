@@ -14,8 +14,8 @@ use shared::transfers::ListedSongs;
 use soulbeet_i18n::use_i18n;
 use ui::{
     is_link_wrong, link_failure_line, use_player, use_playlist_review, web_cover_art_url,
-    AcquireStageBadge, ArtFallbackKind, ChangingWords, CoverImage, FieldLook, IconCheck,
-    IconDownload, IconListPlus, IconLoader, IconPlay, IconSearch, ImportFailure, Logo, PlayerTrack,
+    AcquireStageBadge, ArtFallbackKind, CoverImage, FieldLook, IconCheck,
+    IconDownload, IconListPlus, IconLoader, IconSearch, ImportFailure, Logo, PlayPill, PlayerTrack,
     ReviewBody, ReviewFoot, ReviewSource, TextInput,
 };
 
@@ -327,11 +327,11 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
         phase.set(CapturePhase::Empty);
     });
 
-    let primary_btn_cls = "w-full inline-flex items-center justify-center gap-2 h-11 min-h-[44px] px-4 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 active:scale-[0.99] transition-[filter,transform] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
+    let primary_btn_cls = "w-full inline-flex items-center justify-center gap-[8px] h-[44px] md:h-[40px] px-[16px] rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[14px] font-semibold hover:brightness-105 active:scale-[0.99] transition-[filter,transform] cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
     // As wide as their words and on the left, away from every button of the review that follows.
     let link_btn_cls = "inline-flex items-center justify-center gap-[8px] min-h-[44px] px-[20px] rounded-full text-[14px] font-semibold cursor-pointer";
     let look_up_cls = "bg-beet-leaf-solid text-beet-leaf-ink hover:brightness-105 transition-[filter] disabled:bg-beet-surface-high disabled:text-beet-text-tertiary disabled:cursor-not-allowed";
-    let secondary_btn_cls = "w-full inline-flex items-center justify-center gap-2 h-11 min-h-[44px] px-4 rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary text-[14px] font-semibold hover:bg-beet-surface-highest hover:border-beet-border-strong transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
+    let secondary_btn_cls = "w-full inline-flex items-center justify-center gap-[8px] h-[44px] md:h-[40px] px-[16px] rounded-full bg-beet-surface-high border border-beet-border-default text-beet-text-primary text-[14px] font-semibold hover:bg-beet-surface-highest hover:border-beet-border-strong transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed";
 
     rsx! {
         div { class: "w-full max-w-[512px] mx-auto py-[14px] sm:py-[32px] text-beet-text-primary",
@@ -589,11 +589,11 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                 // Primary & Secondary CTAs
                                 div { class: "space-y-2.5",
                                     if let Some(song_id) = owned_id_for_play {
-                                        button {
-                                            r#type: "button",
-                                            disabled: playing_owned(),
-                                            class: "{primary_btn_cls}",
-                                            onclick: move |_| {
+                                        PlayPill {
+                                            word: t.player_play_now(),
+                                            loading: playing_owned(),
+                                            class: "w-full",
+                                            onclick: move |()| {
                                                 let song_id = song_id.clone();
                                                 let title = title_play.clone();
                                                 let artist = artist_play.clone();
@@ -616,8 +616,6 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                     playing_owned.set(false);
                                                 });
                                             },
-                                            IconPlay { size: 16, filled: true }
-                                            span { "{t.player_play_now()}" }
                                         }
                                         if let Some(song_id_q) = owned_id_for_queue {
                                             button {
@@ -658,15 +656,11 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                             "{t.activity_tab_transfers()}"
                                         }
                                     } else {
-                                        button {
-                                            r#type: "button",
-                                            aria_busy: in_flight,
-                                            aria_disabled: in_flight,
-                                            class: "{primary_btn_cls} aria-disabled:cursor-wait",
-                                            onclick: move |_| {
-                                                if in_flight {
-                                                    return;
-                                                }
+                                        PlayPill {
+                                            word: if in_flight { t.share_capture_preparing_track() } else { t.player_play_now() },
+                                            loading: in_flight,
+                                            class: "w-full",
+                                            onclick: move |()| {
                                                 library_queued.set(false);
                                                 studio.trigger_acquire(
                                                     auth,
@@ -688,12 +682,6 @@ pub fn ShareCapturePage(query: ShareCaptureQuery) -> Element {
                                                     true,
                                                 );
                                             },
-                                            ChangingWords {
-                                                words: vec![t.player_play_now().to_string()],
-                                                working: t.share_capture_preparing_track(),
-                                                showing: if in_flight { t.share_capture_preparing_track() } else { t.player_play_now() },
-                                                icon: rsx! { IconPlay { size: 16, filled: true } },
-                                            }
                                         }
                                         button {
                                             r#type: "button",

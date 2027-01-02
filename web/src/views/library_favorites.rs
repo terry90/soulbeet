@@ -75,7 +75,6 @@ pub(super) fn FavoritesPanel() -> Element {
                             key: "{track.id}",
                             track: track.clone(),
                             rows: rows.clone(),
-                            is_playing: player.is_track_playing(&track.id),
                             on_play: {
                                 let all = favorites.clone();
                                 move |()| player.play_queue(all.to_vec(), nth)
@@ -93,7 +92,6 @@ pub(super) fn FavoritesPanel() -> Element {
 fn FavoriteRow(
     track: PlayerTrack,
     rows: FavoriteRows,
-    is_playing: bool,
     on_play: EventHandler<()>,
 ) -> Element {
     let auth = use_auth();
@@ -115,7 +113,7 @@ fn FavoriteRow(
             cover_art_url: track.cover_art_url.clone(),
             duration_secs: track.duration_secs,
             codec_badge: track.codec_badge.clone(),
-            is_playing,
+            now: player.song_in_player(&track.id),
             state,
             song: DecisionSong::from(&track),
             on_decide: move |decision| studio.decide(auth, player, song(), decision),

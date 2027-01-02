@@ -6,10 +6,11 @@ use soulbeet_i18n::{use_i18n, Locale, Translator};
 use super::album_row::{use_row_presses, AlbumHeart, AlbumRow, ALBUM_ROW_BUTTON};
 use super::studio::discovery_decision::DecisionMenuItem;
 use crate::{
-    use_close_menu, use_decision_off, AlbumFacts, DecisionOff, DecisionSize, DecisionSong,
-    DiscoveryDecision, IconChevronDown, IconChevronUp, IconClock, IconCloudOff, IconDisc3,
-    IconHeart, IconInfo, IconListMusic, IconListPlus, IconMusic, IconPlay, IconShare2, IconStar,
-    IconTrash2, IconUser, MenuTone, PlayDisc, PlayerTrack, SongDecision, StarStrip, StarStripSize,
+    try_use_player, use_close_menu, use_decision_off, AlbumFacts, CoverSign, DecisionOff,
+    DecisionSize, DecisionSong, DiscState, DiscoveryDecision, IconChevronDown,
+    IconChevronUp, IconClock, IconCloudOff, IconDisc3, IconHeart, IconInfo, IconListMusic,
+    IconListPlus, IconListStart, IconMusic, IconShare2, IconStar, IconTrash2, IconUser, InPlayer,
+    MenuTone, PlayDiscButton, PlayerTrack, SongDecision, StarStrip, StarStripSize,
     StudioMenuButton, StudioMenuDivider, StudioMenuItem, WaitingSongs,
 };
 
@@ -315,7 +316,7 @@ pub fn TrackRow(
     #[props(default)] cover_art_url: Option<String>,
     #[props(default)] duration_secs: Option<u32>,
     #[props(default)] codec_badge: Option<String>,
-    #[props(default)] is_playing: bool,
+    #[props(default)] now: InPlayer,
     #[props(default)] state: TrackRowState,
     #[props(default)] track_number: Option<u32>,
     #[props(default)] on_play: Option<EventHandler<()>>,
@@ -342,16 +343,14 @@ pub fn TrackRow(
     /// On the page of its album: what the header says for all songs. The row shows what differs.
     #[props(default)]
     in_album: Option<AlbumFacts>,
-    /// The song of the player, also while it is paused. Shown on the page of an album.
-    #[props(default)]
-    is_current: bool,
-    /// Play where the rows of the catalog have their cloud. On a phone it takes the place
-    /// of the heart, which is in the menu then.
+    /// Play where the rows of the catalog have their cloud, in lists with music that is not here
+    /// too. On a phone it takes the place of the heart, which is in the menu then.
     #[props(default)]
     play_slot: bool,
     #[props(default)] class: String,
 ) -> Element {
     let t = use_i18n();
+    let player = try_use_player();
     let mut failed_art_url = use_signal(|| None::<String>);
     let menu_open = use_signal(|| false);
     let presses = use_row_presses();
@@ -375,17 +374,17 @@ pub fn TrackRow(
         && on_play.is_some()
         && !is_offline_unavailable;
 
-    // Put `border-transparent` exclusively in non-playing branches so Tailwind cascade never
-    // overrides `border-beet-leaf-solid/25` on the playing row.
+    // Put `border-transparent` exclusively in the other branches so Tailwind cascade never
+    // overrides `border-beet-leaf-solid/25` on the row of the player's song.
     let row_surface = if is_offline_unavailable {
         "opacity-[0.42] bg-transparent border-transparent cursor-not-allowed"
-    } else if is_playing {
+    } else if now.is_here() {
         "bg-beet-surface-low border-beet-leaf-solid/25 hover:bg-beet-surface-high/60"
     } else {
         "border-transparent hover:bg-beet-surface-low"
     };
 
-    let title_class = if is_playing {
+    let title_class = if now.is_here() {
         "text-beet-leaf-text"
     } else if is_offline_unavailable {
         "text-beet-text-disabled"
@@ -429,7 +428,7 @@ pub fn TrackRow(
 
     let play_aria_label = match &state {
         TrackRowState::OfflineUnavailable => t.track_row_play_not_cached_aria(&title, &artist),
-        _ if is_playing => t.track_row_now_playing_aria(&title, &artist),
+        _ if now.pauses() => t.track_row_now_playing_aria(&title, &artist),
         _ => t.track_row_play_by_artist_aria(&title, &artist),
     };
 
@@ -477,7 +476,7 @@ pub fn TrackRow(
                 if menu_open() {
                     if let Some(play_next_cb) = on_play_next {
                         StudioMenuItem {
-                            icon: rsx! { IconPlay { size: 16 } },
+                            icon: rsx! { IconListStart { size: 16 } },
                             label: t.player_play_next(),
                             on_pick: move |()| play_next_cb.call(()),
                         }
@@ -611,8 +610,7 @@ pub fn TrackRow(
                 format: codec_badge,
                 duration_secs,
                 rating: current_rating,
-                is_playing,
-                is_current,
+                now,
                 is_offline_cached: matches!(state, TrackRowState::Owned { is_offline_cached: true, .. }),
                 is_unavailable: is_offline_unavailable,
                 is_waiting: matches!(state, TrackRowState::PendingDiscovery { .. }),
@@ -655,7 +653,7 @@ pub fn TrackRow(
                 } else {
                     "relative w-[44px] h-[44px] rounded-[6px] overflow-hidden bg-beet-surface shrink-0 flex items-center justify-center cursor-default border"
                 },
-                class: if is_playing {
+                class: if now.is_here() {
                     "border-beet-leaf-solid/40"
                 } else {
                     "border-beet-border-subtle"
@@ -676,23 +674,8 @@ pub fn TrackRow(
                 }
 
                 // One play sign is enough where the row has its own button.
-                if can_primary_click && !play_slot || is_playing {
-                    span {
-                        class: if is_playing {
-                            "absolute inset-0 bg-beet-canvas/60 flex items-center justify-center"
-                        } else {
-                            "absolute inset-0 bg-beet-canvas/60 opacity-0 group-hover:opacity-100 transition-opacity duration-150 flex items-center justify-center"
-                        },
-                        if is_playing {
-                            PlayingBars { bar: "w-[3px]", class: "gap-[2px] h-3.5" }
-                        } else {
-                            IconPlay {
-                                size: 16,
-                                filled: true,
-                                class: "text-beet-text-primary ml-0.5".to_string(),
-                            }
-                        }
-                    }
+                if !play_slot {
+                    CoverSign { now, can_play: can_primary_click }
                 }
             }
 
@@ -880,14 +863,12 @@ pub fn TrackRow(
 
                 div { class: "flex items-center shrink-0",
                     if play_slot && on_play.is_some() {
-                        button {
-                            r#type: "button",
-                            aria_label: "{play_aria_label}",
-                            title: "{play_aria_label}",
-                            disabled: !can_primary_click,
-                            class: "group/play w-[44px] h-[44px] md:ml-[4px] rounded-[8px] inline-flex items-center justify-center cursor-pointer disabled:opacity-40 disabled:cursor-default",
-                            onclick: move |_| trigger_primary(),
-                            PlayDisc {}
+                        PlayDiscButton {
+                            name: title.clone(),
+                            label: t.track_row_play_by_artist_aria(&title, &artist),
+                            state: if can_primary_click || now.pauses() { now.into() } else { DiscState::Off },
+                            class: "md:ml-[4px]",
+                            onclick: move |()| now.press(player, trigger_primary),
                         }
                     }
                     {menu}
@@ -1117,7 +1098,7 @@ mod tests {
                 TrackRow {
                     title: "Playing Song".to_string(),
                     artist: "Artist".to_string(),
-                    is_playing: true,
+                    now: InPlayer::Playing,
                 }
             }
         });

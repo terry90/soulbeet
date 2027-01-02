@@ -1,8 +1,15 @@
 package org.soulbeet.app
 
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.graphics.HardwareRenderer
+import android.graphics.PixelFormat
+import android.graphics.RenderNode
+import android.media.ImageReader
+import android.os.Build
+import android.os.Looper
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -20,8 +27,10 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.soulbeet.app.widget.SoulbeetGlanceWidget
@@ -53,14 +62,37 @@ internal fun drawWidget(name: String, snapshot: WidgetPlaybackSnapshot, widthDp:
     )
     host.layout(0, 0, width, height)
     System.getenv("SOULBEET_SCREENSHOT_DIR")?.let { dir ->
-        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        host.draw(Canvas(bitmap))
         File(dir).mkdirs()
         File(dir, "widget-$name-$widthDp.png").outputStream().use {
-            check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+            check(host.picture().compress(Bitmap.CompressFormat.PNG, 100, it))
         }
     }
     host
+}
+
+/** From Android 12 on the corners are cut by the hardware, and a plain canvas would leave them square. */
+internal fun View.picture(): Bitmap {
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return bitmap.also { draw(Canvas(it)) }
+    (parent as? ViewGroup)?.removeView(this)
+    Robolectric.buildActivity(Activity::class.java).setup().get()
+        .setContentView(this, ViewGroup.LayoutParams(width, height))
+    shadowOf(Looper.getMainLooper()).idle()
+    check(isHardwareAccelerated)
+    ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 1).use { reader ->
+        val node = RenderNode("widget")
+        node.setPosition(0, 0, width, height)
+        draw(node.beginRecording())
+        node.endRecording()
+        val renderer = HardwareRenderer()
+        renderer.isOpaque = false
+        renderer.setSurface(reader.surface)
+        renderer.setContentRoot(node)
+        renderer.createRenderRequest().syncAndDraw()
+        reader.acquireNextImage().use { bitmap.copyPixelsFromBuffer(it.planes[0].buffer) }
+        renderer.destroy()
+    }
+    return bitmap
 }
 
 @RunWith(RobolectricTestRunner::class)

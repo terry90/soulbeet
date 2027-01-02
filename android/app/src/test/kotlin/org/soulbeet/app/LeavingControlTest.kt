@@ -172,6 +172,8 @@ class LeavingControlTest {
 
     private val startsMusic = linkedMapOf<String, () -> Unit>(
         "a song" to { vm.playTrack(song) },
+        "the TV's last song in Search" to { vm.pressSearchTrack(song.copy(id = "b")) },
+        "the TV's last song in Shared" to { vm.playSharedBatchTrack(shared.copy(songId = "b")) },
         "an album" to { vm.playQueue(listOf(song)) },
         "a playlist" to { vm.playContainer("playlist:evening", "Evening") },
         "the favorites" to { vm.playAllStarredTracks("Favorites") },

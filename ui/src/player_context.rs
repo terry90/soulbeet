@@ -7,10 +7,13 @@ use shared::member_remote::{MemberAction, MemberCommand};
 use shared::replaygain::{sanitize_preamp_db, ReplayGainInfo, ReplayGainMode};
 
 mod clip;
+mod in_player;
 mod preview;
 mod queue_cut;
 pub(crate) use clip::use_clip_ends_below;
 pub use clip::{use_clip_host, ClipHost, ClipPlayer};
+pub use in_player::InPlayer;
+pub(crate) use in_player::Source;
 pub use preview::{use_queue_after_preview, GoneBefore};
 pub use queue_cut::{EndlessHold, QueueCut};
 
@@ -520,24 +523,6 @@ impl PlayerState {
     pub fn song_to_move(&self) -> Option<&str> {
         let current = self.current_track.as_ref();
         current.or_else(|| self.queue.get(self.queue_index?)).map(|track| track.id.as_str())
-    }
-
-    /// Returns the originating mix slug while local playback is actively playing or loading.
-    pub fn active_mix_slug(&self) -> Option<&str> {
-        if self.remote_device_id.is_none() && self.status.is_active() {
-            self.source_mix_slug.as_deref()
-        } else {
-            None
-        }
-    }
-
-    /// Returns the originating playlist ID while local playback is actively playing or loading.
-    pub fn active_playlist_id(&self) -> Option<&str> {
-        if self.remote_device_id.is_none() && self.status.is_active() {
-            self.source_playlist_id.as_deref()
-        } else {
-            None
-        }
     }
 
     /// Returns `true` when local playback has a valid active shuffle permutation.
@@ -2485,6 +2470,7 @@ impl PlayerContext {
 
     /// Sets the originating mix slug and/or playlist ID for the current playback queue.
     pub fn set_playback_source(&self, mix_slug: Option<String>, playlist_id: Option<String>) {
+        self.note_source(Source { mix: mix_slug.clone(), playlist: playlist_id.clone(), album: None });
         let mut state = self.state;
         let (target_mix, target_playlist) = if state.peek().remote_device_id.is_some() {
             (None, None)
@@ -2508,11 +2494,9 @@ impl PlayerContext {
     /// Marks the active local queue as originating from an album (used by `ReplayGainMode::Auto`).
     pub fn set_album_source(&self, album_id: Option<String>) {
         let mut state = self.state;
-        let target_album = if state.peek().remote_device_id.is_some() {
-            None
-        } else {
-            album_id.map(|id| id.trim().to_string()).filter(|id| !id.is_empty())
-        };
+        let album = album_id.map(|id| id.trim().to_string()).filter(|id| !id.is_empty());
+        self.note_source(Source { album: album.clone(), ..Default::default() });
+        let target_album = album.filter(|_| state.peek().remote_device_id.is_none());
         let changed = state.peek().source_album_id != target_album;
         if changed {
             let mut s = state.write();
@@ -2524,20 +2508,11 @@ impl PlayerContext {
         }
     }
 
-    /// Returns the currently active mix slug while playback is playing or loading.
-    pub fn active_mix_slug(&self) -> Option<String> {
-        self.state.read().active_mix_slug().map(str::to_string)
-    }
-
-    /// Returns the currently active playlist ID while playback is playing or loading.
-    pub fn active_playlist_id(&self) -> Option<String> {
-        self.state.read().active_playlist_id().map(str::to_string)
-    }
-
     pub fn dispatch(&self, command: PlayerCommand) {
         if command.chooses_music() {
             self.music_chosen();
         }
+        self.note_started(&command);
         self.dispatcher.call(command);
     }
 
@@ -3792,25 +3767,17 @@ mod tests {
         state.source_mix_slug = Some("rainy_day".to_string());
         state.source_playlist_id = Some("pl-42".to_string());
 
-        // Active while Loading or Playing
+        let from = |state: &PlayerState| (state.source_mix_slug.clone(), state.source_playlist_id.clone());
+        let mix = (Some("rainy_day".to_string()), Some("pl-42".to_string()));
+
+        // It stays through a pause
         assert_eq!(state.status, PlaybackStatus::Loading);
-        assert_eq!(state.active_mix_slug(), Some("rainy_day"));
-        assert_eq!(state.active_playlist_id(), Some("pl-42"));
-
         state.status = PlaybackStatus::Playing;
-        assert_eq!(state.active_mix_slug(), Some("rainy_day"));
-        assert_eq!(state.active_playlist_id(), Some("pl-42"));
-
-        // Rests when Paused (keeps stored source for resume)
         state.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
         assert_eq!(state.status, PlaybackStatus::Paused);
-        assert_eq!(state.active_mix_slug(), None);
-        assert_eq!(state.active_playlist_id(), None);
-        assert_eq!(state.source_mix_slug.as_deref(), Some("rainy_day"));
-
-        // Resuming restores active mix & playlist
+        assert_eq!(from(&state), mix);
         state.apply_local_command(&PlayerCommand::TogglePlayPause, &mut pos, &mut dur);
-        assert_eq!(state.active_mix_slug(), Some("rainy_day"));
+        assert_eq!(from(&state), mix);
 
         // Jumping inside the exact same queue preserves source
         state.apply_local_command(
@@ -3821,8 +3788,7 @@ mod tests {
             &mut pos,
             &mut dur,
         );
-        assert_eq!(state.active_mix_slug(), Some("rainy_day"));
-        assert_eq!(state.active_playlist_id(), Some("pl-42"));
+        assert_eq!(from(&state), mix);
 
         // Starting a different queue clears source
         state.apply_local_command(

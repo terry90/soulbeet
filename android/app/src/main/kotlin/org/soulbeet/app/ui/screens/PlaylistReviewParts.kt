@@ -1099,7 +1099,7 @@ private fun buttonText(): TextStyle = LocalSoulbeetTypography.current.body.copy(
 )
 
 /** As round as a line of words is high, so that a second line does not run into the corners. */
-private val ButtonShape = RoundedCornerShape(24.dp)
+internal val ButtonShape = RoundedCornerShape(24.dp)
 
 /** Fills its line unless it is not [wide]: then it is as wide as the longest of [others]. */
 @Composable

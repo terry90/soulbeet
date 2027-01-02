@@ -112,6 +112,8 @@ struct MoodLists: Decodable, Equatable, Sendable {
     struct Quick: Decodable, Equatable, Sendable, Identifiable {
         let id, title, subtitle: String
         let filter: MoodFilter
+        /// For the player. A playlist can have the same id as a mood.
+        var sourceID: String { "mood:\(id)" }
     }
 
     /// How much the server knows about the sound of the songs.

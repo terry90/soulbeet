@@ -131,6 +131,7 @@ fn use_albums(notice: PickNotice) -> AlbumAsks {
         Box::pin(async move {
             let found = find_albums(&info?, &text).await.ok()?;
             let albums = found.into_iter().map(|album| LibraryAlbum {
+                id: album.id,
                 artist: album.artist,
                 title: album.name,
                 songs: album.song_count,

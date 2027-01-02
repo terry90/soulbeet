@@ -1334,6 +1334,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_song_from_another_device_is_not_the_album_that_was_started_here() {
+        let mut rig = Rig::new(NOWHERE).await;
+        sqlx::query("INSERT INTO tracks (id, title, artist_name, album_name, updated_at) VALUES ('b', 'B', 'C', 'D', 1)")
+            .execute(rig.core.pool())
+            .await
+            .unwrap();
+        let mut there = PlayerState::default();
+        there.hydrate_restored_session(vec![song("b")], 0, PlaybackStatus::Playing);
+        let commands = [
+            ConnectCommandDto::LoadQueue {
+                song_ids: vec!["b".into()],
+                start_index: 0,
+                start_position_ms: 0,
+                autoplay: true,
+            },
+            ConnectCommandDto::TransferPlayback {
+                from_device_id: "phone".into(),
+                snapshot: build_connect_snapshot_from_state(&there, 0.0, 200.0, 0),
+                move_id: None,
+            },
+        ];
+        for command in commands {
+            rig.act(|_, player| player.play_queue(["a", "b"].map(song).to_vec(), 0));
+            rig.play(10.0).await;
+            rig.act(|_, player| {
+                player.set_album_source(Some("album".into()));
+                assert!(player.album_in_player("album").is_here());
+            });
+            let core = rig.core.clone();
+            rig.act(|studio, player| apply_connect_command(*studio, player, core, 0, command));
+            rig.next_load().await;
+            assert_eq!(rig.state().queue.len(), 1);
+            rig.act(|_, player| assert!(!player.album_in_player("album").is_here()));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_radio_of_its_songs_is_not_the_album() {
+        let mut rig = Rig::new(NOWHERE).await;
+        sqlx::query("INSERT INTO tracks (id, title, artist_name, album_name, updated_at) VALUES ('a', 'A', 'C', 'D', 1), ('b', 'B', 'C', 'D', 1)")
+            .execute(rig.core.pool())
+            .await
+            .unwrap();
+        for is_sent in [false, true] {
+            rig.act(|_, player| player.play_queue(["a", "b"].map(song).to_vec(), 0));
+            rig.play(10.0).await;
+            rig.act(|_, player| player.set_album_source(Some("album".into())));
+            let core = rig.core.clone();
+            rig.act(|studio, player| {
+                if is_sent {
+                    let radio = ConnectCommandDto::ReplaceUpcoming { song_ids: vec!["b".into()] };
+                    apply_connect_command(*studio, player, core, 0, radio);
+                } else {
+                    studio.start_local_radio(player, song("a"));
+                }
+            });
+            while rig.state().source_album_id.is_some() {
+                assert!(rig.loads(SOON).await.is_empty());
+            }
+            let queue: Vec<_> = rig.state().queue.into_iter().map(|song| song.id).collect();
+            assert_eq!(queue, ["a", "b"]);
+            rig.act(|_, player| {
+                assert!(!player.album_in_player("album").is_here(), "sent: {is_sent}");
+            });
+        }
+    }
+
+    #[tokio::test]
+    async fn a_card_pauses_what_another_device_plays_after_an_album_here() {
+        let mut rig = Rig::new(NOWHERE).await;
+        rig.play(10.0).await;
+        rig.act(|_, player| player.set_album_source(Some("album".into())));
+        rig.control(Some(true));
+        let card = ui::resume::Card {
+            point: shared::resume::ResumePoint {
+                collection_id: "kitchen album".into(),
+                song_id: "z".into(),
+                ..Default::default()
+            },
+            title: "Kitchen".into(),
+            subtitle: String::new(),
+            cover: None,
+            slug: None,
+        };
+        rig.act(|_, player| assert!(card.current(player)));
+        rig.act(|studio, player| studio.set_controlled_device(player, None));
+        assert_eq!(rig.state().source_album_id.as_deref(), Some("album"), "for ReplayGain");
+    }
+
+    #[tokio::test]
     async fn a_pause_from_another_device_counts_while_the_music_waits_for_a_clip() {
         use shared::clips::{Clip, ClipAddress, ClipPhase};
 

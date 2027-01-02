@@ -9,7 +9,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -149,29 +148,28 @@ private fun ClipButton(view: ClipView, key: String?, title: String) {
             modifier = Modifier
                 .width(ClipWidth)
                 .height(48.dp)
-                .alpha(if (isReady) 1f else 0.4f)
+                .alpha(if (isReady) 1f else SWITCHED_OFF)
                 .semantics {
                     contentDescription = name
                     otherEdition?.let { stateDescription = it }
                     if (!isReady) disabled()
                 },
         ) {
-            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(PlaySize.ITEM.disc), contentAlignment = Alignment.Center) {
                 val isBusy = live?.phase == FfiClipPhase.BUSY && !isStill
-                val track = if (isReady) colors.textMuted else colors.textSecondary
+                val ring = colors.textMuted.copy(alpha = 0.65f)
                 Canvas(Modifier.matchParentSize()) {
-                    drawCircle(track, radius = (size.minDimension - RingWidth.toPx()) / 2, style = Stroke(1.dp.toPx()))
+                    drawCircle(ring, radius = (size.minDimension - RingWidth.toPx()) / 2, style = Stroke(RingWidth.toPx()))
                 }
                 if (isBusy) {
                     CircularProgressIndicator(color = colors.leafText, strokeWidth = RingWidth, modifier = Modifier.matchParentSize())
                 }
                 if (live?.sinceMs != null) ClipRing(live, view.clips, isStill, Modifier.matchParentSize())
-                Icon(
-                    imageVector = if (live != null) Icons.Filled.Stop else Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    tint = if (live != null) colors.textPrimary else colors.textSecondary,
-                    modifier = Modifier.size(16.dp),
-                )
+                if (live != null) {
+                    Icon(Icons.Filled.Stop, contentDescription = null, tint = colors.textPrimary, modifier = Modifier.size(18.dp))
+                } else {
+                    PlaySignIcon(PlaySign.PLAY, PlaySize.ITEM.disc / 2, colors.textSecondary)
+                }
             }
         }
     }
@@ -206,4 +204,4 @@ private fun ClipRing(live: LiveClip, clips: Clips, isStill: Boolean, modifier: M
 }
 
 private val ClipWidth = 44.dp
-private val RingWidth = 2.dp
+private val RingWidth = 1.75.dp

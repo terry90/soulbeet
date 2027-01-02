@@ -14,10 +14,10 @@ use soulbeet_i18n::{use_i18n, RichSegment, Translator};
 
 use crate::i18n::format_mix_title_by_key_localized;
 use crate::{
-    mix_sleeve_theme, render_mix_sleeve_stage, IconCheck, IconChevronDown, IconChevronUp,
-    IconClock, IconCloudLightning, IconCloudRain, IconCopy, IconLoader, IconPencil, IconPlay,
+    mix_sleeve_theme, render_mix_sleeve_stage, IconCheck, IconChevronDown,
+    IconChevronUp, IconClock, IconCloudLightning, IconCloudRain, IconCopy, IconLoader, IconPencil,
     IconPlus, IconRefreshCw, IconSlidersHorizontal, IconSnowflake, IconSun, IconTrash2,
-    MixSleeveLayout, Modal, OfflineMessage,
+    MixPlay, MixSleeveLayout, Modal, OfflineMessage,
 };
 
 use super::{
@@ -434,6 +434,9 @@ pub fn LivingMixesStudio(
     }
 }
 
+/// The buttons beside Play on the card of a mix, as high as Play.
+const SIDE: &str = "inline-flex items-center gap-[6px] h-[44px] md:h-[40px] px-[12px] rounded-full text-[13px] cursor-pointer transition-colors";
+
 #[component]
 fn LivingMixCard(
     def: ContextualMixDefinition,
@@ -491,7 +494,6 @@ fn LivingMixCard(
     let card_opacity = if def.enabled { "" } else { "opacity-65" };
     let slug_toggle = def.slug.clone();
     let next_enabled = !def.enabled;
-    let slug_play = def.slug.clone();
     let def_edit = def.clone();
     let def_dup = def.clone();
     let def_del = def.clone();
@@ -503,7 +505,7 @@ fn LivingMixCard(
             // Top row: Mix Sleeve + Info + Switch
             div { class: "flex items-start gap-3.5 min-w-0",
                 div {
-                    class: "w-16 h-16 rounded-[10px] overflow-hidden shrink-0 border border-beet-border-default relative",
+                    class: "size-[64px] rounded-[10px] overflow-hidden shrink-0 border border-beet-border-default relative grid place-items-center",
                     style: "background: {sleeve_bg};",
                     {render_mix_sleeve_stage(
                         &def.slug,
@@ -512,6 +514,12 @@ fn LivingMixCard(
                         false,
                         false,
                     )}
+                    MixPlay {
+                        slug: def.slug.clone(),
+                        name: title.clone(),
+                        class: "relative",
+                        on_play,
+                    }
                 }
 
                 div { class: "flex-1 min-w-0 space-y-1",
@@ -593,21 +601,13 @@ fn LivingMixCard(
 
             // Footer actions
             div { class: "flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-beet-border-subtle",
-                div { class: "flex flex-wrap items-center gap-1.5",
-                    button {
-                        r#type: "button",
-                        class: "inline-flex items-center gap-1.5 h-8 px-3.5 rounded-full bg-beet-leaf-solid text-beet-leaf-ink text-[12px] font-bold hover:brightness-105 cursor-pointer transition-[filter]",
-                        onclick: move |_| on_play.call(slug_play.clone()),
-                        IconPlay { size: 11, filled: true }
-                        span { "{t.vibe_studio_play()}" }
-                    }
-
+                div { class: "flex flex-wrap items-center gap-[8px]",
                     if can_edit {
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-semibold text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors",
+                            class: "{SIDE} bg-beet-surface-high border border-beet-border-default font-semibold text-beet-text-primary hover:bg-beet-surface-highest",
                             onclick: move |_| on_edit.call(def_edit.clone()),
-                            IconPencil { size: 12 }
+                            IconPencil { size: 14 }
                             span { "{t.vibe_studio_edit()}" }
                         }
                     }
@@ -616,9 +616,9 @@ fn LivingMixCard(
                         if let Some(vf) = tune_filter {
                             button {
                                 r#type: "button",
-                                class: "inline-flex items-center gap-1 h-8 px-2.5 rounded-full text-[12px] font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high cursor-pointer transition-colors",
+                                class: "{SIDE} font-medium text-beet-text-secondary hover:text-beet-text-primary hover:bg-beet-surface-high",
                                 onclick: move |_| on_tune.call((def_tune.clone(), vf.clone())),
-                                IconSlidersHorizontal { size: 12 }
+                                IconSlidersHorizontal { size: 14 }
                                 span { "{t.vibe_studio_tune()}" }
                             }
                         }
@@ -627,9 +627,9 @@ fn LivingMixCard(
                     if def.built_in || def.owner_user_id.is_none() {
                         button {
                             r#type: "button",
-                            class: "inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-beet-surface-high border border-beet-border-default text-[12px] font-semibold text-beet-text-primary hover:bg-beet-surface-highest cursor-pointer transition-colors",
+                            class: "{SIDE} bg-beet-surface-high border border-beet-border-default font-semibold text-beet-text-primary hover:bg-beet-surface-highest",
                             onclick: move |_| on_duplicate.call(def_dup.clone()),
-                            IconCopy { size: 12 }
+                            IconCopy { size: 14 }
                             span { "{t.vibe_studio_duplicate_customize()}" }
                         }
                     }
@@ -639,9 +639,9 @@ fn LivingMixCard(
                     button {
                         r#type: "button",
                         aria_label: "{t.vibe_studio_delete_aria(&title)}",
-                        class: "inline-flex items-center gap-1 h-8 px-2.5 rounded-full text-[12px] font-medium text-beet-crimson-text hover:bg-beet-crimson-surface cursor-pointer transition-colors",
+                        class: "{SIDE} font-medium text-beet-crimson-text hover:bg-beet-crimson-surface",
                         onclick: move |_| on_request_delete.call(def_del.clone()),
-                        IconTrash2 { size: 12 }
+                        IconTrash2 { size: 14 }
                         span { "{t.vibe_studio_delete()}" }
                     }
                 } else if def.built_in {

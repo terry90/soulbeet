@@ -39,7 +39,7 @@ internal fun QuickResumeItem.isCurrent(state: AppUiState): Boolean {
     val playlist = when (origin) {
         is PlaybackOrigin.Playlist -> origin.playlistId
         is PlaybackOrigin.Mix -> origin.playlistId ?: "mix:${origin.slug}"
-        PlaybackOrigin.NonMix -> null
+        is PlaybackOrigin.Mood, PlaybackOrigin.NonMix -> null
         PlaybackOrigin.UnknownExternal -> state.playlists.singleOrNull { it.name == state.playback.sourceLabel }?.id
     }
     return if (isPlaylist) id == "pl:$playlist" else playlist == null
@@ -127,7 +127,7 @@ internal class ListeningHistory {
                     playlistId = when (next) {
                         is PlaybackOrigin.Playlist -> next.playlistId
                         is PlaybackOrigin.Mix -> next.playlistId ?: "mix:${next.slug}"
-                        PlaybackOrigin.NonMix -> null
+                        is PlaybackOrigin.Mood, PlaybackOrigin.NonMix -> null
                         PlaybackOrigin.UnknownExternal -> pb.sourceLabel?.let { name ->
                             runCatching { client.listPlaylists().singleOrNull { it.name == name }?.id }.getOrNull()
                         }

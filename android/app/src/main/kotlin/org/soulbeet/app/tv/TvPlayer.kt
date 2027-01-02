@@ -216,7 +216,7 @@ private fun TvTransport(
             modifier = Modifier.focusRequester(center).semantics { if (!play.enabled) disabled() },
             primary = true,
             alpha = play.alpha,
-        ) { tint -> PlayControlIcon(play, tint, if (play.action == null) 34.dp else 30.dp) }
+        ) { tint -> PlayControlIcon(play, tint, if (play.action == null) 28.dp else 30.dp) }
         TvSkip(Icons.Filled.SkipNext, stringResource(R.string.android_player_next_cd), onNext)
     }
     LaunchedEffect(center) { center.requestFocusIfPresent() }

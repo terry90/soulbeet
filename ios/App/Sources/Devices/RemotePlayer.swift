@@ -169,6 +169,11 @@ final class RemotePlayer: ShownPlayer {
         return duration > 0 ? min(seconds, duration) : seconds
     }
 
+    /// After the end of the last song, which would only play again.
+    var isOver: Bool {
+        duration > 0 && exactPosition >= duration - 0.5 && (!isOrderKnown || queue.next(isAutomatic: false) == nil)
+    }
+
     /// What is on the screen, for a move.
     private func music() -> FfiPlaybackSnapshot {
         var music = playbackReport(
@@ -215,7 +220,8 @@ final class RemotePlayer: ShownPlayer {
         // The clocks of two devices can differ. Then the song counts from now on.
         let age = Date.now.timeIntervalSince1970 - Double(music.updatedAtMs) / 1000
         setPlace(Double(music.positionMs) / 1000 + (music.isPlaying && (0...5).contains(age) ? age : 0))
-        if let source, !Set(ids).isSubset(of: source.songIDs) { self.source = nil }
+        let own = queue.entries.filter { !queue.isEndless($0.id) }.map(\.songID)
+        if let source, !Set(own).isSubset(of: source.songIDs) { self.source = nil }
         for item in music.queueTracks where songs[item.songId] == nil && !item.title.isEmpty {
             songs[item.songId] = FfiTrack(sent: item)
         }
@@ -430,7 +436,7 @@ final class RemotePlayer: ShownPlayer {
     }
 
     func addToQueue(_ songs: [FfiTrack]) {
-        add(songs, .enqueueLast(songIds: songs.prefix(500).map(\.id))) { $0.append($1) }
+        add(songs, .enqueueLast(songIds: songs.prefix(500).map(\.id))) { $0.append($1, asAdded: true) }
     }
 
     private func add(_ new: [FfiTrack], _ command: FfiConnectCommand, _ change: (inout PlayQueue, [String]) -> Void) {
@@ -439,6 +445,8 @@ final class RemotePlayer: ShownPlayer {
             learn(new)
             let wasEmpty = queue.current == nil
             change(&queue, new.prefix(500).map(\.id))
+            // So that the next report does not end the mix or mood.
+            if !wasEmpty { source?.songIDs += new.map(\.id) }
             guard wasEmpty else { return }
             state = .paused
             songChanged()

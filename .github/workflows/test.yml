@@ -334,7 +334,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: ~/.m2/repository
-          key: ${{ runner.os }}-robolectric-m2-${{ hashFiles('android/gradle/libs.versions.toml') }}
+          key: ${{ runner.os }}-robolectric-m2-sdk30-${{ hashFiles('android/gradle/libs.versions.toml') }}
           restore-keys: |
             ${{ runner.os }}-robolectric-m2-
 

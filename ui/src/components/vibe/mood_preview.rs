@@ -297,13 +297,11 @@ impl MoodMixer {
         self.press_play(player, filter, StartedWith::PlayMix)
     }
 
-    /// Selects a named mood and starts it. A second mood takes over from the first.
+    /// Starts a named mood and leaves the filters on the page alone. A second mood takes over from
+    /// the first.
     pub fn start_mood(&mut self, player: PlayerContext, filter: VibeFilter) -> Option<MoodStart> {
         if self.is_starting(&filter) || self.source.peek().trouble().is_some() {
             return None;
-        }
-        if *self.filter.peek() != filter {
-            self.filter.set(filter.clone());
         }
         self.press_play(player, filter, StartedWith::MoodCard)
     }
@@ -350,7 +348,9 @@ impl MoodMixer {
         match reply {
             Ok(response) if !response.tracks.is_empty() => MoodStartEnd::Play(response.tracks),
             Ok(_) => {
-                self.retry();
+                if *self.filter.peek() == start.filter {
+                    self.retry();
+                }
                 MoodStartEnd::Empty
             }
             Err(_) => MoodStartEnd::Failed,
@@ -459,10 +459,11 @@ mod tests {
     use std::cell::RefCell;
     use std::time::Duration;
 
-    use shared::vibe::{AudioAnalysisTier, VibeFeel};
+    use shared::vibe::{quick_moods, AudioAnalysisTier, VibeFeel};
     use tokio::sync::oneshot;
 
-    use crate::{LocalPlayerProvider, PlayerTrack};
+    use crate::components::simple::testing::{click, opening_tag, Buttons};
+    use crate::{LocalPlayerProvider, PlayAMoodPanel, PlayerTrack};
 
     fn feels(feels: &[VibeFeel]) -> VibeFilter {
         VibeFilter {
@@ -627,7 +628,7 @@ mod tests {
 
     #[derive(Default)]
     struct Bench {
-        asked: Vec<(VibeFilter, Option<Reply>)>,
+        asked: Vec<(VibePreviewRequest, Option<Reply>)>,
         source: Option<Signal<MoodSource>>,
         songs: Option<Signal<u64>>,
         mixer: Option<(MoodMixer, PlayerContext)>,
@@ -655,21 +656,37 @@ mod tests {
         let _ = sender.send(response);
     }
 
+    async fn ask(request: VibePreviewRequest) -> Answer {
+        let (sender, receiver) = oneshot::channel();
+        BENCH.with_borrow_mut(|bench| bench.asked.push((request, Some(sender))));
+        receiver.await.unwrap_or(Err(NoAnswer::Failed))
+    }
+
+    /// Play a Mood as web and desktop put it together.
     #[component]
     fn Mixing() -> Element {
         let player = crate::use_player();
         let source = use_signal(|| MoodSource::Library("home".to_string()));
         let songs = use_signal(|| 2_384u64);
-        let mixer = use_mood_mixer(
+        let mut mixer = use_mood_mixer(
             VibeFilter::default,
             move || source.read().clone(),
             move || async move { Ok(VibeCapabilities { total_tracks: *songs.peek(), ..capabilities() }) },
-            |request| async move {
-                let (sender, receiver) = oneshot::channel();
-                BENCH.with_borrow_mut(|bench| bench.asked.push((request.filter, Some(sender))));
-                receiver.await.unwrap_or(Err(NoAnswer::Failed))
-            },
+            ask,
         );
+        let play = move |start: Option<MoodStart>| {
+            let Some(start) = start else { return };
+            let (mood, reply) = (start.filter.clone(), ask(start.request(7)));
+            spawn(async move {
+                if let MoodStartEnd::Play(songs) = mixer.finish_start(player, start, reply).await {
+                    let song = |song: &ContextualMixTrack| PlayerTrack {
+                        id: song.song_id.clone(),
+                        ..Default::default()
+                    };
+                    player.play_mood(songs.iter().map(song).collect(), mood);
+                }
+            });
+        };
         let stage = mixer.stage();
         BENCH.with_borrow_mut(|bench| {
             bench.source = Some(source);
@@ -677,14 +694,37 @@ mod tests {
             bench.mixer = Some((mixer, player));
             bench.stage = Some(stage);
         });
-        rsx! {}
+        rsx! {
+            PlayAMoodPanel {
+                capabilities: mixer.capabilities(),
+                filter: (mixer.filter)(),
+                stage,
+                library_songs: mixer.library_songs(),
+                starting: mixer.starting(),
+                samples: mixer.samples(),
+                saving_mix: false,
+                save_error: None,
+                on_filter_change: move |next| mixer.filter.set(next),
+                on_play: move |()| play(mixer.start_current(player)),
+                on_play_mood: move |mood| play(mixer.start_mood(player, mood)),
+                on_play_sample: |_| {},
+                on_save_living_mix: |_| {},
+                on_retry: move |()| mixer.retry(),
+                on_go_online: |_| {},
+                on_clear_editing_mix: |_| {},
+            }
+        }
     }
 
     fn bench() -> VirtualDom {
+        bench_with_buttons().0
+    }
+
+    fn bench_with_buttons() -> (VirtualDom, Buttons) {
         BENCH.with_borrow_mut(|bench| *bench = Bench::default());
         let mut dom = VirtualDom::new(|| rsx! { LocalPlayerProvider { Mixing {} } });
-        dom.rebuild_in_place();
-        dom
+        let buttons = Buttons::of(&mut dom);
+        (dom, buttons)
     }
 
     /// Lets everything that is due happen, the pause after a changed filter included.
@@ -737,7 +777,7 @@ mod tests {
         settle(&mut dom).await;
         BENCH.with_borrow(|bench| {
             assert_eq!(bench.asked.len(), 1);
-            assert_eq!(bench.asked[0].0, feels(&[VibeFeel::Party]));
+            assert_eq!(bench.asked[0].0.filter, feels(&[VibeFeel::Party]));
         });
     }
 
@@ -915,8 +955,51 @@ mod tests {
         assert_eq!(end, MoodStartEnd::Superseded);
         dom.in_scope(ScopeId::ROOT, || {
             assert!(mixer.starting.peek().is_none());
-            assert_eq!(*mixer.filter.peek(), calm);
+            assert_eq!(*mixer.filter.peek(), VibeFilter::default());
         });
+    }
+
+    #[tokio::test]
+    async fn playing_a_mood_leaves_the_filters_on_the_page_and_their_count_alone() {
+        let [calm, sunny] = [0, 1].map(|mood| quick_moods().remove(mood).filter);
+        let count = MoodStage::Match { count: 37, total: 2_384 };
+        for (chosen, is_sunny) in [(sunny, true), (feels(&[VibeFeel::Warm]), false)] {
+            let (mut dom, buttons) = bench_with_buttons();
+            change(&dom, chosen.clone());
+            settle(&mut dom).await;
+            reply(0, Ok(answer(37, 6)));
+            settle(&mut dom).await;
+            let stands = |dom: &VirtualDom, requests: &[&VibeFilter], play: [&str; 2]| {
+                assert_eq!(stage(), count);
+                assert_eq!(dom.in_scope(ScopeId::ROOT, || mixer().0.filter.peek().clone()), chosen);
+                BENCH.with_borrow(|bench| {
+                    let asked: Vec<_> = bench.asked.iter().map(|(request, _)| &request.filter).collect();
+                    assert_eq!(asked, requests);
+                });
+                let html = dioxus_ssr::render(dom).replace("&#38;", "&");
+                for (mood, selected) in [("Late Night Calm", false), ("Upbeat & Sunny", is_sunny)] {
+                    let card = opening_tag(&html, &format!("aria-label=\"Select {mood}\""));
+                    assert!(card.contains(&format!("aria-pressed=\"{selected}\"")), "{card}");
+                }
+                for label in play {
+                    assert!(html.contains(&format!("aria-label=\"{label}\"")), "{label}: {html}");
+                }
+            };
+
+            click(&mut dom, buttons.named("Play Late Night Calm"));
+            settle(&mut dom).await;
+            stands(&dom, &[&chosen, &calm], ["Play Late Night Calm", "Play Upbeat & Sunny"]);
+            reply(1, Ok(answer(142, 50)));
+            settle(&mut dom).await;
+            stands(&dom, &[&chosen, &calm], ["Pause Late Night Calm", "Play Upbeat & Sunny"]);
+
+            click(&mut dom, buttons.all("Play mix")[0]);
+            settle(&mut dom).await;
+            let sunny = if is_sunny { "Pause Upbeat & Sunny" } else { "Play Upbeat & Sunny" };
+            reply(2, Ok(answer(37, 37)));
+            settle(&mut dom).await;
+            stands(&dom, &[&chosen, &calm, &chosen], ["Play Late Night Calm", sunny]);
+        }
     }
 
     #[tokio::test]
@@ -927,13 +1010,14 @@ mod tests {
         reply(0, Ok(answer(2_384, 6)));
         settle(&mut dom).await;
         let (mut mixer, player) = mixer();
-        let first = dom
-            .in_scope(ScopeId::ROOT, || mixer.start_mood(player, calm.clone()))
-            .unwrap();
+        change(&dom, calm.clone());
         settle(&mut dom).await;
         reply(1, Ok(answer(142, 6)));
         settle(&mut dom).await;
         assert!(stage().playable());
+        let first = dom
+            .in_scope(ScopeId::ROOT, || mixer.start_mood(player, calm.clone()))
+            .unwrap();
         // The same mix is on its way already.
         assert_eq!(dom.in_scope(ScopeId::ROOT, || mixer.start_current(player)), None);
 
@@ -1041,6 +1125,10 @@ mod tests {
         let (mut mixer, player) = mixer();
         let start = dom.in_scope(ScopeId::ROOT, || mixer.start_current(player)).unwrap();
         assert_eq!(end_of(&mut dom, start, Err(NoAnswer::Failed), |_, _| {}).await, MoodStartEnd::Failed);
+        let calm = feels(&[VibeFeel::Chill]);
+        let start = dom.in_scope(ScopeId::ROOT, || mixer.start_mood(player, calm)).unwrap();
+        assert_eq!(end_of(&mut dom, start, Ok(answer(0, 0)), |_, _| {}).await, MoodStartEnd::Empty);
+        assert!(stage().playable(), "the count is of other filters");
         let start = dom.in_scope(ScopeId::ROOT, || mixer.start_current(player)).unwrap();
         assert_eq!(
             end_of(&mut dom, start, Ok(answer(0, 0)), |_, _| {}).await,

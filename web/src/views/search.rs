@@ -31,7 +31,7 @@ use ui::{
     search_for_album, use_album_asks, use_catalog_search,
     use_focus_after_press, use_folder_answer, use_player, use_search_commands, use_search_places,
     AlbumEditionsPickerModal, AskedSong, CatalogActions, CatalogAlbumPage, CatalogArtistPage,
-    CatalogResults, CatalogSlot, CatalogSongPage, DownloadOptions, FolderCheck, MissedLine,
+    CatalogResults, CatalogSlot, CatalogSongPage, CatalogState, DownloadOptions, FolderCheck, MissedLine,
     PageMiss, Pending, PlayerTrack, ReleaseKind, SearchCommandSet, SearchFilter,
     SearchHead, SearchIn, SearchPrefill, SearchReset, SearchTabs, SourcesPart, SEARCH_PARTS_ID,
 };
@@ -955,7 +955,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
     let album_state = move |album: &CatalogAlbum| {
         let known = album_cache.read();
         let songs = known.get(&album.id).map(|detail| detail.tracks.as_slice());
-        albums.state(album, songs.unwrap_or_default(), &on_its_way.read())
+        CatalogState {
+            now: albums.in_player(album, player),
+            ..albums.state(album, songs.unwrap_or_default(), &on_its_way.read())
+        }
     };
     let download_album = use_callback(move |album: CatalogAlbum| {
         match album_state(&album).slot {
@@ -1008,7 +1011,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             // The one with the most songs, when there are more editions of it.
             let owned = (found.into_iter().flatten()).max_by_key(|owned| owned.song_count);
             match owned {
-                Some(owned) if player.music_choice() == choice => play_local_album.call(owned.id),
+                Some(owned) if player.music_choice() == choice => {
+                    albums.found_as(&album, owned.id.clone());
+                    play_local_album.call(owned.id);
+                }
                 Some(_) => {}
                 None => studio.show_toast(t.downloads_still_not_listed()),
             }
@@ -1026,8 +1032,10 @@ pub fn SearchPage(#[props(default)] query: SearchRouteQuery) -> Element {
             job: state.job_id.as_deref(),
             is_unconfirmed: state.is_unconfirmed,
         });
-        let has_come = studio.acquired_songs.read().contains_key(&key);
-        let mut state = ui::song_state(&on_its_way.read(), asked, has_come, track);
+        let acquired = studio.acquired_songs.read();
+        let song = acquired.get(&key);
+        let mut state = ui::song_state(&on_its_way.read(), asked, song.is_some(), track);
+        state.now = song.map(|song| player.song_in_player(&song.id)).unwrap_or_default();
         // Transfers shows the requests of this page as well.
         state.listed |= asked.is_some();
         state

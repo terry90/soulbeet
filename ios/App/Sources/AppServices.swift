@@ -229,7 +229,7 @@ final class AppServices {
         sync.onAlbumNews = { requests.received($0) }
         requests.tell = { [player] in player.tell($0) }
         playlists.onDeleted = { [weak self] in self?.playlistDeleted($0) }
-        moods.onPlay = { [weak self] in self?.play($0) }
+        moods.onPlay = { [weak self] in self?.play($0, playlist: $1?.sourceID) }
         radio = Radio(
             library: library, choices: { arriving.turn + remote.starts }, tell: { [player] in player.tell($0) },
             play: { [weak self] in self?.play(radio: $1, from: $0) }
@@ -326,7 +326,7 @@ final class AppServices {
 
     func isOutOfReach(_ song: FfiTrack) -> Bool { isOffline && !downloads.songIDs.contains(song.id) }
 
-    /// Without an index, it begins with the first song that can play. Name the playlist if these are its songs.
+    /// Without an index, it begins with the first song that can play. Name the playlist or mood if these are its songs.
     func play(
         _ songs: [FfiTrack], at index: Int? = nil, shuffled: Bool = false, playlist: String? = nil, from seconds: Double = 0
     ) {
@@ -385,17 +385,69 @@ final class AppServices {
     /// `inPlayer` also for what opens from the player.
     func notice(inPlayer: Bool) -> String? { inPlayer && player.isNoticeForPages ? nil : player.notice }
 
-    /// The one button of an album in the catalog.
+    // MARK: One button for play and pause
+
+    /// What the button of a song shows, wherever the song was started.
+    func sign(of song: FfiTrack) -> PlayDisc.Sign { shown.currentSong?.id == song.id ? shown.sign : .play }
+
+    /// Stops a song and goes on when it is in the player already.
+    func press(_ song: FfiTrack, otherwise start: () -> Void) {
+        if shown.currentSong?.id == song.id { shown.togglePlay() } else { start() }
+    }
+
+    /// For a song of the catalog that is in the library.
+    func sign(of song: FfiOnlineTrackMatch) -> PlayDisc.Sign {
+        guard let mine = catalog.owned.song(song) else { return .play }
+        return sign(of: mine)
+    }
+
+    /// The one button of a song in the catalog.
+    func press(_ song: FfiOnlineTrackMatch) {
+        guard requests.slot(of: song) == .ready, let mine = catalog.owned.song(song) else { return requests.press(song) }
+        press(mine) { requests.press(song) }
+    }
+
+    /// For an album of the catalog that is in the library.
+    func sign(of album: FfiOnlineAlbumMatch) -> PlayDisc.Sign {
+        guard let mine = catalog.owned.album(album), holds(mine) else { return .play }
+        return shown.sign
+    }
+
+    /// The one button of an album in a row of the catalog.
     func press(_ album: FfiOnlineAlbumMatch) {
+        if requests.slot(of: album) == .ready, let mine = catalog.owned.album(album), holds(mine) { return shown.togglePlay() }
+        play(album)
+    }
+
+    /// An album of the catalog from its beginning. One that is not in the library is downloaded.
+    func play(_ album: FfiOnlineAlbumMatch) {
         guard requests.slot(of: album) == .ready, let mine = catalog.owned.album(album) else { return requests.get(album) }
         Task { play((try? await library.album(id: mine.id)?.songs) ?? []) }
     }
 
-    func isPlaying(_ mix: FfiPlaylist) -> Bool { shown.isActive && shown.source?.id == mix.id }
+    /// Whether the player has this album. One of its songs alone is not the album, nor is a list with other music.
+    private func holds(_ album: FfiAlbum) -> Bool {
+        guard shown.source == nil, shown.currentSong?.albumId == album.id, hasOnlySongs(of: album.id) else { return false }
+        let queue = shown.queue
+        return album.songCount == 1
+            || queue.entries.count { !queue.isEndless($0.id) && shown.songs[$0.songID]?.albumId == album.id } > 1
+    }
+
+    /// Apart from what Endless or the listener added.
+    private func hasOnlySongs(of albumID: String) -> Bool {
+        let (queue, songs) = (shown.queue, shown.songs)
+        return queue.entries.allSatisfy {
+            queue.isEndless($0.id) || queue.added.contains($0.id) || songs[$0.songID]?.albumId == albumID
+        }
+    }
+
+    private func holds(_ mix: FfiPlaylist) -> Bool { shown.source?.id == mix.id && shown.queue.current != nil }
+
+    func sign(of mix: FfiPlaylist) -> PlayDisc.Sign { holds(mix) ? shown.sign : .play }
 
     /// Starts a mix, or stops and goes on when it is in the player already.
     func play(mix: FfiPlaylist) {
-        if shown.source?.id == mix.id, shown.queue.current != nil { return shown.togglePlay() }
+        if holds(mix) { return shown.togglePlay() }
         Task {
             let songs = (try? await library.songs(ofPlaylist: mix.id)) ?? []
             guard !songs.isEmpty else { return player.tell("This playlist is empty.") }
@@ -403,9 +455,28 @@ final class AppServices {
         }
     }
 
-    /// Goes on where an album or playlist was left.
+    func holds(_ mood: MoodLists.Quick) -> Bool { shown.source?.id == mood.sourceID && shown.queue.current != nil }
+
+    func sign(of mood: MoodLists.Quick) -> PlayDisc.Sign {
+        if holds(mood) { return shown.sign }
+        return moods.starting == .mood(mood.id) ? .starting : .play
+    }
+
+    /// Starts a mood, or stops and goes on when it is in the player already.
+    func press(_ mood: MoodLists.Quick) {
+        if holds(mood) {
+            moods.dropStart()
+            shown.togglePlay()
+        } else {
+            Task { await moods.play(mood) }
+        }
+    }
+
+    func sign(of tile: FfiResumeTile) -> PlayDisc.Sign { holds(tile) ? shown.sign : .play }
+
+    /// Goes on where an album or playlist was left, or stops it.
     func resume(_ tile: FfiResumeTile) {
-        if isPlaying(tile) { return shown.isActive ? () : shown.togglePlay() }
+        if holds(tile), shown.isActive || canGoOn(with: tile) { return shown.togglePlay() }
         Task {
             let songs = (try? await library.songs(of: tile)) ?? []
             guard !songs.isEmpty else {
@@ -416,9 +487,19 @@ final class AppServices {
         }
     }
 
-    /// The tile can be some seconds behind the player.
-    private func isPlaying(_ tile: FfiResumeTile) -> Bool {
-        guard !tile.finishing, let song = shown.currentSong, song.id == tile.songId else { return false }
+    /// Whether a press goes on with the paused music, and not at the place of the tile.
+    private func canGoOn(with tile: FfiResumeTile) -> Bool {
+        let isAtItsSong = shown.currentSong?.id == tile.songId
+        // The tile learns nothing from a device under control.
+        if remote.device != nil {
+            return !remote.isOver && (isAtItsSong || tile.playlist || hasOnlySongs(of: tile.collectionId))
+        }
+        // When its song has ended, the next one follows. Another device can have played on since it was stopped here.
+        return isAtItsSong ? !tile.finishing : recorder.isFromHere(tile)
+    }
+
+    private func holds(_ tile: FfiResumeTile) -> Bool {
+        guard let song = shown.currentSong else { return false }
         if tile.playlist { return shown.source?.id == tile.collectionId }
         return shown.source == nil && song.albumId == tile.collectionId
     }

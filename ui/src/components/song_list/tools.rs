@@ -116,7 +116,7 @@ pub(crate) const WORDED: &str = "px-[16px]";
 
 fn cursor(held: bool, working: bool) -> &'static str {
     match (held, working) {
-        (true, _) => "opacity-50 cursor-default",
+        (true, _) => "opacity-40 cursor-default",
         (false, true) => "cursor-default",
         (false, false) => "cursor-pointer",
     }
@@ -205,12 +205,6 @@ pub fn SongListTools<R: SongRow>(
     let query = songs.query().clone();
     let preparing = songs.preparing();
     let playable = songs.playable().is_some();
-    // Nothing to play has no main button, so that the one that helps stands out.
-    let play_look = if songs.songs().is_empty() {
-        ButtonVariant::Secondary.classes().to_string()
-    } else {
-        format!("border-transparent {}", ButtonVariant::Primary.classes())
-    };
     let pending = songs.pending();
     let refreshing = songs.refreshing();
     let retries_elsewhere = songs.offers_retry();
@@ -363,7 +357,7 @@ pub fn SongListTools<R: SongRow>(
                         worded: words().play,
                         held: disabled || !playable || preparing == Some(true),
                         working: preparing == Some(false),
-                        class: play_look,
+                        class: "border-transparent {ButtonVariant::Primary.classes()}",
                         onclick: move |_| list.play(false),
                         icon: rsx! { IconPlay { size: 16, filled: true } },
                     }

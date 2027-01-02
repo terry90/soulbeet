@@ -11,11 +11,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -57,8 +53,11 @@ import org.soulbeet.app.theme.SoulbeetShapes
 import org.soulbeet.app.ui.components.DecisionIcons
 import org.soulbeet.app.ui.components.DecisionSize
 import org.soulbeet.app.ui.components.DiscoveryCurationRow
+import org.soulbeet.app.ui.components.PlayDisc
+import org.soulbeet.app.ui.components.PlaySize
 import org.soulbeet.app.ui.components.TrackArtwork
 import org.soulbeet.app.ui.components.keptFree
+import org.soulbeet.app.ui.components.playSign
 import org.soulbeet.app.ui.localizedDiscoveryProfileLabel
 import org.soulbeet.app.ui.localizedMixTitle
 
@@ -322,7 +321,6 @@ private fun PickCover(
     pressEndsPreview: Boolean,
     onPreview: () -> Unit,
 ) {
-    val colors = LocalSoulbeetColors.current
     val haptics = LocalHapticFeedback.current
     val name = stringResource(
         when {
@@ -349,20 +347,7 @@ private fun PickCover(
             size = 64.dp,
             shape = RoundedCornerShape(10.dp),
         )
-        Surface(
-            color = if (isPlaying) colors.leafSolid else Color.Black.copy(alpha = 0.65f),
-            shape = CircleShape,
-            modifier = Modifier.size(30.dp),
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    tint = if (isPlaying) colors.leafInk else Color.White,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-        }
+        PlayDisc(PlaySize.ITEM, sign = playSign(isPlaying))
     }
 }
 

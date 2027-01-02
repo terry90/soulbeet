@@ -15,7 +15,7 @@ use soulbeet_i18n::{use_i18n, Translator};
 
 use crate::i18n::format_mix_title_by_key_localized;
 use crate::{
-    render_mix_sleeve_stage, IconCheck, IconChevronDown, IconChevronUp, IconCloudLightning, IconCloudRain, IconLoader,
+    render_mix_sleeve_stage, try_use_player, IconCheck, IconChevronDown, IconChevronUp, IconCloudLightning, IconCloudRain, IconLoader,
     IconRefreshCw, IconSnowflake, IconSun, MixSleeveLayout, Modal,
 };
 
@@ -247,6 +247,7 @@ fn MoodCards(
     on_play_mood: EventHandler<VibeFilter>,
 ) -> Element {
     let t = use_i18n();
+    let player = try_use_player();
     let presets = if presets.is_empty() { quick_moods() } else { presets };
     rsx! {
         div { class: "grid grid-cols-2 lg:grid-cols-4 gap-[12px]",
@@ -256,6 +257,9 @@ fn MoodCards(
                     let starting = starting.as_ref().is_some_and(|mix| same_filter(&preset.filter, mix));
                     let (title, hint) = localize_preset_copy(&preset, t);
                     let (to_select, to_play) = (preset.filter.clone(), preset.filter.clone());
+                    let now = player
+                        .map(|player| player.mood_in_player(|mood| same_filter(&preset.filter, mood)))
+                        .unwrap_or_default();
                     rsx! {
                         MoodCard {
                             key: "{preset.id}",
@@ -265,6 +269,7 @@ fn MoodCards(
                             selected,
                             starting,
                             can_start,
+                            now,
                             on_select: move |()| on_filter_change.call(to_select.clone()),
                             on_play: move |()| on_play_mood.call(to_play.clone()),
                         }
@@ -867,6 +872,20 @@ mod tests {
     const FOUND: MoodStage = MoodStage::Match { count: 24, total: 120 };
 
     #[test]
+    fn quick_moods_use_the_same_idle_play_disc_as_search_results() {
+        let panel = html(Some(AudioAnalysisTier::FullAudio), VibeFilter::default(), FOUND);
+        let mut disc = VirtualDom::new(|| rsx! { crate::PlayDisc {} });
+        disc.rebuild_in_place();
+        let item = dioxus_ssr::render(&disc);
+        let play = buttons(&panel, "group/play");
+        assert_eq!(play.len(), 4);
+        for button in play {
+            assert!(button.contains(&item), "{button}");
+            assert!(button.contains("size-[48px]"), "{button}");
+        }
+    }
+
+    #[test]
     fn a_library_without_a_scan_offers_only_what_works_there() {
         let html = html(Some(AudioAnalysisTier::LibraryOnly), VibeFilter::default(), FOUND);
         assert!(html.contains("Late Night Calm"));
@@ -907,7 +926,10 @@ mod tests {
         let selected = |filter| {
             let html = html(Some(AudioAnalysisTier::FullAudio), filter, FOUND);
             let card = html.split("data-testid=\"mood-card\"").nth(1).unwrap().to_string();
-            card.contains("aria-pressed=\"true\"")
+            let selected = card.contains("aria-pressed=\"true\"");
+            assert_eq!(card.contains("border-beet-accent-text"), selected);
+            assert!(!card.contains("M20 6 9 17l-5-5"), "the border alone indicates selection");
+            selected
         };
         assert!(selected(calm));
         assert!(selected(reordered));
@@ -941,7 +963,7 @@ mod tests {
         for (stage, starting, saves) in [
             (FOUND, None, true),
             (FOUND, Some(StartedWith::PlayMix), false),
-            (FOUND, Some(StartedWith::MoodCard), false),
+            (FOUND, Some(StartedWith::MoodCard), true),
             (MoodStage::Updating { last: 142 }, None, false),
             (MoodStage::Stale { last: 142, why: NoAnswer::Failed }, None, false),
             (MoodStage::NoMatch, None, false),

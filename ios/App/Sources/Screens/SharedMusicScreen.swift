@@ -71,8 +71,8 @@ struct SharedMusicScreen: View {
     }
 
     @ViewBuilder private var buttons: some View {
-        Button("Play", systemImage: "play.fill") { services.play(playable) }
-            .buttonStyle(FilledButton()).lineLimit(1).disabled(playable.isEmpty)
+        Button { services.play(playable) } label: { PlayLabel(word: "Play") }
+            .buttonStyle(FilledButton(plays: true)).lineLimit(1).disabled(playable.isEmpty)
         Button { services.play(playable, shuffled: true) } label: {
             Image(systemName: "shuffle").font(.system(size: 18, weight: .medium))
         }
@@ -90,7 +90,7 @@ struct SharedMusicScreen: View {
     @ViewBuilder private func row(_ track: FfiShareBatchTrack) -> some View {
         if let song = track.songId.flatMap({ songs[$0] }) {
             // Its menu leads to pages behind this one.
-            SongRow(song: song, hasMenu: false) {
+            SongRow(song: song, hasMenu: false, hasDisc: true) {
                 if let index = playable.firstIndex(where: { $0.id == song.id }) { services.play(playable, at: index) }
             }
         } else {

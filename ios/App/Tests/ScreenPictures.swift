@@ -108,6 +108,11 @@ final class Stage {
     /// Whether the page in front is higher than the screen.
     func scrolls() throws -> Bool { try scrollViews().contains { $0.contentSize.height > $0.bounds.height } }
 
+    func scroll(down points: CGFloat) throws {
+        let page = try #require(scrollViews().max { $0.bounds.height < $1.bounds.height })
+        page.contentOffset.y += points
+    }
+
     /// Scrolls the page in front to its end and tells how much of the page the bars cover there.
     func coveredAtTheEnd() throws -> CGFloat {
         let window = try #require(window)
@@ -723,6 +728,61 @@ struct ScreenPictures {
         try await page("offline", words: "song")
     }
 
+    /// Music of the library in both parts and at the top of its page, before and while it plays.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func searchOwned(look: Look, size: DynamicTypeSize) async throws {
+        let album = FfiOnlineAlbumMatch.fake("Long Way Down", artist: "Static Harbor", tracks: 4)
+        let stage = try await Stage(look: look) { answers in
+            var found = FfiRemoteCatalogResults.fake("tide", songs: ["Echo", "Kestrel", "Tide Table"], albums: ["Morning Light"])
+            for index in 0..<2 { found.tracks[index] = .fake(found.tracks[index].title, artist: "Static Harbor") }
+            found.albums.insert(album, at: 0)
+            answers.catalog["tide"] = found
+            answers.remoteAlbums[album.id] = FfiRemoteAlbumDetail(album: album, tracks: found.tracks)
+            (answers.albums[3].libraryKey, answers.albums[3].songCount) = (album.libraryKey, 4)
+        }
+        let (services, navigator) = (stage.services, Navigator())
+        await services.catalog.refreshOwned()
+        navigator.select(.search)
+        try await stage.show(MainScreen(account: stage.account, navigator: navigator), size: size)
+        services.catalog.words = "tide"
+        try await eventually { services.catalog.inCatalog.songs.count == 3 && !services.catalog.isAsking }
+        func page(_ name: String) async throws {
+            try await stage.settle(most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("search-owned-\(name)-\(look)-\(size)")
+        }
+        let mine = try #require(services.catalog.inLibrary.songs.first), echo = services.catalog.inCatalog.songs[0]
+        #expect(services.requests.slot(of: echo) == .ready && services.requests.slot(of: album) == .ready)
+        try await page("quiet")
+        services.play([mine])
+        try await eventually { services.sign(of: mine) == .pause }
+        try await page("library")
+        services.press(echo)
+        try await eventually { services.sign(of: echo) == .pause }
+        try await page("catalog")
+        try await stage.show(OnlineAlbumScreen(album: album), size: size, most: 8)
+        try await page("album")
+    }
+
+    /// Jump Back In and a mix while they play, and the page on the narrowest iPhone.
+    @Test(arguments: Look.allCases)
+    func homeWhileItPlays(look: Look) async throws {
+        let stage = try await Stage(look: look)
+        let (services, answers) = (stage.services, stage.core.answers)
+        func page(_ name: String, width: CGFloat? = nil) async throws {
+            try await stage.show(NavigationStack { HomeScreen(account: stage.account) }.frame(width: width), most: 8)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("home-\(name)-\(look)")
+        }
+        services.resume(answers.tiles[2])
+        try await eventually { services.sign(of: answers.tiles[2]) == .pause }
+        try await page("tile")
+        try await page("narrow", width: 375)
+        services.play(mix: answers.playlists[0])
+        try await eventually { services.sign(of: answers.playlists[0]) == .pause }
+        try await page("mix")
+    }
+
     /// Discs of their own, and a cover that is there, on its way and missing.
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
     func editionPage(look: Look, size: DynamicTypeSize) async throws {
@@ -1225,11 +1285,72 @@ struct SheetPictures {
                 moods.filter.toggle(feel: "chill")
                 moods.filter.setEnergy(max: 45)
             }
-            try await stage.show(NavigationStack { MoodScreen() }, size: size, most: 20)
+            try await showMoods(stage, size: size, count: count)
             #expect(try stage.overflow().width <= 0.5, "\(name)")
-            #expect(moods.count == count)
             try stage.save("moods-\(name)-\(look)-\(size)")
         }
+    }
+
+    /// The page can stand still before its count is there.
+    private func showMoods(_ stage: Stage, size: DynamicTypeSize, count: Int) async throws {
+        try await stage.show(NavigationStack { MoodScreen() }, size: size, most: 20)
+        for _ in 0..<200 where stage.services.moods.count != count { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(stage.services.moods.count == count)
+        try await stage.settle(most: 20)
+    }
+
+    private func moodStage(_ look: Look) async throws -> (stage: Stage, quick: [String: MoodLists.Quick]) {
+        let preview = MoodTests.preview(120, ["s1", "s2", "s3"])
+        let stage = try await Stage(look: look, pages: ["/api/vibe/capabilities": MoodTests.lists("full_audio"), "/api/vibe/preview": preview])
+        await stage.services.moods.load()
+        let quick = try #require(stage.services.moods.lists).quick
+        return (stage, Dictionary(uniqueKeysWithValues: quick.map { ($0.id, $0) }))
+    }
+
+    /// One mood is selected, and another one plays.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func aMoodPlaysBesideTheSelectedOne(look: Look, size: DynamicTypeSize) async throws {
+        let (stage, quick) = try await moodStage(look)
+        let services = stage.services
+        let selected = try #require(quick["late_night_calm"]), playing = try #require(quick["focus_instrumental"])
+        services.moods.choose(selected)
+        services.press(playing)
+        for _ in 0..<200 where services.sign(of: playing) != .pause { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(services.sign(of: playing) == .pause && services.sign(of: selected) == .play)
+        #expect(services.moods.filter == selected.filter)
+        try await showMoods(stage, size: size, count: 120)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("moods-playing-\(look)-\(size)")
+        guard size.isAccessibilitySize else { return }
+        // Large text leaves no room for all of them.
+        for part in 1...3 {
+            try stage.scroll(down: 250)
+            try await stage.settle(most: 8)
+            try stage.save("moods-playing-\(look)-\(size)-\(part)")
+        }
+    }
+
+    /// The disc plays a mood, and the rest of its card selects it.
+    @Test(arguments: Look.allCases)
+    func aMoodIsACardAndADisc(look: Look) async throws {
+        try nameButtons(true)
+        defer { try? nameButtons(false) }
+        let (stage, quick) = try await moodStage(look)
+        let services = stage.services
+        try await stage.show(NavigationStack { MoodScreen() }, most: 20)
+        let window = try #require(stage.window)
+        let disc = try #require(element(in: window) { $0.accessibilityLabel == "Play Focus Instrumental" })
+        #expect(disc.accessibilityActivate())
+        for _ in 0..<200 where services.player.state != .playing { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(services.player.state == .playing && services.moods.filter == MoodFilter())
+        let card = try #require(element(in: window) { $0.accessibilityLabel?.hasPrefix("Deep Cuts") == true })
+        #expect(card.accessibilityActivate())
+        #expect(services.moods.filter == quick["deep_cuts"]?.filter && services.player.currentSong?.id == "s1")
+        try await stage.settle(most: 20)
+        let chosen = element(in: window) { $0.accessibilityLabel?.hasPrefix("Deep Cuts") == true }
+        #expect(chosen?.accessibilityTraits.contains(.selected) == true)
+        #expect(element(in: window) { $0.accessibilityLabel == "Pause Focus Instrumental" } != nil)
+        #expect(element(in: window) { $0.accessibilityLabel == "Play Deep Cuts" } != nil)
     }
 
     /// One mix of new songs, and the rows in Settings.

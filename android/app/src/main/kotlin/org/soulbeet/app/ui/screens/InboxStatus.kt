@@ -250,7 +250,7 @@ private fun roomFor(failure: String, retry: String, width: Dp): Room {
 
 /** How many lines [text] takes in [width], or null when one of its words does not fit. */
 @Composable
-private fun linesFor(text: String, style: TextStyle, width: Dp): Int? {
+internal fun linesFor(text: String, style: TextStyle, width: Dp): Int? {
     val room = with(LocalDensity.current) { width.roundToPx() }
     if (room <= 0) return null
     val laid = rememberTextMeasurer().measure(text, style, constraints = Constraints(maxWidth = room))

@@ -171,4 +171,16 @@ struct QueueKeeperTests {
         await bench.keeper.restore()
         #expect(bench.player.currentSong?.id == "a" && bench.player.source == nil)
     }
+
+    /// The library knows no playlist of that name.
+    @Test func remembersTheMood() async throws {
+        let bench = try await PlayerBench()
+        let mood = MoodLists.Quick(id: "steady", title: "", subtitle: "", filter: MoodFilter()).sourceID
+        var session = saved(["a", "b"], at: 0)
+        session.sourceLabel = mood
+        bench.core.answers.saved = session
+        bench.core.answers.members[.playlist(id: mood)] = []
+        await bench.keeper.restore()
+        #expect(bench.player.source == PlaylistSource(id: mood, songIDs: ["a", "b"]))
+    }
 }
