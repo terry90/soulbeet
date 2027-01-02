@@ -7,14 +7,19 @@ import Testing
 @MainActor
 struct PlaySymbolTests {
     @Observable final class Player {
-        var isPlaying = false
-        var isLoading = false
-        var sign: PlayDisc.Sign { isLoading ? .loading : isPlaying ? .pause : .play }
+        var sign = PlayDisc.Sign.play
     }
 
     private struct Page: View {
         let player: Player
         var body: some View { PlayDisc(size: .player, sign: player.sign) }
+    }
+
+    private struct Word: View {
+        let player: Player
+        var body: some View {
+            Button {} label: { PlayLabel(word: "Play", isLoading: player.sign == .loading) }.buttonStyle(FilledButton(plays: true))
+        }
     }
 
     private let player = Player()
@@ -42,25 +47,51 @@ struct PlaySymbolTests {
         defer { window.isHidden = true }
         try await Task.sleep(for: .milliseconds(100))
         let start = ContinuousClock.now
-        (player.isPlaying, player.isLoading) = (true, true)
+        player.sign = .loading
         for _ in 0..<4 {
             try await Task.sleep(for: .milliseconds(40))
             let isTooSoon = hasSpinner
             // On a slow Mac the short wait can become a long one, and then the spinner is right.
             if start.duration(to: .now) < .milliseconds(500) { #expect(!isTooSoon) }
         }
-        player.isLoading = false
+        player.sign = .pause
         try await Task.sleep(for: .milliseconds(700))
         #expect(!hasSpinner)
     }
 
-    @Test func aSpinnerForALongWait() async throws {
+    @Test(arguments: [PlayDisc.Sign.loading, .starting])
+    func aSpinnerForALongWait(sign: PlayDisc.Sign) async throws {
         defer { window.isHidden = true }
-        (player.isPlaying, player.isLoading) = (true, true)
+        player.sign = sign
         try await Task.sleep(for: .milliseconds(1200))
         #expect(hasSpinner)
-        player.isLoading = false
+        player.sign = .pause
         try await Task.sleep(for: .milliseconds(700))
         #expect(!hasSpinner)
+    }
+
+    /// Nothing can be paused before the player has the songs.
+    @Test func whatStartsStillShowsPlay() throws {
+        func drawn(_ sign: PlayDisc.Sign) throws -> Data {
+            try #require(ImageRenderer(content: PlayDisc(size: .player, sign: sign)).uiImage?.pngData())
+        }
+        let (starting, play, loading) = (try drawn(.starting), try drawn(.play), try drawn(.loading))
+        #expect(starting == play && starting != loading)
+        #expect(PlayDisc.Sign.starting.word == "Play")
+    }
+
+    /// The spinner takes the place of the sign.
+    @Test(arguments: [DynamicTypeSize.large, .accessibility5])
+    func theWordStaysWhileItLoads(size: DynamicTypeSize) async throws {
+        defer { window.isHidden = true }
+        let page = UIHostingController(rootView: Word(player: player).environment(\.dynamicTypeSize, size))
+        window.rootViewController = page
+        window.layoutIfNeeded()
+        let room = CGSize(width: 340, height: 600)
+        let before = page.sizeThatFits(in: room)
+        player.sign = .loading
+        try await Task.sleep(for: .milliseconds(1200))
+        #expect(hasSpinner)
+        #expect(page.sizeThatFits(in: room) == before)
     }
 }

@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import SoulbeetCore
 
-/// The playlist the music was started from. Its songs tell which of the queue belong to it.
+/// The playlist or mood the music was started from. Its songs tell which of the queue belong to it.
 struct PlaylistSource: Equatable {
     let id: String
     let songIDs: [String]

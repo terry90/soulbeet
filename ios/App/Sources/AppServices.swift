@@ -229,7 +229,7 @@ final class AppServices {
         sync.onAlbumNews = { requests.received($0) }
         requests.tell = { [player] in player.tell($0) }
         playlists.onDeleted = { [weak self] in self?.playlistDeleted($0) }
-        moods.onPlay = { [weak self] in self?.play($0) }
+        moods.onPlay = { [weak self] in self?.play($0, playlist: $1?.sourceID) }
         radio = Radio(
             library: library, choices: { arriving.turn + remote.starts }, tell: { [player] in player.tell($0) },
             play: { [weak self] in self?.play(radio: $1, from: $0) }
@@ -326,7 +326,7 @@ final class AppServices {
 
     func isOutOfReach(_ song: FfiTrack) -> Bool { isOffline && !downloads.songIDs.contains(song.id) }
 
-    /// Without an index, it begins with the first song that can play. Name the playlist if these are its songs.
+    /// Without an index, it begins with the first song that can play. Name the playlist or mood if these are its songs.
     func play(
         _ songs: [FfiTrack], at index: Int? = nil, shuffled: Bool = false, playlist: String? = nil, from seconds: Double = 0
     ) {
@@ -444,6 +444,23 @@ final class AppServices {
             let songs = (try? await library.songs(ofPlaylist: mix.id)) ?? []
             guard !songs.isEmpty else { return player.tell("This playlist is empty.") }
             play(songs, playlist: mix.id)
+        }
+    }
+
+    func holds(_ mood: MoodLists.Quick) -> Bool { shown.source?.id == mood.sourceID && shown.queue.current != nil }
+
+    func sign(of mood: MoodLists.Quick) -> PlayDisc.Sign {
+        if holds(mood) { return shown.sign }
+        return moods.starting == .mood(mood.id) ? .starting : .play
+    }
+
+    /// Starts a mood, or stops and goes on when it is in the player already.
+    func press(_ mood: MoodLists.Quick) {
+        if holds(mood) {
+            moods.dropStart()
+            shown.togglePlay()
+        } else {
+            Task { await moods.play(mood) }
         }
     }
 

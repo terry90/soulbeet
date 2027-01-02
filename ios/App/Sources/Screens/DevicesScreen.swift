@@ -125,7 +125,7 @@ struct DevicesScreen: View {
 
     @ViewBuilder private func decisions(_ open: FfiDeviceMove) -> some View {
         let stay = open.from.map { "Play on \(shortName($0.name))" } ?? "Play Here"
-        Button { services.mover.stay() } label: { Label(stay, systemImage: "play.fill").frame(maxWidth: .infinity) }
+        Button { services.mover.stay() } label: { PlayLabel(word: stay).frame(maxWidth: .infinity) }
             .buttonStyle(FilledButton(plays: true))
         Button { services.mover.moveAgain() } label: { Text("Try Again").frame(maxWidth: .infinity) }.buttonStyle(QuietButton())
     }

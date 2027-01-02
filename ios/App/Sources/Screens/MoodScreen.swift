@@ -3,6 +3,7 @@ import SwiftUI
 /// Puts a mood together and plays it.
 struct MoodScreen: View {
     @Environment(AppServices.self) private var services
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         let moods = services.moods
@@ -36,6 +37,8 @@ struct MoodScreen: View {
                                 Text(mood.subtitle).role(.small).foregroundStyle(Palette.textSecondary)
                             }
                             .multilineTextAlignment(.leading)
+                            // Room for the disc. Large text needs the whole width.
+                            .padding(textSize.isAccessibilitySize ? .bottom : .trailing, 44)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(14)
                             .card()
@@ -46,6 +49,10 @@ struct MoodScreen: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityAddTraits(isChosen ? .isSelected : [])
+                        .accessibilitySortPriority(1)
+                        .overlay(alignment: textSize.isAccessibilitySize ? .bottomTrailing : .trailing) { disc(mood).padding(8) }
+                        // The name comes before its button.
+                        .accessibilityElement(children: .contain)
                     }
                 }
             }
@@ -91,6 +98,17 @@ struct MoodScreen: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func disc(_ mood: MoodLists.Quick) -> some View {
+        let sign = services.sign(of: mood)
+        return Button { services.press(mood) } label: {
+            PlayDisc(size: .item, sign: sign).frame(width: 44, height: 44).contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        // What is in the player goes on without the server.
+        .disabled(!services.connection.isOnline && !services.holds(mood))
+        .accessibilityLabel("\(sign.word) \(mood.title)")
     }
 
     /// With the server's words for them.
@@ -147,14 +165,7 @@ struct MoodScreen: View {
                 .foregroundStyle(moods.problem == nil ? Palette.textSecondary : Palette.gold)
                 .multilineTextAlignment(.center)
             Button { Task { await moods.play() } } label: {
-                Label { Text("Play") } icon: {
-                    if moods.isStarting {
-                        ProgressView().controlSize(.small).tint(Palette.greenInk)
-                    } else {
-                        Image(systemName: "play.fill")
-                    }
-                }
-                .frame(maxWidth: .infinity)
+                PlayLabel(word: "Play", isLoading: moods.isStarting).frame(maxWidth: .infinity)
             }
             .buttonStyle(FilledButton(plays: true))
             // While it starts, a press does nothing anyway.

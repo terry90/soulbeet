@@ -17,7 +17,8 @@ struct PlayPauseTests {
 
     init() async throws {
         let key = album.libraryKey
-        stage = try await Stage {
+        let pages = ["/api/vibe/capabilities": MoodTests.lists("full_audio"), "/api/vibe/preview": MoodTests.preview(3, ["s1", "s2", "s3"])]
+        stage = try await Stage(pages: pages) {
             ($0.albums[3].libraryKey, $0.albums[3].songCount) = (key, 4)
             $0.members[.playlist(id: "drive")] = ["s3", "s4", "s5"]
         }
@@ -86,6 +87,87 @@ struct PlayPauseTests {
         services.play(mix: mix)
         try await eventually { player.state == .playing }
         #expect(engine.loaded.count == 1 && engine.position == 70 && services.sign(of: mix) == .pause)
+    }
+
+    private func quickMood(_ id: String) async throws -> MoodLists.Quick {
+        if services.moods.lists == nil { await services.moods.load() }
+        return try #require(services.moods.lists?.quick.first { $0.id == id })
+    }
+
+    /// The songs can arrive sooner than `eventually` looks again.
+    private func pressAndCatchTheStart(of mood: MoodLists.Quick) async {
+        services.press(mood)
+        while services.sign(of: mood) != .starting { await Task.yield() }
+    }
+
+    @Test func aMoodStopsAndGoesOnAndTheFiltersStay() async throws {
+        let moods = services.moods
+        let mood = try await quickMood("deep_cuts"), other = try await quickMood("steady")
+        moods.filter.toggle(style: "Rock")
+        let filter = moods.filter
+        try await eventually { moods.count == 3 }
+        #expect(services.sign(of: mood) == .play)
+        await pressAndCatchTheStart(of: mood)
+        #expect(!player.isActive)
+        try await eventually { player.state == .playing }
+        #expect(player.currentSong?.id == "s1" && services.sign(of: mood) == .pause && services.sign(of: other) == .play)
+        engine.move(to: 70)
+        services.press(mood)
+        #expect(player.state == .paused && services.sign(of: mood) == .play)
+        services.press(mood)
+        try await eventually { player.state == .playing }
+        #expect(engine.loaded.count == 1 && engine.position == 70 && services.sign(of: mood) == .pause)
+        #expect(moods.filter == filter && moods.count == 3)
+    }
+
+    @Test func choosingAnotherMoodLeavesTheMusicAlone() async throws {
+        let mood = try await quickMood("steady"), other = try await quickMood("deep_cuts")
+        services.press(mood)
+        try await eventually { player.state == .playing }
+        services.moods.choose(other)
+        try await eventually { services.moods.count == 3 }
+        #expect(services.moods.filter == other.filter)
+        #expect(player.state == .playing && player.currentSong?.id == "s1" && engine.loaded.count == 1)
+        #expect(services.sign(of: mood) == .pause && services.sign(of: other) == .play)
+    }
+
+    /// The stage has a mix with the id of this mood.
+    @Test func aMoodIsNotTheMixOfThatName() async throws {
+        let mood = try await quickMood("deep_cuts")
+        let mixes = stage.core.answers.playlists
+        let mix = try #require(mixes.first { $0.id == mood.id }), drive = try #require(mixes.first { $0.id == "drive" })
+        services.press(mood)
+        try await eventually { player.state == .playing }
+        #expect(services.sign(of: mood) == .pause && services.sign(of: mix) == .play)
+        services.add([songs[9]], asNext: true)
+        #expect(services.sign(of: mood) == .pause)
+        services.play(mix: drive)
+        try await eventually { services.sign(of: drive) == .pause }
+        #expect(services.sign(of: mood) == .play)
+    }
+
+    @Test func aMoodInThePlayerNeedsNoConnection() async throws {
+        let mood = try await quickMood("steady"), other = try await quickMood("deep_cuts")
+        services.press(mood)
+        try await eventually { player.state == .playing }
+        services.connection.update(isOnline: false, isLimited: false)
+        #expect(services.holds(mood) && !services.holds(other))
+        services.press(mood)
+        #expect(player.state == .paused && services.sign(of: mood) == .play)
+        await services.moods.play(other)
+        #expect(services.holds(mood) && services.moods.starting == nil)
+    }
+
+    /// The last press was for the mood in the player, so the other one must not start.
+    @Test func stoppingAMoodDropsTheOneThatStarts() async throws {
+        let mood = try await quickMood("steady"), other = try await quickMood("deep_cuts")
+        services.press(mood)
+        try await eventually { player.state == .playing }
+        await pressAndCatchTheStart(of: other)
+        services.press(mood)
+        #expect(player.state == .paused && services.sign(of: other) == .play)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(player.state == .paused && services.holds(mood) && engine.loaded.count == 1)
     }
 
     @Test func aSongOfTheCatalogStopsAndGoesOn() async throws {

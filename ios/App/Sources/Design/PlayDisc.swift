@@ -13,9 +13,12 @@ struct PlayDisc: View {
 
     enum Sign {
         case play, pause, loading
+        /// The player does not have the songs yet.
+        case starting
 
+        var pauses: Bool { self == .pause || self == .loading }
         /// What a press does.
-        var word: String { self == .play ? "Play" : "Pause" }
+        var word: String { pauses ? "Pause" : "Play" }
     }
 
     let size: Size
@@ -25,7 +28,7 @@ struct PlayDisc: View {
     var body: some View {
         let isSolid = size != .item || sign != .play
         let ink = isSolid ? Palette.greenInk : Color(rgb: 0xFFFBFF)
-        PlaySymbol(isPlaying: sign != .play, side: size.rawValue, isLoading: sign == .loading)
+        PlaySymbol(isPlaying: sign.pauses, side: size.rawValue, isLoading: sign == .loading || sign == .starting)
             .foregroundStyle(ink).tint(ink)
             .frame(width: size.rawValue, height: size.rawValue)
             .background(isSolid ? Palette.greenSolid : Color(rgb: 0x0D091B, opacity: 0.7), in: .circle)
@@ -88,6 +91,20 @@ struct PlaySymbol: View {
             isSlow = false
             guard isLoading, (try? await Task.sleep(for: .milliseconds(500))) != nil else { return }
             isSlow = true
+        }
+    }
+}
+
+/// The sign and the word on a `FilledButton` that plays.
+struct PlayLabel: View {
+    let word: String
+    var isLoading = false
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 34
+
+    var body: some View {
+        HStack(spacing: 8) {
+            PlaySymbol(isPlaying: false, side: side, isLoading: isLoading).tint(Palette.greenInk)
+            Text(word)
         }
     }
 }

@@ -13,7 +13,11 @@ final class MoodStore {
     /// How many songs match. Nil while it is not known.
     private(set) var count: Int?
     private(set) var problem: String?
-    private(set) var isStarting = false
+    enum Start: Equatable { case page, mood(String) }
+    /// The button whose songs are on their way.
+    private(set) var starting: Start?
+    /// The main button of the page, not one of a quick mood.
+    var isStarting: Bool { starting == .page }
     /// An older server has no moods.
     private(set) var isOffered = true
 
@@ -22,6 +26,8 @@ final class MoodStore {
     @ObservationIgnored private var asking: Task<Void, Never>?
     /// Goes up when the account changes.
     @ObservationIgnored private var round = 0
+    /// Only the latest one starts music.
+    @ObservationIgnored private var presses = 0
 
     private let server: any MoodAsking
     private let library: LibraryStore
@@ -31,11 +37,13 @@ final class MoodStore {
     /// Counts what the listener chose to play.
     private let choices: () -> Int
     private let tell: (String) -> Void
-    @ObservationIgnored var onPlay: ([FfiTrack]) -> Void
+    /// With the quick mood that the songs are from.
+    @ObservationIgnored var onPlay: ([FfiTrack], MoodLists.Quick?) -> Void
 
     init(
         server: any MoodAsking, library: LibraryStore, connection: Connection, pause: Duration = .milliseconds(300),
-        choices: @escaping () -> Int, tell: @escaping (String) -> Void, play: @escaping ([FfiTrack]) -> Void = { _ in }
+        choices: @escaping () -> Int, tell: @escaping (String) -> Void,
+        play: @escaping ([FfiTrack], MoodLists.Quick?) -> Void = { _, _ in }
     ) {
         self.server = server
         self.library = library
@@ -99,19 +107,39 @@ final class MoodStore {
     /// Other songs of the mood each time.
     func play() async {
         guard canPlay else { return }
-        isStarting = true
-        let round = round
-        let chosen = choices()
-        defer { if round == self.round { isStarting = false } }
+        await start(.page, filter, of: lists?.quick.first { $0.filter == filter })
+    }
+
+    /// The filters on the page stay as they are.
+    func play(_ mood: MoodLists.Quick) async {
+        guard connection.isOnline, starting != .mood(mood.id) else { return }
+        await start(.mood(mood.id), mood.filter, of: mood)
+    }
+
+    /// For a newer press that only stops the music or lets it go on.
+    func dropStart() {
+        presses += 1
+        starting = nil
+    }
+
+    private func start(_ button: Start, _ filter: MoodFilter, of mood: MoodLists.Quick?) async {
+        presses += 1
+        let (press, chosen) = (presses, choices())
+        starting = button
+        defer { if press == presses { starting = nil } }
         do {
             // Larger numbers lose digits on their way through JSON.
             let found = try await server.preview(filter, limit: Self.most, seed: .random(in: 1...0xFFFF_FFFF))
             let songs = try await library.songs(ids: found.tracks.map(\.songId))
-            // Other music plays by now.
-            guard round == self.round, chosen == choices() else { return }
-            if songs.isEmpty { tell("These songs are not on your iPhone yet.") } else { onPlay(songs) }
+            // Another button was pressed, or other music plays by now.
+            guard press == presses, chosen == choices() else { return }
+            if found.tracks.isEmpty { return tell("No songs match.") }
+            if songs.isEmpty { return tell("These songs are not on your iPhone yet.") }
+            onPlay(songs, mood)
+            // The player takes them a moment later. The button must not blink until then.
+            await Task.yield()
         } catch {
-            if round == self.round { tell("The mood could not start. \(plainText(error))") }
+            if press == presses { tell("The mood could not start. \(plainText(error))") }
         }
     }
 
@@ -122,7 +150,7 @@ final class MoodStore {
         asking?.cancel()
         lists = nil
         isOffered = true
-        isStarting = false
+        dropStart()
         filter = MoodFilter()
         turn += 1
         asking?.cancel()

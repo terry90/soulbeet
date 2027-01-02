@@ -108,6 +108,11 @@ final class Stage {
     /// Whether the page in front is higher than the screen.
     func scrolls() throws -> Bool { try scrollViews().contains { $0.contentSize.height > $0.bounds.height } }
 
+    func scroll(down points: CGFloat) throws {
+        let page = try #require(scrollViews().max { $0.bounds.height < $1.bounds.height })
+        page.contentOffset.y += points
+    }
+
     /// Scrolls the page in front to its end and tells how much of the page the bars cover there.
     func coveredAtTheEnd() throws -> CGFloat {
         let window = try #require(window)
@@ -1285,6 +1290,60 @@ struct SheetPictures {
             #expect(moods.count == count)
             try stage.save("moods-\(name)-\(look)-\(size)")
         }
+    }
+
+    private func moodStage(_ look: Look) async throws -> (stage: Stage, quick: [String: MoodLists.Quick]) {
+        let preview = MoodTests.preview(120, ["s1", "s2", "s3"])
+        let stage = try await Stage(look: look, pages: ["/api/vibe/capabilities": MoodTests.lists("full_audio"), "/api/vibe/preview": preview])
+        await stage.services.moods.load()
+        let quick = try #require(stage.services.moods.lists).quick
+        return (stage, Dictionary(uniqueKeysWithValues: quick.map { ($0.id, $0) }))
+    }
+
+    /// One mood is selected, and another one plays.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func aMoodPlaysBesideTheSelectedOne(look: Look, size: DynamicTypeSize) async throws {
+        let (stage, quick) = try await moodStage(look)
+        let services = stage.services
+        let selected = try #require(quick["late_night_calm"]), playing = try #require(quick["focus_instrumental"])
+        services.moods.choose(selected)
+        services.press(playing)
+        for _ in 0..<200 where services.sign(of: playing) != .pause { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(services.sign(of: playing) == .pause && services.sign(of: selected) == .play)
+        #expect(services.moods.filter == selected.filter)
+        try await stage.show(NavigationStack { MoodScreen() }, size: size, most: 20)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("moods-playing-\(look)-\(size)")
+        guard size.isAccessibilitySize else { return }
+        // Large text leaves no room for all of them.
+        for part in 1...3 {
+            try stage.scroll(down: 250)
+            try await stage.settle(most: 8)
+            try stage.save("moods-playing-\(look)-\(size)-\(part)")
+        }
+    }
+
+    /// The disc plays a mood, and the rest of its card selects it.
+    @Test(arguments: Look.allCases)
+    func aMoodIsACardAndADisc(look: Look) async throws {
+        try nameButtons(true)
+        defer { try? nameButtons(false) }
+        let (stage, quick) = try await moodStage(look)
+        let services = stage.services
+        try await stage.show(NavigationStack { MoodScreen() }, most: 20)
+        let window = try #require(stage.window)
+        let disc = try #require(element(in: window) { $0.accessibilityLabel == "Play Focus Instrumental" })
+        #expect(disc.accessibilityActivate())
+        for _ in 0..<200 where services.player.state != .playing { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(services.player.state == .playing && services.moods.filter == MoodFilter())
+        let card = try #require(element(in: window) { $0.accessibilityLabel?.hasPrefix("Deep Cuts") == true })
+        #expect(card.accessibilityActivate())
+        #expect(services.moods.filter == quick["deep_cuts"]?.filter && services.player.currentSong?.id == "s1")
+        try await stage.settle(most: 20)
+        let chosen = element(in: window) { $0.accessibilityLabel?.hasPrefix("Deep Cuts") == true }
+        #expect(chosen?.accessibilityTraits.contains(.selected) == true)
+        #expect(element(in: window) { $0.accessibilityLabel == "Pause Focus Instrumental" } != nil)
+        #expect(element(in: window) { $0.accessibilityLabel == "Play Deep Cuts" } != nil)
     }
 
     /// One mix of new songs, and the rows in Settings.

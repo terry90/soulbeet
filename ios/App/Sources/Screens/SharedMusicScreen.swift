@@ -71,7 +71,7 @@ struct SharedMusicScreen: View {
     }
 
     @ViewBuilder private var buttons: some View {
-        Button("Play", systemImage: "play.fill") { services.play(playable) }
+        Button { services.play(playable) } label: { PlayLabel(word: "Play") }
             .buttonStyle(FilledButton(plays: true)).lineLimit(1).disabled(playable.isEmpty)
         Button { services.play(playable, shuffled: true) } label: {
             Image(systemName: "shuffle").font(.system(size: 18, weight: .medium))
