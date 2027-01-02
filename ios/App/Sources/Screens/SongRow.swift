@@ -6,6 +6,8 @@ struct CoverView: View {
     let side: CGFloat
     var icon = "music.note"
     var corner: CGFloat?
+    var mixSlug: String?
+    var mixActive = false
 
     @Environment(AppServices.self) private var services
     @Environment(\.displayScale) private var scale
@@ -18,8 +20,11 @@ struct CoverView: View {
     }
 
     var body: some View {
+        let art = MixIllustration(slug: mixSlug, active: mixActive)
         ZStack {
-            if let image {
+            if let art {
+                art
+            } else if let image {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Rectangle().fill(Palette.surfaceHighest)
@@ -29,7 +34,8 @@ struct CoverView: View {
         .frame(width: side, height: side)
         .clipShape(.rect(cornerRadius: corner ?? (side < 64 ? Corner.xs : Corner.md)))
         .accessibilityHidden(true)
-        .task(id: Request(id: id, side: side, sync: services.sync.lastSync)) {
+        .task(id: Request(id: art == nil ? id : nil, side: side, sync: services.sync.lastSync)) {
+            guard art == nil else { return }
             let new = await services.artwork.image(id: id, points: side, scale: scale)
             if !Task.isCancelled { image = new }
         }

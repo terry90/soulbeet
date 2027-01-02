@@ -84,6 +84,7 @@ import org.soulbeet.app.PinDownloadProgress
 import org.soulbeet.app.DecisionSong
 import org.soulbeet.app.R
 import org.soulbeet.app.TriageCardItem
+import org.soulbeet.app.ui.momentBadge
 import org.soulbeet.app.ui.components.roomForSongs
 import org.soulbeet.app.UiNotice
 import org.soulbeet.app.ofPlaylist
@@ -353,7 +354,7 @@ fun LibraryScreen(
                                     colors.goldSurface,
                                 )
                                 "moment" -> Quad(
-                                    stringResource(R.string.android_mix_badge_moment),
+                                    momentBadge(pl.slug),
                                     Icons.Filled.Schedule,
                                     colors.leafText,
                                     colors.leafSurface,
@@ -890,7 +891,7 @@ private fun PreparingMixPlaylistRow(
             colors.goldSurface,
         )
         "moment" -> Quad(
-            stringResource(R.string.android_mix_badge_moment),
+            momentBadge(mix.slug),
             Icons.Filled.Schedule,
             colors.leafText,
             colors.leafSurface,

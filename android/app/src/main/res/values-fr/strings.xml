@@ -1307,6 +1307,8 @@
     <string name="member_unavailable">Lecteur partagé indisponible</string>
     <string name="member_username">Nom d’utilisateur du membre</string>
     <string name="member_web">Uniquement pour cet onglet</string>
+    <string name="mix_badge_daily_mix">MIX DU JOUR</string>
+    <string name="mix_badge_specialty">THÉMATIQUE</string>
     <string name="mix_detail_actions_menu_aria">Actions du mix</string>
     <string name="mix_detail_refresh_failed_toast">Échec de l\'actualisation : %1$s</string>
     <string name="mix_detail_refresh_mix">Actualiser le mix</string>

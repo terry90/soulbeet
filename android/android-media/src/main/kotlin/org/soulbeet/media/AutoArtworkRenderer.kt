@@ -2,6 +2,7 @@ package org.soulbeet.media
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -23,21 +24,16 @@ import kotlin.math.pow
 import kotlin.math.sin
 
 /**
- * Pure Android Canvas procedural renderer for Soulbeet's Midnight Studio artwork on Android Auto.
- *
- * Generates crisp 512x512 PNG files (disk-cached under `cacheDir/auto_sleeves_v3/`) with:
- * - Optical centering around (256, 256) inside a 12.5% safe-zone margin (`[64..448]`) so rounded
- *   and circular head-unit crops never clip core artwork.
- * - Bespoke Midnight Studio vector motifs for all 43 built-in mix sleeves (including Daily Mixes)
- *   plus Android Auto browse tiles (`triage`, `starred`, `offline`, `shuffle`, `mood:*`, `genre:*`,
- *   and fallbacks).
+ * Android Auto accepts still PNGs. Center-crop shared illustrations and draw the
+ * remaining motifs and browse tiles on a 512px canvas with a 12.5% safe zone.
+ * Cache files and content URIs share a version so head units retire old artwork.
  * - Strict allowlisting and bounded cache keys so exported ContentProvider callers cannot fill
  *   disk space, plus striped synchronization and atomic temp-file renames so concurrent Binder
  *   threads never observe half-written PNGs.
  */
 object AutoArtworkRenderer {
 
-    const val RENDER_VERSION: Int = 4
+    const val RENDER_VERSION: Int = 5
 
     internal const val RENDER_SIZE_PX: Int = 512
     internal const val CACHE_DIR_NAME: String = "auto_sleeves_v$RENDER_VERSION"
@@ -51,12 +47,12 @@ object AutoArtworkRenderer {
     private val ALLOWED_FALLBACK_KINDS = setOf("playlist", "album", "artist", "track")
 
     internal val BUILT_IN_MIX_SLUGS: Set<String> = setOf(
-        // Weather (4)
+        // Weather
         "rainy_day",
         "snow_day",
         "storm_night",
         "sunny_day",
-        // Moments & Weekdays (8)
+        // Moments & Weekdays
         "drive",
         "morning",
         "focus",
@@ -71,7 +67,7 @@ object AutoArtworkRenderer {
         "decade_80s",
         "decade_90s",
         "decade_2000s",
-        // Rolling (3)
+        // Rolling
         "comfort",
         "weekly_radar",
         "deep_cuts",
@@ -91,7 +87,7 @@ object AutoArtworkRenderer {
         "late_summer_reset",
         "autumn",
         "halloween",
-        // Daily Mixes (9: Core 1..6 + Specialty Musicals / Holiday / Kids)
+        // Specialty Mixes
         "taste_island_core_1",
         "taste_island_core_2",
         "taste_island_core_3",
@@ -163,11 +159,6 @@ object AutoArtworkRenderer {
         val safeKey = "fallback_${cleanKind}_$bucket"
         val palette = FALLBACK_PALETTES[bucket].copy(motif = "fallback_$cleanKind")
         return renderAndCacheSynchronized(context, safeKey, palette, "$cleanKind:$bucket")
-    }
-
-    internal fun renderSleeveBitmapForTests(rawSlug: String, genreLabel: String? = null): Bitmap? {
-        val resolved = resolveSleeveRequest(rawSlug, genreLabel)
-        return renderSleeveBitmap(resolved.palette, resolved.slugForDraw)
     }
 
     internal fun renderBackdropOnlyBitmapForTests(rawSlug: String, genreLabel: String? = null): Bitmap? {
@@ -252,7 +243,7 @@ object AutoArtworkRenderer {
             if (!cacheDir.exists()) {
                 cacheDir.mkdirs()
             }
-            val bitmap = renderSleeveBitmap(palette, slugForDraw) ?: return@synchronized null
+            val bitmap = renderSleeveBitmap(context, palette, slugForDraw) ?: return@synchronized null
             try {
                 writePngAtomically(bitmap, target)
             } finally {
@@ -262,18 +253,10 @@ object AutoArtworkRenderer {
     }
 
     internal fun normalizeSlug(raw: String): String {
-        val lower = raw.trim().lowercase(Locale.ROOT)
-        val stripped = when {
-            lower.startsWith("mix.taste_island.") ->
-                "taste_island_" + lower.removePrefix("mix.taste_island.").replace('.', '_')
-            lower.startsWith("mix.seasonal.") -> lower.removePrefix("mix.seasonal.")
-            lower.startsWith("mix.moment.") -> lower.removePrefix("mix.moment.")
-            lower.startsWith("mix.rolling.") -> lower.removePrefix("mix.rolling.")
-            lower.startsWith("mix.custom.") -> lower.removePrefix("mix.custom.")
-            else -> lower
-        }
-        return when (val norm = stripped.replace('-', '_')) {
+        if (raw.trim().startsWith("mix.custom.", ignoreCase = true)) return "fallback"
+        return when (val norm = normalizeSleeveSlug(raw)) {
             "drive_mix" -> "drive"
+            "deep_focus", "focus_flow" -> "focus"
             "balanced" -> "weekly_radar"
             "conservative" -> "comfort"
             "adventurous" -> "deep_cuts"
@@ -343,11 +326,24 @@ object AutoArtworkRenderer {
         canvas.drawRect(0f, 0f, s, s, vignettePaint)
     }
 
-    private fun renderSleeveBitmap(palette: SleevePalette, slug: String): Bitmap? = runCatching {
+    private fun renderSleeveBitmap(context: Context, palette: SleevePalette, slug: String): Bitmap? = runCatching {
         val size = RENDER_SIZE_PX
         val s = size.toFloat()
         val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
+        mixIllustration(slug)?.let { resource ->
+            val image = BitmapFactory.decodeResource(context.resources, resource)
+            try {
+                val side = minOf(image.width, image.height)
+                val left = (image.width - side) / 2
+                val top = (image.height - side) / 2
+                val crop = Rect(left, top, left + side, top + side)
+                canvas.drawBitmap(image, crop, Rect(0, 0, size, size), Paint(Paint.FILTER_BITMAP_FLAG))
+            } finally {
+                image.recycle()
+            }
+            return@runCatching bitmap
+        }
         val vb = SquareViewBox(s, SAFE_INSET_FRAC)
 
         drawBackdrop(canvas, s, palette)
@@ -428,20 +424,15 @@ object AutoArtworkRenderer {
 
     private fun drawMotif(canvas: Canvas, vb: SquareViewBox, p: SleevePalette, slug: String) {
         when (p.motif) {
-            // --- Weather (4) ---
-            "rainy_day" -> drawRainyDay(canvas, vb)
+            // --- Weather ---
             "snow_day" -> drawSnowDay(canvas, vb)
             "storm_night" -> drawStormNight(canvas, vb)
-            "sunny_day" -> drawSunnyDay(canvas, vb)
 
-            // --- Moments & Weekdays (8) ---
-            "drive" -> drawDrive(canvas, vb, p)
+            // --- Moments & Weekdays ---
             "morning" -> drawMorning(canvas, vb)
-            "focus" -> drawFocus(canvas, vb)
             "evening_unwind" -> drawEveningUnwind(canvas, vb)
             "dinner_groove" -> drawDinnerGroove(canvas, vb)
             "friday_night" -> drawFridayNight(canvas, vb)
-            "late_night" -> drawLateNight(canvas, vb)
             "sunday_morning" -> drawSundayMorning(canvas, vb)
 
             // --- Collection & Decades (5) ---
@@ -451,10 +442,9 @@ object AutoArtworkRenderer {
             "decade_90s" -> drawDecade90s(canvas, vb, p)
             "decade_2000s" -> drawDecade2000s(canvas, vb, p)
 
-            // --- Rolling (3) ---
+            // --- Rolling ---
             "comfort" -> drawComfort(canvas, vb, p)
             "weekly_radar" -> drawWeeklyRadar(canvas, vb)
-            "deep_cuts" -> drawDeepCuts(canvas, vb)
 
             // --- Curated Mix (1) ---
             "curated_mix" -> drawCuratedMix(canvas, vb)
@@ -475,7 +465,6 @@ object AutoArtworkRenderer {
             "halloween" -> drawHalloween(canvas, vb)
 
             // --- Daily Mixes (9) ---
-            "daily_mix_core" -> drawDailyMixCore(canvas, vb, p)
             "daily_mix_musical" -> drawDailyMixMusical(canvas, vb, p)
             "daily_mix_holiday" -> drawDailyMixHoliday(canvas, vb, p)
             "daily_mix_kids" -> drawDailyMixKids(canvas, vb, p)
@@ -493,60 +482,8 @@ object AutoArtworkRenderer {
     }
 
     // =========================================================================
-    // Weather (4)
+    // Weather
     // =========================================================================
-
-    private fun drawRainyDay(canvas: Canvas, vb: SquareViewBox) {
-        drawRadialDisc(
-            canvas,
-            vb.x(100f),
-            vb.y(92f),
-            vb.s(82f),
-            intArrayOf(0x3660A5FA, 0x1238BDF8, Color.TRANSPARENT),
-            floatArrayOf(0f, 0.58f, 1f),
-        )
-
-        // Concentric puddle ripples centered at bottom of safe zone
-        val rippleOuter = strokePaint(0x6293C5FD, vb.s(2.0f))
-        val rippleInner = strokePaint(0x88BAE6FD.toInt(), vb.s(2.2f))
-        canvas.drawOval(vb.rect(40f, 152f, 160f, 174f), rippleOuter)
-        canvas.drawOval(vb.rect(68f, 158f, 132f, 170f), rippleInner)
-
-        // Centered diagonal luminous rain streaks
-        val streaks = arrayOf(
-            floatArrayOf(64f, 34f, 44f, 92f, 2.2f, 0.72f),
-            floatArrayOf(92f, 22f, 66f, 98f, 2.6f, 0.88f),
-            floatArrayOf(122f, 26f, 96f, 102f, 2.8f, 0.92f),
-            floatArrayOf(152f, 34f, 128f, 104f, 2.4f, 0.80f),
-            floatArrayOf(168f, 66f, 146f, 126f, 2.0f, 0.65f),
-            floatArrayOf(78f, 84f, 58f, 138f, 2.1f, 0.68f),
-            floatArrayOf(114f, 86f, 94f, 144f, 2.4f, 0.82f),
-            floatArrayOf(144f, 90f, 126f, 140f, 2.0f, 0.70f),
-        )
-        for (st in streaks) {
-            val x1 = vb.x(st[0])
-            val y1 = vb.y(st[1])
-            val x2 = vb.x(st[2])
-            val y2 = vb.y(st[3])
-            val alpha = st[5]
-            val paint = strokePaint(Color.WHITE, vb.s(st[4])).apply {
-                shader = LinearGradient(
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    intArrayOf(
-                        0x00BAE6FD,
-                        withAlpha(0xFF93C5FD.toInt(), (0xB8 * alpha).toInt()),
-                        withAlpha(0xFFE0F2FE.toInt(), (0xEC * alpha).toInt()),
-                    ),
-                    floatArrayOf(0f, 0.55f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-            }
-            canvas.drawLine(x1, y1, x2, y2, paint)
-        }
-    }
 
     private fun drawSnowDay(canvas: Canvas, vb: SquareViewBox) {
         drawRadialDisc(
@@ -677,105 +614,9 @@ object AutoArtworkRenderer {
         canvas.drawCircle(vb.x(140f), vb.y(134f), vb.s(2.4f), fillPaint(0x99C4B5FD.toInt()))
     }
 
-    private fun drawSunnyDay(canvas: Canvas, vb: SquareViewBox) {
-        val cx = vb.x(100f)
-        val cy = vb.y(100f)
-        drawRadialDisc(
-            canvas,
-            cx,
-            cy,
-            vb.s(90f),
-            intArrayOf(0x66FDE68A, 0x38FBBF24, 0x16FB923C, Color.TRANSPARENT),
-            floatArrayOf(0f, 0.34f, 0.68f, 1f),
-        )
-
-        // 8 symmetric translucent golden sunbeam wedges
-        val rayCount = 8
-        for (i in 0 until rayCount) {
-            val ang = (i * 2.0 * PI) / rayCount - PI / 2.0
-            val halfSpread = 0.17
-            val innerR = 30f
-            val outerR = if (i % 2 == 0) 84f else 70f
-            val poly = Path().apply {
-                moveTo(vb.x(100f + cos(ang - halfSpread * 0.55).toFloat() * innerR), vb.y(100f + sin(ang - halfSpread * 0.55).toFloat() * innerR))
-                lineTo(vb.x(100f + cos(ang - halfSpread).toFloat() * outerR), vb.y(100f + sin(ang - halfSpread).toFloat() * outerR))
-                lineTo(vb.x(100f + cos(ang + halfSpread).toFloat() * outerR), vb.y(100f + sin(ang + halfSpread).toFloat() * outerR))
-                lineTo(vb.x(100f + cos(ang + halfSpread * 0.55).toFloat() * innerR), vb.y(100f + sin(ang + halfSpread * 0.55).toFloat() * innerR))
-                close()
-            }
-            val ex = vb.x(100f + cos(ang).toFloat() * outerR)
-            val ey = vb.y(100f + sin(ang).toFloat() * outerR)
-            val paint = fillPaint(Color.WHITE).apply {
-                shader = LinearGradient(
-                    cx,
-                    cy,
-                    ex,
-                    ey,
-                    intArrayOf(0x66FEF08A, 0x00FB923C),
-                    floatArrayOf(0.15f, 1f),
-                    Shader.TileMode.CLAMP,
-                )
-            }
-            canvas.drawPath(poly, paint)
-        }
-
-        // Layered golden sun disc & halo ring
-        canvas.drawCircle(cx, cy, vb.s(42f), strokePaint(0x48FDE68A, vb.s(1.6f)))
-        canvas.drawCircle(cx, cy, vb.s(30f), fillPaint(0x48FEF08A))
-        canvas.drawCircle(cx, cy, vb.s(20f), fillPaint(0xB8FDE68A.toInt()))
-        canvas.drawCircle(cx, cy, vb.s(10f), fillPaint(0xEAFFFBEB.toInt()))
-    }
-
     // =========================================================================
-    // Moments & Weekdays (8)
+    // Moments & Weekdays
     // =========================================================================
-
-    private fun drawDrive(canvas: Canvas, vb: SquareViewBox, p: SleevePalette) {
-        val cx = vb.x(100f)
-        val horizonVy = 98f
-        val horizonY = vb.y(horizonVy)
-
-        // Centered horizon glow
-        drawRadialDisc(
-            canvas,
-            cx,
-            horizonY,
-            vb.s(82f),
-            intArrayOf(withAlpha(p.accent, 0x52), 0x22FF00FF, Color.TRANSPARENT),
-            floatArrayOf(0f, 0.52f, 1f),
-        )
-
-        // A wide, solid sunrise and two arcs stay distinct at dashboard thumbnail sizes.
-        for ((radius, opacity) in listOf(49f to 0xC0, 70f to 0x78)) {
-            canvas.drawArc(
-                vb.circleRect(100f, horizonVy, radius), 193f, 154f, false,
-                strokePaint(withAlpha(p.accent, opacity), vb.s(5f)),
-            )
-        }
-        val halfSun = fillPaint(Color.WHITE).apply {
-            shader = LinearGradient(
-                cx, vb.y(horizonVy - 32f), cx, horizonY,
-                p.accent, withAlpha(p.accentSoft, 0x95), Shader.TileMode.CLAMP,
-            )
-        }
-        canvas.drawArc(vb.circleRect(100f, horizonVy, 32f), 180f, 180f, true, halfSun)
-        val horizon = strokePaint(Color.WHITE, vb.s(4f)).apply {
-            shader = LinearGradient(
-                vb.x(10f), horizonY, vb.x(190f), horizonY,
-                intArrayOf(withAlpha(p.accent, 0), p.accent, withAlpha(p.accent, 0)),
-                null, Shader.TileMode.CLAMP,
-            )
-        }
-        canvas.drawLine(vb.x(10f), horizonY, vb.x(190f), horizonY, horizon)
-
-        val rail = strokePaint(p.accent, vb.s(6f))
-        canvas.drawLine(vb.x(90f), horizonY, vb.x(41f), vb.y(174f), rail)
-        canvas.drawLine(vb.x(110f), horizonY, vb.x(159f), vb.y(174f), rail)
-        val marking = strokePaint(p.accentSoft, vb.s(5f))
-        canvas.drawLine(cx, vb.y(109f), cx, vb.y(116f), marking)
-        canvas.drawLine(cx, vb.y(128f), cx, vb.y(140f), marking)
-        canvas.drawLine(cx, vb.y(155f), cx, vb.y(174f), marking)
-    }
 
     private fun drawMorning(canvas: Canvas, vb: SquareViewBox) {
         val horizonVy = 110f
@@ -842,44 +683,6 @@ object AutoArtworkRenderer {
             }
             canvas.drawRoundRect(RectF(x0, y0, x1, y0 + h), h / 2f, h / 2f, paint)
         }
-    }
-
-    private fun drawFocus(canvas: Canvas, vb: SquareViewBox) {
-        val cx = vb.x(100f)
-        val cy = vb.y(100f)
-        drawRadialDisc(
-            canvas,
-            cx,
-            cy,
-            vb.s(82f),
-            intArrayOf(0x402DD4BF, 0x1638BDF8, Color.TRANSPARENT),
-            floatArrayOf(0f, 0.55f, 1f),
-        )
-
-        // Symmetrical 4x4 outer calibration dots
-        val coords = floatArrayOf(38f, 70f, 130f, 162f)
-        val dotPaint = fillPaint(0x5A5EEAD4)
-        for (vx in coords) {
-            for (vy in coords) {
-                if ((vx == 70f || vx == 130f) && (vy == 70f || vy == 130f)) continue
-                canvas.drawCircle(vb.x(vx), vb.y(vy), vb.s(2.0f), dotPaint)
-            }
-        }
-
-        // Precision concentric studio reticle
-        canvas.drawCircle(cx, cy, vb.s(60f), strokePaint(0x665EEAD4, vb.s(2.0f)))
-        canvas.drawCircle(cx, cy, vb.s(32f), strokePaint(0xA85EEAD4.toInt(), vb.s(2.4f)))
-
-        // 4 cardinal calibration ticks
-        val tickPaint = strokePaint(0xAA5EEAD4.toInt(), vb.s(2.2f))
-        canvas.drawLine(cx, vb.y(24f), cx, vb.y(36f), tickPaint)
-        canvas.drawLine(cx, vb.y(164f), cx, vb.y(176f), tickPaint)
-        canvas.drawLine(vb.x(24f), cy, vb.x(36f), cy, tickPaint)
-        canvas.drawLine(vb.x(164f), cy, vb.x(176f), cy, tickPaint)
-
-        // Focal core
-        canvas.drawCircle(cx, cy, vb.s(10f), fillPaint(0x2E5EEAD4))
-        canvas.drawCircle(cx, cy, vb.s(5.5f), fillPaint(0xE85EEAD4.toInt()))
     }
 
     private fun drawEveningUnwind(canvas: Canvas, vb: SquareViewBox) {
@@ -1055,67 +858,6 @@ object AutoArtworkRenderer {
         canvas.drawCircle(vb.x(100f), vb.y(42f), vb.s(2.2f), fillPaint(0xAAFFFFFF.toInt()))
         canvas.drawCircle(vb.x(38f), vb.y(96f), vb.s(2.0f), fillPaint(0x99F472F4.toInt()))
         canvas.drawCircle(vb.x(162f), vb.y(96f), vb.s(2.0f), fillPaint(0x9933FFB0.toInt()))
-    }
-
-    private fun drawLateNight(canvas: Canvas, vb: SquareViewBox) {
-        drawRadialDisc(
-            canvas,
-            vb.x(100f),
-            vb.y(100f),
-            vb.s(84f),
-            intArrayOf(0x4AA855F7, 0x1E38BDF8, Color.TRANSPARENT),
-            floatArrayOf(0f, 0.52f, 1f),
-        )
-
-        // Centered baseline
-        val baseY = vb.y(100f)
-        canvas.drawLine(vb.x(18f), baseY, vb.x(182f), baseY, strokePaint(0x3CD8B4FE, vb.s(1.4f)))
-
-        // Twin interwoven smooth midnight synthwave oscilloscope curves
-        val primaryWave = Path().apply {
-            moveTo(vb.x(16f), vb.y(100f))
-            cubicTo(vb.x(48f), vb.y(46f), vb.x(76f), vb.y(152f), vb.x(106f), vb.y(94f))
-            cubicTo(vb.x(132f), vb.y(48f), vb.x(158f), vb.y(124f), vb.x(184f), vb.y(96f))
-        }
-        val secondaryWave = Path().apply {
-            moveTo(vb.x(20f), vb.y(112f))
-            cubicTo(vb.x(54f), vb.y(72f), vb.x(84f), vb.y(158f), vb.x(116f), vb.y(108f))
-            cubicTo(vb.x(142f), vb.y(74f), vb.x(164f), vb.y(116f), vb.x(182f), vb.y(104f))
-        }
-
-        // Wide ambient violet halo
-        canvas.drawPath(primaryWave, strokePaint(0x30C084FC, vb.s(12f)))
-
-        val primaryPaint = strokePaint(Color.WHITE, vb.s(3.0f)).apply {
-            shader = LinearGradient(
-                vb.x(16f),
-                0f,
-                vb.x(184f),
-                0f,
-                intArrayOf(0x00C084FC, 0xE0D8B4FE.toInt(), 0xD07DD3FC.toInt(), 0x0038BDF8),
-                floatArrayOf(0f, 0.28f, 0.72f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-        }
-        val secondaryPaint = strokePaint(Color.WHITE, vb.s(1.8f)).apply {
-            shader = LinearGradient(
-                vb.x(20f),
-                0f,
-                vb.x(182f),
-                0f,
-                intArrayOf(0x00C084FC, 0x7AD8B4FE, 0x6C7DD3FC, 0x0038BDF8),
-                floatArrayOf(0f, 0.30f, 0.72f, 1f),
-                Shader.TileMode.CLAMP,
-            )
-        }
-        canvas.drawPath(primaryWave, primaryPaint)
-        canvas.drawPath(secondaryWave, secondaryPaint)
-
-        // Midnight dust stars
-        canvas.drawCircle(vb.x(64f), vb.y(46f), vb.s(2.4f), fillPaint(0xB8E9D5FF.toInt()))
-        canvas.drawCircle(vb.x(138f), vb.y(42f), vb.s(2.8f), fillPaint(0xC8BAE6FD.toInt()))
-        canvas.drawCircle(vb.x(150f), vb.y(148f), vb.s(2.2f), fillPaint(0x98D8B4FE.toInt()))
-        canvas.drawCircle(vb.x(52f), vb.y(148f), vb.s(2.0f), fillPaint(0x88C084FC.toInt()))
     }
 
     private fun drawSundayMorning(canvas: Canvas, vb: SquareViewBox) {
@@ -1359,7 +1101,7 @@ object AutoArtworkRenderer {
     }
 
     // =========================================================================
-    // Rolling (3)
+    // Rolling
     // =========================================================================
 
     private fun drawComfort(canvas: Canvas, vb: SquareViewBox, p: SleevePalette) {
@@ -1442,41 +1184,6 @@ object AutoArtworkRenderer {
         canvas.drawCircle(vb.x(154f), vb.y(90f), vb.s(9f), fillPaint(0xFFFBA5FF.toInt()))
         canvas.drawCircle(vb.x(58f), vb.y(134f), vb.s(8f), fillPaint(0xFF33FFB0.toInt()))
         canvas.drawCircle(cx, cy, vb.s(8f), fillPaint(0xFF33FFB0.toInt()))
-    }
-
-    private fun drawDeepCuts(canvas: Canvas, vb: SquareViewBox) {
-        val cx = vb.x(100f)
-        val cy = vb.y(100f)
-        drawRadialDisc(
-            canvas,
-            cx,
-            cy,
-            vb.s(84f),
-            intArrayOf(0x46E879F9, 0x1A6366F1, Color.TRANSPARENT),
-            floatArrayOf(0f, 0.56f, 1f),
-        )
-
-        // Dashed outer astrolabe ring + solid inner compass ring
-        canvas.drawCircle(
-            cx,
-            cy,
-            vb.s(72f),
-            strokePaint(0x68F0ABFC, vb.s(1.8f), floatArrayOf(vb.s(8f), vb.s(7f))),
-        )
-        canvas.drawCircle(cx, cy, vb.s(44f), strokePaint(0x8CF0ABFC.toInt(), vb.s(2.0f)))
-
-        // 4 cardinal compass ticks
-        val tickPaint = strokePaint(0xAAFCF0FF.toInt(), vb.s(2.0f))
-        canvas.drawLine(cx, vb.y(18f), cx, vb.y(28f), tickPaint)
-        canvas.drawLine(cx, vb.y(172f), cx, vb.y(182f), tickPaint)
-        canvas.drawLine(vb.x(18f), cy, vb.x(28f), cy, tickPaint)
-        canvas.drawLine(vb.x(172f), cy, vb.x(182f), cy, tickPaint)
-
-        // Smooth luminous 4-point compass star at dead center
-        val star = buildSmoothFourPointStar(cx, cy, vb.s(48f), vb.s(3.6f))
-        canvas.drawPath(star, fillPaint(0xB8F0ABFC.toInt()))
-        canvas.drawPath(star, strokePaint(0xE8FAE8FF.toInt(), vb.s(1.4f)))
-        canvas.drawCircle(cx, cy, vb.s(4.8f), fillPaint(0xF4FFFFFF.toInt()))
     }
 
     // =========================================================================
@@ -2441,40 +2148,8 @@ object AutoArtworkRenderer {
     }
 
     // =========================================================================
-    // Daily Mixes (9: Core 1..6 + Specialty Musicals / Holiday / Kids)
+    // Specialty Mixes
     // =========================================================================
-
-    private fun drawDailyMixCore(canvas: Canvas, vb: SquareViewBox, p: SleevePalette) {
-        val cx = vb.x(100f)
-        val cy = vb.y(100f)
-        drawRadialDisc(
-            canvas,
-            cx,
-            cy,
-            vb.s(84f),
-            intArrayOf(withAlpha(p.accent, 0x42), withAlpha(p.accentSoft, 0x1A), Color.TRANSPARENT),
-            floatArrayOf(0f, 0.54f, 1f),
-        )
-
-        // Concentric vinyl-groove rings optically framing the centered "01".."06" watermark
-        canvas.drawCircle(cx, cy, vb.s(76f), strokePaint(withAlpha(p.accent, 0x4C), vb.s(1.8f)))
-        canvas.drawCircle(
-            cx,
-            cy,
-            vb.s(62f),
-            strokePaint(
-                withAlpha(p.accentSoft, 0x6A),
-                vb.s(2.0f),
-                floatArrayOf(vb.s(14f), vb.s(9f)),
-            ),
-        )
-        canvas.drawCircle(cx, cy, vb.s(46f), fillPaint(withAlpha(p.accent, 0x1E)))
-        canvas.drawCircle(cx, cy, vb.s(46f), strokePaint(withAlpha(p.accent, 0x9C), vb.s(2.4f)))
-
-        // Symmetric diagonal orbital pips to keep optical mass dead-center
-        canvas.drawCircle(vb.x(154f), vb.y(46f), vb.s(4.2f), fillPaint(withAlpha(p.accent, 0xE2)))
-        canvas.drawCircle(vb.x(46f), vb.y(154f), vb.s(4.2f), fillPaint(withAlpha(p.accentSoft, 0xD2)))
-    }
 
     private fun drawDailyMixMusical(canvas: Canvas, vb: SquareViewBox, p: SleevePalette) {
         val cx = vb.x(100f)
@@ -2783,13 +2458,13 @@ object AutoArtworkRenderer {
     // =========================================================================
 
     private fun paletteForSlug(slug: String): SleevePalette = when (slug) {
-        // Weather (4)
+        // Weather
         "rainy_day" -> SleevePalette(0xFF0E213D.toInt(), 0xFF161836.toInt(), 0xFF110921.toInt(), 0.52f, 0xFF93C5FD.toInt(), 0xFF7DB9FF.toInt(), "rainy_day")
         "snow_day" -> SleevePalette(0xFF15263A.toInt(), 0xFF1C1A38.toInt(), 0xFF130B24.toInt(), 0.56f, 0xFFBAE6FD.toInt(), 0xFFE0F2FE.toInt(), "snow_day")
         "storm_night" -> SleevePalette(0xFF0D0A1F.toInt(), 0xFF19133A.toInt(), 0xFF0E172E.toInt(), 0.48f, 0xFFC4B5FD.toInt(), 0xFF38BDF8.toInt(), "storm_night")
         "sunny_day" -> SleevePalette(0xFF3C1E14.toInt(), 0xFF2A1328.toInt(), 0xFF160922.toInt(), 0.56f, 0xFFFCD34D.toInt(), 0xFFFB923C.toInt(), "sunny_day")
 
-        // Moments & Weekdays (8)
+        // Moments & Weekdays
         "drive" -> SleevePalette(0xFF121C2E.toInt(), 0xFF1B0E30.toInt(), 0xFF120720.toInt(), 0.58f, 0xFF33FFB0.toInt(), 0xFF93C5FD.toInt(), "drive")
         "morning" -> SleevePalette(0xFF341926.toInt(), 0xFF221030.toInt(), 0xFF120820.toInt(), 0.56f, 0xFFFDA4AF.toInt(), 0xFFFB923C.toInt(), "morning")
         "focus" -> SleevePalette(0xFF0F2034.toInt(), 0xFF151434.toInt(), 0xFF100820.toInt(), 0.55f, 0xFF5EEAD4.toInt(), 0xFF38BDF8.toInt(), "focus")
@@ -2806,7 +2481,7 @@ object AutoArtworkRenderer {
         "decade_90s" -> SleevePalette(0xFF2A181E.toInt(), 0xFF1D1228.toInt(), 0xFF13091F.toInt(), 0.62f, 0xFFFDA4AF.toInt(), 0xFFFB7185.toInt(), "decade_90s", "90s")
         "decade_2000s" -> SleevePalette(0xFF13233E.toInt(), 0xFF1A1236.toInt(), 0xFF130922.toInt(), 0.58f, 0xFF7DD3FC.toInt(), 0xFFC084FC.toInt(), "decade_2000s", "00s")
 
-        // Rolling (3)
+        // Rolling
         "comfort" -> SleevePalette(0xFF122826.toInt(), 0xFF16112D.toInt(), 0xFF110820.toInt(), 0.62f, 0xFF33FFB0.toInt(), 0xFF5EEAD4.toInt(), "comfort")
         "weekly_radar" -> SleevePalette(0xFF271238.toInt(), 0xFF190F32.toInt(), 0xFF101628.toInt(), 0.58f, 0xFFF472F4.toInt(), 0xFF33FFB0.toInt(), "weekly_radar")
         "deep_cuts" -> SleevePalette(0xFF2F1038.toInt(), 0xFF1C0C34.toInt(), 0xFF110722.toInt(), 0.58f, 0xFFF0ABFC.toInt(), 0xFFE879F9.toInt(), "deep_cuts")
@@ -2829,7 +2504,7 @@ object AutoArtworkRenderer {
         "autumn" -> SleevePalette(0xFF331914.toInt(), 0xFF221128.toInt(), 0xFF130820.toInt(), 0.56f, 0xFFFBBF24.toInt(), 0xFFFB923C.toInt(), "autumn")
         "halloween" -> SleevePalette(0xFF250E33.toInt(), 0xFF1A0B28.toInt(), 0xFF170D16.toInt(), 0.54f, 0xFFFB923C.toInt(), 0xFFC084FC.toInt(), "halloween")
 
-        // Daily Mixes (9: Core 1..6 + Specialty Musicals / Holiday / Kids)
+        // Specialty Mixes
         "taste_island_core_1" -> SleevePalette(0xFF391254.toInt(), 0xFF21103C.toInt(), 0xFF120822.toInt(), 0.54f, 0xFFF472F4.toInt(), 0xFFD8B4FE.toInt(), "daily_mix_core", "01")
         "taste_island_core_2" -> SleevePalette(0xFF0E3331.toInt(), 0xFF151936.toInt(), 0xFF100820.toInt(), 0.56f, 0xFF33FFB0.toInt(), 0xFF6EE7B7.toInt(), "daily_mix_core", "02")
         "taste_island_core_3" -> SleevePalette(0xFF3D2114.toInt(), 0xFF261230.toInt(), 0xFF130820.toInt(), 0.56f, 0xFFFFD166.toInt(), 0xFFFB923C.toInt(), "daily_mix_core", "03")

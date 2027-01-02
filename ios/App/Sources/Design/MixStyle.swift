@@ -30,6 +30,57 @@ struct MixStyle: Equatable {
 
 func mixStyle(_ slug: String) -> MixStyle { styles[plainSlug(slug)] ?? otherStyle }
 
+/// Match playback aliases to the same image and motion track without changing the mix's identity.
+func illustrationName(_ slug: String?) -> String? {
+    guard let slug, !slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("mix.custom.") else { return nil }
+    let name = plainSlug(slug)
+    switch name {
+    case "adventurous": return "deep_cuts"
+    case "drive_mix": return "drive"
+    case "deep_focus", "focus_flow": return "focus"
+    case "late_night", "sunny_day", "focus", "deep_cuts", "drive", "rainy_day",
+        "taste_island_core_1", "taste_island_core_2", "taste_island_core_3",
+        "taste_island_core_4", "taste_island_core_5", "taste_island_core_6":
+        return name
+    default: return nil
+    }
+}
+
+/// Keep square thumbnails clear. Only darken the part of a card behind its text.
+struct MixIllustration: View {
+    enum Caption { case none, leading, bottom }
+    let name: String
+    let image: UIImage
+    let active: Bool
+    let caption: Caption
+
+    init?(slug: String?, active: Bool, caption: Caption = .none) {
+        guard let name = illustrationName(slug), let image = UIImage(named: "sleeve_\(name).jpg") else { return nil }
+        self.name = name
+        self.image = image
+        self.active = active
+        self.caption = caption
+    }
+
+    var body: some View {
+        GeometryReader { bounds in
+            Image(uiImage: image).resizable().scaledToFill()
+                .frame(width: bounds.size.width, height: bounds.size.height).clipped()
+                .overlay { SleeveMotion(name: name, active: active).id(name) }
+                .overlay {
+                    switch caption {
+                    case .none: EmptyView()
+                    case .leading:
+                        LinearGradient(colors: [.black.opacity(0.78), .black.opacity(0.06)], startPoint: .leading, endPoint: .trailing)
+                    case .bottom:
+                        LinearGradient(colors: [.black.opacity(0.14), .black.opacity(0.84)], startPoint: .top, endPoint: .bottom)
+                    }
+                }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
 private let otherStyle = MixStyle(0x24103A, 0x190C2E, 0x110720, middle: 0.56, border: 0x38D8C2F5, tagFill: 0x24F472F4, tag: 0xF472F4)
 
 private let styles: [String: MixStyle] = [

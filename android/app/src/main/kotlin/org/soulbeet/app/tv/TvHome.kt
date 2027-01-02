@@ -327,7 +327,7 @@ private fun TvTile(
                     Icon(Icons.Filled.Favorite, null, Modifier.size(width * 0.36f), tint = colors.accentText)
                 }
             } else {
-                TvCover(card.coverArtId, cover, sleeve = card.sleeve, title = title, playlist = true)
+                TvCover(card.coverArtId, cover, sleeve = card.sleeve, title = title, playlist = true, playing = playing)
             }
             if (focused || playing) {
                 Box(

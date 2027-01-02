@@ -14,7 +14,7 @@ use soulbeet_i18n::{use_i18n, RichSegment, Translator};
 
 use crate::i18n::format_mix_title_by_key_localized;
 use crate::{
-    mix_sleeve_theme, render_mix_sleeve_stage, IconCheck, IconChevronDown,
+    mix_sleeve_theme, render_mix_sleeve_stage, try_use_player, IconCheck, IconChevronDown,
     IconChevronUp, IconClock, IconCloudLightning, IconCloudRain, IconCopy, IconLoader, IconPencil,
     IconPlus, IconRefreshCw, IconSlidersHorizontal, IconSnowflake, IconSun, IconTrash2,
     MixPlay, MixSleeveLayout, Modal, OfflineMessage,
@@ -453,6 +453,8 @@ fn LivingMixCard(
     let t = use_i18n();
     let title = mix_display_title(&def, t);
     let desc = mix_display_description(&def, t);
+    let playing = try_use_player().is_some_and(|player| player.mix_in_player(&def.slug).pauses());
+    let sleeve = if def.built_in { def.slug.as_str() } else { "curated_mix" };
     let custom_accent = def
         .selection_rules
         .as_ref()
@@ -460,7 +462,7 @@ fn LivingMixCard(
     let sleeve_bg = if !def.built_in && custom_accent.is_some() {
         custom_mix_accent_gradient(custom_accent)
     } else {
-        mix_sleeve_theme(&def.slug).background
+        mix_sleeve_theme(sleeve).background
     };
 
     let schedule_label = if let Some(ref hw) = def.hour_window {
@@ -507,12 +509,13 @@ fn LivingMixCard(
                 div {
                     class: "size-[64px] rounded-[10px] overflow-hidden shrink-0 border border-beet-border-default relative grid place-items-center",
                     style: "background: {sleeve_bg};",
+                    "data-mix-sleeve-host": "true",
                     {render_mix_sleeve_stage(
-                        &def.slug,
+                        sleeve,
                         &format!("lm-{}", def.slug),
                         MixSleeveLayout::Square,
-                        false,
-                        false,
+                        playing,
+                        true,
                     )}
                     MixPlay {
                         slug: def.slug.clone(),
@@ -734,7 +737,13 @@ fn EditLivingMixModal(
 
     let title_trimmed = title().trim().to_string();
     let can_save = !title_trimmed.is_empty() && title_trimmed.len() <= 80 && !saving;
-    let sleeve_bg = custom_mix_accent_gradient(Some(&accent()));
+    let can_choose_accent = !state.source_def.built_in || state.is_duplicate;
+    let (sleeve, sleeve_bg) = if can_choose_accent {
+        ("curated_mix", custom_mix_accent_gradient(Some(&accent())))
+    } else {
+        let slug = state.source_def.slug.as_str();
+        (slug, mix_sleeve_theme(slug).background)
+    };
     let days_now = days_of_week();
     let weather_now = weather_conditions();
 
@@ -856,7 +865,7 @@ fn EditLivingMixModal(
                         class: "w-14 h-14 rounded-[10px] overflow-hidden shrink-0 border border-beet-border-default relative",
                         style: "background: {sleeve_bg};",
                         {render_mix_sleeve_stage(
-                            &state.source_def.slug,
+                            sleeve,
                             "edit-mix-preview",
                             MixSleeveLayout::Square,
                             false,
@@ -912,30 +921,32 @@ fn EditLivingMixModal(
                     }
                 }
 
-                // Accent swatches
-                div { class: "space-y-1.5",
-                    span { class: "block text-[12px] font-semibold text-beet-text-primary", "{t.vibe_modal_sleeve_accent()}" }
-                    div { class: "flex flex-wrap gap-2",
-                        for (token, _label, hex) in LIVING_MIX_ACCENTS.iter().copied() {
-                            {
-                                let selected = accent() == token;
-                                let accent_label = living_mix_accent_label(token, t);
-                                let cls = if selected {
-                                    "inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-semibold bg-beet-surface-highest border border-beet-leaf-solid/50 text-beet-text-primary cursor-pointer"
-                                } else {
-                                    "inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-medium bg-beet-surface-low border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary cursor-pointer"
-                                };
-                                rsx! {
-                                    button {
-                                        key: "eacc-{token}",
-                                        r#type: "button",
-                                        class: "{cls}",
-                                        onclick: move |_| accent.set(token.to_string()),
-                                        span {
-                                            class: "w-2.5 h-2.5 rounded-full shrink-0",
-                                            style: "background-color: {hex};",
+                // Shared built-ins retain their cover. Copies can take a personal accent.
+                if can_choose_accent {
+                    div { class: "space-y-1.5",
+                        span { class: "block text-[12px] font-semibold text-beet-text-primary", "{t.vibe_modal_sleeve_accent()}" }
+                        div { class: "flex flex-wrap gap-2",
+                            for (token, _label, hex) in LIVING_MIX_ACCENTS.iter().copied() {
+                                {
+                                    let selected = accent() == token;
+                                    let accent_label = living_mix_accent_label(token, t);
+                                    let cls = if selected {
+                                        "inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-semibold bg-beet-surface-highest border border-beet-leaf-solid/50 text-beet-text-primary cursor-pointer"
+                                    } else {
+                                        "inline-flex items-center gap-1.5 h-8 px-3 rounded-full text-[12px] font-medium bg-beet-surface-low border border-beet-border-subtle text-beet-text-secondary hover:text-beet-text-primary cursor-pointer"
+                                    };
+                                    rsx! {
+                                        button {
+                                            key: "eacc-{token}",
+                                            r#type: "button",
+                                            class: "{cls}",
+                                            onclick: move |_| accent.set(token.to_string()),
+                                            span {
+                                                class: "w-2.5 h-2.5 rounded-full shrink-0",
+                                                style: "background-color: {hex};",
+                                            }
+                                            span { "{accent_label}" }
                                         }
-                                        span { "{accent_label}" }
                                     }
                                 }
                             }
@@ -1151,6 +1162,34 @@ mod tests {
             target_tracks: 25,
             sync_to_navidrome: false,
             selection_rules: None,
+        }
+    }
+
+    #[test]
+    fn only_a_personal_copy_can_change_the_cover_of_a_builtin() {
+        for (slug, copy) in [("drive", false), ("snow_day", false), ("drive", true)] {
+            let mut dom = VirtualDom::new_with_props(
+                |(slug, copy): (&'static str, bool)| rsx! {
+                    EditLivingMixModal {
+                        state: EditModalState {
+                            source_def: sample_def(slug, true, None),
+                            target_slug: slug.into(),
+                            is_duplicate: copy,
+                        },
+                        saving: false,
+                        on_close: |_| {},
+                        on_submit: |_| {},
+                    }
+                },
+                (slug, copy),
+            );
+            dom.rebuild_in_place();
+            let html = dioxus_ssr::render(&dom);
+            assert_eq!(html.contains("<img"), slug == "drive" && !copy);
+            assert_eq!(html.contains("Sleeve Accent"), copy, "offer only editable colors");
+            if slug == "snow_day" {
+                assert!(html.contains(mix_sleeve_theme(slug).background), "keep the built-in gradient");
+            }
         }
     }
 

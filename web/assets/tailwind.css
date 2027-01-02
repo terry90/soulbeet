@@ -9292,6 +9292,37 @@ button.play-disc:active {
     transition-duration: 65ms;
   }
 }
+.player-sleeve {
+  position: relative;
+  isolation: isolate;
+  flex: none;
+  display: flex;
+}
+@media (min-width: 412px) and (max-width: 639px), (min-width: 1280px) {
+  .player-sleeve {
+    margin-right: 24px;
+  }
+  .player-sleeve::before {
+    content: "";
+    position: absolute;
+    z-index: -1;
+    inset: 1px;
+    border: 1px solid #7d778199;
+    border-radius: 50%;
+    background: radial-gradient(circle, #14101b 4%, var(--beet-leaf-solid) 5% 27%, transparent 28%), repeating-radial-gradient(circle, #ffffff14 0 .45px, transparent .6px 1.65px), conic-gradient(#101019, #443f50 42deg, #120f17 82deg, #211f2a 170deg, #494252 218deg, #17151b 254deg, #101019);
+    transform: translateX(54%);
+    pointer-events: none;
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .player-sleeve::before {
+      transition: transform 210ms cubic-bezier(.22,.74,.28,1);
+    }
+    .player-sleeve[data-playing=false]::before {
+      transition-duration: 170ms;
+      transform: translateX(40%);
+    }
+  }
+}
 @property --tw-translate-x {
   syntax: "*";
   inherits: false;

@@ -235,6 +235,7 @@ pub fn DailyMixCard(
 
     rsx! {
         article {
+            "data-mix-sleeve-host": "true",
             class: "group relative rounded-[15px] bg-beet-surface-low border transition-[border-color] duration-150 overflow-hidden flex flex-col text-left min-w-0{active_ring} {class}",
             style: "border-color:{theme.border};",
 
@@ -249,7 +250,7 @@ pub fn DailyMixCard(
                 div {
                     class: "absolute inset-0 pointer-events-none",
                     aria_hidden: "true",
-                    {render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Wide)}
+                    {render_mix_sleeve_stage(&mix.slug, &art_prefix, MixSleeveLayout::Wide, is_active, true)}
                 }
                 div {
                     class: "absolute inset-0 pointer-events-none",
@@ -330,6 +331,7 @@ pub fn RollingMiniSleeve(
 
     rsx! {
         article {
+            "data-mix-sleeve-host": "true",
             class: "group relative min-h-[64px] rounded-[12px] bg-beet-surface-low hover:bg-beet-surface border border-beet-border-default hover:border-beet-border-strong px-3 py-2.5 flex items-center gap-3 transition-[background-color,border-color] duration-150 min-w-0{active_ring} {class}",
 
             button {
@@ -342,7 +344,7 @@ pub fn RollingMiniSleeve(
             div {
                 class: "relative z-10 pointer-events-none w-10 h-10 rounded-[8px] overflow-hidden shrink-0 border",
                 style: "background:{theme.background};border-color:{theme.border};",
-                {render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Square)}
+                {render_mix_sleeve_stage(&mix.slug, &art_prefix, MixSleeveLayout::Square, is_active, true)}
             }
 
             div { class: "relative z-10 pointer-events-none min-w-0 flex-1",
@@ -660,13 +662,14 @@ pub fn MixSheetPreviewModal(
                             rsx! {
                                 article {
                                     key: "sheet-sleeve-{mix.slug}",
+                                    "data-mix-sleeve-host": "true",
                                     class: "group relative {card_min_h} rounded-[13px] border flex flex-col justify-between p-3.5 text-left transition-[border-color] duration-150 min-w-0 overflow-hidden",
                                     style: "background:{theme.background};border-color:{theme.border};{border_style}",
 
                                     div {
                                         class: "absolute inset-0 overflow-hidden rounded-[13px] pointer-events-none",
                                         aria_hidden: "true",
-                                        {render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Wide)}
+                                        {render_mix_sleeve_stage(&mix.slug, &art_prefix, MixSleeveLayout::Wide, player.mix_in_player(&mix.slug).pauses(), true)}
                                         div {
                                             class: "absolute inset-0",
                                             style: "background:linear-gradient(180deg, rgba(11, 4, 20, 0.22) 0%, rgba(11, 4, 20, 0.42) 50%, rgba(11, 4, 20, 0.82) 100%);",

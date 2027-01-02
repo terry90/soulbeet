@@ -53,11 +53,13 @@
     "context": "Player bar pill label for discovery preview tracks"
   },
   "mix.badge.specialty": {
+    "android": "app",
     "slot": "badge",
     "max_chars": 16,
     "context": "Compact uppercase pill badge for specialty daily mixes"
   },
   "mix.badge.daily_mix": {
+    "android": "app",
     "slot": "badge",
     "max_chars": 16,
     "context": "Compact uppercase pill badge for daily mixes"

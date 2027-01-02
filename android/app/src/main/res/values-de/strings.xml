@@ -1307,6 +1307,8 @@
     <string name="member_unavailable">Geteilter Player nicht verfügbar</string>
     <string name="member_username">Benutzername des Mitglieds</string>
     <string name="member_web">Nur für diesen Browser-Tab</string>
+    <string name="mix_badge_daily_mix">DAILY MIX</string>
+    <string name="mix_badge_specialty">SPEZIAL</string>
     <string name="mix_detail_actions_menu_aria">Mix-Aktionen</string>
     <string name="mix_detail_refresh_failed_toast">Aktualisierung fehlgeschlagen: %1$s</string>
     <string name="mix_detail_refresh_mix">Mix aktualisieren</string>

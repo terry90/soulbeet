@@ -428,6 +428,7 @@ pub fn SaveLivingMixModal(
     let sleeve_bg = custom_mix_accent_gradient(Some(&accent()));
     let sleeve_slug = editing_mix
         .as_ref()
+        .filter(|d| d.built_in)
         .map(|d| d.slug.as_str())
         .unwrap_or("curated_mix");
 

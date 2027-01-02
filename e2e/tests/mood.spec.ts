@@ -169,6 +169,59 @@ async function startMix(page: Page, asks: Ask[]): Promise<Ask> {
   return last(asks);
 }
 
+test('only the hovered, focused or playing mood moves and reduced motion clears it', async ({ context, page }) => {
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+  await withSound(page);
+  const { asks } = await openMood(context, page);
+  await last(asks).reply(142);
+  await expect(panel(page)).toContainText('142 songs match');
+
+  const mood = page.getByTestId('mood-card').filter({ hasText: 'Late Night Calm' });
+  const button = mood.getByRole('button', { name: 'Play Late Night Calm' });
+  const art = mood.locator('canvas');
+  const frame = () => art.evaluate((node: HTMLCanvasElement) => node.toDataURL());
+  const lit = () => page.getByTestId('mood-card').locator('canvas').evaluateAll(nodes =>
+    nodes.filter(node => {
+      const canvas = node as HTMLCanvasElement;
+      return canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data.some(value => value > 0);
+    }).map(node => (node as HTMLCanvasElement).dataset.mixSleeve));
+
+  await button.scrollIntoViewIfNeeded();
+  await page.mouse.move(1, 1);
+  await expect.poll(lit).toEqual([]);
+  const bounds = await button.boundingBox();
+  await button.hover();
+  await expect.poll(lit).toEqual(['late_night']);
+  const first = await frame();
+  await expect.poll(frame).not.toBe(first);
+  expect(await button.boundingBox()).toEqual(bounds);
+  await page.mouse.move(1, 1);
+  await expect.poll(lit).toEqual([]);
+
+  await mood.getByRole('button', { name: 'Select Late Night Calm' }).focus();
+  await page.keyboard.press('Tab');
+  await expect(button).toBeFocused();
+  await expect.poll(lit).toEqual(['late_night']);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await expect.poll(lit).toEqual([]);
+  await button.blur();
+  await page.emulateMedia({ reducedMotion: 'no-preference' });
+
+  await button.click();
+  await page.mouse.move(1, 1);
+  await expect.poll(() => asks.some(ask => ask.limit === 50)).toBe(true);
+  await asks.find(ask => ask.limit === 50)!.reply(142, 'Moth Lantern');
+  await expect(player(page)).toContainText('Moth Lantern');
+  await expect(art).toHaveAttribute('data-mix-active', 'true');
+  await expect.poll(lit).toEqual(['late_night']);
+  await pause(page);
+  await mood.getByRole('button', { name: /Pause/ }).click();
+  await page.mouse.move(1, 1);
+  await expect(art).toHaveAttribute('data-mix-active', 'false');
+  await expect.poll(lit).toEqual([]);
+});
+
+
 test('a late answer never changes the count of newer filters', async ({ context, page }) => {
   const { asks } = await openMood(context, page);
   await last(asks).reply(2384);

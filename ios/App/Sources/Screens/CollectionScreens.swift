@@ -133,7 +133,7 @@ struct PlaylistsList: View {
                 NavigationLink(value: Route.playlist(id: playlist.id, name: playlist.name)) {
                     NamedRow(
                         cover: playlist.coverArtId, icon: "music.note.list", name: playlist.name,
-                        detail: songCount(Int(playlist.songCount)), side: 52, isPinned: isPinned)
+                        detail: songCount(Int(playlist.songCount)), side: 52, isPinned: isPinned, mixSlug: playlist.slug)
                 }
                 .swipeActions(edge: .leading) { pinButton(playlist.id, isPinned: isPinned).tint(Palette.surfaceHighest) }
                 .holdMenu {
@@ -182,13 +182,14 @@ struct NamedRow: View {
     let detail: String?
     var side: CGFloat = 44
     var isPinned = false
+    var mixSlug: String?
     @ScaledMetric(relativeTo: .footnote) private var pinSize: CGFloat = 11
     @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         HStack(spacing: 12) {
             // Large text needs the whole width.
-            if !textSize.isAccessibilitySize { CoverView(id: cover, side: side, icon: icon) }
+            if !textSize.isAccessibilitySize { CoverView(id: cover, side: side, icon: icon, mixSlug: mixSlug) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(name).role(.body).foregroundStyle(Palette.text)
                 if isPinned || detail != nil {
@@ -327,7 +328,7 @@ private struct PageHeader: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            CoverView(id: coverID, side: 220, icon: icon).padding(.bottom, 8)
+            CoverView(id: coverID, side: 220, icon: icon, mixSlug: mix?.slug, mixActive: true).padding(.bottom, 8)
             if let mix, let tag = mixTag(mix) {
                 let style = mixStyle(mix.slug ?? "")
                 Tag(text: tag, color: style.tag, fill: style.tagFill).accessibilityLabel(tag.capitalized)

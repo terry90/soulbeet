@@ -168,7 +168,9 @@ private struct ResumeTile: View {
         Button { services.resume(tile) } label: {
             // Tight, so that a long word of the name fits beside the disc on a narrow iPhone.
             HStack(spacing: 4) {
-                CoverView(id: tile.coverArtId, side: 44, icon: tile.playlist ? "music.note.list" : "square.stack")
+                CoverView(
+                    id: tile.coverArtId, side: 44, icon: tile.playlist ? "music.note.list" : "square.stack",
+                    mixSlug: tile.playlist ? tile.slug : nil, mixActive: sign == .pause)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(tile.title).role(.small, weight: .semibold).foregroundStyle(Palette.text)
                         .lineLimit(textSize.isAccessibilitySize ? 3 : 2).minimumScaleFactor(0.85)
@@ -227,7 +229,7 @@ private struct PlaylistCard: View {
     var body: some View {
         Card(
             route: .playlist(id: playlist.id, name: playlist.name), cover: playlist.coverArtId, icon: "music.note.list",
-            title: playlist.name, subtitle: songCount(Int(playlist.songCount)), side: side)
+            title: playlist.name, subtitle: songCount(Int(playlist.songCount)), side: side, mixSlug: playlist.slug)
     }
 }
 
@@ -238,11 +240,12 @@ private struct Card: View {
     let title: String
     let subtitle: String
     let side: CGFloat
+    var mixSlug: String?
 
     var body: some View {
         NavigationLink(value: route) {
             VStack(alignment: .leading, spacing: 2) {
-                CoverView(id: cover, side: side, icon: icon).padding(.bottom, 4)
+                CoverView(id: cover, side: side, icon: icon, mixSlug: mixSlug).padding(.bottom, 4)
                 Text(title).role(.small, weight: .semibold).foregroundStyle(Palette.text).lineLimit(2)
                 Text(subtitle).role(.small).foregroundStyle(Palette.textSecondary).lineLimit(1)
             }

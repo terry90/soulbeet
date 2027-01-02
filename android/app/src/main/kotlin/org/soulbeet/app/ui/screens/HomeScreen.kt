@@ -64,6 +64,7 @@ import org.soulbeet.app.playsSong
 import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetShapes
+import org.soulbeet.app.ui.momentBadge
 import org.soulbeet.app.ui.components.ArtworkFallbackKind
 import org.soulbeet.app.ui.components.LibraryRefreshBox
 import org.soulbeet.app.ui.components.DailyMixSleeveCard
@@ -458,7 +459,7 @@ fun HomeScreen(
                                                 if (isSmartMix) {
                                                     val (tagLabel, tagIcon, tagColor) = when (pl.kind) {
                                                         "seasonal" -> Triple(stringResource(R.string.android_mix_badge_seasonal), Icons.Filled.CalendarMonth, colors.gold)
-                                                        "moment" -> Triple(stringResource(R.string.android_mix_badge_moment), Icons.Filled.Schedule, colors.leafText)
+                                                        "moment" -> Triple(momentBadge(pl.slug), Icons.Filled.Schedule, colors.leafText)
                                                         "discovery" -> Triple(stringResource(R.string.android_mix_badge_rolling), AppTab.DISCOVER.tabIcon(), colors.accentText)
                                                         else -> Triple(stringResource(R.string.android_mix_badge_smart), Icons.Filled.AutoAwesome, colors.accentText)
                                                     }

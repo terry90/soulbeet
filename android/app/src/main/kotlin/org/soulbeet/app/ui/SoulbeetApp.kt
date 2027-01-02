@@ -77,6 +77,7 @@ import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
@@ -167,6 +168,7 @@ import org.soulbeet.app.ui.components.noticeWords
 import org.soulbeet.app.ui.components.overlapping
 import org.soulbeet.app.ui.components.playControl
 import org.soulbeet.app.ui.components.forPlaylist
+import org.soulbeet.app.ui.components.rememberIsReducedMotionEnabled
 import org.soulbeet.app.ui.components.resolvePlaylistSleeveSlug
 import org.soulbeet.app.ui.screens.findActivity
 import org.soulbeet.app.ui.screens.AddToPlaylistSheet
@@ -1756,6 +1758,30 @@ private val MiniPlayerSide = 2.dp
 private val MiniPlayerReach = 4.dp
 private val MiniPlayerOverlap = Modifier.overlapping(top = MiniPlayerReach, bottom = 0.dp)
 
+/** Only the record moves, leaving the jacket and the song title in place. */
+@Composable
+private fun Record(playing: Boolean) {
+    val reduced = rememberIsReducedMotionEnabled()
+    val offset by animateFloatAsState(
+        targetValue = if (playing || reduced) 0.54f else 0.40f,
+        animationSpec = tween(if (playing) 210 else 170),
+        label = "Record",
+    )
+    val label = LocalSoulbeetColors.current.leafSolid
+    val grooves = remember {
+        val rim = Color(0xFF151019)
+        Brush.sweepGradient(listOf(rim, Color(0xFF494252), rim, Color(0xFF443F50), rim))
+    }
+    Box(Modifier.size(44.dp).drawBehind {
+        val radius = size.width / 2 - 1.dp.toPx()
+        val at = center.copy(x = center.x + radius * 2 * offset)
+        drawCircle(Color.White.copy(alpha = 0.4f), radius, at)
+        drawCircle(grooves, radius - 1.dp.toPx(), at)
+        drawCircle(label, radius * 0.36f, at)
+        drawCircle(Color.Black, radius * 0.08f, at)
+    })
+}
+
 @Composable
 private fun MiniPlayerButton(
     rowActive: Boolean,
@@ -1879,6 +1905,7 @@ internal fun MiniPlayer(
         }
         // Without a song the words need the room of the empty cover.
         val showsCover = !idle || maxWidth >= 440.dp
+        val showRecord = !idle && maxWidth >= 412.dp && LocalDensity.current.fontScale <= 1.15f
         val trackPadding = if (maxHeight < 480.dp) 6.dp else 8.dp
         val stripPadding = if (maxHeight < 480.dp) 0.dp else 2.dp
         val topPadding = 6.dp
@@ -1939,16 +1966,19 @@ internal fun MiniPlayer(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (showsCover) {
-                        TrackArtwork(
-                            coverArtId = pb.coverArtId,
-                            artAuthority = artAuthority,
-                            fallbackTitle = pb.title,
-                            size = 44.dp,
-                            modifier = Modifier.testTag("MiniPlayerArtwork"),
-                            shape = SoulbeetShapes.xs,
-                            onArtworkTint = onArtworkTint,
-                        )
-                        Spacer(modifier = Modifier.width(nameStarts))
+                        Box {
+                            if (showRecord) Record(pb.isPlaying)
+                            TrackArtwork(
+                                coverArtId = pb.coverArtId,
+                                artAuthority = artAuthority,
+                                fallbackTitle = pb.title,
+                                size = 44.dp,
+                                modifier = Modifier.testTag("MiniPlayerArtwork"),
+                                shape = SoulbeetShapes.xs,
+                                onArtworkTint = onArtworkTint,
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(if (showRecord) nameStarts + 22.dp else nameStarts))
                     }
 
                     Column(

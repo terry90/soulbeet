@@ -5,6 +5,10 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -44,6 +48,8 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -59,6 +65,8 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import org.soulbeet.media.mixIllustration
+import org.soulbeet.media.normalizeSleeveSlug
 import org.soulbeet.app.ui.localizedCompactPreparationPillLabel
 import org.soulbeet.app.ui.localizedMixSleeveMeta
 import org.soulbeet.app.ui.localizedMixSleeveTag
@@ -139,17 +147,7 @@ data class MixSleeveSpec(
     val watermarkColor: Color = Color.Transparent,
 )
 
-internal fun normalizeMixSlug(slug: String): String {
-    val lowered = slug.trim().lowercase(Locale.ROOT)
-    val stripped = when {
-        lowered.startsWith("mix.seasonal.") -> lowered.removePrefix("mix.seasonal.")
-        lowered.startsWith("mix.moment.") -> lowered.removePrefix("mix.moment.")
-        lowered.startsWith("mix.rolling.") -> lowered.removePrefix("mix.rolling.")
-        lowered.startsWith("mix.custom.") -> lowered.removePrefix("mix.custom.")
-        else -> lowered
-    }
-    return stripped.replace('-', '_')
-}
+internal fun normalizeMixSlug(slug: String): String = normalizeSleeveSlug(slug)
 
 /**
  * Matches two mix slugs across prefixes, casing, hyphenation, and canonical motif aliases
@@ -774,6 +772,16 @@ fun MixSleeveBackdrop(
     isActive: Boolean = false,
     accentOverride: String? = null,
 ) {
+    val illustration = if (accentOverride.isNullOrBlank()) mixIllustration(slug) else null
+    if (illustration != null) {
+        Box(modifier.clipToBounds()) {
+            Image(painterResource(illustration), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            AnimatedVisibility(isActive, Modifier.matchParentSize(), enter = fadeIn(), exit = fadeOut()) {
+                if (!rememberIsReducedMotionEnabled()) SleeveMotion(illustration)
+            }
+        }
+        return
+    }
     val spec = remember(slug, accentOverride) { mixSleeveSpecFor(slug, accentOverride) }
     val hasCustomAccent = !accentOverride.isNullOrBlank()
     val reducedMotion = rememberIsReducedMotionEnabled()

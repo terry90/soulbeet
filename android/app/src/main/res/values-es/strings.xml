@@ -1307,6 +1307,8 @@
     <string name="member_unavailable">Reproductor compartido no disponible</string>
     <string name="member_username">Usuario del miembro</string>
     <string name="member_web">Solo para esta pestaña</string>
+    <string name="mix_badge_daily_mix">MIX DIARIO</string>
+    <string name="mix_badge_specialty">ESPECIAL</string>
     <string name="mix_detail_actions_menu_aria">Acciones del mix</string>
     <string name="mix_detail_refresh_failed_toast">Error al actualizar: %1$s</string>
     <string name="mix_detail_refresh_mix">Actualizar mix</string>

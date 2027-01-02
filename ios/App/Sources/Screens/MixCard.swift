@@ -19,12 +19,16 @@ struct MixCard: View {
     var body: some View {
         let style = mixStyle(mix.slug ?? "")
         let corner = RoundedRectangle(cornerRadius: Corner.lg)
+        let art = MixIllustration(slug: mix.slug, active: services.sign(of: mix) == .pause, caption: shape == .strip ? .leading : .bottom)
         NavigationLink(value: Route.playlist(id: mix.id, name: mix.name)) {
-            content(style)
+            content(style, hasCover: art == nil && mix.coverArtId != nil && !textSize.isAccessibilitySize)
                 .multilineTextAlignment(.leading)
                 .padding(14)
                 .frame(width: width, alignment: .leading)
                 .frame(maxWidth: shape == .strip ? .infinity : nil, maxHeight: shape == .strip ? nil : .infinity, alignment: .leading)
+                .background {
+                    if let art { art.clipShape(corner) }
+                }
                 .background(style.gradient, in: corner)
                 .overlay { corner.strokeBorder(style.border) }
                 .contentShape(corner)
@@ -46,9 +50,7 @@ struct MixCard: View {
         }
     }
 
-    @ViewBuilder private func content(_ style: MixStyle) -> some View {
-        // Large text needs the whole width.
-        let hasCover = mix.coverArtId != nil && !textSize.isAccessibilitySize
+    @ViewBuilder private func content(_ style: MixStyle, hasCover: Bool) -> some View {
         switch shape {
         case .strip:
             HStack(spacing: 12) {

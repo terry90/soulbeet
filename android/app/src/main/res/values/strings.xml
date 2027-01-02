@@ -1307,6 +1307,8 @@
     <string name="member_unavailable">Shared player unavailable</string>
     <string name="member_username">Member username</string>
     <string name="member_web">For this browser tab only</string>
+    <string name="mix_badge_daily_mix">DAILY MIX</string>
+    <string name="mix_badge_specialty">SPECIALTY</string>
     <string name="mix_detail_actions_menu_aria">Mix actions</string>
     <string name="mix_detail_refresh_failed_toast">Refresh failed: %1$s</string>
     <string name="mix_detail_refresh_mix">Refresh Mix</string>

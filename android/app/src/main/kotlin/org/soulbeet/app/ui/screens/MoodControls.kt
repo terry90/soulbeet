@@ -70,7 +70,6 @@ import org.soulbeet.app.theme.LocalSoulbeetColors
 import org.soulbeet.app.theme.LocalSoulbeetTypography
 import org.soulbeet.app.theme.SoulbeetTypography
 import org.soulbeet.app.ui.components.MixSleeveBackdrop
-import org.soulbeet.app.ui.components.MixSleeveLayout
 import org.soulbeet.app.ui.components.PressPlace
 import org.soulbeet.app.ui.components.mixSleeveSpecFor
 import kotlin.math.roundToInt
@@ -154,13 +153,13 @@ internal fun MoodCard(mood: Mood, modifier: Modifier = Modifier) {
             .border(1.dp, spec.borderColor, CardShape)
             .testTag("MoodCard"),
     ) {
-        MixSleeveBackdrop(slug = mood.sleeve, layout = MixSleeveLayout.WIDE, modifier = Modifier.fillMaxSize())
+        MixSleeveBackdrop(slug = mood.sleeve, isActive = mood.playing, modifier = Modifier.fillMaxSize())
         Box(
             Modifier
                 .fillMaxSize()
                 .background(
                     Brush.verticalGradient(
-                        0f to Color(0x000B0414), 0.45f to Color(0x1F0B0414), 1f to Color(0xC70B0414),
+                        0f to Color(0x000B0414), 0.4f to Color(0x0F0B0414), 1f to Color(0xE00B0414),
                     ),
                 )
                 .clickable(role = Role.Button, onClick = mood.onSelect)

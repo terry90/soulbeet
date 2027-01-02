@@ -438,18 +438,8 @@ pub fn format_mix_window_badge_localized(
     summary: &ContextualMixSummary,
     t: Translator,
 ) -> Option<String> {
-    if summary.is_taste_island() {
-        let is_specialty = summary
-            .taste_island
-            .as_ref()
-            .and_then(|m| m.specialty)
-            .is_some()
-            || summary.slug.starts_with("taste_island_specialty_");
-        return Some(if is_specialty {
-            t.mix_badge_specialty().to_string()
-        } else {
-            t.mix_badge_daily_mix().to_string()
-        });
+    if let Some(kind) = crate::mix_sleeve_card::DailyMixKind::from_mix(summary) {
+        return Some(kind.badge(t).to_owned());
     }
     match (&summary.active_from, &summary.active_until) {
         (Some(from), Some(until)) => {

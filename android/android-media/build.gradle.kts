@@ -4,6 +4,8 @@ plugins {
 }
 
 android {
+    sourceSets["main"].res.srcDir("../../ui/assets/sleeves")
+
     namespace = "org.soulbeet.media"
     compileSdk = 36
 

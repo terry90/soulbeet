@@ -439,7 +439,7 @@ private fun LivingMixCard(
     val cardAlpha = if (mix.enabled) 1f else 0.68f
     val rulePills = remember(mix) { mix.ruleSummaryPills() }
     val scheduleText = remember(mix) { mix.scheduleSummary() }
-    val customAccent = mix.selectionRules?.accent?.trim()?.takeIf { it.isNotEmpty() }
+    val customAccent = mix.selectionRules?.accent?.trim()?.takeIf { !mix.builtIn && it.isNotEmpty() }
     val sleeveSpec = remember(mix.slug, customAccent) { mixSleeveSpecFor(mix.slug, customAccent) }
     val canEdit = mix.canEdit(isAdmin)
     val canDelete = mix.canDelete(isAdmin)
@@ -473,9 +473,9 @@ private fun LivingMixCard(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         MixSleeveBackdrop(
-                            slug = mix.slug,
+                            slug = if (mix.builtIn) mix.slug else "curated_mix",
                             layout = MixSleeveLayout.SQUARE,
-                            isActive = false,
+                            isActive = playing,
                             accentOverride = customAccent,
                             modifier = Modifier.size(56.dp),
                         )
