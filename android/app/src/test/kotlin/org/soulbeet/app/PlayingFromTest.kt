@@ -86,6 +86,19 @@ class PlayingFromTest {
     }
 
     @Test
+    fun onlyTheNextSongOfTheSameQueueGoesOn() {
+        val before = MediaPlaybackUiState(currentTrackId = "s1", sourceLabel = "Focus", queueTrackIds = listOf("s1", "s2", "s1"))
+        val added = before.copy(currentTrackId = "s2", currentIndex = 1, sourceLabel = "Endless")
+        assertTrue(added.goesOnFrom(before))
+        assertTrue("the same song once more", before.copy(currentIndex = 2).goesOnFrom(before))
+        assertFalse("it still plays", before.copy(sourceLabel = "Road").goesOnFrom(before))
+
+        val comes = before.copy(queueTrackIds = listOf("x", "s1"))
+        assertFalse("another queue", comes.goesOnFrom(before))
+        assertFalse("its second song, before the first one was shown", comes.copy(currentTrackId = "s1", currentIndex = 1).goesOnFrom(comes))
+    }
+
+    @Test
     fun aQueueThatArrivesBeforeItsNameKeepsItsSource() {
         val mood = PlaybackOrigin.Mood("focus")
         val pressed = PendingOriginDispatch(mood, expectedSourceLabel = "Focus", expectedQueueIds = listOf("s1", "s2"))

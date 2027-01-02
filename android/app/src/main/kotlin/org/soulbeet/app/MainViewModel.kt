@@ -139,6 +139,7 @@ import org.soulbeet.app.data.VibeStudioUiState
 import org.soulbeet.app.data.WaitingRemovalStore
 import org.soulbeet.app.data.WeatherConditionUi
 import org.soulbeet.app.data.allowsChanges
+import org.soulbeet.app.data.defaultVibePresets
 import org.soulbeet.app.data.deleteCoreStore
 import org.soulbeet.app.data.holdsRequests
 import org.soulbeet.app.data.deletionLooks
@@ -839,6 +840,10 @@ data class AppUiState(
     val selectedTab: AppTab = AppTab.HOME,
     val playback: MediaPlaybackUiState = MediaPlaybackUiState(),
     val playbackOrigin: PlaybackOrigin = PlaybackOrigin.UnknownExternal,
+    /** Where the queue came from, for its songs that have no [playbackOrigin], like one that was added to it. */
+    val queueOrigin: PlaybackOrigin = PlaybackOrigin.UnknownExternal,
+    /** The quick moods by their names in the language of the app. */
+    val moodNames: Map<String, String> = emptyMap(),
     val shuffleEnabled: Boolean = false,
     val repeatMode: Int = 0,
     val currentTrackDetails: FfiTrack? = null,
@@ -1013,7 +1018,7 @@ data class AppUiState(
         } else {
             resolveLoadedMixSlug(
                 currentTrackId = playback.currentTrackId,
-                playbackOrigin = playbackOrigin,
+                playbackOrigin = startedFrom,
                 sourceLabel = playback.sourceLabel,
                 contextualMixes = contextualMixes,
                 playlists = playlists,
@@ -1027,7 +1032,7 @@ data class AppUiState(
         } else {
             resolveLoadedPlaylistId(
                 currentTrackId = playback.currentTrackId,
-                playbackOrigin = playbackOrigin,
+                playbackOrigin = startedFrom,
                 sourceLabel = playback.sourceLabel,
                 contextualMixes = contextualMixes,
                 playlists = playlists,
@@ -1885,6 +1890,14 @@ class MainViewModel @JvmOverloads constructor(
             SoulbeetMediaRepository.shared.localeVersion.drop(1)
                 .collect { transferImportController.languageChanged() }
         }
+        viewModelScope.launch {
+            SoulbeetMediaRepository.shared.localeVersion.collect {
+                val names = defaultVibePresets().associate { mood ->
+                    (mood.titleRes()?.let(::savedLanguageString) ?: mood.title).withoutSoftHyphens() to mood.id
+                }
+                _uiState.update { it.copy(moodNames = names) }
+            }
+        }
 
         // Observe shared playback state from SoulbeetMediaLibraryService.
         viewModelScope.launch {
@@ -1908,9 +1921,18 @@ class MainViewModel @JvmOverloads constructor(
                     prevPlayback = prev,
                     newPlayback = pb,
                 )
+                val nextQueueOrigin = when {
+                    prev.currentTrackId == null ->
+                        reconcilePlaybackOrigin(PlaybackOrigin.UnknownExternal, pressedWhileEmpty, prev, pb).first
+                    pb.goesOnFrom(prev) -> prevState.startedFrom.takeIf { it != PlaybackOrigin.NonMix || pb.sourceLabel == prev.sourceLabel }
+                        ?: PlaybackOrigin.UnknownExternal
+                    trackChanged || pb.sourceLabel != prev.sourceLabel -> PlaybackOrigin.UnknownExternal
+                    else -> prevState.queueOrigin
+                }
+                pressedWhileEmpty = if (pb.currentTrackId == null) pendingOriginDispatch ?: pressedWhileEmpty else null
                 pendingOriginDispatch = nextPending
-                if (nextOrigin != prevState.playbackOrigin) {
-                    _uiState.update { it.copy(playbackOrigin = nextOrigin) }
+                if (nextOrigin != prevState.playbackOrigin || nextQueueOrigin != prevState.queueOrigin) {
+                    _uiState.update { it.copy(playbackOrigin = nextOrigin, queueOrigin = nextQueueOrigin) }
                 }
                 if (!trackChanged && pb.isStarred && !prev.isStarred) pb.currentTrackId?.let(::endUndoOfHeartSetAgain)
 
@@ -2773,6 +2795,7 @@ class MainViewModel @JvmOverloads constructor(
         ManualPinDownloads.clear()
         shareController.reset()
         pendingOriginDispatch = null
+        pressedWhileEmpty = null
         // One star that waits for Undo could delete a file, so it is not among what is sent now.
         oneStarRatings.forgetAll()
         oneStarController.forget()
@@ -2835,6 +2858,7 @@ class MainViewModel @JvmOverloads constructor(
             AppUiState(
                 isBooting = false,
                 config = it.config.signedOut(),
+                moodNames = it.moodNames,
                 liveWeatherLocationEnabled = it.config.liveWeatherLocationEnabled,
                 shareNotificationsEnabled = it.shareNotificationsEnabled,
                 shareNotificationPreferenceLoaded = it.shareNotificationPreferenceLoaded,
@@ -5548,6 +5572,7 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    /** The Play button of a Living Mix. */
     fun playLivingMixDefinition(def: ContextualMixDefinitionUi) {
         val existing = _uiState.value.contextualMixes.firstOrNull {
             normalizeMixSlug(it.slug) == normalizeMixSlug(def.slug)
@@ -5571,7 +5596,7 @@ class MainViewModel @JvmOverloads constructor(
             trackCount = def.targetTracks,
             targetTracks = def.targetTracks,
         )
-        playContextualMix(target)
+        pressMix(target)
     }
 
     fun tuneLivingMixInMood(mix: ContextualMixDefinitionUi) {
@@ -5790,6 +5815,9 @@ class MainViewModel @JvmOverloads constructor(
 
     @Volatile
     private var pendingOriginDispatch: PendingOriginDispatch? = null
+
+    /** What was pressed in an empty player. Its queue comes before its first song, and that ends [pendingOriginDispatch]. */
+    private var pressedWhileEmpty: PendingOriginDispatch? = null
 
     private fun recordPlaybackDispatch(
         origin: PlaybackOrigin,
