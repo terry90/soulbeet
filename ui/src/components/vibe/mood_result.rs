@@ -407,9 +407,9 @@ pub(super) struct MoodResultProps {
 }
 
 impl MoodResultProps {
-    /// Only what can be played can be saved, and not while a mix is starting.
+    /// Only what can be played can be saved, and not while it is starting.
     pub(super) fn can_save(&self) -> bool {
-        self.stage.playable() && self.starting.is_none()
+        self.stage.playable() && self.starting != Some(StartedWith::PlayMix)
     }
 }
 
@@ -726,11 +726,12 @@ mod tests {
 
     #[test]
     fn a_mix_started_on_a_mood_card_leaves_play_mix_as_it_is() {
-        let updating = MoodStage::Updating { last: 142 };
-        let card = MainAction::of(updating, Some(StartedWith::MoodCard));
-        assert_eq!(card, MainAction::of(updating, None));
-        let bar = MainAction::of(updating, Some(StartedWith::PlayMix));
-        assert_eq!(bar, MainAction::Play { ready: false, starting: true });
+        for stage in [MoodStage::Match { count: 142, total: 2_384 }, MoodStage::Updating { last: 142 }] {
+            let card = MainAction::of(stage, Some(StartedWith::MoodCard));
+            assert_eq!(card, MainAction::of(stage, None));
+            let bar = MainAction::of(stage, Some(StartedWith::PlayMix));
+            assert_eq!(bar, MainAction::Play { ready: false, starting: true });
+        }
     }
 
     #[test]

@@ -682,6 +682,22 @@ class VibeStudioControllerTest {
     }
 
     @Test
+    fun aMoodWithoutSongsLeavesTheCountOfThePageAlone() = runTest {
+        val calls = CopyOnWriteArrayList<RecordedCall>()
+        val calm = VibePresetUi("late_night_calm", "Late Night Calm", "", VibeFilterUi(energyMax = 45))
+        val controller = moodController(calls) { moodReply(if (it.getJSONObject("filter").has("energy_max")) 0 else 142) }
+        val cfg = testConfig()
+        controller.selectDiscoverMode(DiscoverStudioMode.PLAY_A_MOOD, cfg)
+        advanceUntilIdle()
+        val page = controller.state.value
+        calls.clear()
+        assertEquals(MoodStart.Empty, controller.startMood(cfg, calm))
+        advanceUntilIdle()
+        assertEquals(page, controller.state.value)
+        assertEquals("only the songs of the mood are asked for", listOf(1, 1), listOf(calls.size, calls.starts()))
+    }
+
+    @Test
     fun aLibraryWithoutSongsIsNotTheFaultOfTheFilters() = runTest {
         var lists = listsOfAnEmptyLibrary
         // Older servers also answer this way when Navidrome cannot be read.

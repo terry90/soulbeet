@@ -198,7 +198,7 @@ internal fun MoodBar(
     val colors = LocalSoulbeetColors.current
     val words = moodWords(stage, tier)
     val stood = remember { StandingAction() }
-    val held = !stood.take(moodActionFor(stage, starting = starting != null && starting.card == null))
+    val held = !stood.take(moodActionFor(stage, starting = starting?.byPlayMix == true))
     val action = stood.action
     // Play mix comes where Reset filters and Retry stood, and Save where the wider ones began.
     val place = remember { PressPlace() }
@@ -224,7 +224,7 @@ internal fun MoodBar(
                 val press = { pressed: () -> Unit -> { if (place.press() && !held) pressed() } }
                 when (action) {
                     is MoodAction.Play -> {
-                        SaveMixButton(editing, ready = stage.playable && starting == null, press(onSave))
+                        SaveMixButton(editing, ready = stage.playable && starting?.byPlayMix != true, press(onSave))
                         PlayMixButton(action, withWords, press { if (action.ready) onPlay() })
                     }
                     MoodAction.Retry ->

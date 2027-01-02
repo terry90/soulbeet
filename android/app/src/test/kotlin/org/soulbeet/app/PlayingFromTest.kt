@@ -84,4 +84,31 @@ class PlayingFromTest {
         val replaced = before.copy(currentTrackId = "slow orbit", queueTrackIds = listOf("slow orbit"))
         assertEquals(PlaybackOrigin.UnknownExternal to null, reconcilePlaybackOrigin(origin, null, before, replaced))
     }
+
+    @Test
+    fun aQueueThatArrivesBeforeItsNameKeepsItsSource() {
+        val mood = PlaybackOrigin.Mood("focus")
+        val pressed = PendingOriginDispatch(mood, expectedSourceLabel = "Focus", expectedQueueIds = listOf("s1", "s2"))
+        val before = MediaPlaybackUiState(currentTrackId = "old", sourceLabel = "Morning", queueTrackIds = listOf("old"))
+        val queue = before.copy(queueTrackIds = listOf("s1", "s2"))
+        val (first, waits) = reconcilePlaybackOrigin(mood, pressed, before, queue)
+        assertEquals(mood to pressed, first to waits)
+
+        val named = queue.copy(currentTrackId = "s1", sourceLabel = "Focus")
+        assertEquals(mood to null, reconcilePlaybackOrigin(first, waits, queue, named))
+
+        var (origin, pending) = first to waits
+        var now = queue
+        for (songs in listOf(listOf("s1", "s2", "s3"), listOf("s1", "s3"))) {
+            val edited = now.copy(queueTrackIds = songs)
+            reconcilePlaybackOrigin(origin, pending, now, edited).let { origin = it.first; pending = it.second }
+            assertEquals("edited to $songs", mood, origin)
+            now = edited
+        }
+        assertEquals(mood to null, reconcilePlaybackOrigin(origin, pending, now, now.copy(sourceLabel = "Focus")))
+        val replaced = now.copy(currentTrackId = "x", queueTrackIds = listOf("x"))
+        assertEquals(PlaybackOrigin.UnknownExternal to null, reconcilePlaybackOrigin(origin, pending, now, replaced))
+        val other = named.copy(sourceLabel = "Somebody else")
+        assertEquals(PlaybackOrigin.UnknownExternal to null, reconcilePlaybackOrigin(mood, null, named, other))
+    }
 }

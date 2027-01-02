@@ -692,8 +692,12 @@ internal fun reconcilePlaybackOrigin(
             else -> queueChanged || trackChanged
         }
         if (matchesPending) {
-            return pendingDispatch.origin to null
+            // The queue can arrive before its label, which would then look like other music.
+            val awaitsLabel = pendingDispatch.expectedSourceLabel != null && !labelMatches && !sourceLabelChanged
+            return pendingDispatch.origin to pendingDispatch.takeIf { awaitsLabel }
         }
+        val edited = !trackChanged && !sourceLabelChanged && prevPlayback.queueTrackIds == pendingDispatch.expectedQueueIds
+        if (edited) return currentOrigin to pendingDispatch.copy(expectedQueueIds = newPlayback.queueTrackIds)
         // Unrelated external queue change arrived while a pending dispatch was waiting.
         if (queueChanged || sourceLabelChanged) {
             return PlaybackOrigin.UnknownExternal to null
@@ -5421,7 +5425,6 @@ class MainViewModel @JvmOverloads constructor(
             togglePlayPause()
             return
         }
-        vibeStudioController.applyPreset(preset, _uiState.value.config)
         playMood(preset)
     }
 

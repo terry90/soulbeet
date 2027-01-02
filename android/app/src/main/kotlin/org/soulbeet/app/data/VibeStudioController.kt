@@ -336,7 +336,7 @@ class VibeStudioController(
                 return MoodStart.Failed
             }
             if (songs.tracks.isEmpty()) {
-                requestPreview(config, _state.value.filter, immediate = true)
+                if (_state.value.filter == filter) requestPreview(config, filter, immediate = true)
                 return MoodStart.Empty
             }
             val named = preset ?: current.selectedPreset

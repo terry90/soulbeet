@@ -413,6 +413,31 @@ for (const language of ['en', 'de', 'fr', 'es', 'ru']) {
   });
 }
 
+test('playing a mood leaves the chosen filters and their count alone', async ({ context, page }) => {
+  await withSound(page);
+  const { asks } = await openMood(context, page);
+  await last(asks).reply(2384);
+  await choose(page, 'Upbeat & Sunny');
+  await expect.poll(() => asks.length).toBe(2);
+  await last(asks).reply(61);
+  await expect(panel(page)).toContainText('61 songs match');
+
+  await page.getByRole('button', { name: 'Play Late Night Calm' }).click();
+  await expect.poll(() => asks.length).toBe(3);
+  expect(last(asks).limit).toBe(50);
+  expect(last(asks).filter.energy_max).toBe(45);
+  await last(asks).reply(142, 'Moth Lantern');
+  await expect(player(page)).toContainText('Moth Lantern');
+  await expect(page.getByRole('button', { name: 'Pause Late Night Calm' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Select Late Night Calm' })).toHaveAttribute('aria-pressed', 'false');
+  await expect(page.getByRole('button', { name: 'Select Upbeat & Sunny' })).toHaveAttribute('aria-pressed', 'true');
+  await pause(page);
+  expect(asks).toHaveLength(3);
+  await expect(panel(page)).toContainText('61 songs match');
+
+  expect((await startMix(page, asks)).filter.energy_min).toBe(60);
+});
+
 test('an edited mix becomes a new one only while there are songs to save', async ({ context, page }) => {
   const { asks } = await openMood(context, page);
   await last(asks).reply(2384);

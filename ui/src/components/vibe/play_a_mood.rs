@@ -963,7 +963,7 @@ mod tests {
         for (stage, starting, saves) in [
             (FOUND, None, true),
             (FOUND, Some(StartedWith::PlayMix), false),
-            (FOUND, Some(StartedWith::MoodCard), false),
+            (FOUND, Some(StartedWith::MoodCard), true),
             (MoodStage::Updating { last: 142 }, None, false),
             (MoodStage::Stale { last: 142, why: NoAnswer::Failed }, None, false),
             (MoodStage::NoMatch, None, false),

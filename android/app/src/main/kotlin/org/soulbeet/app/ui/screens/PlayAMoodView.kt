@@ -147,7 +147,7 @@ fun PlayAMoodView(
     Column(modifier.reachUp(16.dp).fillMaxWidth().testTag("PlayAMood")) {
         vibeState.tuningMix?.let { mix ->
             Spacer(Modifier.height(8.dp))
-            val canSave = stage.playable && vibeState.startingMood == null
+            val canSave = stage.playable && vibeState.startingMood?.byPlayMix != true
             EditingStrip(mix.displayTitle, canSave, onSaveAsNew)
             Spacer(Modifier.height(8.dp))
         }
