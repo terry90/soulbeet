@@ -6,10 +6,8 @@
   // SLUG CANONICALIZATION
   // =========================================================================
   const SLUG_ALIASES = {
-    drive_mix: "drive",
     comfort: "conservative",
     weekly_radar: "balanced",
-    deep_cuts: "adventurous",
     noel: "winter_holiday",
     christmas: "winter_holiday",
     nye: "new_years_eve"
@@ -196,103 +194,6 @@
       k * k * p0[0] + 2 * k * u * p1[0] + u * u * p2[0],
       k * k * p0[1] + 2 * k * u * p1[1] + u * u * p2[1]
     ];
-  }
-
-  // =========================================================================
-  // 1. RAINY DAY (Refined Option C: Rain-to-Puddle Impact, no fixed puddle)
-  // =========================================================================
-  const RAIN_UX = -0.324;
-  const RAIN_UY = 0.946;
-  const RAIN_FAR = [
-    { x0: 234, len: 38, w: 0.70, a: 0.23, spd: 0.13, ph: 0.12 },
-    { x0: 268, len: 44, w: 0.75, a: 0.26, spd: 0.15, ph: 0.34 },
-    { x0: 306, len: 36, w: 0.65, a: 0.22, spd: 0.14, ph: 0.56 },
-    { x0: 344, len: 42, w: 0.72, a: 0.25, spd: 0.16, ph: 0.76 },
-    { x0: 386, len: 40, w: 0.70, a: 0.23, spd: 0.13, ph: 0.42 }
-  ];
-  const RAIN_MID = [
-    { x0: 254, len: 50, w: 0.90, a: 0.34, spd: 0.19, ph: 0.18 },
-    { x0: 296, len: 56, w: 0.95, a: 0.38, spd: 0.20, ph: 0.44 },
-    { x0: 338, len: 52, w: 0.90, a: 0.34, spd: 0.18, ph: 0.68 },
-    { x0: 374, len: 58, w: 0.96, a: 0.36, spd: 0.21, ph: 0.84 }
-  ];
-  const RAIN_IMPACTS = [
-    { landX: 322, landY: 166, period: 3.8, ph: 0.64, w: 1.45, a: 0.54, len: 62, maxR: 38, rippleA: 0.36 },
-    { landX: 288, landY: 170, period: 4.3, ph: 0.16, w: 1.18, a: 0.48, len: 54, maxR: 28, rippleA: 0.30 },
-    { landX: 356, landY: 166, period: 4.0, ph: 0.35, w: 1.32, a: 0.52, len: 58, maxR: 32, rippleA: 0.33 },
-    { landX: 256, landY: 172, period: 4.7, ph: 0.48, w: 1.00, a: 0.44, len: 48, maxR: 24, rippleA: 0.28 },
-    { landX: 378, landY: 169, period: 4.2, ph: 0.24, w: 1.24, a: 0.50, len: 56, maxR: 30, rippleA: 0.30 },
-    { landX: 322, landY: 166, period: 4.5, ph: 0.76, w: 1.12, a: 0.46, len: 50, maxR: 42, rippleA: 0.36 }
-  ];
-
-  function drawRainLine(ctx, m, x1, y1, x2, y2, w, alpha) {
-    if (alpha <= 0.004) return;
-    const px1 = m.x(x1), py1 = m.y(y1);
-    const px2 = m.x(x2), py2 = m.y(y2);
-    const g = ctx.createLinearGradient(px1, py1, px2, py2);
-    g.addColorStop(0, "rgba(186,230,253,0)");
-    g.addColorStop(0.55, `rgba(147,197,253,${(0.62 * alpha).toFixed(3)})`);
-    g.addColorStop(1, `rgba(224,242,254,${alpha.toFixed(3)})`);
-    ctx.strokeStyle = g;
-    ctx.lineWidth = strokeW(m, w);
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(px1, py1);
-    ctx.lineTo(px2, py2);
-    ctx.stroke();
-  }
-
-  function renderRainyDay(ctx, w, h, isSquare, t, reduced) {
-    const m = isSquare
-      ? createMapper(w, h, 200, 0, 200, 200, "slice", "mid")
-      : createMapper(w, h, 0, 0, 400, 200, "slice", "max");
-
-    fillRadialGlow(ctx, isSquare ? w * 0.5 : w * 0.76, isSquare ? h * 0.5 : h * 0.22, Math.max(w, h) * 0.60, [
-      [0, "rgba(96,165,250,0.24)"],
-      [0.60, "rgba(56,189,248,0.06)"],
-      [1, "rgba(96,165,250,0)"]
-    ]);
-
-    const effT = reduced ? 0 : t;
-    for (const layer of [RAIN_FAR, RAIN_MID]) {
-      for (const s of layer) {
-        const u = fract(s.ph + effT * s.spd);
-        const travel = u * 255 - 50;
-        const x1 = s.x0 + 24 + RAIN_UX * travel;
-        const y1 = -16 + RAIN_UY * travel;
-        const env = Math.pow(Math.sin(u * Math.PI), 0.7);
-        drawRainLine(ctx, m, x1, y1, x1 + RAIN_UX * s.len, y1 + RAIN_UY * s.len, s.w, s.a * env);
-      }
-    }
-
-    const hitU = 0.56;
-    for (const d of RAIN_IMPACTS) {
-      const u = fract(effT / d.period + d.ph);
-      if (u < hitU) {
-        const fallT = u / hitU;
-        const distRem = (1 - fallT) * 215;
-        const tipX = d.landX - RAIN_UX * distRem;
-        const tipY = d.landY - RAIN_UY * distRem;
-        const tailX = tipX - RAIN_UX * d.len;
-        const tailY = tipY - RAIN_UY * d.len;
-        const fadeIn = smoothstep(0, 0.20, fallT);
-        const fadeHit = 1 - smoothstep(0.90, 1.0, fallT) * 0.35;
-        drawRainLine(ctx, m, tailX, tailY, tipX, tipY, d.w, d.a * fadeIn * fadeHit);
-      } else {
-        const rU = (u - hitU) / (1 - hitU);
-        const eased = Math.pow(rU, 0.62);
-        const rx = 2.0 + d.maxR * eased;
-        const ry = rx * 0.16;
-        const alpha = d.rippleA * smoothstep(0, 0.08, rU) * Math.pow(1 - rU, 1.85);
-        if (alpha > 0.004) {
-          ctx.strokeStyle = `rgba(186,230,253,${alpha.toFixed(3)})`;
-          ctx.lineWidth = strokeW(m, 0.95 - 0.30 * rU);
-          ctx.beginPath();
-          ctx.ellipse(m.x(d.landX), m.y(d.landY), m.s(rx), m.s(ry), 0, 0, Math.PI * 2);
-          ctx.stroke();
-        }
-      }
-    }
   }
 
   // =========================================================================
@@ -527,195 +428,6 @@
   }
 
   // =========================================================================
-  // 4. SUNNY VIBES (Option C: Solar Corona Wheel)
-  // =========================================================================
-  function renderSunnyDay(ctx, w, h, isSquare, t, reduced) {
-    const m = isSquare
-      ? createMapper(w, h, 148, 0, 180, 180, "slice", "mid")
-      : createMapper(w, h, 0, 0, 320, 180, "slice", "max");
-    fillRadialGlow(ctx, isSquare ? w * 0.5 : w * 0.76, isSquare ? h * 0.5 : h * 0.38, Math.max(w, h) * 0.64, [
-      [0, "rgba(253,230,138,0.40)"],
-      [0.30, "rgba(251,191,36,0.22)"],
-      [0.65, "rgba(251,146,60,0.09)"],
-      [1, "rgba(251,146,60,0)"]
-    ]);
-    const sx = m.x(238), sy = m.y(66);
-    const rayLen = m.s(165);
-    const count = 7;
-    const baseRot = 0.22 + (reduced ? 0 : t) * (Math.PI * 2 / 84);
-    for (let i = 0; i < count; i++) {
-      const ang = baseRot + (i / count) * Math.PI * 2;
-      const halfSpread = 0.125;
-      const fanDir = Math.cos(ang - 2.45);
-      const sectorWeight = 0.26 + 0.74 * clamp01((fanDir + 0.55) / 1.55);
-      const alpha = 0.30 * sectorWeight;
-      const g = ctx.createRadialGradient(sx, sy, m.s(10), sx, sy, rayLen);
-      g.addColorStop(0, `rgba(254,240,138,${(alpha * 0.52).toFixed(3)})`);
-      g.addColorStop(0.48, `rgba(251,191,36,${(alpha * 0.24).toFixed(3)})`);
-      g.addColorStop(1, "rgba(251,146,60,0)");
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.moveTo(sx, sy);
-      ctx.lineTo(sx + Math.cos(ang - halfSpread) * rayLen, sy + Math.sin(ang - halfSpread) * rayLen);
-      ctx.lineTo(sx + Math.cos(ang + halfSpread) * rayLen, sy + Math.sin(ang + halfSpread) * rayLen);
-      ctx.closePath();
-      ctx.fill();
-    }
-    ctx.fillStyle = "rgba(254,240,138,0.20)";
-    ctx.beginPath(); ctx.arc(sx, sy, m.s(18), 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = "rgba(253,230,138,0.34)";
-    ctx.beginPath(); ctx.arc(sx, sy, m.s(10), 0, Math.PI * 2); ctx.fill();
-  }
-
-  // =========================================================================
-  // 5. DRIVE MIX (Option C: Horizon Cruise & Aurora)
-  // =========================================================================
-  function renderDrive(ctx, w, h, isSquare, t, reduced) {
-    const m = isSquare
-      ? createMapper(w, h, 190, 10, 210, 210, "slice", "mid")
-      : createMapper(w, h, 0, 0, 400, 220, "stretch", "mid");
-    const lw = Math.max(0.5, (isSquare ? m.s(1) : w / 400));
-    fillRadialGlow(ctx, isSquare ? w * 0.5 : w * 0.78, isSquare ? h * 0.5 : h * 0.48, Math.max(w, h) * 0.55, [
-      [0, "rgba(0,255,157,0.14)"],
-      [0.50, "rgba(255,0,255,0.08)"],
-      [1, "rgba(0,0,0,0)"]
-    ]);
-    const effT = reduced ? 0 : t;
-    const hx = 225 + 150 * (0.5 + 0.5 * Math.sin(effT * 0.52));
-    const hg = ctx.createRadialGradient(m.x(hx), m.y(125), 0, m.x(hx), m.y(125), m.sw(95));
-    hg.addColorStop(0, "rgba(0,255,157,0.16)");
-    hg.addColorStop(0.55, "rgba(255,0,255,0.08)");
-    hg.addColorStop(1, "rgba(0,0,0,0)");
-    ctx.fillStyle = hg;
-    ctx.fillRect(0, 0, w, h);
-
-    ctx.strokeStyle = "rgba(51,255,176,0.18)";
-    ctx.lineWidth = lw;
-    ctx.beginPath();
-    ctx.moveTo(m.x(180), m.y(125)); ctx.lineTo(m.x(410), m.y(125));
-    for (const bx of [195, 265, 345, 420]) {
-      ctx.moveTo(m.x(295), m.y(125));
-      ctx.lineTo(m.x(bx), m.y(220));
-    }
-    ctx.stroke();
-
-    for (let i = 0; i < 6; i++) {
-      const u = fract(i / 6 + effT * 0.16);
-      const depth = Math.pow(u, 2.2);
-      const y = 125 + 95 * depth;
-      const leftX = 295 + (195 - 295) * depth;
-      const rightX = 295 + (420 - 295) * depth;
-      const alpha = 0.22 * smoothstep(0.0, 0.25, u) * (1 - smoothstep(0.88, 1.0, u));
-      if (alpha > 0.005) {
-        ctx.strokeStyle = `rgba(51,255,176,${alpha.toFixed(3)})`;
-        ctx.lineWidth = lw;
-        ctx.beginPath();
-        ctx.moveTo(m.x(leftX), m.y(y));
-        ctx.lineTo(m.x(rightX), m.y(y));
-        ctx.stroke();
-      }
-    }
-    const pulse = 0.16 + 0.08 * Math.sin(effT * 0.9);
-    const lg = ctx.createLinearGradient(m.x(180), 0, m.x(410), 0);
-    lg.addColorStop(0, "rgba(51,255,176,0)");
-    lg.addColorStop(0.45, `rgba(51,255,176,${pulse.toFixed(3)})`);
-    lg.addColorStop(0.75, `rgba(244,114,244,${(pulse * 0.85).toFixed(3)})`);
-    lg.addColorStop(1, "rgba(244,114,244,0)");
-    ctx.strokeStyle = lg;
-    ctx.lineWidth = lw * 1.4;
-    ctx.beginPath();
-    ctx.moveTo(m.x(180), m.y(125)); ctx.lineTo(m.x(410), m.y(125));
-    ctx.stroke();
-  }
-
-  // =========================================================================
-  // 6. LATE NIGHT (Option C: Nocturnal Silk Ribbons)
-  // =========================================================================
-  function lateNightWaveY(x, t, speed, ampScale, phaseOffset) {
-    const u = (x - 24) / (232 - 24);
-    const env = Math.sin(clamp01(u) * Math.PI);
-    const w1 = Math.sin(u * Math.PI * 2.35 - t * speed + phaseOffset) * 23;
-    const w2 = Math.sin(u * Math.PI * 4.1 - t * speed * 1.42 + phaseOffset * 1.6) * 8.5;
-    return 104 + (w1 + w2) * (0.35 + 0.65 * env) * ampScale;
-  }
-
-  function renderLateNight(ctx, w, h, isSquare, t, reduced) {
-    fillRadialGlow(ctx, isSquare ? w * 0.5 : w * 0.78, isSquare ? h * 0.5 : h * 0.48, Math.max(w, h) * 0.58, [
-      [0, "rgba(168,85,247,0.28)"],
-      [0.52, "rgba(56,189,248,0.10)"],
-      [1, "rgba(0,0,0,0)"]
-    ]);
-    const m = isSquare
-      ? createMapper(w, h, 36, 0, 200, 200, "meet", "mid")
-      : createMapper(w, h, 0, 0, 240, 200, "meet", "max");
-    ctx.strokeStyle = "rgba(216,180,254,0.12)";
-    ctx.lineWidth = strokeW(m, 0.9);
-    ctx.beginPath();
-    ctx.moveTo(m.x(48), m.y(106)); ctx.lineTo(m.x(226), m.y(106));
-    ctx.stroke();
-
-    const effT = reduced ? 0 : t;
-    const waveGrad = (aM) => {
-      const g = ctx.createLinearGradient(m.x(24), 0, m.x(232), 0);
-      g.addColorStop(0, "rgba(192,132,252,0)");
-      g.addColorStop(0.30, `rgba(216,180,254,${(0.68 * aM).toFixed(3)})`);
-      g.addColorStop(0.76, `rgba(125,211,252,${(0.58 * aM).toFixed(3)})`);
-      g.addColorStop(1, `rgba(56,189,248,${(0.14 * aM).toFixed(3)})`);
-      return g;
-    };
-    const trace = (x0, x1, fn) => {
-      ctx.beginPath();
-      for (let i = 0; i <= 60; i++) {
-        const x = x0 + (x1 - x0) * (i / 60);
-        const y = fn(x);
-        if (i === 0) ctx.moveTo(m.x(x), m.y(y)); else ctx.lineTo(m.x(x), m.y(y));
-      }
-    };
-    const ribbons = [
-      { spd: 0.58, amp: 1.0, ph: 0.0, dy: 0, w: 1.5, a: 0.92, halo: true },
-      { spd: 0.44, amp: 0.72, ph: 1.15, dy: 9, w: 1.0, a: 0.44, halo: false },
-      { spd: 0.34, amp: 0.54, ph: 2.35, dy: -8, w: 0.85, a: 0.28, halo: false }
-    ];
-    for (const rb of ribbons) {
-      const fn = (x) => lateNightWaveY(x, effT, rb.spd, rb.amp, rb.ph) + rb.dy;
-      if (rb.halo) {
-        trace(24, 232, fn);
-        ctx.strokeStyle = "rgba(192,132,252,0.11)";
-        ctx.lineWidth = strokeW(m, 9, 1.8);
-        ctx.lineCap = "round";
-        ctx.stroke();
-      }
-      trace(28, 232, fn);
-      ctx.strokeStyle = waveGrad(rb.a);
-      ctx.lineWidth = strokeW(m, rb.w);
-      ctx.lineCap = "round";
-      ctx.stroke();
-    }
-    const stars = [
-      { cx: 116, cy: 56, r: 1.4, c: "233,213,255", a: 0.48, f: 0.73, p: 0.4 },
-      { cx: 176, cy: 46, r: 1.8, c: "186,230,253", a: 0.54, f: 0.57, p: 2.1 },
-      { cx: 204, cy: 138, r: 1.3, c: "216,180,254", a: 0.38, f: 0.89, p: 4.3 }
-    ];
-    for (const s of stars) {
-      const tw = 0.75 + 0.25 * Math.sin(effT * s.f + s.p);
-      ctx.fillStyle = `rgba(${s.c},${(s.a * tw).toFixed(3)})`;
-      ctx.beginPath(); ctx.arc(m.x(s.cx), m.y(s.cy), m.s(s.r), 0, Math.PI * 2); ctx.fill();
-    }
-    for (const d of [
-      { x: 96, ph: 0.18, spd: 6.5, r: 1.1 },
-      { x: 148, ph: 0.42, spd: 5.5, r: 1.3 },
-      { x: 192, ph: 0.68, spd: 7.0, r: 1.0 },
-      { x: 214, ph: 0.84, spd: 5.8, r: 1.2 }
-    ]) {
-      const u = fract(d.ph + effT * d.spd / 150);
-      const y = 165 - u * 130;
-      const x = d.x + Math.sin(effT * 0.45 + d.ph * 8) * 5;
-      ctx.fillStyle = `rgba(216,180,254,${(0.32 * Math.sin(u * Math.PI)).toFixed(3)})`;
-      ctx.beginPath(); ctx.arc(m.x(x), m.y(y), m.s(d.r), 0, Math.PI * 2); ctx.fill();
-    }
-  }
-
-  // =========================================================================
   // 7. FORGOTTEN GEMS (Option A: Velvet Turntable Sheen)
   // =========================================================================
   function renderForgottenGems(ctx, w, h, isSquare, t, reduced) {
@@ -867,70 +579,6 @@
       ctx.beginPath();
       roundRectPath(ctx, m.x(b.x), m.y(b.y), m.s(b.bw), Math.max(0.55, m.s(b.bh)), m.s(0.6));
       ctx.fill();
-    }
-  }
-
-  // =========================================================================
-  // 10. DEEP FOCUS (Option C: Astrolabe Vernier Rings)
-  // =========================================================================
-  const FOCUS_DOTS = [
-    [102, 52], [126, 52], [174, 52], [198, 52],
-    [102, 76], [198, 76], [102, 124], [198, 124],
-    [102, 148], [126, 148], [174, 148], [198, 148]
-  ];
-  const FOCUS_TICKS = [
-    [150, 38, 150, 46],
-    [204, 100, 212, 100],
-    [150, 154, 150, 162],
-    [88, 100, 96, 100]
-  ];
-
-  function renderFocus(ctx, w, h, isSquare, t, reduced) {
-    fillRadialGlow(ctx, isSquare ? w * 0.5 : w * 0.78, isSquare ? h * 0.5 : h * 0.50, Math.max(w, h) * 0.56, [
-      [0, "rgba(45,212,191,0.24)"],
-      [0.55, "rgba(56,189,248,0.08)"],
-      [1, "rgba(0,0,0,0)"]
-    ]);
-    const m = isSquare
-      ? createMapper(w, h, 50, 0, 200, 200, "meet", "mid")
-      : createMapper(w, h, 0, 0, 240, 200, "meet", "max");
-    const cx = m.x(150), cy = m.y(100);
-
-    const effT = reduced ? 0 : t;
-    for (const [dx, dy] of FOCUS_DOTS) {
-      const a = 0.14 + 0.22 * (0.5 + 0.5 * Math.sin((dx + dy) * 0.04 - effT * 0.9));
-      ctx.fillStyle = `rgba(94,234,212,${a.toFixed(3)})`;
-      ctx.beginPath(); ctx.arc(m.x(dx), m.y(dy), m.s(1.1), 0, Math.PI * 2); ctx.fill();
-    }
-
-    ctx.strokeStyle = "rgba(94,234,212,0.22)";
-    ctx.lineWidth = strokeW(m, 1);
-    ctx.beginPath(); ctx.arc(cx, cy, m.s(48), 0, Math.PI * 2); ctx.stroke();
-
-    ctx.strokeStyle = "rgba(94,234,212,0.36)";
-    ctx.lineWidth = strokeW(m, 1.1);
-    ctx.beginPath(); ctx.arc(cx, cy, m.s(26), 0, Math.PI * 2); ctx.stroke();
-
-    ctx.lineCap = "round";
-    ctx.lineWidth = strokeW(m, 1);
-    ctx.strokeStyle = "rgba(94,234,212,0.34)";
-    for (const [x1, y1, x2, y2] of FOCUS_TICKS) {
-      ctx.beginPath(); ctx.moveTo(m.x(x1), m.y(y1)); ctx.lineTo(m.x(x2), m.y(y2)); ctx.stroke();
-    }
-
-    ctx.fillStyle = "rgba(94,234,212,0.74)";
-    ctx.beginPath(); ctx.arc(cx, cy, m.s(4.2), 0, Math.PI * 2); ctx.fill();
-
-    const aOut = -0.96 + effT * (Math.PI * 2 / 24);
-    const aIn = 0.61 - effT * (Math.PI * 2 / 34);
-    ctx.lineCap = "round";
-    for (let k = 0; k < 2; k++) {
-      ctx.strokeStyle = "rgba(94,234,212,0.56)";
-      ctx.lineWidth = strokeW(m, 1.35, 0.5);
-      ctx.beginPath(); ctx.arc(cx, cy, m.s(48), aOut + k * Math.PI, aOut + k * Math.PI + 0.65); ctx.stroke();
-      ctx.strokeStyle = "rgba(153,246,228,0.62)";
-      ctx.lineWidth = strokeW(m, 1.4, 0.5);
-      ctx.beginPath(); ctx.arc(cx, cy, m.s(26), aIn + k * Math.PI, aIn + k * Math.PI + 0.85); ctx.stroke();
     }
   }
 
@@ -1425,73 +1073,6 @@
     ctx.beginPath(); ctx.arc(cx, cy, m.s(3.2), 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = `rgba(244,114,244,${(0.44 + 0.36 * phosphor).toFixed(3)})`;
     ctx.beginPath(); ctx.arc(m.x(blipX), m.y(blipY), m.s(2.0 + 0.55 * phosphor), 0, Math.PI * 2); ctx.fill();
-  }
-
-  // =========================================================================
-  // 20. DEEP CUTS / ADVENTUROUS (Option A: Astrolabe Ring Orbit)
-  // =========================================================================
-  function renderAdventurous(ctx, w, h, isSquare, t, reduced) {
-    fillRadialGlow(ctx, isSquare ? w * 0.5 : w * 0.80, isSquare ? h * 0.5 : h * 0.48, Math.max(w, h) * 0.60, [
-      [0, "rgba(232,121,249,0.26)"],
-      [0.55, "rgba(99,102,241,0.10)"],
-      [1, "rgba(0,0,0,0)"]
-    ]);
-    const m = isSquare
-      ? createMapper(w, h, 122, 14, 160, 160, "meet", "mid")
-      : createMapper(w, h, 0, -2, 272, 192, "meet", "max");
-    const cx = m.x(202), cy = m.y(94);
-
-    ctx.save();
-    ctx.translate(cx, cy);
-    if (!reduced) ctx.rotate(t * (Math.PI * 2 / 36));
-    ctx.strokeStyle = "rgba(240,171,252,0.20)";
-    ctx.lineWidth = strokeW(m, 1);
-    ctx.setLineDash([m.s(6), m.s(6)]);
-    ctx.beginPath(); ctx.arc(0, 0, m.s(48), 0, Math.PI * 2); ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.restore();
-
-    ctx.strokeStyle = "rgba(240,171,252,0.28)";
-    ctx.lineWidth = strokeW(m, 1);
-    ctx.beginPath(); ctx.arc(cx, cy, m.s(28), 0, Math.PI * 2); ctx.stroke();
-
-    ctx.strokeStyle = "rgba(240,171,252,0.34)";
-    ctx.lineWidth = strokeW(m, 1);
-    ctx.lineCap = "round";
-    for (const [x1, y1, x2, y2] of [[202, 38, 202, 44], [202, 144, 202, 150], [146, 94, 152, 94], [252, 94, 258, 94]]) {
-      ctx.beginPath(); ctx.moveTo(m.x(x1), m.y(y1)); ctx.lineTo(m.x(x2), m.y(y2)); ctx.stroke();
-    }
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(m.x(202), m.y(64));
-    ctx.quadraticCurveTo(m.x(204), m.y(92), m.x(232), m.y(94));
-    ctx.quadraticCurveTo(m.x(204), m.y(96), m.x(202), m.y(124));
-    ctx.quadraticCurveTo(m.x(200), m.y(96), m.x(172), m.y(94));
-    ctx.quadraticCurveTo(m.x(200), m.y(92), m.x(202), m.y(64));
-    ctx.closePath();
-    if (!reduced) {
-      const cyc = fract(t / 7.2);
-      if (cyc < 0.60) {
-        const u = cyc / 0.60;
-        const env = smoothstep(0.0, 0.16, u) * (1 - smoothstep(0.84, 1.0, u));
-        const gx = m.x(134 + u * 136);
-        const r = Math.round(240 + (255 - 240) * env);
-        const gr = Math.round(171 + (242 - 171) * env);
-        const b = Math.round(252 + (255 - 252) * env);
-        const sg = ctx.createLinearGradient(gx - m.s(20), m.y(64), gx + m.s(20), m.y(124));
-        sg.addColorStop(0, "rgba(240,171,252,0.42)");
-        sg.addColorStop(0.5, `rgba(${r},${gr},${b},${(0.42 + 0.34 * env).toFixed(3)})`);
-        sg.addColorStop(1, "rgba(240,171,252,0.42)");
-        ctx.fillStyle = sg;
-      } else {
-        ctx.fillStyle = "rgba(240,171,252,0.42)";
-      }
-    } else {
-      ctx.fillStyle = "rgba(240,171,252,0.42)";
-    }
-    ctx.fill();
-    ctx.restore();
   }
 
   // =========================================================================
@@ -2534,19 +2115,14 @@
   }
 
   // =========================================================================
-  // RENDERER REGISTRY (ALL 34 LOCKED SLEEVES)
+  // RENDERER REGISTRY (PROCEDURAL SLEEVES)
   // =========================================================================
   const RENDERERS = {
-    rainy_day: renderRainyDay,
     snow_day: renderSnowDay,
     storm_night: renderStormNight,
-    sunny_day: renderSunnyDay,
-    drive: renderDrive,
-    late_night: renderLateNight,
     forgotten_gems: renderForgottenGems,
     decade_80s: renderDecade80s,
     morning: renderMorning,
-    focus: renderFocus,
     evening_unwind: renderEveningUnwind,
     dinner_groove: renderDinnerGroove,
     friday_night: renderFridayNight,
@@ -2556,7 +2132,6 @@
     decade_2000s: renderDecade2000s,
     conservative: renderConservative,
     balanced: renderBalanced,
-    adventurous: renderAdventurous,
     curated_mix: renderCuratedMix,
     winter_holiday: renderWinterHoliday,
     new_years_eve: renderNewYearsEve,
@@ -2811,7 +2386,7 @@
 
   function syncAttributes(entry) {
     const ds = entry.canvas.dataset;
-    const nextSlug = canonicalSlug(ds.mixSleeve);
+    const nextSlug = ds.mixMotion ? ds.mixSleeve : canonicalSlug(ds.mixSleeve);
     const nextSquare = ds.mixLayout === "square";
     const nextActive = ds.mixActive === "true";
     const nextHover = ds.mixHover === "true";

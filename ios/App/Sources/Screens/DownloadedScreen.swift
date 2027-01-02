@@ -44,7 +44,7 @@ struct DownloadedList: View {
                     ForEach(kept.playlists, id: \.id) { playlist in
                         row(
                             .playlist(id: playlist.id), playlist.name, cover: playlist.coverArtId, icon: "music.note.list",
-                            route: .playlist(id: playlist.id, name: playlist.name))
+                            route: .playlist(id: playlist.id, name: playlist.name), mixSlug: playlist.slug)
                     }
                 } header: {
                     ListHeading("Playlists")
@@ -72,11 +72,11 @@ struct DownloadedList: View {
         }
     }
 
-    private func row(_ target: FfiPinTarget, _ name: String, cover: String?, icon: String, route: Route) -> some View {
+    private func row(_ target: FfiPinTarget, _ name: String, cover: String?, icon: String, route: Route, mixSlug: String? = nil) -> some View {
         HStack(spacing: 12) {
             NavigationLink(value: route) {
                 NamedRow(
-                    cover: cover, icon: icon, name: name, detail: services.downloads.collections[target].map(progressText))
+                    cover: cover, icon: icon, name: name, detail: services.downloads.collections[target].map(progressText), mixSlug: mixSlug)
             }
             DownloadButton(target: target, name: name).buttonStyle(.borderless)
         }

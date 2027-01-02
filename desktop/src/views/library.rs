@@ -582,7 +582,7 @@ pub fn LibraryView(
                                             div { class: HEADER_ROW,
                                                 div { class: HEADER_COVER,
                                                     PlaylistArtwork {
-                                                        mix_slug,
+                                                        mix_slug: pl_item.playlist.slug.clone(),
                                                         cover_art_url: pl_cover_url,
                                                         alt: pl_name.clone(),
                                                         svg_id_prefix: format!("desk-pl-hdr-{pl_id}"),
@@ -1559,7 +1559,7 @@ fn DesktopPlaylistRow(
                 onclick: move |_| on_select.call(pid_select.clone()),
                 div { class: "w-10 h-10 rounded-[8px] overflow-hidden border border-beet-border-subtle shrink-0 flex items-center justify-center",
                     PlaylistArtwork {
-                        mix_slug: item.playlist.slug.as_deref().map(normalize_mix_slug),
+                        mix_slug: item.playlist.slug.clone(),
                         cover_art_url: desktop_playlist_cover_url(&item.playlist),
                         alt: item.playlist.name.clone(),
                         svg_id_prefix: format!("desk-pl-row-{}", item.playlist.id),

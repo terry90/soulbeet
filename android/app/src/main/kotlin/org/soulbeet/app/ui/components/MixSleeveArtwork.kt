@@ -65,7 +65,8 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import org.soulbeet.app.R
+import org.soulbeet.media.mixIllustration
+import org.soulbeet.media.normalizeSleeveSlug
 import org.soulbeet.app.ui.localizedCompactPreparationPillLabel
 import org.soulbeet.app.ui.localizedMixSleeveMeta
 import org.soulbeet.app.ui.localizedMixSleeveTag
@@ -146,17 +147,7 @@ data class MixSleeveSpec(
     val watermarkColor: Color = Color.Transparent,
 )
 
-internal fun normalizeMixSlug(slug: String): String {
-    val lowered = slug.trim().lowercase(Locale.ROOT)
-    val stripped = when {
-        lowered.startsWith("mix.seasonal.") -> lowered.removePrefix("mix.seasonal.")
-        lowered.startsWith("mix.moment.") -> lowered.removePrefix("mix.moment.")
-        lowered.startsWith("mix.rolling.") -> lowered.removePrefix("mix.rolling.")
-        lowered.startsWith("mix.custom.") -> lowered.removePrefix("mix.custom.")
-        else -> lowered
-    }
-    return stripped.replace('-', '_')
-}
+internal fun normalizeMixSlug(slug: String): String = normalizeSleeveSlug(slug)
 
 /**
  * Matches two mix slugs across prefixes, casing, hyphenation, and canonical motif aliases
@@ -781,31 +772,15 @@ fun MixSleeveBackdrop(
     isActive: Boolean = false,
     accentOverride: String? = null,
 ) {
-    if (accentOverride.isNullOrBlank() && !slug.startsWith("mix.custom.", ignoreCase = true)) {
-        val illustration = when (normalizeMixSlug(slug).replace("mix.taste_island.core.", "taste_island_core_")) {
-            "late_night" -> R.drawable.sleeve_late_night
-            "sunny_day" -> R.drawable.sleeve_sunny_day
-            "focus" -> R.drawable.sleeve_focus
-            "deep_cuts", "adventurous" -> R.drawable.sleeve_deep_cuts
-            "drive", "drive_mix" -> R.drawable.sleeve_drive
-            "rainy_day" -> R.drawable.sleeve_rainy_day
-            "taste_island_core_1" -> R.drawable.sleeve_taste_island_core_1
-            "taste_island_core_2" -> R.drawable.sleeve_taste_island_core_2
-            "taste_island_core_3" -> R.drawable.sleeve_taste_island_core_3
-            "taste_island_core_4" -> R.drawable.sleeve_taste_island_core_4
-            "taste_island_core_5" -> R.drawable.sleeve_taste_island_core_5
-            "taste_island_core_6" -> R.drawable.sleeve_taste_island_core_6
-            else -> null
-        }
-        if (illustration != null) {
-            Box(modifier.clipToBounds()) {
-                Image(painterResource(illustration), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                AnimatedVisibility(isActive, Modifier.matchParentSize(), enter = fadeIn(), exit = fadeOut()) {
-                    if (!rememberIsReducedMotionEnabled()) SleeveMotion(illustration)
-                }
+    val illustration = if (accentOverride.isNullOrBlank()) mixIllustration(slug) else null
+    if (illustration != null) {
+        Box(modifier.clipToBounds()) {
+            Image(painterResource(illustration), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            AnimatedVisibility(isActive, Modifier.matchParentSize(), enter = fadeIn(), exit = fadeOut()) {
+                if (!rememberIsReducedMotionEnabled()) SleeveMotion(illustration)
             }
-            return
         }
+        return
     }
     val spec = remember(slug, accentOverride) { mixSleeveSpecFor(slug, accentOverride) }
     val hasCustomAccent = !accentOverride.isNullOrBlank()

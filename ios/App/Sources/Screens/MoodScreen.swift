@@ -44,7 +44,11 @@ struct MoodScreen: View {
                             .multilineTextAlignment(.leading)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(14)
-                            .background { MixIllustration(slug: sleeve, active: isChosen).opacity(0.50).clipShape(.rect(cornerRadius: Corner.md)) }
+                            .background {
+                                if let art = MixIllustration(slug: sleeve, active: isChosen, caption: .leading) {
+                                    art.clipShape(.rect(cornerRadius: Corner.md))
+                                }
+                            }
                             .card()
                             .overlay {
                                 if isChosen { RoundedRectangle(cornerRadius: Corner.md).strokeBorder(Palette.pink, lineWidth: 2) }

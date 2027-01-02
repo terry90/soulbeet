@@ -16,6 +16,20 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34])
 class SleeveMotionTest {
     @Test
+    fun playlistAndPlaybackKeepEachNumberedSleeveDistinct() {
+        assertFalse(isActiveMixSlug("mix.custom.deep_focus", "focus"))
+        assertFalse(isActiveMixSlug("mix.custom.focus_flow", "focus"))
+        for (number in 1..6) {
+            val server = "mix.taste_island.core.$number"
+            val short = "taste_island_core_$number"
+            assertTrue(server, resolvePlaylistSleeveSlug(server, "moment") == short)
+            assertTrue(server, isActiveMixSlug(server, short))
+            assertFalse(server, isActiveMixSlug(server, "taste_island_core_${number + 1}"))
+            assertTrue(server, resolvePlaylistSleeveSlug(server, "user") == null)
+        }
+    }
+
+    @Test
     fun eachIllustrationMovesAndLoopsWithinTwelveSeconds() {
         val assets = RuntimeEnvironment.getApplication().assets
         val names = listOf("late_night", "sunny_day", "focus", "deep_cuts", "drive", "rainy_day") +

@@ -28,7 +28,9 @@ When a linked library cannot be read, the server reports a failed refresh. Deskt
 
 ### Illustrated covers
 
-Quick moods and some mixes have moving artwork. On web and desktop, hover over a card or reach it with the keyboard to preview the motion. The playing card keeps moving after you leave it. On iPhone, the selected mood moves while you adjust your mix. Turn on reduced motion in your device settings to keep the artwork still.
+Quick moods, Drive, Rainy Day and the first six Daily Mixes keep the same illustration wherever you find them, including in your library. Android Auto shows a still image.
+
+On web and desktop, hover over a card or reach it with the keyboard to preview the motion. The playing card keeps moving after you leave it. On Android TV, the playing mix moves. On iPhone, the selected mood moves while you adjust your mix. Turn on reduced motion in your device settings to keep the artwork still.
 
 ### Play a Mood
 
@@ -47,7 +49,7 @@ Quick moods and some mixes have moving artwork. On web and desktop, hover over a
 
 **Living Mixes** are dynamic contextual playlists stored in `contextual_mix_definitions` that update automatically as your library, listening history, schedule, or local weather changes:
 
-- Save any **Play a Mood** session into `selection_rules.vibe`, or duplicate and customize built-in mixes.
+- Save any **Play a Mood** session into `selection_rules.vibe`, or duplicate and customize built-in mixes. To choose a different cover color, make a personal copy. The original keeps its artwork.
 - Attach optional time windows (`hour_window`), days of the week (`days_of_week`), weather conditions, and visibility rules (`always_surfaced`) so the right mix surfaces automatically at the right time.
 - Edit, toggle, or remove personal Living Mixes at any time without ever deleting library files.
 

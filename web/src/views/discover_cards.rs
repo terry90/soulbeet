@@ -13,7 +13,7 @@ use ui::i18n::{
 };
 use ui::{
     format_daily_mix_tags, format_duration, format_mix_sleeve_tag_localized, friendly_error,
-    illustrated_sleeve, mix_sleeve_theme, normalize_mix_slug, render_mix_sleeve_art_for_layout,
+    mix_sleeve_theme, normalize_mix_slug, render_mix_sleeve_art_for_layout,
     render_mix_sleeve_stage, try_use_player, use_i18n, use_player, ArtFallbackKind, CoverImage,
     IconChevronRight, IconRefreshCw, MixPlay, MixSleeveLayout, Modal, NumberSign,
     PlayPill, PlayerTrack, Translator,
@@ -168,9 +168,7 @@ pub fn MomentSleeveCard(
             div {
                 class: "absolute inset-0 overflow-hidden rounded-[15px] pointer-events-none",
                 aria_hidden: "true",
-                {illustrated_sleeve(&mix.slug, is_active, true, || {
-                    render_mix_sleeve_stage(&mix.slug, &art_prefix, MixSleeveLayout::Wide, is_active, true)
-                })}
+                {render_mix_sleeve_stage(&mix.slug, &art_prefix, MixSleeveLayout::Wide, is_active, true)}
                 div {
                     class: "absolute inset-0",
                     style: "background:linear-gradient(180deg, rgba(11, 4, 20, 0.24) 0%, rgba(11, 4, 20, 0.34) 48%, rgba(11, 4, 20, 0.78) 100%);",
@@ -252,7 +250,7 @@ pub fn DailyMixCard(
                 div {
                     class: "absolute inset-0 pointer-events-none",
                     aria_hidden: "true",
-                    {illustrated_sleeve(&mix.slug, is_active, true, || render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Wide))}
+                    {render_mix_sleeve_stage(&mix.slug, &art_prefix, MixSleeveLayout::Wide, is_active, true)}
                 }
                 div {
                     class: "absolute inset-0 pointer-events-none",
@@ -333,6 +331,7 @@ pub fn RollingMiniSleeve(
 
     rsx! {
         article {
+            "data-mix-sleeve-host": "true",
             class: "group relative min-h-[64px] rounded-[12px] bg-beet-surface-low hover:bg-beet-surface border border-beet-border-default hover:border-beet-border-strong px-3 py-2.5 flex items-center gap-3 transition-[background-color,border-color] duration-150 min-w-0{active_ring} {class}",
 
             button {
@@ -345,7 +344,7 @@ pub fn RollingMiniSleeve(
             div {
                 class: "relative z-10 pointer-events-none w-10 h-10 rounded-[8px] overflow-hidden shrink-0 border",
                 style: "background:{theme.background};border-color:{theme.border};",
-                {render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Square)}
+                {render_mix_sleeve_stage(&mix.slug, &art_prefix, MixSleeveLayout::Square, is_active, true)}
             }
 
             div { class: "relative z-10 pointer-events-none min-w-0 flex-1",
@@ -670,7 +669,7 @@ pub fn MixSheetPreviewModal(
                                     div {
                                         class: "absolute inset-0 overflow-hidden rounded-[13px] pointer-events-none",
                                         aria_hidden: "true",
-                                        {illustrated_sleeve(&mix.slug, player.mix_in_player(&mix.slug).pauses(), true, || render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Wide))}
+                                        {render_mix_sleeve_stage(&mix.slug, &art_prefix, MixSleeveLayout::Wide, player.mix_in_player(&mix.slug).pauses(), true)}
                                         div {
                                             class: "absolute inset-0",
                                             style: "background:linear-gradient(180deg, rgba(11, 4, 20, 0.22) 0%, rgba(11, 4, 20, 0.42) 50%, rgba(11, 4, 20, 0.82) 100%);",

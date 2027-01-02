@@ -93,12 +93,14 @@ data class ContextualMixUi(
     val tasteIsland: TasteIslandMetaUi? = null,
 ) {
     val isTasteIsland: Boolean
-        get() = tasteIsland != null || slug.startsWith("taste_island_", ignoreCase = true)
+        get() = tasteIsland != null || slug.startsWith("taste_island_", ignoreCase = true) ||
+            slug.startsWith("mix.taste_island.", ignoreCase = true)
 
     val isSpecialtyTasteIsland: Boolean
         get() = isTasteIsland && (
             !tasteIsland?.specialty.isNullOrBlank() ||
-                slug.startsWith("taste_island_specialty_", ignoreCase = true)
+                slug.startsWith("taste_island_specialty_", ignoreCase = true) ||
+                slug.startsWith("mix.taste_island.specialty", ignoreCase = true)
             )
 
     val isPreparing: Boolean

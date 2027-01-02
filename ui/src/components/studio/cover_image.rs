@@ -4,7 +4,7 @@
 use dioxus::prelude::*;
 
 use crate::{
-    mix_sleeve_theme, illustrated_sleeve, render_mix_sleeve_stage, IconDisc3, IconListMusic, IconMusic, IconUser,
+    mix_sleeve_theme, render_mix_sleeve_stage, IconDisc3, IconListMusic, IconMusic, IconUser,
     MixSleeveLayout,
 };
 
@@ -102,13 +102,13 @@ pub fn PlaylistArtwork(
                 "data-mix-sleeve-host": "true",
                 class: "relative w-full h-full overflow-hidden flex items-center justify-center",
                 style: "background: {theme.background};",
-                {illustrated_sleeve(slug, is_active, enable_hover, || render_mix_sleeve_stage(
+                {render_mix_sleeve_stage(
                     slug,
                     &svg_id_prefix,
                     MixSleeveLayout::Square,
                     is_active,
                     enable_hover,
-                ))}
+                )}
             }
         }
     } else {

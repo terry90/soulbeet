@@ -188,10 +188,35 @@ class AutoArtworkRendererTest {
         }
     }
 
+    private fun renderedTile(slug: String): Bitmap {
+        val file = checkNotNull(AutoArtworkRenderer.renderOrGetCachedSleeve(context, slug))
+        return checkNotNull(BitmapFactory.decodeFile(file.path))
+    }
+
+    @Test
+    fun illustratedTilesUseTheSameCenterCropAsThePhone() {
+        val slugs = listOf("mix.rolling.adventurous", "drive_mix", "rainy-day", "sunny_day", "late_night", "mix.moment.focus") +
+            (1..6).map { "mix.taste_island.core.$it" }
+        for (slug in slugs) {
+            val source = BitmapFactory.decodeResource(context.resources, checkNotNull(mixIllustration(slug)))
+            val scaled = Bitmap.createScaledBitmap(source, 768, 512, true)
+            val expected = Bitmap.createBitmap(scaled, 128, 0, 512, 512)
+            val tile = renderedTile(slug)
+            try {
+                for (y in 0 until 512) for (x in 0 until 512) {
+                    val delta = rgbDelta(expected.getPixel(x, y), tile.getPixel(x, y))
+                    if (delta > 3) throw AssertionError("$slug at ($x,$y) differs by $delta")
+                }
+            } finally {
+                listOf(source, scaled, expected, tile).forEach { it.recycle() }
+            }
+        }
+    }
+
     @Test
     fun noEdgeHuggingBorderAtOuterTwoPixelCorners() {
         val sampleSlugs = listOf(
-            "drive",
+            "weekly_radar",
             "comfort",
             "decade_80s",
             "valentines",
@@ -214,7 +239,7 @@ class AutoArtworkRendererTest {
             510 to 256,
         )
         for (slug in sampleSlugs) {
-            val full = AutoArtworkRenderer.renderSleeveBitmapForTests(slug)!!
+            val full = renderedTile(slug)
             val backdrop = AutoArtworkRenderer.renderBackdropOnlyBitmapForTests(slug)!!
             try {
                 for ((x, y) in cornerCoords) {
@@ -234,7 +259,7 @@ class AutoArtworkRendererTest {
     @Test
     fun keyMotifsAreOpticallyCenteredNearTileCenter() {
         val keySlugs = listOf(
-            "drive",
+            "weekly_radar",
             "comfort",
             "decade_80s",
             "decade_90s",
@@ -248,7 +273,7 @@ class AutoArtworkRendererTest {
         val maxOffsetPx = 28.0 // Within ~5.5% of tile width from dead-center (256, 256)
 
         for (slug in keySlugs) {
-            val full = AutoArtworkRenderer.renderSleeveBitmapForTests(slug)!!
+            val full = renderedTile(slug)
             val backdrop = AutoArtworkRenderer.renderBackdropOnlyBitmapForTests(slug)!!
             try {
                 var sumWeight = 0.0
@@ -292,7 +317,7 @@ class AutoArtworkRendererTest {
 
     @Test
     fun renderingRetiresOlderArtworkCaches() {
-        val older = listOf(1, 2, 3).map { version ->
+        val older = (1..4).map { version ->
             File(context.cacheDir, "auto_sleeves_v$version").apply {
                 mkdirs()
                 File(this, "sleeve_drive.png").writeBytes(byteArrayOf(1, 2, 3, 4))
@@ -300,14 +325,14 @@ class AutoArtworkRendererTest {
         }
         val rendered = AutoArtworkRenderer.renderOrGetCachedSleeve(context, "drive")
         assertNotNull(rendered)
-        assertEquals("auto_sleeves_v4", rendered!!.parentFile?.name)
+        assertEquals("auto_sleeves_v5", rendered!!.parentFile?.name)
         older.forEach { assertFalse(it.exists()) }
     }
 
     @Test
     fun driveAndRadarHaveVisibleMarksInAllFourQuadrantsAt48Pixels() {
         for (slug in listOf("drive", "weekly_radar")) {
-            val full = AutoArtworkRenderer.renderSleeveBitmapForTests(slug)!!
+            val full = renderedTile(slug)
             val backdrop = AutoArtworkRenderer.renderBackdropOnlyBitmapForTests(slug)!!
             val tile = Bitmap.createScaledBitmap(full, 48, 48, true)
             val base = Bitmap.createScaledBitmap(backdrop, 48, 48, true)
@@ -435,11 +460,11 @@ class AutoArtworkRendererTest {
             hashes.values.toSet().size,
         )
 
-        // Verify optical centering and clean safe-zone margins on all 9 Daily Mix sleeves
+        // The six full-bleed illustrations are checked pixel-for-pixel above.
         val center = 256.0
         val maxOffsetPx = 28.0
-        for (slug in dailyMixSlugs) {
-            val full = AutoArtworkRenderer.renderSleeveBitmapForTests(slug)!!
+        for (slug in dailyMixSlugs.filter { it.startsWith("taste_island_specialty_") }) {
+            val full = renderedTile(slug)
             val backdrop = AutoArtworkRenderer.renderBackdropOnlyBitmapForTests(slug)!!
             try {
                 var sumWeight = 0.0

@@ -151,6 +151,7 @@ import org.soulbeet.app.ui.localizedCompactPreparationPillLabel
 import org.soulbeet.app.ui.localizedPreparationStatusLabel
 import org.soulbeet.app.ui.localizedShortLabel
 import org.soulbeet.media.CoverArtContentProvider
+import org.soulbeet.media.mixIllustration
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -322,8 +323,10 @@ private val MIX_KINDS = setOf("discovery", "rolling", "seasonal", "moment")
  */
 internal fun resolvePlaylistSleeveSlug(slug: String?, kind: String?): String? {
     if (kind?.trim()?.lowercase(Locale.ROOT) !in MIX_KINDS) return null
-    val normalized = normalizeMixSlug(slug?.trim().orEmpty())
-    val known = mixSleeveSpecFor(normalized).motif != MixMotif.FALLBACK || normalized.startsWith("taste_island_")
+    if (slug == null || slug.trim().startsWith("mix.custom.", ignoreCase = true)) return null
+    val normalized = normalizeMixSlug(slug)
+    val known = mixIllustration(normalized) != null || normalized.startsWith("taste_island_") ||
+        mixSleeveSpecFor(normalized).motif != MixMotif.FALLBACK
     return normalized.takeIf { known }
 }
 

@@ -668,25 +668,26 @@ fun SaveLivingMixSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            // Sleeve Color Accent
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = stringResource(R.string.android_mood_card_accent),
-                    style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.textPrimary,
-                )
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    ACCENT_OPTIONS.forEach { option ->
-                        StudioFilterChip(
-                            label = stringResource(option.labelRes),
-                            leadingDotColor = option.swatchColor,
-                            selected = selectedAccent == option.token,
-                            enabled = !isSaving,
-                            onClick = { selectedAccent = option.token },
-                        )
+            if (editingMix?.builtIn != true) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.android_mood_card_accent),
+                        style = type.bodySm.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.textPrimary,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        ACCENT_OPTIONS.forEach { option ->
+                            StudioFilterChip(
+                                label = stringResource(option.labelRes),
+                                leadingDotColor = option.swatchColor,
+                                selected = selectedAccent == option.token,
+                                enabled = !isSaving,
+                                onClick = { selectedAccent = option.token },
+                            )
+                        }
                     }
                 }
             }
@@ -866,7 +867,7 @@ fun SaveLivingMixSheet(
                             selectedHourWindow,
                             sortedDays,
                             weatherList,
-                            selectedAccent,
+                            if (editingMix.builtIn) editingMix.selectionRules?.accent else selectedAccent,
                         )
                     } else {
                         onSaveNew(

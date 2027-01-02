@@ -32,9 +32,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.rounded.Schedule
@@ -888,14 +885,6 @@ private fun RollingMiniSleeveRow(
     val colors = LocalSoulbeetColors.current
     val type = LocalSoulbeetTypography.current
     val spec = remember(mix.slug) { mixSleeveSpecFor(mix.slug) }
-    val normalized = remember(mix.slug) { normalizeMixSlug(mix.slug) }
-    val icon = remember(normalized) {
-        when (normalized) {
-            "conservative", "comfort" -> Icons.Filled.Favorite
-            "adventurous", "deep_cuts" -> Icons.Filled.Explore
-            else -> Icons.Filled.AutoAwesome
-        }
-    }
     val title = mix.localizedMixTitle()
     val isPreparingEmpty = mix.isPreparing && mix.trackCount == 0
     val countLabel = if (isPreparingEmpty) {
@@ -929,14 +918,12 @@ private fun RollingMiniSleeveRow(
                 border = BorderStroke(1.dp, spec.borderColor),
                 modifier = Modifier.size(38.dp),
             ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = null,
-                        tint = spec.pillForeground,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
+                MixSleeveBackdrop(
+                    slug = mix.slug,
+                    layout = MixSleeveLayout.SQUARE,
+                    isActive = isActive,
+                    modifier = Modifier.fillMaxSize(),
+                )
             }
 
             Column(

@@ -74,9 +74,10 @@ internal fun TvCover(
     title: String = "",
     playlist: Boolean = false,
     hero: Boolean = false,
+    playing: Boolean = false,
 ) {
     if (sleeve != null) {
-        MixSleeveBackdrop(slug = sleeve, layout = MixSleeveLayout.SQUARE, modifier = modifier)
+        MixSleeveBackdrop(slug = sleeve, isActive = playing, layout = MixSleeveLayout.SQUARE, modifier = modifier)
         return
     }
     BoxWithConstraints(modifier) {

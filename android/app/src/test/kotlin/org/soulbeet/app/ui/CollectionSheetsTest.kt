@@ -63,6 +63,7 @@ import org.soulbeet.app.data.PersistedAppConfig
 import org.soulbeet.app.data.SoulbeetApiClient
 import org.soulbeet.app.theme.SoulbeetTheme
 import org.soulbeet.app.ui.components.AlbumDeleteGuardSheet
+import org.soulbeet.app.ui.components.DailyMixSleeveCard
 import org.soulbeet.app.ui.components.LocalPageEnd
 import org.soulbeet.app.ui.components.TrackRow
 import org.soulbeet.app.ui.components.forPlaylist
@@ -456,6 +457,15 @@ class CollectionSheetsTest {
     private val mix = SoulbeetApiClient().parseContextualMix(
         JSONObject("""{"slug": "rainy_day", "kind": "weather", "custom_name": "Rainy Day", "track_count": 6}"""),
     )
+
+    @Test
+    fun dailyCoversShowTheirCategoryEvenWhenStoredAsMoments() {
+        val daily = mutableStateOf(mix.copy(slug = "taste_island_core_2", kind = "moment"))
+        show { DailyMixSleeveCard(mix = daily.value, onOpenDetail = {}, onPlayClick = {}) }
+        compose.onNodeWithText("DAILY MIX", useUnmergedTree = true).assertExists()
+        compose.runOnIdle { daily.value = daily.value.copy(slug = "taste_island_specialty_kids") }
+        compose.onNodeWithText("SPECIALTY", useUnmergedTree = true).assertExists()
+    }
 
     private val mixDetail = mutableStateOf(MixDetailUi(mix, tracks, isLoading = false))
 

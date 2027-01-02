@@ -4,7 +4,7 @@ use dioxus::prelude::*;
 use soulbeet_i18n::use_i18n;
 
 use crate::{
-    illustrated_sleeve, mix_sleeve_theme, render_mix_sleeve_stage, try_use_player, use_press_place, DiscState,
+    mix_sleeve_theme, render_mix_sleeve_stage, try_use_player, use_press_place, DiscState,
     IconCheck, IconChevronDown, IconChevronUp, InPlayer, MixSleeveLayout, PlayDisc,
 };
 
@@ -123,9 +123,7 @@ pub fn MoodCard(
             class: "relative h-[104px] min-w-0 rounded-[14px] border",
             style: "background:{theme.background};border-color:{theme.border};",
             div { class: "absolute inset-0 overflow-hidden rounded-[13px] pointer-events-none", "aria-hidden": "true",
-                {illustrated_sleeve(sleeve, now.pauses(), true, || {
-                    render_mix_sleeve_stage(sleeve, &format!("mood-{sleeve}"), MixSleeveLayout::Wide, false, true)
-                })}
+                {render_mix_sleeve_stage(sleeve, &format!("mood-{sleeve}"), MixSleeveLayout::Wide, now.pauses(), true)}
                 div {
                     class: "absolute inset-0",
                     style: "background:linear-gradient(180deg,rgba(11,4,20,0) 0%,rgba(11,4,20,.06) 40%,rgba(11,4,20,.88) 100%);",

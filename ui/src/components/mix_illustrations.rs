@@ -57,36 +57,28 @@ illustrations!(
     "taste_island_core_6",
 );
 
-/// Keep the procedural artwork for other mixes, including custom sleeves.
-pub fn illustrated_sleeve(
-    slug: &str,
-    active: bool,
-    enable_hover: bool,
-    fallback: impl FnOnce() -> Element,
-) -> Element {
-    if slug.to_ascii_lowercase().starts_with("mix.custom.") {
-        return fallback();
-    }
-    let name = normalize_mix_slug(slug);
-    let name = if name == "adventurous" {
-        "deep_cuts"
-    } else {
-        &name
+/// Resolve the artwork once, before choosing a still or animated presentation.
+pub(super) fn illustrated_sleeve(slug: &str, active: bool, enable_hover: bool) -> Option<Element> {
+    let normalized = normalize_mix_slug(slug);
+    let name = match normalized.as_str() {
+        "adventurous" => "deep_cuts",
+        "deep_focus" | "focus_flow" => "focus",
+        other => other,
     };
-    let Some((src, motion)) = illustration(name) else {
-        return fallback();
-    };
-    rsx! {
+    let (src, motion) = illustration(name)?;
+    Some(rsx! {
         img { class: "absolute inset-0 size-full object-cover", alt: "", draggable: "false", src }
-        canvas {
-            class: "absolute inset-0 size-full pointer-events-none",
-            "aria-hidden": "true",
-            "data-mix-sleeve": "{name}",
-            "data-mix-motion": "{motion}",
-            "data-mix-active": if active { "true" } else { "false" },
-            "data-mix-hover": if enable_hover { "true" } else { "false" },
+        if active || enable_hover {
+            canvas {
+                class: "absolute inset-0 size-full pointer-events-none",
+                "aria-hidden": "true",
+                "data-mix-sleeve": "{name}",
+                "data-mix-motion": "{motion}",
+                "data-mix-active": if active { "true" } else { "false" },
+                "data-mix-hover": if enable_hover { "true" } else { "false" },
+            }
         }
-    }
+    })
 }
 
 #[cfg(test)]
@@ -94,14 +86,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn every_layout_uses_the_same_illustration() {
+        use crate::components::{render_mix_sleeve_art_for_layout, render_mix_sleeve_stage, MixSleeveLayout};
+        for name in NAMES {
+            for layout in [MixSleeveLayout::Square, MixSleeveLayout::Wide] {
+                let still = dioxus_ssr::render_element(render_mix_sleeve_art_for_layout(name, "row", layout));
+                let playing = dioxus_ssr::render_element(render_mix_sleeve_stage(name, "card", layout, true, true));
+                assert!(still.contains("<img") && !still.contains("<canvas"), "{name}");
+                assert!(playing.contains(&format!("data-mix-sleeve=\"{name}\"")), "{name}");
+                assert!(playing.contains("data-mix-motion=") && !playing.contains("<svg"), "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn only_illustrated_sleeves_request_a_file() {
-        for name in ["late_night", "sunny_day", "focus", "deep_cuts", "mix.taste_island.core.3"] {
-            let html = dioxus_ssr::render_element(illustrated_sleeve(name, true, false, || panic!("{name}")));
+        for (slug, name) in [
+            ("mix.moment.late-night", "late_night"),
+            ("mix.rolling.adventurous", "deep_cuts"),
+            ("drive_mix", "drive"),
+            ("focus_flow", "focus"),
+            ("mix.taste_island.core.3", "taste_island_core_3"),
+            ("mix.taste_island.core_5", "taste_island_core_5"),
+        ] {
+            let html = dioxus_ssr::render_element(illustrated_sleeve(slug, true, false).unwrap());
+            assert!(html.contains(&format!("data-mix-sleeve=\"{name}\"")), "{slug}");
             assert!(html.contains("data-mix-motion=") && html.contains("data-mix-active=\"true\""));
             assert!(html.contains("<img") && html.contains("alt=\"\""), "{html}");
         }
-        let custom = illustrated_sleeve("mix.custom.focus", false, true, || rsx! { "custom" });
-        assert_eq!(dioxus_ssr::render_element(custom), "custom");
+        for other in [" mix.custom.focus ", "mix.custom.drive_mix", "autumn", "taste_island_core_7"] {
+            let art = crate::components::render_mix_sleeve_stage(
+                other, "personal", crate::components::MixSleeveLayout::Square, false, true,
+            );
+            assert!(!dioxus_ssr::render_element(art).contains("data-mix-motion="), "{other}");
+        }
     }
 
     #[test]

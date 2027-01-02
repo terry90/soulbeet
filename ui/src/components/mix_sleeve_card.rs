@@ -1,7 +1,7 @@
-//! Procedural Midnight Studio mix sleeve cards and split-shelf layout.
+//! Midnight Studio mix sleeve cards and split-shelf layout.
 //!
 //! Renders atmospheric dark-studio gradients, subtle tinted borders, and restrained
-//! inline SVG vector artwork for every built-in contextual, seasonal, rolling, and
+//! illustrations and inline SVG artwork for built-in contextual, seasonal, rolling, and
 //! smart library mix. Weather-reactive mixes omit raw temperature/forecast readouts
 //! so their appearance feels ambient rather than like a weather widget.
 
@@ -273,6 +273,34 @@ pub struct DiscoverMixGroups {
     pub qualifying_decades: Vec<ContextualMixSummary>,
 }
 
+/// A cached mix can have a server key but no Taste Island metadata.
+pub(crate) enum DailyMixKind {
+    Core,
+    Specialty,
+}
+
+impl DailyMixKind {
+    pub(crate) fn from_mix(mix: &ContextualMixSummary) -> Option<Self> {
+        let slug = normalize_mix_slug(&mix.slug);
+        if mix.taste_island.as_ref().and_then(|meta| meta.specialty).is_some()
+            || slug.starts_with("taste_island_specialty_")
+        {
+            Some(Self::Specialty)
+        } else if mix.taste_island.is_some() || shared::recommendation::is_taste_island_slug(&slug) {
+            Some(Self::Core)
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn badge(self, t: Translator) -> &'static str {
+        match self {
+            Self::Core => t.mix_badge_daily_mix(),
+            Self::Specialty => t.mix_badge_specialty(),
+        }
+    }
+}
+
 /// Partitions active contextual mixes into the 3 calm Discover zones:
 /// Right Now (seasonal + prioritized moments), Your Sound (core/specialty daily mixes + rolling),
 /// and From Your Vault (Forgotten Gems, Fresh Arrivals, and qualifying decade capsules).
@@ -291,17 +319,10 @@ pub fn partition_discover_mixes(mixes: &[ContextualMixSummary]) -> DiscoverMixGr
             groups.rolling_mixes.push(mix.clone());
             continue;
         }
-        if mix.is_taste_island() {
-            let is_specialty = mix
-                .taste_island
-                .as_ref()
-                .and_then(|meta| meta.specialty)
-                .is_some()
-                || normalize_slug(&mix.slug).starts_with("taste_island_specialty_");
-            if is_specialty {
-                groups.specialty_daily_mixes.push(mix.clone());
-            } else {
-                groups.core_daily_mixes.push(mix.clone());
+        if let Some(kind) = DailyMixKind::from_mix(mix) {
+            match kind {
+                DailyMixKind::Core => groups.core_daily_mixes.push(mix.clone()),
+                DailyMixKind::Specialty => groups.specialty_daily_mixes.push(mix.clone()),
             }
             continue;
         }
@@ -359,18 +380,8 @@ pub fn format_mix_sleeve_tag_localized(
     summary: &ContextualMixSummary,
     t: Translator,
 ) -> &'static str {
-    if summary.is_taste_island() {
-        let is_specialty = summary
-            .taste_island
-            .as_ref()
-            .and_then(|meta| meta.specialty)
-            .is_some()
-            || normalize_slug(&summary.slug).starts_with("taste_island_specialty_");
-        return if is_specialty {
-            t.mix_badge_specialty()
-        } else {
-            t.mix_badge_daily_mix()
-        };
+    if let Some(kind) = DailyMixKind::from_mix(summary) {
+        return kind.badge(t);
     }
     match normalize_slug(&summary.slug).as_str() {
         "decade_80s" => t.mix_tag_1980s(),
@@ -421,17 +432,8 @@ fn normalize_slug(slug: &str) -> String {
 /// while preserving distinct custom/unknown slugs.
 pub fn normalize_mix_slug(slug: &str) -> String {
     let lower = slug.trim().to_ascii_lowercase();
-    if let Some(rest) = lower.strip_prefix("mix.taste_island.core.") {
-        let rest = rest.replace('-', "_");
-        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return format!("taste_island_core_{rest}");
-        }
-    }
-    if let Some(rest) = lower.strip_prefix("mix.taste_island.specialty.") {
-        let rest = rest.replace('-', "_");
-        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-            return format!("taste_island_specialty_{rest}");
-        }
+    if let Some(rest) = lower.strip_prefix("mix.taste_island.") {
+        return format!("taste_island_{}", rest.replace(['.', '-'], "_"));
     }
     let stripped = lower
         .strip_prefix("mix.seasonal.")
@@ -612,7 +614,7 @@ pub fn playlist_mix_sleeve(
     of_another: bool,
     mixes: &[ContextualMixSummary],
 ) -> Option<String> {
-    playlist_mix(playlist_id, Some(comment), of_another, mixes).map(|mix| normalize_mix_slug(&mix.slug))
+    playlist_mix(playlist_id, Some(comment), of_another, mixes).map(|mix| mix.slug)
 }
 
 /// Sanitizes an SVG `<defs>` ID prefix to ASCII alphanumeric characters and hyphens.
@@ -919,7 +921,7 @@ pub fn mix_sleeve_theme(slug: &str) -> MixSleeveTheme {
     }
 }
 
-/// Renders minimal Midnight Studio inline SVG artwork for a mix slug in wide layout.
+/// Renders the still cover of a mix in wide layout.
 ///
 /// Every `<defs>` gradient/pattern/clipPath ID is scoped with `id_prefix` (sanitized to
 /// ASCII alphanumeric + `-`) so multiple cards or hero+card on the same page never
@@ -928,7 +930,7 @@ pub fn render_mix_sleeve_art(slug: &str, id_prefix: &str) -> Element {
     render_mix_sleeve_art_for_layout(slug, id_prefix, MixSleeveLayout::Wide)
 }
 
-/// Renders minimal Midnight Studio inline SVG artwork tailored to the given card layout.
+/// Renders the same cover as the interactive card, without a motion layer.
 ///
 /// Wide sleeves anchor geometric motifs along the right edge to leave clean space for
 /// left-aligned editorial copy. Square sleeves center both the background glow and the
@@ -938,6 +940,10 @@ pub fn render_mix_sleeve_art_for_layout(
     id_prefix: &str,
     layout: MixSleeveLayout,
 ) -> Element {
+    render_mix_sleeve_stage(slug, id_prefix, layout, false, false)
+}
+
+fn procedural_sleeve(slug: &str, id_prefix: &str, layout: MixSleeveLayout) -> Element {
     let p = sanitize_svg_id_prefix(id_prefix);
     let key = normalize_slug(slug);
     let is_square = layout == MixSleeveLayout::Square;
@@ -948,59 +954,6 @@ pub fn render_mix_sleeve_art_for_layout(
     };
 
     match key.as_str() {
-        "rainy_day" => {
-            let rg = format!("ms-{p}-rain-rg");
-            let fade = format!("ms-{p}-rain-fade");
-            let rg_url = format!("url(#{rg})");
-            let fade_url = format!("url(#{fade})");
-            let vb = if is_square {
-                "200 0 200 200"
-            } else {
-                "0 0 400 200"
-            };
-            let par = if is_square {
-                "xMidYMid slice"
-            } else {
-                "xMaxYMid slice"
-            };
-            let bg_cx = if is_square { "50%" } else { "76%" };
-            let bg_cy = if is_square { "50%" } else { "22%" };
-            let bg_x = if is_square { "200" } else { "0" };
-            let bg_w = if is_square { "200" } else { "400" };
-            rsx! {
-                svg {
-                    view_box: "{vb}",
-                    preserve_aspect_ratio: "{par}",
-                    class: "w-full h-full",
-                    "aria-hidden": "true",
-                    defs {
-                        radialGradient { id: "{rg}", cx: "{bg_cx}", cy: "{bg_cy}", r: "60%",
-                            stop { offset: "0%", stop_color: "#60a5fa", stop_opacity: "0.24" }
-                            stop { offset: "60%", stop_color: "#38bdf8", stop_opacity: "0.06" }
-                            stop { offset: "100%", stop_color: "#60a5fa", stop_opacity: "0" }
-                        }
-                        linearGradient { id: "{fade}", x1: "0", y1: "0", x2: "0", y2: "1",
-                            stop { offset: "0%", stop_color: "#bae6fd", stop_opacity: "0" }
-                            stop { offset: "55%", stop_color: "#93c5fd", stop_opacity: "0.52" }
-                            stop { offset: "100%", stop_color: "#e0f2fe", stop_opacity: "0.85" }
-                        }
-                    }
-                    rect { x: "{bg_x}", y: "0", width: "{bg_w}", height: "200", fill: "{rg_url}" }
-                    ellipse { cx: "322", cy: "178", rx: "44", ry: "7", fill: "none", stroke: "#93c5fd", stroke_opacity: "0.16", stroke_width: "1" }
-                    ellipse { cx: "322", cy: "178", rx: "22", ry: "3.5", fill: "none", stroke: "#bae6fd", stroke_opacity: "0.22", stroke_width: "1" }
-                    g { stroke: "{fade_url}", stroke_linecap: "round",
-                        line { x1: "252", y1: "8", x2: "228", y2: "74", stroke_width: "1.4", opacity: "0.55" }
-                        line { x1: "286", y1: "22", x2: "256", y2: "108", stroke_width: "1.2", opacity: "0.48" }
-                        line { x1: "316", y1: "-4", x2: "292", y2: "68", stroke_width: "1.6", opacity: "0.62" }
-                        line { x1: "348", y1: "30", x2: "318", y2: "120", stroke_width: "1.3", opacity: "0.55" }
-                        line { x1: "378", y1: "10", x2: "352", y2: "86", stroke_width: "1.5", opacity: "0.52" }
-                        line { x1: "226", y1: "88", x2: "206", y2: "148", stroke_width: "1.0", opacity: "0.35" }
-                        line { x1: "298", y1: "98", x2: "274", y2: "168", stroke_width: "1.2", opacity: "0.45" }
-                        line { x1: "364", y1: "92", x2: "338", y2: "168", stroke_width: "1.3", opacity: "0.42" }
-                    }
-                }
-            }
-        }
 
         "snow_day" => {
             let sg = format!("ms-{p}-snow-rg");
@@ -1139,99 +1092,7 @@ pub fn render_mix_sleeve_art_for_layout(
             }
         }
 
-        "sunny_day" => {
-            let core = format!("ms-{p}-sun-core");
-            let rays = format!("ms-{p}-sun-rays");
-            let core_url = format!("url(#{core})");
-            let rays_url = format!("url(#{rays})");
-            let vb = if is_square {
-                "148 0 180 180"
-            } else {
-                "0 0 320 180"
-            };
-            let par = if is_square {
-                "xMidYMid slice"
-            } else {
-                "xMaxYMid slice"
-            };
-            let bg_cx = if is_square { "50%" } else { "76%" };
-            let bg_cy = if is_square { "50%" } else { "38%" };
-            let bg_x = if is_square { "148" } else { "0" };
-            let bg_w = if is_square { "180" } else { "320" };
-            rsx! {
-                svg {
-                    view_box: "{vb}",
-                    preserve_aspect_ratio: "{par}",
-                    class: "w-full h-full",
-                    "aria-hidden": "true",
-                    defs {
-                        radialGradient { id: "{core}", cx: "{bg_cx}", cy: "{bg_cy}", r: "64%",
-                            stop { offset: "0%", stop_color: "#fde68a", stop_opacity: "0.40" }
-                            stop { offset: "30%", stop_color: "#fbbf24", stop_opacity: "0.22" }
-                            stop { offset: "65%", stop_color: "#fb923c", stop_opacity: "0.09" }
-                            stop { offset: "100%", stop_color: "#fb923c", stop_opacity: "0" }
-                        }
-                        linearGradient { id: "{rays}", x1: "1", y1: "0", x2: "0", y2: "1",
-                            stop { offset: "0%", stop_color: "#fef08a", stop_opacity: "0.46" }
-                            stop { offset: "100%", stop_color: "#fb923c", stop_opacity: "0" }
-                        }
-                    }
-                    rect { x: "{bg_x}", y: "0", width: "{bg_w}", height: "180", fill: "{core_url}" }
-                    g { fill: "{rays_url}",
-                        polygon { points: "236,64 128,18 144,4 238,60", opacity: "0.26" }
-                        polygon { points: "236,66 112,72 116,54 236,63", opacity: "0.34" }
-                        polygon { points: "236,68 134,126 124,108 235,66", opacity: "0.36" }
-                        polygon { points: "238,70 176,176 158,164 236,68", opacity: "0.32" }
-                        polygon { points: "240,70 232,180 212,180 238,69", opacity: "0.24" }
-                        polygon { points: "242,68 286,180 266,180 240,68", opacity: "0.20" }
-                    }
-                    circle { cx: "238", cy: "66", r: "18", fill: "#fef08a", opacity: "0.20" }
-                    circle { cx: "238", cy: "66", r: "10", fill: "#fde68a", opacity: "0.34" }
-                }
-            }
-        }
 
-        "drive" => {
-            let drg = format!("ms-{p}-drive-rg");
-            let drg_url = format!("url(#{drg})");
-            let vb = if is_square {
-                "190 10 210 210"
-            } else {
-                "0 0 400 220"
-            };
-            let par = if is_square { "xMidYMid slice" } else { "none" };
-            let bg_cx = if is_square { "50%" } else { "78%" };
-            let bg_cy = if is_square { "50%" } else { "48%" };
-            let bg_x = if is_square { "190" } else { "0" };
-            let bg_y = if is_square { "10" } else { "0" };
-            let bg_w = if is_square { "210" } else { "400" };
-            let bg_h = if is_square { "210" } else { "220" };
-            rsx! {
-                svg {
-                    view_box: "{vb}",
-                    preserve_aspect_ratio: "{par}",
-                    class: "w-full h-full",
-                    "aria-hidden": "true",
-                    defs {
-                        radialGradient { id: "{drg}", cx: "{bg_cx}", cy: "{bg_cy}", r: "55%",
-                            stop { offset: "0%", stop_color: "#00ff9d", stop_opacity: "0.14" }
-                            stop { offset: "50%", stop_color: "#ff00ff", stop_opacity: "0.08" }
-                            stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
-                        }
-                    }
-                    rect { x: "{bg_x}", y: "{bg_y}", width: "{bg_w}", height: "{bg_h}", fill: "{drg_url}" }
-                    g { stroke: "#33ffb0", stroke_opacity: "0.18", stroke_width: "1",
-                        line { x1: "180", y1: "125", x2: "400", y2: "125" }
-                        line { x1: "295", y1: "125", x2: "195", y2: "220" }
-                        line { x1: "295", y1: "125", x2: "265", y2: "220" }
-                        line { x1: "295", y1: "125", x2: "345", y2: "220" }
-                        line { x1: "295", y1: "125", x2: "420", y2: "220" }
-                        line { x1: "230", y1: "152", x2: "400", y2: "152", opacity: "0.55" }
-                        line { x1: "205", y1: "184", x2: "400", y2: "184", opacity: "0.4" }
-                    }
-                }
-            }
-        }
 
         "evening_unwind" => {
             let evg = format!("ms-{p}-ev-rg");
@@ -1641,62 +1502,6 @@ pub fn render_mix_sleeve_art_for_layout(
             }
         }
 
-        "focus" => {
-            let fg = format!("ms-{p}-focus-rg");
-            let fg_url = format!("url(#{fg})");
-            let bg_cx = if is_square { "50%" } else { "78%" };
-            let bg_cy = "50%";
-            let motif_vb = if is_square {
-                "50 0 200 200"
-            } else {
-                "0 0 240 200"
-            };
-            rsx! {
-                svg {
-                    view_box: "0 0 400 200",
-                    preserve_aspect_ratio: "none",
-                    class: "absolute inset-0 w-full h-full",
-                    "aria-hidden": "true",
-                    defs {
-                        radialGradient { id: "{fg}", cx: "{bg_cx}", cy: "{bg_cy}", r: "56%",
-                            stop { offset: "0%", stop_color: "#2dd4bf", stop_opacity: "0.24" }
-                            stop { offset: "55%", stop_color: "#38bdf8", stop_opacity: "0.08" }
-                            stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
-                        }
-                    }
-                    rect { width: "400", height: "200", fill: "{fg_url}" }
-                }
-                svg {
-                    view_box: "{motif_vb}",
-                    preserve_aspect_ratio: "{motif_par}",
-                    class: "absolute inset-0 w-full h-full",
-                    "aria-hidden": "true",
-                    g { fill: "#5eead4", opacity: "0.18",
-                        circle { cx: "102", cy: "52", r: "1.1" }
-                        circle { cx: "126", cy: "52", r: "1.1" }
-                        circle { cx: "174", cy: "52", r: "1.1" }
-                        circle { cx: "198", cy: "52", r: "1.1" }
-                        circle { cx: "102", cy: "76", r: "1.1" }
-                        circle { cx: "198", cy: "76", r: "1.1" }
-                        circle { cx: "102", cy: "124", r: "1.1" }
-                        circle { cx: "198", cy: "124", r: "1.1" }
-                        circle { cx: "102", cy: "148", r: "1.1" }
-                        circle { cx: "126", cy: "148", r: "1.1" }
-                        circle { cx: "174", cy: "148", r: "1.1" }
-                        circle { cx: "198", cy: "148", r: "1.1" }
-                    }
-                    g { fill: "none", stroke: "#5eead4",
-                        circle { cx: "150", cy: "100", r: "48", stroke_opacity: "0.22", stroke_width: "1" }
-                        circle { cx: "150", cy: "100", r: "26", stroke_opacity: "0.36", stroke_width: "1.1" }
-                        line { x1: "150", y1: "38", x2: "150", y2: "46", stroke_opacity: "0.34", stroke_width: "1", stroke_linecap: "round" }
-                        line { x1: "150", y1: "154", x2: "150", y2: "162", stroke_opacity: "0.34", stroke_width: "1", stroke_linecap: "round" }
-                        line { x1: "88", y1: "100", x2: "96", y2: "100", stroke_opacity: "0.34", stroke_width: "1", stroke_linecap: "round" }
-                        line { x1: "204", y1: "100", x2: "212", y2: "100", stroke_opacity: "0.34", stroke_width: "1", stroke_linecap: "round" }
-                    }
-                    circle { cx: "150", cy: "100", r: "4.2", fill: "#5eead4", opacity: "0.74" }
-                }
-            }
-        }
 
         // Warm candlelight vertical glow pillars & subtle table reflection hairline
         "dinner_groove" => {
@@ -1760,77 +1565,6 @@ pub fn render_mix_sleeve_art_for_layout(
             }
         }
 
-        // Nocturnal frequency: sleek after-hours sine ribbon and sparse starlight pinpoints
-        "late_night" => {
-            let sky = format!("ms-{p}-ln-sky");
-            let wave = format!("ms-{p}-ln-wave");
-            let sky_url = format!("url(#{sky})");
-            let wave_url = format!("url(#{wave})");
-            let bg_cx = if is_square { "50%" } else { "78%" };
-            let bg_cy = if is_square { "50%" } else { "48%" };
-            let motif_vb = if is_square {
-                "36 0 200 200"
-            } else {
-                "0 0 240 200"
-            };
-            rsx! {
-                svg {
-                    view_box: "0 0 400 200",
-                    preserve_aspect_ratio: "none",
-                    class: "absolute inset-0 w-full h-full",
-                    "aria-hidden": "true",
-                    defs {
-                        radialGradient { id: "{sky}", cx: "{bg_cx}", cy: "{bg_cy}", r: "58%",
-                            stop { offset: "0%", stop_color: "#a855f7", stop_opacity: "0.28" }
-                            stop { offset: "52%", stop_color: "#38bdf8", stop_opacity: "0.10" }
-                            stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
-                        }
-                    }
-                    rect { width: "400", height: "200", fill: "{sky_url}" }
-                }
-                svg {
-                    view_box: "{motif_vb}",
-                    preserve_aspect_ratio: "{motif_par}",
-                    class: "absolute inset-0 w-full h-full",
-                    "aria-hidden": "true",
-                    defs {
-                        linearGradient { id: "{wave}", x1: "0", y1: "0", x2: "1", y2: "0",
-                            stop { offset: "0%", stop_color: "#c084fc", stop_opacity: "0" }
-                            stop { offset: "30%", stop_color: "#d8b4fe", stop_opacity: "0.68" }
-                            stop { offset: "76%", stop_color: "#7dd3fc", stop_opacity: "0.58" }
-                            stop { offset: "100%", stop_color: "#38bdf8", stop_opacity: "0.14" }
-                        }
-                    }
-                    line { x1: "48", y1: "106", x2: "226", y2: "106", stroke: "#d8b4fe", stroke_opacity: "0.12", stroke_width: "0.9" }
-                    path {
-                        d: "M24 106 C64 62, 108 148, 152 94 C182 58, 208 82, 232 98",
-                        fill: "none",
-                        stroke: "#c084fc",
-                        stroke_width: "8",
-                        stroke_linecap: "round",
-                        opacity: "0.12",
-                    }
-                    path {
-                        d: "M24 106 C64 62, 108 148, 152 94 C182 58, 208 82, 232 98",
-                        fill: "none",
-                        stroke: "{wave_url}",
-                        stroke_width: "1.6",
-                        stroke_linecap: "round",
-                    }
-                    path {
-                        d: "M38 118 C80 86, 122 152, 168 112 C196 86, 214 96, 232 108",
-                        fill: "none",
-                        stroke: "{wave_url}",
-                        stroke_width: "1.0",
-                        stroke_linecap: "round",
-                        opacity: "0.42",
-                    }
-                    circle { cx: "116", cy: "56", r: "1.4", fill: "#e9d5ff", opacity: "0.48" }
-                    circle { cx: "176", cy: "46", r: "1.8", fill: "#bae6fd", opacity: "0.54" }
-                    circle { cx: "204", cy: "138", r: "1.3", fill: "#d8b4fe", opacity: "0.38" }
-                }
-            }
-        }
 
         // Slow sunlit slats pouring diagonally across a warm studio room
         "sunday_morning" => {
@@ -1969,52 +1703,6 @@ pub fn render_mix_sleeve_art_for_layout(
             }
         }
 
-        "adventurous" | "deep_cuts" => {
-            let ag = format!("ms-{p}-adv-rg");
-            let ag_url = format!("url(#{ag})");
-            let bg_cx = if is_square { "50%" } else { "80%" };
-            let bg_cy = if is_square { "50%" } else { "34%" };
-            let motif_vb = if is_square {
-                "122 14 160 160"
-            } else {
-                "0 0 260 260"
-            };
-            rsx! {
-                svg {
-                    view_box: "0 0 260 260",
-                    preserve_aspect_ratio: "none",
-                    class: "absolute inset-0 w-full h-full",
-                    "aria-hidden": "true",
-                    defs {
-                        radialGradient { id: "{ag}", cx: "{bg_cx}", cy: "{bg_cy}", r: "60%",
-                            stop { offset: "0%", stop_color: "#e879f9", stop_opacity: "0.26" }
-                            stop { offset: "55%", stop_color: "#6366f1", stop_opacity: "0.10" }
-                            stop { offset: "100%", stop_color: "#000000", stop_opacity: "0" }
-                        }
-                    }
-                    rect { width: "260", height: "260", fill: "{ag_url}" }
-                }
-                svg {
-                    view_box: "{motif_vb}",
-                    preserve_aspect_ratio: "{motif_par}",
-                    class: "absolute inset-0 w-full h-full",
-                    "aria-hidden": "true",
-                    g { fill: "none", stroke: "#f0abfc",
-                        circle { cx: "202", cy: "94", r: "48", stroke_opacity: "0.20", stroke_width: "1", stroke_dasharray: "6 6" }
-                        circle { cx: "202", cy: "94", r: "28", stroke_opacity: "0.28", stroke_width: "1" }
-                        line { x1: "202", y1: "38", x2: "202", y2: "44", stroke_opacity: "0.34", stroke_width: "1", stroke_linecap: "round" }
-                        line { x1: "202", y1: "144", x2: "202", y2: "150", stroke_opacity: "0.34", stroke_width: "1", stroke_linecap: "round" }
-                        line { x1: "146", y1: "94", x2: "152", y2: "94", stroke_opacity: "0.34", stroke_width: "1", stroke_linecap: "round" }
-                        line { x1: "252", y1: "94", x2: "258", y2: "94", stroke_opacity: "0.34", stroke_width: "1", stroke_linecap: "round" }
-                    }
-                    path {
-                        d: "M202 64 Q204 92 232 94 Q204 96 202 124 Q200 96 172 94 Q200 92 202 64 Z",
-                        fill: "#f0abfc",
-                        opacity: "0.42",
-                    }
-                }
-            }
-        }
 
         // --- Seasonal Mixes ---
         // Minimalist anamorphic winter starlight & soft warm holiday bokeh spheres
@@ -2816,12 +2504,6 @@ pub fn render_mix_sleeve_art_for_layout(
         // --- Adaptive Daily Mixes & Specialty Worlds (warm dual-radial + vinyl ripple) ---
         s if s.starts_with("taste_island_") => {
             let (c1, c2, c3, base, cx1, cy1, cx2, cy2) = match s {
-                "taste_island_core_1" => ("#f472f4", "#a855f7", "#ffd166", "#1a0a2e", 24, 28, 78, 74),
-                "taste_island_core_2" => ("#00e58d", "#38bdf8", "#a78bfa", "#0c1b29", 74, 26, 26, 76),
-                "taste_island_core_3" => ("#fb923c", "#ffd166", "#f472f4", "#241122", 28, 72, 76, 28),
-                "taste_island_core_4" => ("#60a5fa", "#34d399", "#c084fc", "#0e1730", 72, 30, 28, 70),
-                "taste_island_core_5" => ("#c084fc", "#f472b6", "#38bdf8", "#1c0d34", 30, 32, 74, 72),
-                "taste_island_core_6" => ("#fb7185", "#f59e0b", "#c084fc", "#260d24", 72, 70, 26, 26),
                 "taste_island_specialty_musical" => ("#ffd166", "#fb7185", "#c084fc", "#270d26", 76, 28, 24, 72),
                 "taste_island_specialty_holiday" => ("#ffd166", "#34d399", "#fb7185", "#152324", 74, 30, 26, 72),
                 "taste_island_specialty_kids" => ("#38bdf8", "#33ffb0", "#ffd166", "#0e2232", 28, 30, 76, 70),
@@ -2951,7 +2633,7 @@ pub fn render_mix_sleeve_art_for_layout(
     }
 }
 
-/// Renders the full Mix Sleeve visual stage: static SVG artwork paired with a HiDPI
+/// Renders an illustration or a procedural drawing paired with a HiDPI
 /// `<canvas>` overlay managed by `mix_sleeve_animations.js`.
 ///
 /// The canvas stays completely idle (zero `requestAnimationFrame` work) until either
@@ -2963,18 +2645,17 @@ pub fn render_mix_sleeve_stage(
     is_active: bool,
     enable_hover: bool,
 ) -> Element {
+    let slug = if slug.trim().to_ascii_lowercase().starts_with("mix.custom.") {
+        "curated_mix"
+    } else {
+        slug
+    };
+    if let Some(art) = super::mix_illustrations::illustrated_sleeve(slug, is_active, enable_hover) {
+        return art;
+    }
     let normalized = normalize_mix_slug(slug);
-    if normalized.starts_with("taste_island_") || normalized == "time_capsules" {
-        return rsx! {
-            div {
-                class: "mix-sleeve-stage absolute inset-0 pointer-events-none",
-                "aria-hidden": "true",
-                div {
-                    class: "mix-sleeve-svg absolute inset-0",
-                    {render_mix_sleeve_art_for_layout(slug, id_prefix, layout)}
-                }
-            }
-        };
+    if (!is_active && !enable_hover) || normalized.starts_with("taste_island_") || normalized == "time_capsules" {
+        return procedural_sleeve(slug, id_prefix, layout);
     }
     let canonical = canonical_mix_sleeve_slug(slug);
     let layout_attr = match layout {
@@ -2989,7 +2670,7 @@ pub fn render_mix_sleeve_stage(
             "aria-hidden": "true",
             div {
                 class: "mix-sleeve-svg absolute inset-0",
-                {render_mix_sleeve_art_for_layout(slug, id_prefix, layout)}
+                {procedural_sleeve(slug, id_prefix, layout)}
             }
             canvas {
                 class: "mix-sleeve-canvas absolute inset-0 w-full h-full pointer-events-none",
@@ -3431,8 +3112,8 @@ mod tests {
     fn colliding_slugs_and_repeated_heroes_produce_zero_duplicate_svg_ids() {
         let mix_a = make_summary("my_mix", ContextualMixKind::Moment, false);
         let mix_b = make_summary("my-mix", ContextualMixKind::Moment, false);
-        let dup_a = make_summary("rainy_day", ContextualMixKind::Moment, false);
-        let dup_b = make_summary("rainy_day", ContextualMixKind::Moment, false);
+        let dup_a = make_summary("snow_day", ContextualMixKind::Moment, false);
+        let dup_b = make_summary("snow_day", ContextualMixKind::Moment, false);
 
         let mut dom = VirtualDom::new_with_props(
             |(mix_a, mix_b, dup_a, dup_b): (
@@ -3528,6 +3209,10 @@ mod tests {
             dom.rebuild_in_place();
             let html = dioxus_ssr::render(&dom);
 
+            if html.contains("<img") {
+                assert!(html.contains("object-cover") && !html.contains("<svg"), "{slug}: {html}");
+                continue;
+            }
             assert!(
                 html.contains("preserveAspectRatio=\"xMaxYMid meet\""),
                 "expected xMaxYMid meet for 260x260 motif `{slug}`: {html}"
@@ -3570,6 +3255,10 @@ mod tests {
             dom.rebuild_in_place();
             let html = dioxus_ssr::render(&dom);
 
+            if html.contains("<img") {
+                assert!(html.contains("object-cover") && !html.contains("<svg"), "{slug}: {html}");
+                continue;
+            }
             assert!(
                 html.contains("preserveAspectRatio=\"xMaxYMid meet\""),
                 "expected xMaxYMid meet for wide/seasonal motif `{slug}`: {html}"
@@ -3651,6 +3340,10 @@ mod tests {
             dom.rebuild_in_place();
             let html = dioxus_ssr::render(&dom);
 
+            if html.contains("<img") {
+                assert!(html.contains("object-cover") && !html.contains("<svg"), "{slug}: {html}");
+                continue;
+            }
             assert!(
                 html.contains("preserveAspectRatio=\"xMidYMid"),
                 "expected centered preserveAspectRatio=\"xMidYMid...\" for square sleeve `{slug}`: {html}"
@@ -3751,7 +3444,7 @@ mod tests {
     }
 
     #[test]
-    fn mix_sleeve_stage_omits_canvas_for_taste_islands_and_time_capsules() {
+    fn taste_islands_and_time_capsules_never_get_the_generic_motion_layer() {
         for slug in [
             "taste_island_core_1",
             "taste_island_specialty_musical",
@@ -3766,8 +3459,11 @@ mod tests {
             );
             dom.rebuild_in_place();
             let html = dioxus_ssr::render(&dom);
-            assert!(html.contains("mix-sleeve-stage"), "slug={slug}: {html}");
-            assert!(html.contains("<svg"), "slug={slug}: {html}");
+            if slug == "taste_island_core_1" {
+                assert!(html.contains("data-mix-motion="), "slug={slug}: {html}");
+            } else {
+                assert!(html.contains("<svg") && !html.contains("<canvas"), "slug={slug}: {html}");
+            }
             assert!(
                 !html.contains("mix-sleeve-canvas"),
                 "slug={slug} must not mount generic curated_mix canvas overlay: {html}"
@@ -3973,6 +3669,20 @@ mod tests {
             !html_pending.contains("animate-pulse"),
             "Idle pending card must not pulse: {html_pending}"
         );
+    }
+
+    #[test]
+    fn dotted_daily_keys_keep_their_section_and_badges_without_metadata() {
+        let core = make_summary("mix.taste_island.core.4", ContextualMixKind::Moment, false);
+        let kids = make_summary("mix.taste_island.specialty.kids", ContextualMixKind::Moment, false);
+        let groups = partition_discover_mixes(&[core.clone(), kids.clone()]);
+        assert_eq!(groups.core_daily_mixes, vec![core.clone()]);
+        assert_eq!(groups.specialty_daily_mixes, vec![kids.clone()]);
+        let t = active_translator();
+        for (mix, tag) in [(core, t.mix_badge_daily_mix()), (kids, t.mix_badge_specialty())] {
+            assert_eq!(format_mix_sleeve_tag_localized(&mix, t), tag);
+            assert_eq!(crate::i18n::format_mix_window_badge_localized(&mix, t).as_deref(), Some(tag));
+        }
     }
 
     #[test]

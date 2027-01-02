@@ -59,7 +59,10 @@ func isSeasonal(_ mix: FfiPlaylist) -> Bool { kind(mix) == .seasonal }
 
 /// The server writes the same mix as `rainy_day`, `rainy-day` or `mix.moment.rainy_day`.
 func plainSlug(_ slug: String) -> String {
-    var slug = slug.lowercased().replacingOccurrences(of: "-", with: "_")
+    var slug = slug.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().replacingOccurrences(of: "-", with: "_")
+    if slug.hasPrefix("mix.taste_island.") {
+        return String(slug.dropFirst(4)).replacingOccurrences(of: ".", with: "_")
+    }
     let parts = slug.split(separator: ".", maxSplits: 2)
     if parts.count == 3, parts[0] == "mix" { slug = String(parts[2]) }
     return slug
@@ -121,7 +124,7 @@ private func rollingPlace(_ mix: FfiPlaylist) -> Int {
     }
 }
 
-private func number(_ mix: FfiPlaylist) -> Int { Int((mix.slug ?? "").split(separator: "_").last ?? "") ?? .max }
+private func number(_ mix: FfiPlaylist) -> Int { Int(plainSlug(mix.slug ?? "").split(separator: "_").last ?? "") ?? .max }
 private func decadeStart(_ mix: FfiPlaylist) -> Int { Int(decadeName(mix.slug ?? "").dropLast()) ?? .max }
 
 extension Array {

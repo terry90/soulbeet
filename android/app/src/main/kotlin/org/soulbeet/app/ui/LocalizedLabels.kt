@@ -215,7 +215,21 @@ internal fun ContextualMixUi.localizedPreparationStatusLabel(): String? {
 }
 
 @Composable
+internal fun momentBadge(slug: String?): String {
+    val key = normalizeMixSlug(slug.orEmpty())
+    return stringResource(
+        when {
+            key.startsWith("taste_island_specialty_") -> R.string.mix_badge_specialty
+            key.startsWith("taste_island_") -> R.string.mix_badge_daily_mix
+            else -> R.string.android_mix_badge_moment
+        },
+    )
+}
+
+@Composable
 internal fun localizedMixSleeveTag(mix: ContextualMixUi): String {
+    if (mix.isSpecialtyTasteIsland) return stringResource(R.string.mix_badge_specialty)
+    if (mix.isTasteIsland) return stringResource(R.string.mix_badge_daily_mix)
     val slug = normalizeMixSlug(mix.slug)
     return when {
         slug == "decade_80s" -> "1980S"
