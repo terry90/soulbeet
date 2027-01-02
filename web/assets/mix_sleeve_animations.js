@@ -2590,7 +2590,81 @@
     : null;
   let reducedMotion = Boolean(reducedMql && reducedMql.matches);
 
+  // A small, shared keyframe track overlays each illustrated sleeve. Keep the
+  // JPEG on screen even when the network is down or motion is disabled.
+  const tracks = new Map();
+
+  function loadTrack(entry) {
+    const url = entry.motion;
+    if (entry.loading) return;
+    entry.loading = true;
+    if (!tracks.has(url)) {
+      tracks.set(url, fetch(url).then(response => {
+        if (!response.ok) throw new Error("Sleeve motion unavailable");
+        return response.json();
+      }));
+    }
+    tracks.get(url).then(layers => {
+      if (entry.motion !== url || !registry.has(entry.canvas)) return;
+      entry.loading = false;
+      entry.layers = layers;
+      reconcileEntry(entry);
+    }).catch(() => {
+      tracks.delete(url);
+      if (entry.motion === url) entry.loading = false;
+    });
+  }
+
+  function drawHighlights(ctx, layers, cw, ch, seconds, strength) {
+    // Match object-fit: cover on the original 600 by 400 illustration.
+    const scale = Math.max(cw / 600, ch / 400);
+    ctx.translate((cw - 600 * scale) / 2, (ch - 400 * scale) / 2);
+    ctx.scale(scale, scale);
+    const degree = Math.PI / 180;
+    for (const layer of layers) {
+      const phase = (seconds / layer.seconds + (layer.offset || 0)) % 1;
+      const keys = layer.keys;
+      let i = 1;
+      while (i < keys.length - 1 && phase > keys[i][0]) i++;
+      const a = keys[i - 1], b = keys[i];
+      const t = (phase - a[0]) / (b[0] - a[0]);
+      const value = n => a[n] + t * (b[n] - a[n]);
+      const rx = value(3), ry = value(4), alpha = value(6);
+      if (alpha <= 0 || rx <= 0 || ry <= 0) continue;
+
+      ctx.save();
+      ctx.translate(value(1), value(2));
+      ctx.rotate(value(5) * degree);
+      ctx.globalAlpha = strength * alpha;
+      ctx.fillStyle = layer.color;
+      if (layer.shape === "glow") {
+        ctx.scale(rx, ry);
+        const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
+        glow.addColorStop(0, layer.color);
+        glow.addColorStop(1, layer.color + "00");
+        ctx.fillStyle = glow;
+        ctx.fillRect(-1, -1, 2, 2);
+      } else if (layer.shape === "box") {
+        ctx.fillRect(-rx, -ry, 2 * rx, 2 * ry);
+      } else if (layer.shape === "arc") {
+        ctx.lineWidth = layer.width;
+        ctx.lineCap = "round";
+        ctx.strokeStyle = layer.color;
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx, ry, 0, layer.start * degree, (layer.start + layer.sweep) * degree);
+        ctx.stroke();
+      } else {
+        ctx.beginPath();
+        ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+
   function sizeCanvas(entry) {
+    if (entry.motion && !entry.layers) return false;
     const rect = entry.canvas.getBoundingClientRect();
     const cw = Math.round(rect.width);
     const ch = Math.round(rect.height);
@@ -2627,6 +2701,12 @@
     if (!ctx || !cw || !ch) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cw, ch);
+    if (entry.motion) {
+      if (!forceReduced && motionScale > 0 && entry.layers) {
+        drawHighlights(ctx, entry.layers, cw, ch, tSec, motionScale);
+      }
+      return;
+    }
     const renderer = RENDERERS[entry.slug] || RENDERERS.curated_mix;
     renderer(ctx, cw, ch, entry.isSquare, tSec, Boolean(forceReduced), motionScale);
   }
@@ -2735,7 +2815,15 @@
     const nextSquare = ds.mixLayout === "square";
     const nextActive = ds.mixActive === "true";
     const nextHover = ds.mixHover === "true";
-    const visualChanged = nextSlug !== entry.slug || nextSquare !== entry.isSquare;
+    const motionChanged = entry.motion !== ds.mixMotion;
+    const visualChanged = motionChanged || nextSlug !== entry.slug || nextSquare !== entry.isSquare;
+    if (motionChanged) {
+      entry.motion = ds.mixMotion;
+      entry.layers = null;
+      entry.loading = false;
+      entry.hasSize = false;
+      if (entry.painted) entry.canvas.width = 0;
+    }
 
     entry.slug = nextSlug;
     entry.isSquare = nextSquare;
@@ -2790,7 +2878,7 @@
         if (entry.stage) delete entry.stage.dataset.animating;
         if (runningSet.size === 0) stopLoop();
       }
-      if (reducedMotion && entry.painted && entry.elapsedSec !== 0) {
+      if ((reducedMotion || entry.motion) && entry.painted && entry.elapsedSec !== 0) {
         entry.elapsedSec = 0;
         paintEntry(entry, 0);
       }
@@ -2801,6 +2889,10 @@
     entry.wantActive = want;
 
     if (want) {
+      if (entry.motion && !entry.layers) {
+        loadTrack(entry);
+        return;
+      }
       if (!entry.painted && !paintEntry(entry, entry.elapsedSec)) return;
       if (!entry.inLoop) {
         entry.inLoop = true;
@@ -3022,7 +3114,7 @@
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ["data-mix-active", "data-mix-sleeve", "data-mix-layout", "data-mix-hover", "data-canvas-ready"]
+        attributeFilter: ["data-mix-active", "data-mix-sleeve", "data-mix-layout", "data-mix-hover", "data-mix-motion", "data-canvas-ready"]
       });
       scanAll();
     };

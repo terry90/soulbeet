@@ -26,7 +26,7 @@ struct MixCard: View {
                 .frame(width: width, alignment: .leading)
                 .frame(maxWidth: shape == .strip ? .infinity : nil, maxHeight: shape == .strip ? nil : .infinity, alignment: .leading)
                 .background {
-                    if shape != .strip, let slug = mix.slug { MixIllustration(slug: slug).clipShape(corner) }
+                    if shape != .strip, let slug = mix.slug { MixIllustration(slug: slug, active: services.sign(of: mix) == .pause).clipShape(corner) }
                 }
                 .background(style.gradient, in: corner)
                 .overlay { corner.strokeBorder(style.border) }

@@ -47,8 +47,8 @@ fn MixSleeveAnimationAsset() -> Element {
 pub fn StudioAssets(#[props(default = true)] include_mix_animations: bool) -> Element {
     use_asset_handler("studio-sleeves", move |request, responder| {
         let response = match ui::studio_sleeve(request.uri().path()) {
-            Some(bytes) => HttpResponse::builder()
-                .header(header::CONTENT_TYPE, "image/jpeg")
+            Some((mime, bytes)) => HttpResponse::builder()
+                .header(header::CONTENT_TYPE, mime)
                 .body(bytes.to_vec()),
             None => HttpResponse::builder().status(StatusCode::NOT_FOUND).body(Vec::new()),
         };

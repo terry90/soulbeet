@@ -168,7 +168,7 @@ pub fn MomentSleeveCard(
             div {
                 class: "absolute inset-0 overflow-hidden rounded-[15px] pointer-events-none",
                 aria_hidden: "true",
-                {illustrated_sleeve(&mix.slug, || {
+                {illustrated_sleeve(&mix.slug, is_active, true, || {
                     render_mix_sleeve_stage(&mix.slug, &art_prefix, MixSleeveLayout::Wide, is_active, true)
                 })}
                 div {
@@ -237,6 +237,7 @@ pub fn DailyMixCard(
 
     rsx! {
         article {
+            "data-mix-sleeve-host": "true",
             class: "group relative rounded-[15px] bg-beet-surface-low border transition-[border-color] duration-150 overflow-hidden flex flex-col text-left min-w-0{active_ring} {class}",
             style: "border-color:{theme.border};",
 
@@ -251,7 +252,7 @@ pub fn DailyMixCard(
                 div {
                     class: "absolute inset-0 pointer-events-none",
                     aria_hidden: "true",
-                    {illustrated_sleeve(&mix.slug, || render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Wide))}
+                    {illustrated_sleeve(&mix.slug, is_active, true, || render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Wide))}
                 }
                 div {
                     class: "absolute inset-0 pointer-events-none",
@@ -662,13 +663,14 @@ pub fn MixSheetPreviewModal(
                             rsx! {
                                 article {
                                     key: "sheet-sleeve-{mix.slug}",
+                                    "data-mix-sleeve-host": "true",
                                     class: "group relative {card_min_h} rounded-[13px] border flex flex-col justify-between p-3.5 text-left transition-[border-color] duration-150 min-w-0 overflow-hidden",
                                     style: "background:{theme.background};border-color:{theme.border};{border_style}",
 
                                     div {
                                         class: "absolute inset-0 overflow-hidden rounded-[13px] pointer-events-none",
                                         aria_hidden: "true",
-                                        {illustrated_sleeve(&mix.slug, || render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Wide))}
+                                        {illustrated_sleeve(&mix.slug, player.mix_in_player(&mix.slug).pauses(), true, || render_mix_sleeve_art_for_layout(&mix.slug, &art_prefix, MixSleeveLayout::Wide))}
                                         div {
                                             class: "absolute inset-0",
                                             style: "background:linear-gradient(180deg, rgba(11, 4, 20, 0.22) 0%, rgba(11, 4, 20, 0.42) 50%, rgba(11, 4, 20, 0.82) 100%);",

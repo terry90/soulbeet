@@ -5,6 +5,9 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -795,7 +798,12 @@ fun MixSleeveBackdrop(
             else -> null
         }
         if (illustration != null) {
-            Image(painterResource(illustration), null, modifier, contentScale = ContentScale.Crop)
+            Box(modifier.clipToBounds()) {
+                Image(painterResource(illustration), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                AnimatedVisibility(isActive, Modifier.matchParentSize(), enter = fadeIn(), exit = fadeOut()) {
+                    if (!rememberIsReducedMotionEnabled()) SleeveMotion(illustration)
+                }
+            }
             return
         }
     }

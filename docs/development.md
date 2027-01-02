@@ -84,6 +84,12 @@ The player sends qualifying previews to Soulbeet even with direct streaming. The
 - With a preview queued offline, turn history off and on from another device. Reconnect twice. The old play must stay unsent and a simultaneous favorite or rating must sync. Check `pending_discovery_plays` separately from `mutation_outbox`. Repeat with a different login and an older server.
 - On Android, try metered Wi-Fi and a full audio cache. Attempt to lower the limit below the size of manual downloads. Verify the app rejects the reduction and leaves the previous limit in place. Upgrade a device already over budget and check that downloads pause while saved songs remain playable. Include a shared folder containing an unrelated file.
 
+### Checking illustrated mix covers
+
+The JPEGs in `ui/assets/sleeves/drawable-nodpi` and the matching JSON files in `ui/assets/sleeve_motion` are shared across clients. Draw the layers in order on a 600 × 400 canvas, with the same centered crop as the image. Each key holds `[phase, x, y, radiusX, radiusY, degrees, opacity]`. Interpolate linearly between keys at `(elapsed / seconds + offset) % 1`. Angles run clockwise. Arcs use `start` and `sweep` in degrees and a stroke `width` in artwork pixels. All layers repeat together after 12 seconds.
+
+Check the narrow card, square cover and wide header. Play one mood and select another. The first card should keep moving and the second should get the selection border. Pause and move the pointer and keyboard focus away. The image should match its resting state. Switch on reduced motion while a card is playing and check again. In the browser, `window.__soulbeetMixAnim.stats()` reports the number of running canvases.
+
 ### Verifying shared playback controls
 
 Use three test accounts on the same server. Give the owner and member different libraries and a player with the same name on each account. Leave the third account without access.

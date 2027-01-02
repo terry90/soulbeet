@@ -123,7 +123,7 @@ pub fn MoodCard(
             class: "relative h-[104px] min-w-0 rounded-[14px] border",
             style: "background:{theme.background};border-color:{theme.border};",
             div { class: "absolute inset-0 overflow-hidden rounded-[13px] pointer-events-none", "aria-hidden": "true",
-                {illustrated_sleeve(sleeve, || {
+                {illustrated_sleeve(sleeve, now.pauses(), true, || {
                     render_mix_sleeve_stage(sleeve, &format!("mood-{sleeve}"), MixSleeveLayout::Wide, false, true)
                 })}
                 div {

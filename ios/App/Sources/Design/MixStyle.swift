@@ -33,12 +33,14 @@ func mixStyle(_ slug: String) -> MixStyle { styles[plainSlug(slug)] ?? otherStyl
 /// Some sleeves also have a full-bleed illustration. Keep the mix colors behind it.
 struct MixIllustration: View {
     let slug: String
+    let active: Bool
 
     var body: some View {
         if let image = UIImage(named: "sleeve_\(plainSlug(slug)).jpg") {
             GeometryReader { bounds in
                 Image(uiImage: image).resizable().scaledToFill()
                     .frame(width: bounds.size.width, height: bounds.size.height).clipped()
+                    .overlay { SleeveMotion(name: plainSlug(slug), active: active).id(slug) }
                     .overlay(LinearGradient(colors: [.black.opacity(0.14), .black.opacity(0.84)], startPoint: .top, endPoint: .bottom))
             }
             .accessibilityHidden(true)

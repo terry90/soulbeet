@@ -475,7 +475,7 @@ private fun LivingMixCard(
                         MixSleeveBackdrop(
                             slug = mix.slug,
                             layout = MixSleeveLayout.SQUARE,
-                            isActive = false,
+                            isActive = playing,
                             accentOverride = customAccent,
                             modifier = Modifier.size(56.dp),
                         )

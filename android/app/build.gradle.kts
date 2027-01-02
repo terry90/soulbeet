@@ -105,6 +105,7 @@ android {
     }
 
     sourceSets["main"].res.srcDir("../../ui/assets/sleeves")
+    sourceSets["main"].assets.srcDir("../../ui/assets/sleeve_motion")
     sourceSets["main"].resources.srcDir("../../lib/shared/resources")
 
     packaging {

@@ -26,11 +26,15 @@ Mixes, radio and Endless share a copy of each listener's Navidrome library for 4
 
 When a linked library cannot be read, the server reports a failed refresh. Desktop and Android keep the previous mixes, pins and downloaded tracks until they receive a complete list.
 
+### Illustrated covers
+
+Quick moods and some mixes have moving artwork. On web and desktop, hover over a card or reach it with the keyboard to preview the motion. The playing card keeps moving after you leave it. On iPhone, the selected mood moves while you adjust your mix. Turn on reduced motion in your device settings to keep the artwork still.
+
 ### Play a Mood
 
 **Play a Mood** lets you shape an instant listening session from your own library without waiting on a download or manually building a playlist:
 
-- **Quick moods:** Four built-in presets (`Late Night Calm`, `Upbeat & Sunny`, `Focus Instrumental`, `Deep Cuts`). The card fills in its filters, and the round play button on the card starts it right away. Android Auto offers the same four under **Radio**.
+- **Quick moods:** Four built-in presets (`Late Night Calm`, `Upbeat & Sunny`, `Focus Instrumental`, `Deep Cuts`). Select a card to fill in its filters. On web, desktop and Android, the pink border marks your choice and the round button starts or pauses that mood. On iPhone, use **Play mix** below the filters. Android Auto offers the same four under **Radio**.
 - **Interactive mixer controls:** Dial in energy (`0` to `100`), pace in BPM (`30` to `260`), tactile feel chips (`Acoustic`, `Instrumental`, `Vocals`, `Chill`, `Warm`, `Upbeat`, `Danceable`, `Moody`, `Late Night`, `Intimate`, plus `Melancholic`, `Party`, and `High Energy`), styles/genres, release era/decades, and library rotation (`All Library`, `Favorites`, `Unheard`, `Rediscover`).
 - **Match count and preview:** Filters evaluate in memory via `POST /api/vibe/preview` (capabilities and facets via `GET /api/vibe/capabilities`), returning exact track counts and a playable preview. The count always belongs to the filters on screen: while a new one is on its way, or when it could not load, **Play mix** waits and the last count is named as such. **Play mix** starts up to 50 songs.
 - **Save as a Living Mix:** Save any session directly into your personal Living Mixes via `POST /api/vibe/save-mix`.

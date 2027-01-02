@@ -404,7 +404,7 @@ pub fn MixDetailPage(slug: String) -> Element {
                             div {
                                 class: "absolute inset-0 overflow-hidden rounded-[16px] pointer-events-none",
                                 aria_hidden: "true",
-                                {illustrated_sleeve(&summary.slug, || render_mix_sleeve_stage(
+                                {illustrated_sleeve(&summary.slug, true, false, || render_mix_sleeve_stage(
                                     &summary.slug,
                                     &format!("mix-hdr-{}", summary.slug),
                                     MixSleeveLayout::Wide,

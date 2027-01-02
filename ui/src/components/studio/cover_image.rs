@@ -102,7 +102,7 @@ pub fn PlaylistArtwork(
                 "data-mix-sleeve-host": "true",
                 class: "relative w-full h-full overflow-hidden flex items-center justify-center",
                 style: "background: {theme.background};",
-                {illustrated_sleeve(slug, || render_mix_sleeve_stage(
+                {illustrated_sleeve(slug, is_active, enable_hover, || render_mix_sleeve_stage(
                     slug,
                     &svg_id_prefix,
                     MixSleeveLayout::Square,

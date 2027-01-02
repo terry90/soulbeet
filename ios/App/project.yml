@@ -24,6 +24,10 @@ targets:
         buildPhase: resources
         type: group
         includes: ["*.jpg"]
+      - path: ../../ui/assets/sleeve_motion
+        buildPhase: resources
+        type: group
+        includes: ["*.json"]
       - path: PrivacyInfo.xcprivacy
         buildPhase: resources
       # Shown in Settings.
