@@ -5,7 +5,14 @@ import SwiftUI
 struct NotificationsScreen: View {
     @Environment(AppServices.self) private var services
     @Environment(\.dismiss) private var dismiss
-    @State private var path: [String] = []
+    @State private var path: [String]
+    private let opened: ShareAlerts.OpenedShare?
+
+    /// With the music of a tapped alert in front.
+    init(opened: ShareAlerts.OpenedShare? = nil) {
+        self.opened = opened
+        _path = State(initialValue: opened.map { [$0.batchID] } ?? [])
+    }
 
     var body: some View {
         let inbox = services.inbox
@@ -44,7 +51,10 @@ struct NotificationsScreen: View {
             }
             .navigationDestination(for: String.self) { batch in SharedMusicScreen(batchID: batch) { dismiss() } }
         }
-        .task { await inbox.refresh() }
+        .task {
+            await inbox.refresh()
+            if let opened { await inbox.markRead(opened.id) }
+        }
     }
 
     private func row(_ item: FfiUserNotification, isOff: Bool) -> some View {

@@ -36,20 +36,32 @@ struct CoreStoreTests {
         try store.deleteEverything()
     }
 
-    /// Up to 0.6.2 there was a limit to choose, and it may still be saved.
-    @Test(arguments: [nil, 2_147_483_648] as [UInt64?])
-    func onlyThePhoneLimitsDownloads(saved: UInt64?) async throws {
+    /// Up to 0.6.2 there was another limit to choose, and it may still be saved. It must not come back by itself.
+    @Test(arguments: [(nil, UInt64(Int64.max)), ("storageLimit", UInt64(Int64.max)), ("musicLimit", 2_000_000_000)] as [(String?, UInt64)])
+    func opensWithTheChosenLimit(key: String?, limit: UInt64) async throws {
         let name = folder.lastPathComponent
         defer {
             try? FileManager.default.removeItem(at: folder)
             UserDefaults().removePersistentDomain(forName: name)
         }
-        if let saved { UserDefaults(suiteName: name)?.set(saved, forKey: "storageLimit") }
+        if let key { UserDefaults(suiteName: name)?.set(key == "musicLimit" ? 2 : 2_147_483_648, forKey: key) }
         var store = store
         store.settings = name
         let core = try await store.open(session)
-        #expect(try await core.cachePolicy().maxBytes == UInt64(Int64.max))
+        #expect(try await core.cachePolicy().maxBytes == limit)
         try await core.shutdown()
+    }
+
+    /// The switch for seasonal mixes is a download without songs, so it has to last like the others.
+    @Test func keepsTheSwitchForSeasonalMixes() async throws {
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let core = try await store.open(session)
+        #expect(try await core.pin(target: .seasonalMixes).isEmpty)
+        try await core.shutdown()
+        let next = try await store.open(session)
+        #expect(try await next.listPinnedTargets().map(\.target) == [.seasonalMixes])
+        #expect(try await next.pendingManualPinTracks(target: .seasonalMixes).missing.isEmpty)
+        try await next.shutdown()
     }
 
     @Test func opensWithOfflineOnly() async throws {

@@ -26,8 +26,11 @@ struct CountedIcon: View {
 
     var body: some View {
         // The bar has a fixed height, so the icon does not grow with the text.
-        Image(systemName: icon).font(.system(size: 20))
-            .overlay(alignment: .topTrailing) { CountBadge(count: count).fixedSize().offset(x: 10, y: -9) }
+        // The number stays inside the glass around the buttons. A wider one covers no more of the icon.
+        Image(systemName: icon).font(.system(size: 18))
+            .overlay(alignment: .topTrailing) {
+                CountBadge(count: count).fixedSize().alignmentGuide(.trailing) { $0[.leading] + 8 }.offset(y: -5)
+            }
             .frame(minWidth: 44, minHeight: 44).contentShape(.rect)
     }
 }

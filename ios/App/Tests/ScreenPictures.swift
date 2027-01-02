@@ -19,9 +19,12 @@ final class Stage {
     let account: Account
     private let folder = URL.temporaryDirectory.appending(path: "Stage-\(UUID().uuidString)")
     private(set) var window: UIWindow?
+    let alerts = FakeAlerts()
+    let places = FakePlaces()
 
     init(
-        look: Look = .glass, pages: [String: String] = [:], noticeTime: Duration = .seconds(4), deleteUndoTime: Duration = .seconds(5),
+        look: Look = .glass, pages: [String: String] = [:], refusals: [String: StubServer.Reply] = [:],
+        noticeTime: Duration = .seconds(4), deleteUndoTime: Duration = .seconds(5),
         prepare: (inout FakeCore.Answers) -> Void = { _ in }
     ) async throws {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -36,7 +39,7 @@ final class Stage {
         try store.save(SavedSession(account: account, token: "old", renewedAt: .now, isLeaving: false))
         let settings = AppSettings()
         settings.lookChoice = look
-        let website = StubServer { .init(body: pages[$0.url.path()] ?? "<html></html>") }
+        let website = StubServer { refusals[$0.url.path()] ?? .init(body: pages[$0.url.path()] ?? "<html></html>") }
         services = AppServices(
             session: SessionService(
                 store: store, cores: FakeCores(core),
@@ -44,7 +47,8 @@ final class Stage {
                 stepLimit: .milliseconds(200)), settings: settings, choices: nil,
             engine: engine, finder: CastFinder(looks: false),
             speaker: { [speaker] _ in speaker }, route: AudioRoute(outputs: { [outputs] in outputs.now }, again: .zero), picked: PickedLyrics(), past: TransferMemory(), phone: phone, silence: silence,
-            clipOutput: clipOutput, network: StubServer.configuration, noticeTime: noticeTime, deleteUndoTime: deleteUndoTime)
+            clipOutput: clipOutput, network: StubServer.configuration, alerts: alerts, places: places,
+            noticeTime: noticeTime, deleteUndoTime: deleteUndoTime)
         core.answers.streams = website.url
         await services.session.start()
         // A sync that is held never ends.
@@ -179,6 +183,17 @@ final class Stage {
         }
     }
 
+    /// The rows at the top of a page that the glass around the buttons covers, and those of the green number on it.
+    func glassAndNumber() throws -> (glass: ClosedRange<Int>, number: ClosedRange<Int>) {
+        let (bytes, width, _) = try pixels()
+        func color(_ x: Int, _ y: Int) -> [Int] { (0..<3).map { Int(bytes[(y * width + x) * 4 + $0]) } }
+        let (rows, columns) = (40..<120, width / 2..<width)
+        let canvas = color(width / 2, 44)
+        let glass = rows.filter { y in columns.count { x in zip(color(x, y), canvas).contains { abs($0 - $1) > 12 } } > 90 }
+        let number = rows.filter { y in columns.contains { x in let c = color(x, y); return c[0] < 80 && c[1] > 200 } }
+        return (try #require(glass.first)...(try #require(glass.last)), try #require(number.first)...(try #require(number.last)))
+    }
+
     /// How many bright points this picture has from the first row that differs in the other one.
     func brightPointsFromTheFirstChange(to other: [UInt8]) throws -> Int {
         let (bytes, width, _) = try pixels()
@@ -294,6 +309,18 @@ struct ScreenPictures {
         navigator.select(area)
         try await stage.show(MainScreen(account: stage.account, navigator: navigator))
         try stage.save("\(area)-\(look)")
+    }
+
+    @Test(arguments: Look.allCases, [3, 12])
+    func theUnreadNumberStaysInsideTheGlass(look: Look, count: Int) async throws {
+        let stage = try await Stage(look: look) { $0.notifications = (0..<count).map { .share("n\($0)") } }
+        await stage.services.inbox.refresh()
+        try await stage.show(MainScreen(account: stage.account))
+        try stage.save("home-unread-\(count)-\(look)")
+        // Classic has no glass.
+        guard look == .glass else { return }
+        let (glass, number) = try stage.glassAndNumber()
+        #expect(number.lowerBound >= glass.lowerBound + 3, "\(glass) \(number)")
     }
 
     /// Right after signing in there is nothing to show yet.
@@ -482,7 +509,6 @@ struct ScreenPictures {
             if name == "songs", look == .classic {
                 #expect((try stage.edge(at: 0.88) == [0, 0, 0]) == (theme == .pureBlack))
             }
-            if name == "settings" { _ = try stage.coveredAtTheEnd(); try await stage.settle() }
             try stage.save("theme-\(name)-\(theme)-\(look)")
         }
     }
@@ -1217,8 +1243,74 @@ struct SheetPictures {
             #expect(try stage.overflow().width <= 0.5, "\(name)")
             try stage.save("mixes-\(name)-\(look)-\(size)")
         }
-        try await page("rows", CardList { Section { MixSettingsRows() } })
         try await page("one", MixPage(mix: mix))
+        var short = mix
+        (short.days, short.name) = (7, " ")
+        try await page("wrong", MixPage(mix: short))
+        await stage.services.mixSettings.turn(.mix("balanced"), on: false)
+        try await page("last", DiscoverySettings())
+        stage.core.answers.mixReadError = .Http(detail: "")
+        try await page("failed", DiscoverySettings())
+        try await page("one-failed", MixPage(mix: mix))
+    }
+
+    /// What a screen reader finds, and can press.
+    private func element(in parent: NSObject, _ fits: @escaping (NSObject) -> Bool) -> NSObject? {
+        if parent.isAccessibilityElement, fits(parent) { return parent }
+        let inside = (parent.accessibilityElements as? [NSObject] ?? []) + ((parent as? UIView)?.subviews ?? [])
+        return inside.lazy.compactMap { element(in: $0, fits) }.first
+    }
+
+    /// Also when nothing would be lost: signing in again takes a moment.
+    @Test(arguments: Look.allCases, [0, 2])
+    func disconnectingAsksFirst(look: Look, downloads: Int) async throws {
+        try nameButtons(true)
+        defer { try? nameButtons(false) }
+        let stage = try await Stage(look: look) { $0.downloads = downloads }
+        try await stage.show(NavigationStack { AccountSettings(account: stage.account) })
+        let window = try #require(stage.window)
+        let button = try #require(element(in: window) { $0.accessibilityLabel == SettingsWord.disconnect.text })
+        #expect(button.accessibilityActivate())
+        try await stage.settle()
+        #expect(stage.services.session.state == .signedIn(stage.account))
+        try stage.save("disconnect-\(downloads)-\(look)")
+        let windows = (window.windowScene?.windows ?? [window]).reversed()
+        #expect(windows.contains { element(in: $0) { $0.accessibilityLabel == SettingsWord.aboutDisconnect.text } != nil })
+        let leave = try #require(windows.lazy.compactMap { element(in: $0) { $0.accessibilityLabel == SettingsWord.disconnectNow.text && $0.accessibilityTraits.contains(.button) } }.first)
+        #expect(leave.accessibilityActivate())
+        for _ in 0..<200 where stage.services.session.state != .signedOut { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(stage.services.session.state == .signedOut)
+    }
+
+    /// The words of a mix lead to its page. Its switch asks before it stops the mix.
+    @Test(arguments: Look.allCases)
+    func aMixHasAPageAndASwitch(look: Look) async throws {
+        try nameButtons(true)
+        defer { try? nameButtons(false) }
+        let stage = try await Stage(look: look) { $0.mixSettings = .fake() }
+        await stage.services.mixSettings.load()
+        try await stage.show(NavigationStack { DiscoverySettings() })
+        func stack(in controller: UIViewController?) -> UINavigationController? {
+            controller as? UINavigationController ?? controller?.children.lazy.compactMap(stack).first
+        }
+        let window = try #require(stage.window)
+        let pages = try #require(stack(in: window.rootViewController))
+        let words = try #require(element(in: window) { $0.accessibilityLabel?.hasPrefix("Fresh Mix, 10 songs") == true })
+        #expect(words.accessibilityActivate())
+        try await stage.settle()
+        #expect(pages.viewControllers.count == 2 && pages.topViewController?.navigationItem.title == "Fresh Mix")
+        pages.popViewController(animated: false)
+        try await stage.settle()
+        let choice = try #require(element(in: window) { $0.accessibilityLabel == "Fresh Mix" })
+        #expect(choice.accessibilityActivate())
+        try await stage.settle()
+        #expect(pages.viewControllers.count == 1 && stage.core.answers.sentMixes.isEmpty)
+        try stage.save("mixes-question-\(look)")
+        let windows = (window.windowScene?.windows ?? [window]).reversed()
+        let stop = try #require(windows.lazy.compactMap { element(in: $0) { $0.accessibilityLabel == SettingsWord.turnOff.text && $0.accessibilityTraits.contains(.button) } }.first)
+        #expect(stop.accessibilityActivate())
+        for _ in 0..<100 where stage.core.answers.sentMixes.isEmpty { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(stage.core.answers.sentMixes.first?.updated.mixes.map(\.enabled) == [true, false, false])
     }
 
     /// Choosing a playlist for songs, and one with songs that can be taken out.
@@ -1487,16 +1579,245 @@ struct SheetPictures {
     @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
     func settings(look: Look, size: DynamicTypeSize) async throws {
         let stage = try await Stage(look: look) {
+            $0.mixSettings = .fake()
+            $0.history = FfiDiscoveryHistory(server: "", userId: "u1", sessionId: "s", enabled: false, generation: 1)
             $0.endlessState = FfiEndlessState(
                 settings: FfiEndlessSettings(
                     enabled: true, feel: .balanced, batchSize: 5, triggerRemaining: 2, includeDiscovery: false), sync: .conflict)
         }
-        try await stage.show(SettingsScreen(account: stage.account), size: size)
+        let pages: [(String, AnyView)] = [
+            ("home", AnyView(SettingsScreen(account: stage.account))),
+            ("search", AnyView(SettingsScreen(account: stage.account, words: "down"))),
+            ("nothing", AnyView(SettingsScreen(account: stage.account, words: "xylophone"))),
+            ("general", AnyView(NavigationStack { GeneralSettings() })), ("library", AnyView(NavigationStack { LibrarySettings() })),
+            ("downloads", AnyView(NavigationStack { DownloadSettings() })),
+            ("discovery", AnyView(NavigationStack { DiscoverySettings() })),
+            ("history", AnyView(NavigationStack { HistorySettings() })),
+            ("account", AnyView(NavigationStack { AccountSettings(account: stage.account) })),
+            ("password", AnyView(NavigationStack { PasswordScreen() })),
+            ("volume", AnyView(NavigationStack { VolumeSettings() })), ("queue", AnyView(NavigationStack { QueueSettings() })),
+            ("advanced", AnyView(NavigationStack { AdvancedSettings() })), ("about", AnyView(NavigationStack { AboutPage() })),
+        ]
+        for (name, page) in pages {
+            try await stage.show(page, size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-\(name)-\(look)-\(size)")
+        }
+        for (name, sync) in [("fine", FfiEndlessSync.current), ("offline", .offline), ("failed", .failed)] {
+            stage.core.answers.endlessState.sync = sync
+            for (page, view) in [("general", AnyView(NavigationStack { GeneralSettings() })), ("queue", AnyView(NavigationStack { QueueSettings() }))] {
+                try await stage.show(view, size: size)
+                #expect(try stage.overflow().width <= 0.5, "\(page) \(name)")
+                try stage.save("settings-\(page)-\(name)-\(look)-\(size)")
+            }
+        }
+        try await stage.show(NavigationStack { AdvancedSettings(changedOnly: true) }, size: size)
         #expect(try stage.overflow().width <= 0.5)
-        try stage.save("settings-\(look)-\(size)")
-        _ = try stage.coveredAtTheEnd()
+        try stage.save("settings-advanced-unchanged-\(look)-\(size)")
+        stage.services.connection.settings.balance = .album
+        stage.services.connection.settings.followsDevices = true
+        try await stage.show(NavigationStack { AdvancedSettings(changedOnly: true) }, size: size)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("settings-advanced-changed-\(look)-\(size)")
+        stage.services.connection.settings.balance = .automatic
+        stage.services.connection.settings.followsDevices = false
+        stage.alerts.allows = false
+        await stage.services.alerts.turn(on: true)
+        try await stage.show(NavigationStack { GeneralSettings() }, size: size)
+        #expect(try stage.overflow().width <= 0.5)
+        // With usual text the page fits.
+        if size > .large { _ = try stage.coveredAtTheEnd() }
+        try stage.save("settings-general-end-\(look)-\(size)")
+        for (name, balance) in [("adjusted", Balance.album), ("off", .off)] {
+            stage.services.connection.settings.balance = balance
+            stage.services.connection.settings.volumeAdjustment = 2.5
+            try await stage.show(NavigationStack { VolumeSettings() }, size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-volume-\(name)-\(look)-\(size)")
+        }
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func changePassword(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look)
+        let answers: [(String, Result<String?, FfiError>)] = [
+            ("wrong", .failure(.ServerHttp(status: 409, body: "Wrong password."))), ("lost", .failure(.Http(detail: ""))), ("done", .success("fresh")),
+        ]
+        for (name, answer) in answers {
+            let change = PasswordChange()
+            (change.current, change.new, change.again) = ("yesterday", "tomorrow", "tomorrow")
+            stage.core.answers.password = answer
+            _ = await change.send(with: stage.services.session)
+            try await stage.show(NavigationStack { // iOS leaves hidden passwords out of pictures.
+                PasswordScreen(change: change, isShown: true) }, size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-password-\(name)-\(look)-\(size)")
+        }
+        stage.services.sync.setOfflineOnly(true)
+        try await stage.show(NavigationStack { AccountSettings(account: stage.account) }, size: size)
+        try stage.save("settings-account-offline-\(look)-\(size)")
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func linkDevice(look: Look, size: DynamicTypeSize) async throws {
+        typealias Tests = DeviceLinkTests
+        let pending = #"{"state":"pending"}"#
+        let states: [(String, [String: String], [String: StubServer.Reply])] = [
+            ("live", [Tests.create: Tests.code(), Tests.status: pending], [:]),
+            ("warnings", [Tests.create: Tests.code(server: "http://localhost:9765", lasts: 20, isOpen: true), Tests.status: pending], [:]),
+            ("linked", [Tests.create: Tests.code(), Tests.status: #"{"state":"redeemed","redeemed_device_name":"Living room TV"}"#], [:]),
+            ("expired", [Tests.create: Tests.code(lasts: 1), Tests.status: #"{"state":"expired"}"#], [:]),
+            ("cancelled", [Tests.create: Tests.code(), Tests.status: #"{"state":"revoked"}"#], [:]),
+            ("wait", [:], [Tests.create: .init(status: 429, body: #"{"data":{"ServerError":{"details":{"reason":"wait","seconds":300}}}}"#)]),
+        ]
+        for (name, pages, refusals) in states {
+            let stage = try await Stage(look: look, pages: pages.merging([Tests.revoke: "null"]) { $1 }, refusals: refusals)
+            let link = stage.services.deviceLink
+            link.open()
+            let isThere = { switch name { case "live", "warnings": link.code != nil; default: link.code == nil && link.phase != .creating } }
+            for _ in 0..<300 where !isThere() { try await Task.sleep(for: .milliseconds(10)) }
+            try await stage.show(NavigationStack { LinkDeviceScreen(username: "alice") }, size: size, most: 8)
+            #expect(isThere(), "\(name)")
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-link-\(name)-\(look)-\(size)")
+            link.close()
+        }
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func tasteAndHistory(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look, pages: ["/api/discovery/culture-profile": TasteSettingsTests.profile()])
+        func show(_ name: String, _ page: some View) async throws {
+            try await stage.show(NavigationStack { page }, size: size, most: 12)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-\(name)-\(look)-\(size)")
+        }
+        await stage.services.taste.load()
+        try await show("taste", TasteSettingsPage())
+        await stage.services.weather.turn(on: true)
+        try await show("taste-live", TasteSettingsPage())
+        stage.places.permission = .denied
+        try await show("taste-blocked", TasteSettingsPage())
+        stage.places.permission = .allowed
+        stage.places.place = nil
+        stage.services.weather.close()
+        await stage.services.weather.turn(on: true)
+        try await show("taste-no-place", TasteSettingsPage())
+        try await show("countries", CountryList(chosen: .constant("FR")))
+        try await show("history-old-server", HistorySettings())
+        stage.core.answers.history = FfiDiscoveryHistory(server: "", userId: "u1", sessionId: "s", enabled: true, generation: 1)
+        try await show("history-on", HistorySettings())
+        stage.core.answers.historyReadError = .Http(detail: "")
+        try await show("history-failed", HistorySettings())
+        try await show("discovery-failed", DiscoverySettings())
+        stage.services.sync.setOfflineOnly(true)
+        try await show("taste-offline", TasteSettingsPage())
+        stage.services.taste.close()
+        try await show("taste-away", TasteSettingsPage())
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func librarySettingsWithProblems(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look) { $0.oneStarRead = true }
+        func show(_ name: String) async throws {
+            try await stage.show(NavigationStack { LibrarySettings() }, size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-library-\(name)-\(look)-\(size)")
+        }
+        try await show("fine")
+        stage.core.answers.oneStarRefusal = (.Http(detail: ""), nil)
+        await stage.services.libraryPreferences.set(.oneStar, false)
+        try await show("unsure")
+        stage.core.answers.waiting = [.fake(1), .fake(2), .fake(3, failed: true)]
+        stage.core.answers.preferenceError = .Http(detail: "")
+        stage.core.answers.syncs = [.failure(.ServerHttp(status: 500, body: ""))]
+        await stage.services.sync.syncNow()
+        try await show("failed")
+        stage.services.sync.setOfflineOnly(true)
+        try await show("offline")
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func downloadSettingsWithALimit(look: Look, size: DynamicTypeSize) async throws {
+        let album = FfiPinTarget.album(id: "x")
+        let stage = try await Stage(look: look) {
+            $0.songs = [.fake("a"), .fake("b")]
+            $0.members = [album: ["a", "b"]]
+            $0.downloadErrors = ["b": [.AudioStorageFull]]
+        }
+        let downloads = stage.services.downloads
+        try await downloads.setLimit(8)
+        try await downloads.download(album)
+        for _ in 0..<300 where downloads.pause == nil { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(downloads.pause == .limitReached)
+        for (name, page) in [("downloads", AnyView(DownloadSettings())), ("library", AnyView(LibrarySettings()))] {
+            try await stage.show(NavigationStack { page }, size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-\(name)-full-\(look)-\(size)")
+        }
+        try await stage.show(SettingsScreen(account: stage.account), size: size)
+        #expect(try stage.overflow().width <= 0.5, "home")
+        try stage.save("settings-home-full-\(look)-\(size)")
+    }
+
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func queueSettingsThatAreNotAsAtFirst(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look) {
+            $0.holdsEndlessSettings = true
+            $0.endlessState = FfiEndlessState(
+                settings: FfiEndlessSettings(enabled: true, feel: .balanced, batchSize: 9, triggerRemaining: 4, includeDiscovery: false), sync: .current)
+        }
+        func show(_ name: String, _ page: QueueSettings) async throws {
+            try await stage.show(NavigationStack { page }, size: size)
+            #expect(try stage.overflow().width <= 0.5, "\(name)")
+            try stage.save("settings-queue-\(name)-\(look)-\(size)")
+        }
+        try await show("loading", QueueSettings())
+        stage.core.answers.holdsEndlessSettings = false
+        await stage.services.endlessSettings.load()
+        try await show("changed", QueueSettings())
+        try await show("restore", QueueSettings(isAskingToRestore: true))
+    }
+
+    /// Without the account's answer there is nothing to choose, only Retry.
+    @Test(arguments: Look.allCases, [DynamicTypeSize.large, .accessibility5])
+    func queueSettingsThatCannotLoad(look: Look, size: DynamicTypeSize) async throws {
+        let stage = try await Stage(look: look) { $0.endlessState.sync = .unavailable }
+        func rows(in view: UIView?) -> [Int]? {
+            (view as? UICollectionView).map { list in (0..<list.numberOfSections).map(list.numberOfItems) }
+                ?? view?.subviews.lazy.compactMap(rows).first
+        }
+        try await stage.show(NavigationStack { QueueSettings() }, size: size)
+        #expect(try stage.overflow().width <= 0.5)
+        #expect(rows(in: stage.window) == [1])
+        try stage.save("settings-queue-unavailable-\(look)-\(size)")
+        try await stage.show(NavigationStack { GeneralSettings() }, size: size)
+        #expect(try stage.overflow().width <= 0.5)
+        try stage.save("settings-general-unavailable-\(look)-\(size)")
+        stage.core.answers.endlessState = FfiEndlessState(
+            settings: FfiEndlessSettings(enabled: true, feel: .balanced, batchSize: 5, triggerRemaining: 2, includeDiscovery: false),
+            sync: .current)
+        await stage.services.endlessSettings.load(replay: true)
+        try await stage.show(NavigationStack { QueueSettings() }, size: size)
+        #expect(rows(in: stage.window) == [3])
+    }
+
+    /// Each row leads to its own page, also after a search.
+    @Test(arguments: [("", 0, SettingsPage.general), ("", 1, .library), ("", 2, .discovery), ("", 3, .account), ("", 4, .advanced), ("", 5, .about), ("down", 0, .downloads)])
+    func aSettingsRowOpensItsPage(words: String, row: Int, page: SettingsPage) async throws {
+        let stage = try await Stage()
+        try await stage.show(SettingsScreen(account: stage.account, words: words))
+        func stack(in controller: UIViewController?) -> UINavigationController? {
+            controller as? UINavigationController ?? controller?.children.lazy.compactMap(stack).first
+        }
+        func list(in view: UIView) -> UICollectionView? { view as? UICollectionView ?? view.subviews.lazy.compactMap(list).first }
+        let pages = try #require(stack(in: stage.window?.rootViewController))
+        let rows = try #require(list(in: pages.view))
+        let place = IndexPath(item: 0, section: row)
+        rows.selectItem(at: place, animated: false, scrollPosition: [])
+        rows.delegate?.collectionView?(rows, didSelectItemAt: place)
         try await stage.settle()
-        try stage.save("settings-end-\(look)-\(size)")
+        #expect(pages.viewControllers.count == 2 && pages.topViewController?.navigationItem.title == page.title)
     }
 
     /// A line that wraps needs the same room above and below as a short one.

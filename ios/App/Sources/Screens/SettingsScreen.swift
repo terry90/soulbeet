@@ -1,229 +1,223 @@
 import SwiftUI
 
+/// The pages of Settings. Android has the same ones, except About.
+enum SettingsPage: CaseIterable {
+    case general, library, discovery, account, advanced, about
+    /// Inside another one. Only a search leads straight to it.
+    case downloads, volume, queue, taste, history, password, link
+
+    static let first = allCases.filter { $0.outer == nil }
+
+    /// The page that leads here.
+    private var outer: SettingsPage? {
+        switch self {
+        case .downloads: .library
+        case .volume, .queue: .advanced
+        case .taste, .history: .discovery
+        case .password, .link: .account
+        default: nil
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .general: SettingsWord.general.text
+        case .library: SettingsWord.library.text
+        case .discovery: SettingsWord.discovery.text
+        case .account: SettingsWord.account.text
+        case .advanced: SettingsWord.advanced.text
+        case .about: SettingsWord.about.text
+        case .downloads: SettingsWord.downloads.text
+        case .volume: SettingsWord.volume.text
+        case .queue: SettingsWord.queue.text
+        case .taste: SettingsWord.taste.text
+        case .history: SettingsWord.history.text
+        case .password: SettingsWord.changePassword.text
+        case .link: SettingsWord.linkDevice.text
+        }
+    }
+
+    /// What is inside. For a page inside another one, where it is.
+    var summary: String {
+        switch self {
+        case .general: SettingsWord.aboutGeneral.text
+        case .library: SettingsWord.aboutLibrary.text
+        case .discovery: SettingsWord.aboutDiscovery.text
+        case .account: SettingsWord.aboutAccount.text
+        case .advanced: SettingsWord.aboutAdvanced.text
+        case .about: SettingsWord.aboutAbout.text
+        case .downloads, .volume, .queue, .taste, .history, .password, .link: outer?.title ?? ""
+        }
+    }
+
+    /// The names of the settings on it, as the page shows them.
+    var settings: [SettingsWord] {
+        switch self {
+        case .general: [.keepVolume, .keepPlaying, .variety, .language] + (Look.supportsGlass ? [.look] : []) + [.theme, .alerts]
+        case .library:
+            [.offlineOnly, .receiveShares, .shareHistory, .oneStar, .lyrics, .wordTiming, .refreshLibrary, .lastSynced, .pendingChanges]
+        case .discovery:
+            [.mixes, .seasonal, .skipLive, .songCount, .playlistName, .reviewDays, .comfortZone, .freshPicks, .deepCuts]
+        case .account: [.user, .server, .disconnect]
+        case .advanced: [.changedOnly, .followDevices]
+        case .about: [.version, .privacyPolicy, .license]
+        case .downloads:
+            [
+                .limit, .concurrentDownloads, .playbackQuality, .wifi, .mobileData, .automaticDownloads, .favorites, .driveMix,
+                .weeklyRadar, .seasonalMixes,
+            ]
+        case .volume: [.volumeMethod, .adjustment]
+        case .queue: [.songsToAdd, .addWhenLeft, .previews]
+        case .taste: [.homeCountry, .weatherCity, .liveLocation, .localBalance]
+        case .history: [.previews]
+        case .password: [.currentPassword, .newPassword, .confirmPassword]
+        case .link: [.newCode]
+        }
+    }
+
+    /// Other names people may look for.
+    fileprivate var otherNames: [String] {
+        switch self {
+        case .general: ["Notifications"]
+        case .volume: ["ReplayGain"]
+        case .queue: ["Endless"]
+        case .account: ["Log Out", "Sign Out"]
+        case .link: ["QR Code", "Pair"]
+        case .history: ["Count Plays", "Scrobble"]
+        default: []
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .general: "slider.horizontal.3"
+        case .library: "music.note.list"
+        case .discovery: "safari"
+        case .account: "person.crop.circle"
+        case .advanced: "gearshape"
+        case .about: "info.circle"
+        case .downloads: "arrow.down.circle"
+        case .volume: "speaker.wave.2"
+        case .queue: "text.line.first.and.arrowtriangle.forward"
+        case .taste: "cloud.sun"
+        case .history: "clock.arrow.circlepath"
+        case .password: "key"
+        case .link: "qrcode"
+        }
+    }
+}
+
+/// A page that a search found, with the setting that fits the words.
+struct SettingsHit: Equatable {
+    let page: SettingsPage
+    var setting: String?
+}
+
+/// Without words, the first pages. Otherwise a page that leads to another one comes after it. What is not there now is left out.
+func settingsFound(by words: String, without: Set<SettingsWord> = [], withoutPages: Set<SettingsPage> = []) -> [SettingsHit] {
+    guard let words = words.unlessBlank else { return SettingsPage.first.map { SettingsHit(page: $0) } }
+    let fits = { (name: String) in name.localizedStandardContains(words) }
+    return SettingsPage.allCases.reversed().filter { !withoutPages.contains($0) }.compactMap { page in
+        if let setting = page.settings.filter({ !without.contains($0) }).map(\.text).first(where: fits) { return SettingsHit(page: page, setting: setting) }
+        return fits(page.title) || SettingsPage.first.contains(page) && fits(page.summary) || page.otherNames.contains(where: fits) ? SettingsHit(page: page) : nil
+    }
+}
+
 struct SettingsScreen: View {
     let account: Account
+    @State var words = ""
     @Environment(AppServices.self) private var services
     @Environment(\.dismiss) private var dismiss
-    @State private var changes: [WaitingChange] = []
-    @State private var favorites = 0
-    @State private var playsError: String?
-    @State private var isLeaving = false
-    @State private var loss: Loss?
-    @State private var isAskingToLeave = false
-    @State private var error: String?
+    @FocusState private var isTyping: Bool
 
     var body: some View {
         NavigationStack {
             CardList {
-                Section {
-                    LabeledContent("User", value: account.username)
-                    LabeledContent("Server", value: account.server.host() ?? "")
-                    if let last = services.sync.lastSync {
-                        LabeledContent("Last Synced", value: last.formatted(.dateTime.hour().minute()))
-                    }
-                } header: {
-                    ListHeading("Account")
-                }
-                downloads
-                playback
-                EndlessSection()
-                appearance
-                discovery
-                if !changes.isEmpty {
+                let hits = services.settingsFound(by: words)
+                ForEach(hits, id: \.page) { hit in
                     Section {
-                        NavigationLink {
-                            WaitingChangesScreen(changes: changes, reload: loadChanges)
-                        } label: {
-                            LabeledContent("Waiting Changes", value: changes.count.formatted())
-                        }
+                        NavigationLink(value: hit.page) { SettingsRow(page: hit.page, detail: detail(of: hit)) }
                     }
                 }
-                Section {
-                    LabeledContent("Version", value: version)
-                    NavigationLink("License") { LicenseScreen() }
-                } header: {
-                    ListHeading("About")
-                }
-                Section {
-                    Button("Sign Out", role: .destructive) { Task { await askToLeave() } }.foregroundStyle(Palette.red).disabled(isLeaving)
+                if hits.isEmpty {
+                    Text(SettingsWord.nothingFound.text).role(.body).foregroundStyle(Palette.textSecondary)
+                        .listRowBackground(Color.clear)
                 }
             }
-            .pageTop("Settings", .sheet) { Button("Done") { dismiss() } }
-        }
-        .task(id: services.moment) {
-            await loadChanges()
-            favorites = (try? await services.library.favorites().count) ?? 0
-        }
-        .question(SignInWord.signOutTitle.text, isPresented: $isAskingToLeave) {
-            Button(SignInWord.cancel.text, role: .cancel) {}
-            Button(SignInWord.signOut.text, role: .destructive) { Task { await leave() } }
-        } message: {
-            Text(lossText(loss))
-        }
-        .question("Could Not Sign Out", isPresented: Binding { error != nil } set: { if !$0 { error = nil } }) {
-        } message: {
-            Text(error ?? "")
-        }
-    }
-
-    private var downloads: some View {
-        Section {
-            StorageRow()
-            ChoiceRow(
-                title: "Concurrent Downloads",
-                selection: Binding { services.connection.settings.concurrentDownloads } set: {
-                    services.connection.settings.concurrentDownloads = $0
-                }, options: AppSettings.downloadChoices.map { ($0, "\($0)") })
-            Switch(
-                "Download Favorites",
-                isOn: Binding { services.downloads.keepsFavorites } set: { services.setKeepsFavorites($0) })
-        } header: {
-            ListHeading("Downloads")
-        } footer: {
-            ListNote(
-                favorites == 0
-                    ? "Downloads songs as you add them to your favorites. On Wi-Fi only."
-                    : "Downloads your \(favorites == 1 ? "favorite" : "\(favorites) favorites") now, and new ones as you add them. On Wi-Fi only.")
-        }
-    }
-
-    private var playback: some View {
-        Section {
-            qualityPicker("Wi-Fi Quality", \.wifiQuality)
-            qualityPicker("Mobile Data Quality", \.mobileQuality)
-            ChoiceRow(
-                title: "Balance Volume",
-                selection: Binding { services.connection.settings.balance } set: { services.connection.settings.balance = $0 },
-                options: Balance.allCases.map { ($0, $0.name) })
-            Switch(
-                "Offline Only",
-                isOn: Binding { services.connection.settings.isOfflineOnly } set: { services.sync.setOfflineOnly($0) })
-        } header: {
-            ListHeading("Playback")
-        } footer: {
-            ListNote("Balance Volume makes loud songs quieter. Offline Only plays downloaded music.")
-        }
-    }
-
-    private func qualityPicker(_ title: String, _ setting: ReferenceWritableKeyPath<AppSettings, StreamQuality>) -> some View {
-        let settings = services.connection.settings
-        return ChoiceRow(
-            title: title, selection: Binding { settings[keyPath: setting] } set: { settings[keyPath: setting] = $0 },
-            options: StreamQuality.allCases.map { ($0, $0.name) })
-    }
-
-    private var appearance: some View {
-        @Bindable var settings = services.connection.settings
-        return Section {
-            // Older phones have only one look.
-            if Look.supportsGlass {
-                ChoiceRow(title: "Look", selection: $settings.lookChoice, options: Look.allCases.map { ($0, $0.name) })
+            .listSectionSpacing(10)
+            // The field has its own room below.
+            .contentMargins(.top, 2, for: .scrollContent)
+            .scrollDismissesKeyboard(.immediately)
+            .pinnedAtTop {
+                let search = SettingsWord.search.text
+                SearchField(title: search, prompt: search, clear: SettingsWord.clearSearch.text, words: $words, isTyping: $isTyping)
             }
-            ChoiceRow(title: "Theme", selection: $settings.theme, options: Theme.allCases.map { ($0, $0.name) })
-        } header: {
-            ListHeading("Appearance")
-        }
-    }
-
-    private var discovery: some View {
-        let plays = services.discoveryPlays
-        return Section {
-            MixSettingsRows()
-            Switch("Count Plays", isOn: Binding { plays.isOn ?? false } set: { countPlays($0) })
-                .disabled(plays.isOn == nil || plays.isSaving || !services.connection.isOnline)
-            if let playsError { Text(playsError).role(.small).foregroundStyle(Palette.gold) }
-        } header: {
-            ListHeading("Discovery")
-        } footer: {
-            ListNote("For your whole account, on every device.")
-        }
-        .task(id: services.connection.isOnline) {
-            async let mixes: Void = services.mixSettings.load()
-            await plays.load()
-            await mixes
-        }
-    }
-
-    private var version: String {
-        let info = Bundle.main.infoDictionary
-        return "\(info?["CFBundleShortVersionString"] as? String ?? "") (\(info?["CFBundleVersion"] as? String ?? ""))"
-    }
-
-    private func countPlays(_ on: Bool) {
-        playsError = nil
-        Task {
-            do {
-                try await services.discoveryPlays.set(on)
-            } catch {
-                playsError = "Not changed. \(plainText(error))"
+            .pageTop(SettingsWord.settings.text, .sheet) { Button(SettingsWord.done.text) { dismiss() } }
+            .navigationDestination(for: SettingsPage.self) { page in
+                switch page {
+                case .general: GeneralSettings()
+                case .library: LibrarySettings()
+                case .discovery: DiscoverySettings()
+                case .account: AccountSettings(account: account)
+                case .advanced: AdvancedSettings()
+                case .about: AboutPage()
+                case .downloads: DownloadSettings()
+                case .volume: VolumeSettings()
+                case .queue: QueueSettings()
+                case .taste: TasteSettingsPage()
+                case .history: HistorySettings()
+                case .password: PasswordScreen()
+                case .link: LinkDeviceScreen(username: account.username)
+                }
             }
         }
-    }
-
-    private func loadChanges() async { changes = await services.waitingChanges() }
-
-    private func askToLeave() async {
-        isLeaving = true
-        defer { isLeaving = false }
-        // A drop that can still be undone counts too.
-        await services.edits.sendDrop()
-        loss = await services.session.whatWouldBeLost()
-        if loss?.isNothing == true { await leave() } else { isAskingToLeave = true }
-    }
-
-    private func leave() async {
-        do { try await services.session.signOut() } catch { self.error = plainText(error) }
+        .task(id: words.isEmpty) { if !words.isEmpty, services.connection.isOnline { await services.loadForSearch() } }
     }
 }
 
-extension StreamQuality {
-    fileprivate var name: String { bitRate.map { "MP3, \($0) kbps" } ?? "Original" }
-}
+extension AppServices {
+    /// Without the settings that the server or the phone does not offer now.
+    func settingsFound(by words: String) -> [SettingsHit] {
+        var pages: Set<SettingsPage> = connection.settings.isOfflineOnly ? [.password] : []
+        if !advancedPages(changedOnly: false).contains(.history) { pages.insert(.history) }
+        return Soulbeet.settingsFound(
+            by: words, without: libraryPreferences.offersWordTiming ? [] : [.lyrics, .wordTiming], withoutPages: pages)
+    }
 
-extension Look {
-    fileprivate var name: String {
-        switch self {
-        case .glass: "Liquid Glass"
-        case .classic: "Classic"
-        }
+    /// Asks what the server offers.
+    func loadForSearch() async {
+        async let preferences: Void = libraryPreferences.load()
+        async let plays: Void = discoveryPlays.load()
+        _ = await (preferences, plays)
     }
 }
 
-struct LicenseScreen: View {
-    /// The app, what it is built on, and its fonts.
-    static let parts = [part("Soulbeet for iPhone by Rizwan Ahsan", text("LICENSE"))] + notices + [
-        part("Font: Space Grotesk", text("SpaceGrotesk-OFL.txt")), part("Font: Commit Mono", text("CommitMono-OFL.txt")),
-    ]
-
-    /// Each part of the file starts with its title. A row of = stands between two parts.
-    private static var notices: [(title: String, text: String)] {
-        text("NOTICE").split(separator: /\n=+\n/).map { notice in
-            let lines = notice.split(separator: "\n", maxSplits: 1)
-            return part(String(lines[0]), lines.count > 1 ? String(lines[1]) : "")
-        }
+extension SettingsScreen {
+    /// Downloads that stopped matter more than what is inside.
+    private func detail(of hit: SettingsHit) -> String {
+        if hit.page == .library, services.downloads.pause == .limitReached { return SettingsWord.limitReached.text }
+        return hit.setting ?? hit.page.summary
     }
+}
 
-    /// The files break their lines for a wide screen. Only empty lines separate paragraphs.
-    private static func part(_ title: String, _ text: String) -> (title: String, text: String) {
-        let paragraphs = text.trimmingCharacters(in: .newlines).components(separatedBy: "\n\n")
-        return (title, paragraphs.map { $0.replacing("\n", with: " ") }.joined(separator: "\n\n"))
-    }
-
-    private static func text(_ file: String) -> String {
-        Bundle.main.url(forResource: file, withExtension: nil).flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
-    }
+struct SettingsRow: View {
+    let page: SettingsPage
+    let detail: String
+    @Environment(\.dynamicTypeSize) private var size
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                ForEach(Self.parts, id: \.title) { part in
-                    Heading(part.title)
-                    Text(part.text).role(.small)
-                }
+        HStack(spacing: 14) {
+            // Large text needs the room.
+            if !size.isAccessibilitySize {
+                Image(systemName: page.icon).font(.system(size: 20)).foregroundStyle(Palette.textSecondary).frame(width: 28)
+                    .accessibilityHidden(true)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
+            VStack(alignment: .leading, spacing: 3) {
+                Text(page.title).role(.body).foregroundStyle(Palette.text)
+                Text(detail).role(.small).foregroundStyle(Palette.textSecondary)
+            }
         }
-        .pageTop("License")
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 }

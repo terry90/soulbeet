@@ -32,7 +32,7 @@ struct InboxTests {
         core.answers.notificationError = .Http(detail: "https://secret")
         await inbox.markRead("a")
         #expect(inbox.unread == 2 && inbox.items.allSatisfy { $0.readAt == nil })
-        #expect(inbox.failure == "The connection to the server failed.")
+        #expect(inbox.failure == SettingsWord.serverAway.text)
         core.answers.notificationError = nil
         await inbox.refresh()
         #expect(inbox.failure == nil)

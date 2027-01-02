@@ -1,11 +1,16 @@
 import SwiftUI
+import UserNotifications
 
 @main
 struct SoulbeetApp: App {
     @State private var services = AppServices()
     @Environment(\.scenePhase) private var phase
 
-    init() { CoreStore.enterCachesFolder() }
+    init() {
+        CoreStore.enterCachesFolder()
+        // iOS wants this before the app has finished starting.
+        if NSClassFromString("XCTestCase") == nil { UNUserNotificationCenter.current().delegate = AlertTaps.shared }
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -20,6 +25,7 @@ struct SoulbeetApp: App {
             services.sync.sessionChanged()
             services.devices.sessionChanged()
         }
+        .backgroundTask(.appRefresh(SystemAlerts.check)) { await services.checkShares() }
     }
 
     private var content: some View {
@@ -39,6 +45,7 @@ struct SoulbeetApp: App {
         .modifier(AppStyle())
         .environment(services)
         .task {
+            AlertTaps.shared.onTap = { [services] in services.alerts.opened = $0 }
             services.connection.start()
             await services.session.start()
         }

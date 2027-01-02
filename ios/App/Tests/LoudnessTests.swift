@@ -25,6 +25,13 @@ struct LoudnessTests {
 
     @Test func offChangesNothing() { #expect(volume(of: Self.song("a", gain: -6, album: -6), .off, isAlbum: true) == 1) }
 
+    /// Louder than the file is not possible, and a song without data stays as it is.
+    @Test(arguments: [(-3.0, -6, 0.355), (3, -6, 0.708), (6, -6, 1), (6, -2, 1), (6, nil, 1), (-6, nil, 1)] as [(Double, Float?, Float)])
+    func theAdjustmentComesOnTop(adjustment: Double, gain: Float?, expected: Float) {
+        #expect(isNear(volume(of: Self.song("a", gain: gain), .song, adjustment: adjustment, isAlbum: false), expected))
+        #expect(volume(of: Self.song("a", gain: gain), .off, adjustment: adjustment, isAlbum: false) == 1)
+    }
+
     @Test func oneKindStandsInForTheOther() {
         #expect(isNear(volume(of: Self.song("a", gain: nil, album: -6), .song, isAlbum: false), 0.501))
         #expect(isNear(volume(of: Self.song("a", gain: -6), .album, isAlbum: true), 0.501))
@@ -75,6 +82,14 @@ struct LoudnessTests {
         #expect(bench.engine.volume == 1)
         bench.connection.settings.balance = .song
         try await bench.eventually { isNear(bench.engine.volume ?? 1, 0.251) }
+    }
+
+    @Test func theAdjustmentIsHeardAtOnce() async throws {
+        let bench = try await bench()
+        bench.connection.settings.volumeAdjustment = -6
+        try await bench.eventually { isNear(bench.engine.volume ?? 1, 0.251) }
+        bench.connection.settings.restoreVolume()
+        try await bench.eventually { isNear(bench.engine.volume ?? 1, 0.501) }
     }
 
     @Test func downloadsAreBalancedToo() async throws {

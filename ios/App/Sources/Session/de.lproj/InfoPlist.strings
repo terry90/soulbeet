@@ -1,2 +1,3 @@
 "NSCameraUsageDescription" = "Scanne zum Anmelden den Code auf der Soulbeet-Website.";
 "NSLocalNetworkUsageDescription" = "Soulbeet verbindet sich mit deinem Musikserver zu Hause und findet Lautsprecher in deinem WLAN.";
+"NSLocationWhenInUseUsageDescription" = "Soulbeet nutzt deinen ungefähren Standort, um Mixe passend zu deinem Wetter auszuwählen.";

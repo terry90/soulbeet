@@ -18,6 +18,9 @@ final class Inbox {
     /// As many as Soulbeet's Android app shows.
     private static let limit: UInt32 = 50
 
+    /// Gets every new list.
+    @ObservationIgnored var onRefresh: ([FfiUserNotification]) async -> Void = { _ in }
+
     private let connection: Connection
     private let core: () -> (any SessionCore)?
 
@@ -40,6 +43,7 @@ final class Inbox {
             newest = page.newestId ?? page.items.first?.id
             isLoaded = true
             failure = nil
+            await onRefresh(page.items)
         } catch {
             if change == changes { failure = plainText(error) }
         }
@@ -110,17 +114,23 @@ final class Inbox {
     }
 }
 
-/// In Soulbeet's words.
-func notificationText(_ item: FfiUserNotification) -> (title: String, detail: String) {
+/// In Soulbeet's words. In English, until the page with the notifications is translated, too.
+func notificationText(
+    _ item: FfiUserNotification, in bundle: Bundle = AppLanguage.bundle(for: "en"), locale: Locale = Locale(identifier: "en")
+) -> (title: String, detail: String) {
     guard let share = item.sharePayload else { return (item.title, item.body) }
-    func filled(_ text: String, or other: String) -> String {
-        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        return text.isEmpty ? other : text
+    func text(_ word: ShareWord, _ values: [String: String] = [:], count: Int? = nil) -> String {
+        word.text(values, count: count, in: bundle, locale: locale)
     }
-    let sender = filled(share.senderUsername, or: "Someone")
-    let artist = filled(share.leadArtist, or: "Unknown Artist")
-    let song = filled(share.leadTitle, or: "Untitled Song")
-    if share.isAlbum { return ("\(sender) shared an album", "\(filled(share.leadAlbum, or: "Album")) · \(artist)") }
-    if share.trackCount <= 1 { return ("\(sender) shared a song", "\(song) · \(artist)") }
-    return ("\(sender) shared \(share.trackCount) songs", "\(song) and \(share.trackCount - 1) more · \(artist)")
+    func filled(_ name: String, or other: ShareWord) -> String {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? text(other) : name
+    }
+    let sender = ["sender": filled(share.senderUsername, or: .someone)]
+    let artist = filled(share.leadArtist, or: .unknownArtist)
+    let song = filled(share.leadTitle, or: .untitledSong)
+    if share.isAlbum { return (text(.sharedAlbum, sender), "\(filled(share.leadAlbum, or: .album)) · \(artist)") }
+    if share.trackCount <= 1 { return (text(.sharedSong, sender), "\(song) · \(artist)") }
+    let count = Int(share.trackCount)
+    return (text(.sharedSongs, sender, count: count), "\(text(.andMore, ["title": song], count: count - 1)) · \(artist)")
 }

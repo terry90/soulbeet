@@ -11,15 +11,15 @@ struct WaitingChangesTests {
     }
 
     @Test(arguments: [
-        ("star", #"{"kind":"star","song_id":"a","starred":true}"#, "Favorite"),
-        ("star", #"{"kind":"star","song_id":"a","starred":false}"#, "Remove from Favorites"),
-        ("rate", #"{"kind":"rate","song_id":"a","rating":4}"#, "Rate 4 stars"),
-        ("rate", #"{"kind":"rate","song_id":"a","rating":1}"#, "Rate 1 star"),
-        ("rate", #"{"kind":"rate","song_id":"a","rating":0}"#, "Remove rating"),
-        ("keep", "{}", "Keep"), ("drop", "{}", "Drop"), ("scrobble", "{}", "Count a play"),
-        ("star", "damaged", "Change"), ("something new", "{}", "Change"),
+        ("star", #"{"kind":"star","song_id":"a","starred":true}"#, "Added to favorites"),
+        ("star", #"{"kind":"star","song_id":"a","starred":false}"#, "Removed from favorites"),
+        ("rate", #"{"kind":"rate","song_id":"a","rating":4}"#, "Rated 4 of 5"),
+        ("rate", #"{"kind":"rate","song_id":"a","rating":1}"#, "Rated 1 of 5"),
+        ("rate", #"{"kind":"rate","song_id":"a","rating":0}"#, "Rating removed"),
+        ("keep", "{}", "Kept"), ("drop", "{}", "Dropped"), ("scrobble", "{}", "Played"),
+        ("star", "damaged", "Pending offline changes"), ("something new", "{}", "Pending offline changes"),
     ])
-    func saysWhatEachChangeDoes(kind: String, payload: String, text: String) {
+    func saysWhatEachChangeDid(kind: String, payload: String, text: String) {
         #expect(waitingChanges(pending: [row(1, kind, payload)], failed: []).map(\.text) == [text])
     }
 

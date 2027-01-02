@@ -61,15 +61,13 @@ private func plainText(_ reason: FfiTransferRefusal) -> String {
 
 private func plainText(_ error: FfiError) -> String {
     switch error {
-    case .Http: SignInWord.connection.text
-    case .WebSocket: "The live connection failed."
-    case .Offline: "This needs a connection, or the song is not downloaded."
+    case .Http, .WebSocket, .Offline: SettingsWord.serverAway.text
     case .ServerHttp(let status, _): SignInWord.server.text(["code": "\(status)"])
     case .Subsonic(let code, _): SignInWord.navidrome.text(["code": "\(code)"])
     case .Database, .Migration: SignInWord.database.text
     case .Io: SignInWord.file.text
-    case .AudioStorageFull: "There is not enough space for downloads."
+    case .AudioStorageFull: SettingsWord.limitReached.text
     case .TransferRefused(let reason, _): plainText(reason)
-    default: "Soulbeet's core reported \(Mirror(reflecting: error).children.first?.label ?? "an error")."
+    default: SettingsWord.wentWrong.text
     }
 }

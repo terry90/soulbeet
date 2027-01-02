@@ -18,6 +18,15 @@ struct PlainTextTests {
         #expect(plainText(FfiError.ServerHttp(status: 500, body: secret)).contains("500"))
     }
 
+    /// Pages in other languages show these too, so each one has to be in the catalogs.
+    @Test func saysItInTheCatalogsWords() {
+        for error: FfiError in [.Offline(detail: ""), .Http(detail: ""), .WebSocket(detail: "")] {
+            #expect(plainText(error) == "Could not reach the server. Check your connection.")
+        }
+        #expect(plainText(FfiError.AudioStorageFull) == "Download paused. Remove saved music or raise the storage limit in Settings.")
+        #expect(plainText(FfiError.Internal(detail: "")) == "Something went wrong. Try again.")
+    }
+
     @Test func explainsEverySignInError() {
         let errors: [SignInError] = [
             .badAddress, .wrongPassword, .mustChangePassword, .noMusicServer, .notSoulbeet, .sessionEnded,

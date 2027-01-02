@@ -77,6 +77,7 @@ struct MainScreen: View {
     @State private var navigator: Navigator
     @State private var isShowingPlayer = false
     @State private var isShowingDevices = false
+    @State private var openedShare: ShareAlerts.OpenedShare?
     @State private var tint: RGB?
 
     private struct Place: Equatable {
@@ -107,6 +108,16 @@ struct MainScreen: View {
         .miniPlayer(isShown: services.showsPlayer && look == .glass, open: openPlayer)
         .sourceSheet()
         .sheet(isPresented: $isShowingDevices) { DevicesScreen() }
+        .sheet(item: $openedShare) { NotificationsScreen(opened: $0) }
+        .onChange(of: services.alerts.opened, initial: true) {
+            guard let share = services.alerts.opened else { return }
+            services.alerts.opened = nil
+            Task {
+                // Only one page at a time can be over the others.
+                await closeSheets()
+                openedShare = share
+            }
+        }
         .sheet(isPresented: $isShowingPlayer) {
             NowPlayingScreen(tint: tint) { route in
                 isShowingPlayer = false
@@ -157,6 +168,15 @@ struct MainScreen: View {
         case .library: LibraryScreen(account: account)
         case .activity: ActivityScreen()
         }
+    }
+}
+
+/// Whatever page opened them.
+@MainActor
+func closeSheets() async {
+    let windows = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }
+    for page in windows.compactMap(\.rootViewController) where page.presentedViewController != nil {
+        await withCheckedContinuation { done in page.dismiss(animated: true) { done.resume() } }
     }
 }
 

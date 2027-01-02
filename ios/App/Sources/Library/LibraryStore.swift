@@ -137,8 +137,22 @@ final class LibraryStore {
         case .album(let id): try await core()?.listTracksByAlbum(albumId: id) ?? []
         case .playlist(let id): try await core()?.listTracksByPlaylist(playlistId: id) ?? []
         case .starred: try await core()?.listStarredTracks() ?? []
-        default: []
+        case .weeklyRadar: try await songs(ofMixes: { $0.kind == "discovery" })
+        case .seasonalPack(let slug): try await songs(ofMixes: { $0.kind == "seasonal" && $0.slug == slug })
+        // Without one from the server, the core makes one that only it knows.
+        case .driveMix:
+            try await songs(ofMixes: {
+                $0.offlinePriority || ["drive", "drive_mix", "drive-mix"].contains(($0.slug ?? "").trimmingCharacters(in: .whitespaces).lowercased())
+            })
+        case .artist: []
         }
+    }
+
+    /// The same playlists as the core looks for.
+    private func songs(ofMixes isMeant: (FfiPlaylist) -> Bool) async throws -> [FfiTrack] {
+        var songs: [FfiTrack] = []
+        for mix in try await playlists() where isMeant(mix) { songs += try await self.songs(in: .playlist(id: mix.id)) }
+        return songs
     }
 
     /// What the user keeps on this phone. The last one comes first.

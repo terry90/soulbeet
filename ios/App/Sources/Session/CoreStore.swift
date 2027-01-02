@@ -4,6 +4,8 @@ import SoulbeetCore
 /// The core's calls that a session needs. Tests put their own core behind it.
 protocol SessionCore: AnyObject, Sendable {
     func setSoulbeetAuth(auth: FfiSoulbeetAuth) async throws
+    /// Takes over the new session that the server answers with, and returns it.
+    func changePassword(currentPassword: String, newPassword: String) async throws -> String?
     func fetchBootstrap() async throws -> FfiClientBootstrap?
     func setNavidromeCredentials(creds: FfiNavidromeCredentials) async throws
     func drainOutboxLast() async throws
@@ -95,6 +97,7 @@ protocol SessionCore: AnyObject, Sendable {
     ) async throws -> FfiDownloadOutcome
     func cacheStats() async throws -> FfiCacheStats
     func cachePolicy() async throws -> FfiCachePolicy
+    func setCachePolicy(policy: FfiCachePolicy) async throws
 
     func listNotifications(limit: UInt32?, offset: UInt32?, unreadOnly: Bool?) async throws -> FfiNotificationListPage
     func markNotificationsRead(ids: [String], all: Bool) async throws -> UInt64
@@ -142,9 +145,19 @@ protocol SessionCore: AnyObject, Sendable {
     func resolveImportChoice(item: String, choice: FfiImportChoice, job: String?) async throws
 
     func listDiscoveryTriage(pendingOnly: Bool) async throws -> [FfiDiscoveryTrack]
+    /// Also asks whether the account deletes songs rated one star.
+    func getLibraryPreferences() async throws -> FfiLibraryPreferences
+    func setAcceptShares(acceptShares: Bool) async throws -> Bool
+    func setLrclibWordTiming(enabled: Bool) async throws -> Bool
     /// Whether the account deletes library songs rated one star. Nil when nobody could ask, which does not mean no.
     func oneStarDeletion() -> Bool?
     func refreshOneStarDeletion() async throws -> Bool?
+    /// For the setting itself: the last answer, also while nobody would tell of a change.
+    func oneStarDeletionRead() -> Bool?
+    /// Nil for both forgets the place. The next sync asks for the mixes that suit the weather there.
+    func setWeatherCoordinates(lat: Double?, lon: Double?)
+    /// After an error, `oneStarDeletionRead` tells a refusal from a change nobody knows about.
+    func setOneStarDeletion(on: Bool) async throws
     /// Each of these tells every refused change once.
     func takeRefusedHearts() async throws -> [RefusedHeart]
     func takeRefusedRatings() async throws -> [RefusedRating]
@@ -210,7 +223,7 @@ struct CoreStore: CoreOpening {
                 platform: .android,  // The core has no iOS type.
                 offlineOnly: AppSettings.isOfflineOnly(in: defaults),
                 cachePolicy: FfiCachePolicy(
-                    maxBytes: UInt64(Int64.max),  // Only the phone limits downloads.
+                    maxBytes: AppSettings.maxBytes(in: defaults),
                     coverArtMaxBytes: 268_435_456,
                     wifiOnlyAutoCache: true,
                     prefetchQueueCount: 0,

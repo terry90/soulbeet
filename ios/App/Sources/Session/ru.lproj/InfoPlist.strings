@@ -1,2 +1,3 @@
 "NSCameraUsageDescription" = "Сканируйте код на сайте Soulbeet, чтобы войти.";
 "NSLocalNetworkUsageDescription" = "Soulbeet подключается к вашему домашнему музыкальному серверу и находит колонки в сети Wi-Fi.";
+"NSLocationWhenInUseUsageDescription" = "Soulbeet использует примерную геолокацию, чтобы подбирать миксы под вашу погоду.";

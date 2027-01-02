@@ -21,10 +21,11 @@ struct DownloadedList: View {
                 Text("Downloads continue while Soulbeet is open or playing music.").role(.small).foregroundStyle(Palette.textSecondary)
             }
             if let pause = downloads.pause { Section { PauseRows(pause: pause) } }
-            if downloads.collections.isEmpty {
+            // Mixes are on the Home page.
+            if downloads.collections.keys.allSatisfy(\.isMix) {
                 Text("Albums, playlists and songs you download appear here.").foregroundStyle(Palette.textSecondary)
             }
-            if downloads.keepsFavorites {
+            if downloads.keeps(.starred) {
                 Section { row(.starred, "Favorites", cover: nil, icon: "heart.fill", route: .section(.favorites)) }
             }
             if !kept.albums.isEmpty {

@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>android_plural_tracks</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld canción</string>
+			<key>other</key>
+			<string>%ld canciones</string>
+		</dict>
+	</dict>
+	<key>vibe.modal.song_count</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld canción</string>
+			<key>other</key>
+			<string>%ld canciones</string>
+		</dict>
+	</dict>
+	<key>settings.discovery.review_days</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>%ld día para decidir</string>
+			<key>other</key>
+			<string>%ld días para decidir</string>
+		</dict>
+	</dict>
+	<key>settings.link_device.expired_desc</key>
+	<dict>
+		<key>NSStringLocalizedFormatKey</key>
+		<string>%#@count@</string>
+		<key>count</key>
+		<dict>
+			<key>NSStringFormatSpecTypeKey</key>
+			<string>NSStringPluralRuleType</string>
+			<key>NSStringFormatValueTypeKey</key>
+			<string>ld</string>
+			<key>one</key>
+			<string>Los códigos caducan tras %ld segundo. Genera uno nuevo para iniciar sesión como &lt;strong&gt;{username}&lt;/strong&gt; en otro dispositivo.</string>
+			<key>other</key>
+			<string>Los códigos caducan tras %ld segundos. Genera uno nuevo para iniciar sesión como &lt;strong&gt;{username}&lt;/strong&gt; en otro dispositivo.</string>
+		</dict>
+	</dict>
+</dict>
+</plist>

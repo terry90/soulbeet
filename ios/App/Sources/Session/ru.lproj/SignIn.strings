@@ -17,7 +17,6 @@
 "android_onboarding_show_pw_cd" = "Показать пароль";
 "android_onboarding_hide_pw_cd" = "Скрыть пароль";
 "android_onboarding_sign_in" = "Войти";
-"settings.session.sign_out_btn" = "Выйти";
 "care.replace" = "Заменить";
 "auth.code_unreadable" = "Это не код привязки Soulbeet.";
 "auth.wait_a_while" = "Слишком много попыток. Подождите несколько минут и попробуйте снова.";
@@ -40,7 +39,6 @@
 "ios.sign_in.scan_exposed" = "Соединение с этим сервером не зашифровано. Другие в сети могут прочитать то, что вы отправляете.";
 "ios.sign_in.replace_title" = "Заменить медиатеку?";
 "ios.sign_in.replace_message" = "Вы входите как {username}. Это другой аккаунт.";
-"ios.sign_out.title" = "Выйти?";
 "ios.loss.library" = "Медиатека будет удалена с этого iPhone. Изменения, не отправленные на сервер, могут быть потеряны.";
 "ios.error.no_server" = "По этому адресу сервер не найден. Проверьте, нет ли опечатки.";
 "ios.error.no_answer" = "Сервер не отвечает. Проверьте адрес и порт, а также что сервер запущен.";
@@ -62,6 +60,5 @@
 "ios.error.other_server" = "Этот адрес ведёт на {server}, поэтому туда ничего не отправлено. Если вы ему доверяете, введите этот адрес.";
 "ios.error.server" = "Сервер ответил ошибкой {code}.";
 "ios.error.navidrome" = "Navidrome ответил ошибкой {code}.";
-"ios.error.connection" = "Не удалось подключиться к серверу.";
 "ios.error.database" = "Не удалось использовать базу данных на телефоне.";
 "ios.error.file" = "Не удалось прочитать или записать файл на телефоне.";

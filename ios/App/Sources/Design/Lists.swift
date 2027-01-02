@@ -31,6 +31,16 @@ struct ListHeading: View {
     var body: some View { Heading(title).textCase(nil) }
 }
 
+/// Says what the settings below it apply to.
+struct ScopeHeading: View {
+    let title: String
+    init(_ title: String) { self.title = title }
+
+    var body: some View {
+        Text(title).role(.small, weight: .medium).foregroundStyle(Palette.textSecondary).textCase(nil).accessibilityAddTraits(.isHeader)
+    }
+}
+
 /// Explains the rows above it.
 struct ListNote: View {
     let text: String

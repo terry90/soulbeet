@@ -27,27 +27,40 @@ struct HistoryList: View {
     @Environment(AppServices.self) private var services
 
     var body: some View {
-        let activity = services.activity
         ServerList(section: .history) {
-            LoadedSection(.history, title: "Shared music", list: activity.shares, empty: emptyText) { item in
-                ServerRow(
-                    title: item.title, detail: [item.artist, item.album].filter { !$0.isEmpty }.joined(separator: " · "),
-                    state: shareText(item, userID: userID), time: item.createdAt)
-            } top: {
-                SegmentedChoice(
-                    title: "Direction", selection: direction, options: ShareDirection.allCases.map { ($0, $0.title) }
-                )
-                .listRowSeparator(.hidden)
-            } footer: {
-                if activity.hasMoreShares {
-                    Button("Load More") { Task { await activity.loadMoreShares() } }
-                        .role(.body, weight: .semibold).foregroundStyle(Palette.green).disabled(activity.isLoadingMore)
-                        .frame(maxWidth: .infinity, minHeight: 44)
-                        .accessibilityLabel("Load More Shared Music").listRowSeparator(.hidden)
-                }
-            }
-            LoadedSection(.history, title: "Deleted songs", list: activity.deletions, empty: "No deletion history yet.") { item in
+            SharedMusic()
+            LoadedSection(.history, title: "Deleted songs", list: services.activity.deletions, empty: "No deletion history yet.") { item in
                 ServerRow(title: item.title, detail: item.artist, state: deletionText(item), time: item.createdAt)
+            }
+        }
+    }
+}
+
+/// What was shared with others, and what they shared.
+struct SharedMusicHistory: View {
+    var body: some View { ServerList(section: .history) { SharedMusic() }.pageTop(SettingsWord.shareHistory.text) }
+}
+
+private struct SharedMusic: View {
+    @Environment(AppServices.self) private var services
+
+    var body: some View {
+        let activity = services.activity
+        LoadedSection(.history, title: "Shared music", list: activity.shares, empty: emptyText) { item in
+            ServerRow(
+                title: item.title, detail: [item.artist, item.album].filter { !$0.isEmpty }.joined(separator: " · "),
+                state: shareText(item, userID: userID), time: item.createdAt)
+        } top: {
+            SegmentedChoice(
+                title: "Direction", selection: direction, options: ShareDirection.allCases.map { ($0, $0.title) }
+            )
+            .listRowSeparator(.hidden)
+        } footer: {
+            if activity.hasMoreShares {
+                Button("Load More") { Task { await activity.loadMoreShares() } }
+                    .role(.body, weight: .semibold).foregroundStyle(Palette.green).disabled(activity.isLoadingMore)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityLabel("Load More Shared Music").listRowSeparator(.hidden)
             }
         }
     }

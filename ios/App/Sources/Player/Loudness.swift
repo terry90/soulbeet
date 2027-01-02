@@ -9,16 +9,26 @@ enum Balance: String, CaseIterable {
 
     var name: String {
         switch self {
-        case .off: "Off"
-        case .song: "By Song"
-        case .album: "By Album"
-        case .automatic: "Automatic"
+        case .off: SettingsWord.off.text
+        case .song: SettingsWord.bySong.text
+        case .album: SettingsWord.byAlbum.text
+        case .automatic: SettingsWord.automatic.text
+        }
+    }
+
+    /// What it does.
+    var detail: String {
+        switch self {
+        case .off: SettingsWord.aboutOff.text
+        case .song: SettingsWord.aboutBySong.text
+        case .album: SettingsWord.aboutByAlbum.text
+        case .automatic: SettingsWord.aboutAutomatic.text
         }
     }
 }
 
-/// How loud a song plays, up to 1. A player cannot make a song louder than its file, so quiet ones stay as they are.
-func volume(of song: FfiTrack, _ balance: Balance, isAlbum: Bool) -> Float {
+/// How loud a song plays, up to 1. The adjustment is in decibels. A player cannot make a song louder than its file, so quiet ones stay as they are.
+func volume(of song: FfiTrack, _ balance: Balance, adjustment: Double = 0, isAlbum: Bool) -> Float {
     let (own, whole) = (song.rgTrackGain.flatMap(usable), song.rgAlbumGain.flatMap(usable))
     let gain: Float? =
         switch balance {
@@ -28,7 +38,7 @@ func volume(of song: FfiTrack, _ balance: Balance, isAlbum: Bool) -> Float {
         case .automatic: isAlbum ? whole ?? own : own ?? whole
         }
     // In decibels.
-    return gain.map { min(1, max(0.05, pow(10, $0 / 20))) } ?? 1
+    return gain.map { min(1, max(0.05, pow(10, ($0 + Float(adjustment)) / 20))) } ?? 1
 }
 
 private func usable(_ gain: Float) -> Float? { gain.isFinite ? gain : nil }
